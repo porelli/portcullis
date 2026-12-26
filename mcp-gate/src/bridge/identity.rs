@@ -192,37 +192,7 @@ pub fn compute(sn: &Snapshot, res: &Res<'_>, user: &str) -> Result<Headers, Iden
     let id = &res.identity;
     let mut out = Headers::empty();
     match id.mode.as_str() {
-        "app_token" => {
-            let key = cred_key(res, user);
-            let Some(cred) = sn.creds.get(&key) else {
-                return Err(preparing(&res.label));
-            };
-            let secret = cred.secret.expose();
-            if secret.is_empty() {
-                return Err(preparing(&res.label));
-            }
-            if !id.basic_user.is_empty() && id.format.is_empty() {
-                let u = id.basic_user.replace("{username}", user);
-                if u.contains(':') {
-                    return Err(ie(
-                        "identity",
-                        format!("{} is not set up for AI access correctly", res.label),
-                    ));
-                }
-                let mut pair = Zeroizing::new(String::with_capacity(
-                    u.len().saturating_add(secret.len()).saturating_add(1),
-                ));
-                pair.push_str(&u);
-                pair.push(':');
-                pair.push_str(secret);
-                let mut v = Zeroizing::new(String::from("Basic "));
-                v.push_str(&base64::std_encode(pair.as_bytes()));
-                out.set(&id.header, &v);
-            } else {
-                let v = Zeroizing::new(id.format.replace("{credential}", secret));
-                out.set(&id.header, &v);
-            }
-        }
+        "app_token" => return app_token(sn, res, user, &cred_key(res, user)),
         "identity_headers" => {
             let secret = sn.secrets.get(&id.secret_ref);
             let Some(secret) = secret.filter(|s| !s.is_empty()) else {
@@ -258,6 +228,51 @@ pub fn compute(sn: &Snapshot, res: &Res<'_>, user: &str) -> Result<Headers, Iden
                 format!("{} has no AI identity mode", res.label),
             ))
         }
+    }
+    Ok(out)
+}
+
+/// Go `identity`'s `case "app_token"` from the credential lookup on: the
+/// credential under `key` with `res`'s identity, whatever its mode. After
+/// a mint Go stays in this branch with the re-read resource (a mode
+/// changed during the wait never reaches the identity_headers branch) and
+/// the key it started with.
+fn app_token(
+    sn: &Snapshot,
+    res: &Res<'_>,
+    user: &str,
+    key: &CredKey,
+) -> Result<Headers, IdentityError> {
+    let id = &res.identity;
+    let mut out = Headers::empty();
+    let Some(cred) = sn.creds.get(key) else {
+        return Err(preparing(&res.label));
+    };
+    let secret = cred.secret.expose();
+    if secret.is_empty() {
+        return Err(preparing(&res.label));
+    }
+    if !id.basic_user.is_empty() && id.format.is_empty() {
+        let u = id.basic_user.replace("{username}", user);
+        if u.contains(':') {
+            return Err(ie(
+                "identity",
+                format!("{} is not set up for AI access correctly", res.label),
+            ));
+        }
+        let mut pair = Zeroizing::new(String::with_capacity(
+            u.len().saturating_add(secret.len()).saturating_add(1),
+        ));
+        pair.push_str(&u);
+        pair.push(':');
+        pair.push_str(secret);
+        let enc = Zeroizing::new(base64::std_encode(pair.as_bytes()));
+        let mut v = Zeroizing::new(String::from("Basic "));
+        v.push_str(&enc);
+        out.set(&id.header, &v);
+    } else {
+        let v = Zeroizing::new(id.format.replace("{credential}", secret));
+        out.set(&id.header, &v);
     }
     Ok(out)
 }
@@ -603,22 +618,25 @@ impl Inner {
     /// `identity`: the identity headers, minting first if needed.
     async fn identity(&self, ctx: &Ctx) -> Result<Headers, IdentityError> {
         let sn = (self.sn)();
-        let target = {
+        // Go captures the mode and the credential key once, here; only the
+        // resource and the snapshot are re-read after the mint.
+        let (target, key) = {
             let res = current(self, sn.as_ref())?;
             let Some(s) = sn.as_ref() else {
                 return Err(off());
             };
-            if res.identity.mode != "app_token" || s.creds.contains_key(&cred_key(&res, &self.user))
-            {
+            let key = cred_key(&res, &self.user);
+            if res.identity.mode != "app_token" || s.creds.contains_key(&key) {
                 return compute(s, &res, &self.user);
             }
-            MintTarget {
+            let target = MintTarget {
                 resource: res.url.clone(),
                 user: self.user.clone(),
                 label: res.label.clone(),
                 app_url: res.app_url.clone(),
-                key: cred_key(&res, &self.user),
-            }
+                key: key.clone(),
+            };
+            (target, key)
         };
         self.gate.await_mint(ctx, &self.sn, target).await?;
         let sn = (self.sn)();
@@ -626,11 +644,10 @@ impl Inner {
         let Some(s) = sn.as_ref() else {
             return Err(off());
         };
-        if !s.creds.contains_key(&cred_key(&res, &self.user)) {
-            return Err(preparing(&res.label));
-        }
-        // The identity as the file says now (it may have changed).
-        compute(s, &res, &self.user)
+        // Still the app_token branch: the re-read resource's identity
+        // (header, format, basic user) with the credential under the key
+        // the wait started with, whatever mode the file says now.
+        app_token(s, &res, &self.user, &key)
     }
 
     /// The exact upstream URL: scheme, host, path (unescaped as

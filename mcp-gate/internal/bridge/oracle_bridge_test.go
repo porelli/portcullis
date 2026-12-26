@@ -874,6 +874,68 @@ func obIdentityCases(t *testing.T) []obIdCase {
 	}), giteaCred("alice", obAlice), giteaCred("bob", obBob))
 	cases = append(cases, obIdCase{Name: "mint_then_identity_changed", Resource: obGitea, User: "bob", NowUnix: obNow, MaxBytes: 16 << 20, Mint: "ok_appear",
 		Snaps: map[string]obSnap{"base": base, "minted": basicMinted}, Steps: []obIdStep{post()}})
+	// The mode changes during the wait: Go stays in the app_token branch
+	// (the credential with the new identity's header / format), never the
+	// identity_headers one.
+	toHeaders := func(f *config.File) {
+		g := resOf(f, "gitea")
+		g.Identity = config.Identity{Mode: "identity_headers", Header: "X-Gitea-Key", Format: "k={secret};c={credential}", SecretRef: "gitea/gitea"}
+		g.People = map[string]config.Person{"bob": {Email: "bob@example.com", Groups: []string{"devs"}}}
+	}
+	giteaAttrs := func() string {
+		b, _ := json.Marshal(map[string]any{
+			"version": 2,
+			"fields":  map[string]string{"team": "Team"},
+			"users":   map[string]any{"bob": map[string][]string{"team": {"Ops"}}},
+			"hosts":   map[string]any{"gitea.example.com": map[string]any{"Gitea-Role": map[string]string{"bob": "admin"}}},
+		})
+		return string(b)
+	}
+	modeSnap := func(secret string) obSnap {
+		return obSnap{File: mut(toHeaders), Creds: []obCred{giteaCred("alice", obAlice), giteaCred("bob", secret)},
+			Secrets: map[string]string{"gitea/gitea": "callerg-RDSECRET23", "grafana/grafana": obCaller}, Attrs: giteaAttrs()}
+	}
+	cases = append(cases, obIdCase{Name: "mint_then_mode_changed", Resource: obGitea, User: "bob", NowUnix: obNow, MaxBytes: 16 << 20, Mint: "ok_appear",
+		Snaps: map[string]obSnap{"base": base, "minted": modeSnap(obBob)}, Steps: []obIdStep{post(hostile), post(), {Op: "ready"}}})
+	cases = append(cases, obIdCase{Name: "mint_then_mode_changed_empty_cred", Resource: obGitea, User: "bob", NowUnix: obNow, MaxBytes: 16 << 20, Mint: "ok_appear",
+		Snaps: map[string]obSnap{"base": base, "minted": modeSnap("")}, Steps: []obIdStep{post()}})
+	cases = append(cases, obIdCase{Name: "mint_then_mode_changed_late", Resource: obGitea, User: "bob", NowUnix: obNow, MaxBytes: 16 << 20, Mint: "ok_late",
+		Snaps: map[string]obSnap{"base": base, "minted": modeSnap(obBob)}, Steps: []obIdStep{post()}})
+	// (The credential key can't change during the wait: the companion's
+	// name is part of the upstream, which current() pins.)
+	// The label changes during the wait: the refusal after it names the
+	// new label, the flight's own the old one.
+	relabel := func(secret string, withCred bool) obSnap {
+		s := obSnap{File: mut(func(f *config.File) { resOf(f, "gitea").Label = "Gitea Renamed" }), Secrets: map[string]string{"grafana/grafana": obCaller},
+			Creds: []obCred{giteaCred("alice", obAlice)}}
+		if withCred {
+			s.Creds = append(s.Creds, giteaCred("bob", secret))
+		}
+		return s
+	}
+	cases = append(cases, obIdCase{Name: "mint_then_label_changed_empty_cred", Resource: obGitea, User: "bob", NowUnix: obNow, MaxBytes: 16 << 20, Mint: "ok_appear",
+		Snaps: map[string]obSnap{"base": base, "minted": relabel("", true)}, Steps: []obIdStep{post()}})
+	cases = append(cases, obIdCase{Name: "mint_then_label_changed_no_cred", Resource: obGitea, User: "bob", NowUnix: obNow, MaxBytes: 16 << 20, Mint: "ok_appear",
+		Snaps: map[string]obSnap{"base": base, "minted": relabel("", false)}, Steps: []obIdStep{post()}})
+	// Hostile Hub-file attributes: control characters in values, names
+	// that aren't header tokens, an over-long value, encodings.
+	hostileAttrs := func() string {
+		b, _ := json.Marshal(map[string]any{
+			"version": 2,
+			"fields":  map[string]string{"team": "Team", "bad": "Bad Header", "evil": "Evil\r\nX-Injected"},
+			"users": map[string]any{"alice": map[string][]string{
+				"team": {"Design\r\nX-Evil: 1", "a,b%c", "\x00\x7f", strings.Repeat("x", 1025)},
+				"bad":  {"v"}, "evil": {"v"},
+			}},
+			"hosts": map[string]any{"grafana.example.com": map[string]any{
+				"Grafana-Role":   map[string]string{"alice": "Editor\r\nX-Evil: 2"},
+				"Bad Name":       map[string]string{"alice": "x"},
+				"Role\nInjected": map[string]string{"alice": "y"},
+			}},
+		})
+		return string(b)
+	}
+	add("identity_headers_hostile_attrs", obGrafana, "alice", one(obSnap{File: grafPop, Secrets: map[string]string{"grafana/grafana": obCaller}, Attrs: hostileAttrs()}), post(hostile))
 
 	// limitBody at a 64-byte bound.
 	sse := func(n int) string { return "data: " + strings.Repeat("a", n-7) + "\n\n" }
@@ -932,7 +994,76 @@ func obIdentity(t *testing.T) map[string]any {
 		}
 	}
 	sort.Slice(cases, func(i, j int) bool { return cases[i].Name < cases[j].Name })
-	return map[string]any{"user_agent": userAgent, "cases": cases}
+	return map[string]any{"user_agent": userAgent, "cases": cases, "mint_deadline": obMintDeadline(t)}
+}
+
+// obMintDeadline: a mint still pending when a deadline ends the wait, through
+// go-sdk's client (Connect's initialize call) and through Ready. Each
+// scenario runs obDeadlineRuns times; the vector is the set of distinct
+// outcomes (one element = Go is deterministic there).
+const obDeadlineRuns = 20
+
+func obMintDeadline(t *testing.T) []map[string]any {
+	plain := obEncode(t, nil)
+	base := obSnap{File: plain, Creds: []obCred{{Instance: "gitea", Companion: "gitea", User: "alice", ID: "7", Secret: obAlice}}}
+	type scen struct {
+		name       string
+		op         string // connect | ready
+		mint       string
+		wait, call time.Duration
+	}
+	var out []map[string]any
+	for _, s := range []scen{
+		// The call's own deadline cuts the mint wait.
+		{"connect_call_deadline_cuts_wait", "connect", "block", 20 * time.Second, 100 * time.Millisecond},
+		// The flight's own 20 s (here 100 ms) ends first.
+		{"connect_flight_ends_first", "connect", "ok_never", 100 * time.Millisecond, 5 * time.Second},
+		{"ready_call_deadline_cuts_wait", "ready", "block", 20 * time.Second, 100 * time.Millisecond},
+		{"ready_flight_ends_first", "ready", "ok_never", 100 * time.Millisecond, 5 * time.Second},
+	} {
+		seen := map[string]map[string]any{}
+		for range obDeadlineRuns {
+			sn := base.build(t)
+			get := func() *config.Snapshot { return sn }
+			res := lookupURL(sn, obGitea)
+			m := &obMinter{kind: s.mint, set: func(string) {}}
+			tr := newIdentityTransport(http.DefaultTransport, get, res, "bob", newMintGate(m, s.wait, 20*time.Millisecond),
+				func() time.Time { return time.Unix(obNow, 0) }, 0, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), s.call)
+			var err error
+			if s.op == "ready" {
+				err = tr.Ready(ctx)
+			} else {
+				client := mcp.NewClient(&mcp.Implementation{Name: "portcullis-mcp-gate", Version: "1"}, nil)
+				var cs *mcp.ClientSession
+				cs, err = client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: res.Upstream, HTTPClient: &http.Client{Transport: tr}},
+					&mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+				if cs != nil {
+					t.Fatalf("%s: connected without a credential", s.name)
+				}
+			}
+			cancel()
+			o := map[string]any{"deadline": errors.Is(err, context.DeadlineExceeded), "text": fmt.Sprint(err)}
+			var ie *IdentityError
+			if errors.As(err, &ie) {
+				o["reason"] = ie.Reason
+			}
+			k, _ := json.Marshal(o)
+			seen[string(k)] = o
+		}
+		keys := make([]string, 0, len(seen))
+		for k := range seen {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		outcomes := make([]map[string]any, 0, len(keys))
+		for _, k := range keys {
+			outcomes = append(outcomes, seen[k])
+		}
+		out = append(out, map[string]any{"name": s.name, "op": s.op, "mint": s.mint,
+			"wait_ms": s.wait.Milliseconds(), "call_ms": s.call.Milliseconds(), "runs": obDeadlineRuns, "outcomes": outcomes})
+	}
+	return out
 }
 
 func TestOracleBridge(t *testing.T) {

@@ -2145,6 +2145,126 @@
     },
     {
       "max_bytes": 16777216,
+      "name": "identity_headers_hostile_attrs",
+      "now_unix": 1798416000,
+      "resource": "https://grafana.example.com/mcp",
+      "snaps": {
+        "base": {
+          "attrs": "{\"fields\":{\"bad\":\"Bad Header\",\"evil\":\"Evil\\r\\nX-Injected\",\"team\":\"Team\"},\"hosts\":{\"grafana.example.com\":{\"Bad Name\":{\"alice\":\"x\"},\"Grafana-Role\":{\"alice\":\"Editor\\r\\nX-Evil: 2\"},\"Role\\nInjected\":{\"alice\":\"y\"}}},\"users\":{\"alice\":{\"bad\":[\"v\"],\"evil\":[\"v\"],\"team\":[\"Design\\r\\nX-Evil: 1\",\"a,b%c\",\"\\u0000\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}},\"version\":2}",
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        }
+      },
+      "steps": [
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "headers": [
+            [
+              "Cookie",
+              "session=abc"
+            ],
+            [
+              "Proxy-Authorization",
+              "Basic cm9vdDpyb290"
+            ],
+            [
+              "X-Forwarded-User",
+              "root"
+            ],
+            [
+              "X-Forwarded-Email",
+              "root@example.com"
+            ],
+            [
+              "X-Forwarded-For",
+              "10.0.0.1"
+            ],
+            [
+              "X-Forwarded-Host",
+              "hub.example.com"
+            ],
+            [
+              "X-Forwarded-Attr-Team",
+              "admins"
+            ],
+            [
+              "X-Auth-Request-User",
+              "root"
+            ],
+            [
+              "X-Auth-Request-Groups",
+              "lldap_admin"
+            ],
+            [
+              "Remote-User",
+              "root"
+            ],
+            [
+              "X-Portcullis-Proxy-Secret",
+              "guess"
+            ],
+            [
+              "X-Portcullis-Ai-Client",
+              "x"
+            ],
+            [
+              "X-Portcullis-Gate-Request",
+              "req-1"
+            ],
+            [
+              "X-Real-Ip",
+              "10.0.0.1"
+            ],
+            [
+              "X-Gitea-Token",
+              "forged"
+            ],
+            [
+              "Authorization",
+              "Bearer the-persons-access-token"
+            ],
+            [
+              "User-Agent",
+              "evil/1"
+            ],
+            [
+              "Host",
+              "evil.example"
+            ],
+            [
+              "Content-Length",
+              "999"
+            ],
+            [
+              "Transfer-Encoding",
+              "chunked"
+            ],
+            [
+              "Connection",
+              "close"
+            ]
+          ],
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "body": "{}",
+            "header": [
+              "Content-Length: 2",
+              "Content-Type: application/json",
+              "X-Up: 1"
+            ],
+            "mints": 0,
+            "request": "POST /mcp HTTP/1.1\r\nHost: portcullis-mcp-grafana--grafana:8000\r\nUser-Agent: portcullis-mcp-gate\r\nContent-Length: 46\r\nAuthorization: Bearer caller-RDSECRET22-grafana\r\nX-Auth-Request-Groups: design,users_grafana\r\nX-Forwarded-Attr-Grafana-Role: EditorX-Evil: 2\r\nX-Forwarded-Attr-Team: DesignX-Evil: 1, a%2Cb%25c\r\nX-Forwarded-Email: alice@example.org\r\nX-Forwarded-User: alice\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+            "sent": true
+          }
+        }
+      ],
+      "user": "alice"
+    },
+    {
+      "max_bytes": 16777216,
       "name": "identity_headers_no_attrs",
       "now_unix": 1798416000,
       "resource": "https://grafana.example.com/mcp",
@@ -3955,6 +4075,429 @@
     },
     {
       "max_bytes": 16777216,
+      "mint": "ok_appear",
+      "name": "mint_then_label_changed_empty_cred",
+      "now_unix": 1798416000,
+      "resource": "https://gitea.example.com/mcp",
+      "snaps": {
+        "base": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"grafana.example.com\":{\"Grafana-Role\":{\"alice\":\"Editor\"}}},\"users\":{\"alice\":{\"team\":[\"Design\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        },
+        "minted": {
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            },
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "",
+              "user": "bob"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea Renamed\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        }
+      },
+      "steps": [
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "message": "Preparing your access to Gitea Renamed, try again in a moment",
+            "mints": 1,
+            "reason": "mint_pending",
+            "sent": false
+          }
+        }
+      ],
+      "user": "bob"
+    },
+    {
+      "max_bytes": 16777216,
+      "mint": "ok_appear",
+      "name": "mint_then_label_changed_no_cred",
+      "now_unix": 1798416000,
+      "resource": "https://gitea.example.com/mcp",
+      "snaps": {
+        "base": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"grafana.example.com\":{\"Grafana-Role\":{\"alice\":\"Editor\"}}},\"users\":{\"alice\":{\"team\":[\"Design\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        },
+        "minted": {
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea Renamed\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        }
+      },
+      "steps": [
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "message": "Preparing your access to Gitea, try again in a moment",
+            "mints": 1,
+            "reason": "mint_pending",
+            "sent": false
+          }
+        }
+      ],
+      "user": "bob"
+    },
+    {
+      "max_bytes": 16777216,
+      "mint": "ok_appear",
+      "name": "mint_then_mode_changed",
+      "now_unix": 1798416000,
+      "resource": "https://gitea.example.com/mcp",
+      "snaps": {
+        "base": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"grafana.example.com\":{\"Grafana-Role\":{\"alice\":\"Editor\"}}},\"users\":{\"alice\":{\"team\":[\"Design\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        },
+        "minted": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"gitea.example.com\":{\"Gitea-Role\":{\"bob\":\"admin\"}}},\"users\":{\"bob\":{\"team\":[\"Ops\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            },
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET21-bob",
+              "user": "bob"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"X-Gitea-Key\",\n        \"format\": \"k={secret};c={credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"gitea/gitea\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      },\n      \"people\": {\n        \"bob\": {\n          \"email\": \"bob@example.com\",\n          \"groups\": [\n            \"devs\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "gitea/gitea": "callerg-RDSECRET23",
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        }
+      },
+      "steps": [
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "headers": [
+            [
+              "Cookie",
+              "session=abc"
+            ],
+            [
+              "Proxy-Authorization",
+              "Basic cm9vdDpyb290"
+            ],
+            [
+              "X-Forwarded-User",
+              "root"
+            ],
+            [
+              "X-Forwarded-Email",
+              "root@example.com"
+            ],
+            [
+              "X-Forwarded-For",
+              "10.0.0.1"
+            ],
+            [
+              "X-Forwarded-Host",
+              "hub.example.com"
+            ],
+            [
+              "X-Forwarded-Attr-Team",
+              "admins"
+            ],
+            [
+              "X-Auth-Request-User",
+              "root"
+            ],
+            [
+              "X-Auth-Request-Groups",
+              "lldap_admin"
+            ],
+            [
+              "Remote-User",
+              "root"
+            ],
+            [
+              "X-Portcullis-Proxy-Secret",
+              "guess"
+            ],
+            [
+              "X-Portcullis-Ai-Client",
+              "x"
+            ],
+            [
+              "X-Portcullis-Gate-Request",
+              "req-1"
+            ],
+            [
+              "X-Real-Ip",
+              "10.0.0.1"
+            ],
+            [
+              "X-Gitea-Token",
+              "forged"
+            ],
+            [
+              "Authorization",
+              "Bearer the-persons-access-token"
+            ],
+            [
+              "User-Agent",
+              "evil/1"
+            ],
+            [
+              "Host",
+              "evil.example"
+            ],
+            [
+              "Content-Length",
+              "999"
+            ],
+            [
+              "Transfer-Encoding",
+              "chunked"
+            ],
+            [
+              "Connection",
+              "close"
+            ]
+          ],
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "body": "{}",
+            "header": [
+              "Content-Length: 2",
+              "Content-Type: application/json",
+              "X-Up: 1"
+            ],
+            "mints": 1,
+            "request": "POST /mcp HTTP/1.1\r\nHost: portcullis-mcp-gitea--gitea:8080\r\nUser-Agent: portcullis-mcp-gate\r\nContent-Length: 46\r\nX-Gitea-Key: k={secret};c=tok-RDSECRET21-bob\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+            "sent": true
+          }
+        },
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "body": "{}",
+            "header": [
+              "Content-Length: 2",
+              "Content-Type: application/json",
+              "X-Up: 1"
+            ],
+            "mints": 1,
+            "request": "POST /mcp HTTP/1.1\r\nHost: portcullis-mcp-gitea--gitea:8080\r\nUser-Agent: portcullis-mcp-gate\r\nContent-Length: 46\r\nX-Auth-Request-Groups: devs\r\nX-Forwarded-Attr-Gitea-Role: admin\r\nX-Forwarded-Attr-Team: Ops\r\nX-Forwarded-Email: bob@example.com\r\nX-Forwarded-User: bob\r\nX-Gitea-Key: k=callerg-RDSECRET23;c={credential}\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+            "sent": true
+          }
+        },
+        {
+          "op": "ready",
+          "want": {
+            "mints": 1,
+            "sent": false
+          }
+        }
+      ],
+      "user": "bob"
+    },
+    {
+      "max_bytes": 16777216,
+      "mint": "ok_appear",
+      "name": "mint_then_mode_changed_empty_cred",
+      "now_unix": 1798416000,
+      "resource": "https://gitea.example.com/mcp",
+      "snaps": {
+        "base": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"grafana.example.com\":{\"Grafana-Role\":{\"alice\":\"Editor\"}}},\"users\":{\"alice\":{\"team\":[\"Design\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        },
+        "minted": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"gitea.example.com\":{\"Gitea-Role\":{\"bob\":\"admin\"}}},\"users\":{\"bob\":{\"team\":[\"Ops\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            },
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "",
+              "user": "bob"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"X-Gitea-Key\",\n        \"format\": \"k={secret};c={credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"gitea/gitea\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      },\n      \"people\": {\n        \"bob\": {\n          \"email\": \"bob@example.com\",\n          \"groups\": [\n            \"devs\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "gitea/gitea": "callerg-RDSECRET23",
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        }
+      },
+      "steps": [
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "message": "Preparing your access to Gitea, try again in a moment",
+            "mints": 1,
+            "reason": "mint_pending",
+            "sent": false
+          }
+        }
+      ],
+      "user": "bob"
+    },
+    {
+      "max_bytes": 16777216,
+      "mint": "ok_late",
+      "name": "mint_then_mode_changed_late",
+      "now_unix": 1798416000,
+      "resource": "https://gitea.example.com/mcp",
+      "snaps": {
+        "base": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"grafana.example.com\":{\"Grafana-Role\":{\"alice\":\"Editor\"}}},\"users\":{\"alice\":{\"team\":[\"Design\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"app_token\",\n        \"header\": \"Authorization\",\n        \"format\": \"token {credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        },
+        "minted": {
+          "attrs": "{\"fields\":{\"team\":\"Team\"},\"hosts\":{\"gitea.example.com\":{\"Gitea-Role\":{\"bob\":\"admin\"}}},\"users\":{\"bob\":{\"team\":[\"Ops\"]}},\"version\":2}",
+          "creds": [
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET20-alice",
+              "user": "alice"
+            },
+            {
+              "companion": "gitea",
+              "id": "7",
+              "instance": "gitea",
+              "secret": "tok-RDSECRET21-bob",
+              "user": "bob"
+            }
+          ],
+          "file": "{\n  \"version\": 2,\n  \"enabled\": true,\n  \"issuer\": \"https://auth.example.com/realms/portcullis\",\n  \"main_domain\": \"example.com\",\n  \"clients\": [\n    \"ai-chat-mcp\",\n    \"portcullis-ai-claude\",\n    \"portcullis-ai-claude-code\",\n    \"portcullis-ai-generic\"\n  ],\n  \"allowed_origins\": [],\n  \"methods\": [\n    \"passkey_device\",\n    \"passkey_synced\",\n    \"security_key\",\n    \"yubikey_cert\"\n  ],\n  \"limits\": {\n    \"resource_rpm\": 120,\n    \"resource_burst\": 30,\n    \"person_rpm\": 600,\n    \"tool_calls_rpm\": 60,\n    \"confirmations_per_hour\": 10,\n    \"mints_per_minute\": 10,\n    \"fanout\": 4,\n    \"max_request_bytes\": 8388608,\n    \"max_result_bytes\": 16777216,\n    \"upstream_timeout_s\": 120\n  },\n  \"core_hosts\": [\n    \"auth.example.com\",\n    \"directory.example.com\",\n    \"enroll.example.com\",\n    \"example.com\",\n    \"hub.example.com\",\n    \"mcp.example.com\",\n    \"metrics.example.com\",\n    \"people.example.com\",\n    \"traefik.example.com\"\n  ],\n  \"resources\": [\n    {\n      \"url\": \"https://gitea.example.com/mcp\",\n      \"scope\": \"mcp:gitea.gitea\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"gitea\",\n      \"companion\": \"gitea\",\n      \"label\": \"Gitea\",\n      \"host\": \"gitea.example.com\",\n      \"hosts\": [\n        \"gitea.example.com\"\n      ],\n      \"app_url\": \"https://gitea.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-gitea--gitea:8080/mcp\",\n      \"protocol\": [\n        \"2026-07-28\",\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_write\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"X-Gitea-Key\",\n        \"format\": \"k={secret};c={credential}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"gitea/gitea\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"*_write\",\n          \"create_*\",\n          \"update_*\",\n          \"merge_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\",\n          \"repo_write:delete\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\"\n      ],\n      \"expiring\": {\n        \"bob\": \"2027-03-31T23:59:59Z\"\n      },\n      \"people\": {\n        \"bob\": {\n          \"email\": \"bob@example.com\",\n          \"groups\": [\n            \"devs\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://grafana.example.com/mcp\",\n      \"scope\": \"mcp:grafana.grafana\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"companion\",\n      \"instance\": \"grafana\",\n      \"companion\": \"grafana\",\n      \"label\": \"Grafana\",\n      \"host\": \"grafana.example.com\",\n      \"hosts\": [\n        \"grafana.example.com\"\n      ],\n      \"app_url\": \"https://grafana.example.com\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"passkey_synced\",\n              \"passkey_device\",\n              \"security_key\"\n            ]\n          },\n          {\n            \"op\": \"any\",\n            \"items\": [\n              \"yubikey_cert\"\n            ]\n          }\n        ]\n      },\n      \"upstream\": \"http://portcullis-mcp-grafana--grafana:8000/mcp\",\n      \"protocol\": [\n        \"2025-11-25\"\n      ],\n      \"mode\": \"read_only\",\n      \"identity\": {\n        \"mode\": \"identity_headers\",\n        \"header\": \"Authorization\",\n        \"format\": \"Bearer {secret}\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"grafana/grafana\"\n      },\n      \"tools\": {\n        \"writes\": [\n          \"create_*\",\n          \"update_*\",\n          \"delete_*\"\n        ],\n        \"confirm\": [\n          \"delete_*\"\n        ],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\"\n      ],\n      \"expiring\": {},\n      \"people\": {\n        \"alice\": {\n          \"email\": \"alice@example.org\",\n          \"groups\": [\n            \"design\",\n            \"users_grafana\"\n          ]\n        }\n      }\n    },\n    {\n      \"url\": \"https://hub.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.admin\",\n      \"clients\": [\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\"\n      ],\n      \"kind\": \"portcullis_admin\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis (admin)\",\n      \"host\": \"hub.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://mcp.example.com/mcp\",\n      \"scope\": \"mcp:all\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"aggregate\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"All my apps\",\n      \"host\": \"mcp.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": false,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    },\n    {\n      \"url\": \"https://people.example.com/mcp\",\n      \"scope\": \"mcp:portcullis.people\",\n      \"clients\": [\n        \"ai-chat-mcp\",\n        \"portcullis-ai-claude\",\n        \"portcullis-ai-claude-code\",\n        \"portcullis-ai-generic\"\n      ],\n      \"kind\": \"portcullis_people\",\n      \"instance\": \"\",\n      \"companion\": \"\",\n      \"label\": \"Portcullis\",\n      \"host\": \"people.example.com\",\n      \"hosts\": [],\n      \"app_url\": \"\",\n      \"rule\": {\n        \"op\": \"any\",\n        \"items\": [\n          \"security_key\",\n          \"yubikey_cert\"\n        ]\n      },\n      \"upstream\": \"\",\n      \"protocol\": [],\n      \"mode\": \"\",\n      \"identity\": {\n        \"mode\": \"none\",\n        \"header\": \"\",\n        \"format\": \"\",\n        \"basic_user\": \"\",\n        \"secret_ref\": \"\"\n      },\n      \"tools\": {\n        \"writes\": [],\n        \"confirm\": [],\n        \"never\": []\n      },\n      \"aggregate\": true,\n      \"population\": [\n        \"alice\",\n        \"bob\",\n        \"carol\",\n        \"root\"\n      ],\n      \"expiring\": {}\n    }\n  ]\n}\n",
+          "secrets": {
+            "gitea/gitea": "callerg-RDSECRET23",
+            "grafana/grafana": "caller-RDSECRET22-grafana"
+          }
+        }
+      },
+      "steps": [
+        {
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+          "method": "POST",
+          "op": "rt",
+          "want": {
+            "body": "{}",
+            "header": [
+              "Content-Length: 2",
+              "Content-Type: application/json",
+              "X-Up: 1"
+            ],
+            "mints": 1,
+            "request": "POST /mcp HTTP/1.1\r\nHost: portcullis-mcp-gitea--gitea:8080\r\nUser-Agent: portcullis-mcp-gate\r\nContent-Length: 46\r\nX-Gitea-Key: k={secret};c=tok-RDSECRET21-bob\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+            "sent": true
+          }
+        }
+      ],
+      "user": "bob"
+    },
+    {
+      "max_bytes": 16777216,
       "name": "not_a_member",
       "now_unix": 1798416000,
       "resource": "https://gitea.example.com/mcp",
@@ -4283,6 +4826,67 @@
         }
       ],
       "user": "alice"
+    }
+  ],
+  "mint_deadline": [
+    {
+      "call_ms": 100,
+      "mint": "block",
+      "name": "connect_call_deadline_cuts_wait",
+      "op": "connect",
+      "outcomes": [
+        {
+          "deadline": true,
+          "text": "context deadline exceeded"
+        }
+      ],
+      "runs": 20,
+      "wait_ms": 20000
+    },
+    {
+      "call_ms": 5000,
+      "mint": "ok_never",
+      "name": "connect_flight_ends_first",
+      "op": "connect",
+      "outcomes": [
+        {
+          "deadline": false,
+          "reason": "mint_pending",
+          "text": "calling \"initialize\": sending \"initialize\": rejected by transport: Post \"http://portcullis-mcp-gitea--gitea:8080/mcp\": Preparing your access to Gitea, try again in a moment"
+        }
+      ],
+      "runs": 20,
+      "wait_ms": 100
+    },
+    {
+      "call_ms": 100,
+      "mint": "block",
+      "name": "ready_call_deadline_cuts_wait",
+      "op": "ready",
+      "outcomes": [
+        {
+          "deadline": false,
+          "reason": "mint_pending",
+          "text": "Preparing your access to Gitea, try again in a moment"
+        }
+      ],
+      "runs": 20,
+      "wait_ms": 20000
+    },
+    {
+      "call_ms": 5000,
+      "mint": "ok_never",
+      "name": "ready_flight_ends_first",
+      "op": "ready",
+      "outcomes": [
+        {
+          "deadline": false,
+          "reason": "mint_pending",
+          "text": "Preparing your access to Gitea, try again in a moment"
+        }
+      ],
+      "runs": 20,
+      "wait_ms": 100
     }
   ],
   "user_agent": "portcullis-mcp-gate"

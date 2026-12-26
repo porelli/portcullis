@@ -538,7 +538,12 @@ impl StreamConn {
             return Err(SendError::Do(ctx_url_error(method, &u, k)));
         }
         let rt = self.rt.round_trip(method, req, ctx.deadline());
+        // Go's `client.Do` returns whatever `RoundTrip` returns, so a
+        // round trip that answers at the deadline (an identity refusal
+        // from its own wait on the same deadline) wins over the context's
+        // own error: biased, the round trip first.
         tokio::select! {
+            biased;
             r = rt => r.map_err(|e| SendError::Do(http_error(method, &u, e))),
             k = ctx.done() => Err(SendError::Do(ctx_url_error(method, &u, k))),
         }

@@ -201,14 +201,14 @@ async fn session_through_identity_transport() {
         .unwrap_or_else(|e| panic!("session: {e}"));
     let again = l.session(&ctx).await.unwrap();
     assert!(cs.same(&again), "a second session for the link");
-    let a = l.annotation(&ctx, Some(&cs), "wipe").await.unwrap();
+    let a = l.annotation(&ctx, &cs, "wipe").await.unwrap();
     assert_eq!(
         a.unwrap().0.destructive_hint,
         Some(true),
         "folded, destructive"
     );
     assert!(l
-        .annotation(&ctx, Some(&cs), "list_issues")
+        .annotation(&ctx, &cs, "list_issues")
         .await
         .unwrap()
         .is_none());
@@ -453,8 +453,24 @@ fn destructive(name: &str) -> Option<Tool> {
 
 #[tokio::test]
 async fn destructive_map_bounded() {
-    let snaps = case_snaps("app_token_format");
+    // A real session to pass (the list is marked loaded, so it is never
+    // asked).
+    let comp = companion().await;
+    let gsnaps = case_snaps("identity_headers_alice");
     let events: Events = Arc::default();
+    let gl = link(
+        Route::new(comp.port),
+        &gsnaps,
+        GRAFANA,
+        "alice",
+        None,
+        &events,
+    );
+    let cs = gl
+        .session(&Ctx::background().with_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap_or_else(|e| panic!("session: {e}"));
+    let snaps = case_snaps("app_token_format");
     let l = link(Route::new(1), &snaps, GITEA, "alice", None, &events);
     l.set_annotations_loaded();
     l.record_tools(&[
@@ -465,25 +481,20 @@ async fn destructive_map_bounded() {
     ]);
     assert_eq!(l.destructive_len(), 1);
     let ctx = Ctx::background();
-    assert!(l.annotation(&ctx, None, "WIPE").await.unwrap().is_some());
+    assert!(l.annotation(&ctx, &cs, "WIPE").await.unwrap().is_some());
     let many: Vec<Option<Tool>> = (0..MAX_DESTRUCTIVE)
         .map(|i| destructive(&format!("t{i}")))
         .collect();
     l.record_tools(&many);
     assert!(l.destructive_len() <= MAX_DESTRUCTIVE);
-    match l.annotation(&ctx, None, "list_issues").await {
+    match l.annotation(&ctx, &cs, "list_issues").await {
         Err(AnnotationError::Identity(e)) => {
             assert_eq!(e.reason, "too_many_tools");
             assert!(e.tool);
         }
         other => panic!("past the cap: {other:?}"),
     }
-    // Not loaded and no session: refused, never "no annotation".
-    l.reset_annotations();
-    assert!(matches!(
-        l.annotation(&ctx, None, "x").await,
-        Err(AnnotationError::NoSession)
-    ));
+    gl.close().await;
 }
 
 /// TestElicitWait.

@@ -308,14 +308,11 @@ impl Link {
         &self.0.idt
     }
 
-    /// A response through this link exceeded the result limit.
-    pub fn too_large(&self) -> bool {
-        self.0.too_large.load(Ordering::SeqCst)
-    }
-
-    /// Clears the result-limit flag (one call's check).
-    pub fn reset_too_large(&self) {
-        self.0.too_large.store(false, Ordering::SeqCst);
+    /// Go `l.tooLarge.Swap(false)`: whether a response through this link
+    /// exceeded the result limit since the last take, cleared in the same
+    /// atomic step (a flag set meanwhile is never lost).
+    pub fn take_too_large(&self) -> bool {
+        self.0.too_large.swap(false, Ordering::SeqCst)
     }
 
     /// When the link was last used.
@@ -595,19 +592,16 @@ impl Link {
     /// `annotation`: what the gate knows about the tool's
     /// destructiveness, fetched first when the link has no list yet. A
     /// fetch failure fails the call (closed); a tool missing from the
-    /// list has no annotation. `cs` None (Go's nil) works only once the
-    /// list is loaded; otherwise it is refused (Go would dereference it).
+    /// list has no annotation. `cs` is the link's session (bridge.go
+    /// passes `l.session()`'s, never nil).
     pub async fn annotation(
         &self,
         ctx: &Ctx,
-        cs: Option<&ClientSession>,
+        cs: &ClientSession,
         tool: &str,
     ) -> Result<Option<ToolAnnotations>, AnnotationError> {
         let loaded = lock(&self.0.ann).loaded;
         if !loaded {
-            let Some(cs) = cs else {
-                return Err(AnnotationError::NoSession);
-            };
             let mut cursor = String::new();
             let mut i = 0usize;
             loop {
@@ -677,8 +671,6 @@ pub enum AnnotationError {
     /// ListTools failed (a tools-cache refusal stays distinguishable:
     /// [`ClientError::is_tools_cache`]).
     Client(ClientError),
-    /// No session to list with (Rust's own: fail closed).
-    NoSession,
 }
 
 impl AnnotationError {
@@ -689,7 +681,6 @@ impl AnnotationError {
 
     pub fn text(&self) -> String {
         match self {
-            AnnotationError::NoSession => ERR_LINK_CLOSED.to_string(),
             AnnotationError::TooManyPages => "too many tool pages".to_string(),
             AnnotationError::Identity(e) => e.message.clone(),
             AnnotationError::Client(e) => e.text(),

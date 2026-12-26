@@ -702,6 +702,179 @@ async fn mint_singleflight_survives_first_cancel() {
     assert_eq!(m.calls.load(Ordering::SeqCst), 1);
 }
 
+/// Review Focus 9, all at once: 64 first callers wait on one flight, the
+/// first (the flight's starter) gives up while the 63 others are really
+/// waiting, the mint is released: 63 answers, one mint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn mint_first_of_64_cancels_63_still_served() {
+    let c = vector_case("mint_ok_appear");
+    let snaps = Snaps::new(&c["snaps"]);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let m = Arc::new(GatedMinter {
+        snaps: snaps.clone(),
+        calls: AtomicUsize::new(0),
+        release: release.clone(),
+        delay: Duration::ZERO,
+    });
+    let gate = Arc::new(MintGate::new(
+        Some(m.clone()),
+        Duration::from_secs(20),
+        Duration::from_millis(20),
+    ));
+    let base = FakeBase::new("application/json", b"{}".to_vec(), 2);
+    // Counts the snapshot reads: each caller reads it once before it joins
+    // the flight; the flight's own poll reads it only after the mint.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (inner, r2) = (snaps.source(), reads.clone());
+    let sn = snaps.get().unwrap();
+    let res = lookup_url(&sn, GITEA).unwrap();
+    let tr = IdentityTransport::new(TransportOpts {
+        base: base.clone(),
+        snapshot: Arc::new(move || {
+            r2.fetch_add(1, Ordering::SeqCst);
+            inner()
+        }),
+        resource_url: res.url.clone(),
+        upstream: res.upstream.clone(),
+        user: "bob".into(),
+        gate: gate.clone(),
+        now: Arc::new(|| Time::from_unix(NOW, 0)),
+        max_bytes: 0,
+        too_large: None,
+    });
+    let tr1 = tr.clone();
+    let first = tokio::spawn(async move {
+        tr1.ready(&Ctx::background().with_timeout(Duration::from_secs(1)))
+            .await
+    });
+    while reads.load(Ordering::SeqCst) < 1 {
+        tokio::task::yield_now().await;
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..63 {
+        let tr = tr.clone();
+        set.spawn(async move {
+            tr.round_trip(
+                "POST",
+                request("POST", GITEA_UP, "{}"),
+                Some(Instant::now() + Duration::from_secs(30)),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| identity_of(&e).map(|i| i.reason))
+        });
+    }
+    while reads.load(Ordering::SeqCst) < 64 {
+        tokio::task::yield_now().await;
+    }
+    // Every caller has read the snapshot and joined (no await between the
+    // read and the join); the first one's context then ends.
+    let e = first.await.unwrap().unwrap_err();
+    assert_eq!(e.reason, "mint_pending");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        64,
+        "the flight polled before the release"
+    );
+    assert_eq!(
+        gate.in_flight(),
+        1,
+        "the flight ended with its first caller"
+    );
+    assert_eq!(set.len(), 63);
+    release.notify_one();
+    let mut ok = 0;
+    while let Some(r) = set.join_next().await {
+        r.unwrap().expect("a waiting caller refused");
+        ok += 1;
+    }
+    assert_eq!(ok, 63);
+    assert_eq!(m.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(base.n.load(Ordering::SeqCst), 63);
+}
+
+/// Review I1: a mint still pending when a deadline ends the wait. The
+/// oracle's `mint_deadline` scenarios (each run 20 times in Go: one
+/// outcome each, so Go is deterministic) — the call's own deadline cutting
+/// the wait inside go-sdk's call is the context's error (go-sdk `call`
+/// returns `ctx.Err()` once the context is done, whatever the write
+/// said; bridge.go: deny:timeout), the flight's own deadline or a `Ready`
+/// is mint_pending. Rust gives Go's one outcome 200 times out of 200.
+#[tokio::test(start_paused = true)]
+async fn mint_deadline_race_is_gos_outcome() {
+    let v = load_obj("oracle/identity_headers.json");
+    let c = vector_case("mint_no_minter");
+    let scen = v["mint_deadline"].as_array().unwrap();
+    assert_eq!(scen.len(), 4);
+    for s in scen {
+        let name = s["name"].as_str().unwrap();
+        let outs = s["outcomes"].as_array().unwrap();
+        assert_eq!(outs.len(), 1, "{name}: Go isn't deterministic here");
+        let want = &outs[0];
+        let ms = |k: &str| Duration::from_millis(s[k].as_u64().unwrap());
+        for i in 0..200 {
+            let got = deadline_run(
+                &c,
+                s["op"].as_str().unwrap(),
+                s["mint"].as_str().unwrap(),
+                ms("wait_ms"),
+                ms("call_ms"),
+            )
+            .await;
+            assert_eq!(&got, want, "{name} run {i}");
+        }
+    }
+}
+
+async fn deadline_run(c: &Value, op: &str, mint: &str, wait: Duration, call: Duration) -> Value {
+    use mcp_gate::mcpsdk::client::{Client, ClientOptions};
+    use mcp_gate::mcpsdk::protocol::Implementation;
+    use mcp_gate::mcpsdk::streamable_client::Transport;
+    let snaps = Snaps::new(&c["snaps"]);
+    let m = Arc::new(ScriptMinter {
+        kind: mint.into(),
+        snaps: snaps.clone(),
+        calls: AtomicUsize::new(0),
+    });
+    let gate = Arc::new(MintGate::new(Some(m), wait, Duration::from_millis(20)));
+    let base = FakeBase::new("application/json", b"{}".to_vec(), 2);
+    let tr = transport(
+        base.clone(),
+        &snaps,
+        GITEA,
+        "bob",
+        gate,
+        Time::from_unix(NOW, 0),
+        0,
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let ctx = Ctx::background().with_timeout(call);
+    let out = if op == "ready" {
+        let e = tr
+            .ready(&ctx)
+            .await
+            .expect_err("ready without a credential");
+        json!({"deadline": false, "reason": e.reason, "text": e.message})
+    } else {
+        let client = Client::new(Implementation::default(), ClientOptions::default());
+        let t = Transport::with_round_trip(GITEA_UP, Arc::new(tr), 1 << 20);
+        let Err(e) = client.connect(&ctx, &t, "2025-11-25").await else {
+            panic!("connected without a credential");
+        };
+        let mut o = json!({"deadline": e.is_deadline(), "text": e.text()});
+        if let Some(ie) = e.find_cause::<IdentityError>() {
+            o["reason"] = json!(ie.reason);
+        }
+        o
+    };
+    assert_eq!(
+        base.n.load(Ordering::SeqCst),
+        0,
+        "sent without the identity"
+    );
+    out
+}
+
 /// Stress: 64 concurrent first calls of one person share one mint.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn sixty_four_first_calls_one_mint() {
