@@ -380,7 +380,15 @@ impl KeySet {
         let inner = &self.inner;
         let mut st = inner.lock();
         if let Some(rx) = &st.flight {
-            return Slot::Wait(rx.clone());
+            // Backstop: `Flight::drop` clears `flight` before it signals,
+            // so a flight whose sender is gone without that means its end
+            // never ran (a panic inside it). Treat it as a failed fetch
+            // that cleared the flight (the throttle still applies), never
+            // as a fetch to wait on for ever.
+            if rx.has_changed().is_ok() {
+                return Slot::Wait(rx.clone());
+            }
+            st.flight = None;
         }
         let every = if st.fetched {
             REFRESH_EVERY
@@ -494,5 +502,27 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             one + 1
         );
+    }
+
+    /// A flight left behind with its sender gone (a fetch end that never
+    /// ran) is cleared by the next caller, which fetches: the set never
+    /// freezes waiting on a dead channel.
+    #[tokio::test]
+    async fn closed_flight_is_cleared() {
+        let (jwks, toks) = fixture();
+        let ks = KeySet::new(
+            "http://jwks.test/certs",
+            Arc::new(Fixed(jwks)),
+            Arc::new(Instant::now),
+            Arc::new(|_: &str| {}),
+        );
+        {
+            let (tx, rx) = watch::channel(false);
+            drop(tx);
+            ks.inner.lock().flight = Some(rx);
+        }
+        assert!(ks.verify(&toks[0]).await.is_ok());
+        assert!(ks.inner.lock().flight.is_none());
+        assert!(ks.inner.lock().fetched);
     }
 }
