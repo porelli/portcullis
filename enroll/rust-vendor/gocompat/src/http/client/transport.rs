@@ -212,6 +212,11 @@ impl Conn {
         self.buf.get(self.r..self.w).unwrap_or_default()
     }
 
+    /// chunkedReader.chunkHeaderAvailable: a whole line is buffered.
+    pub(super) fn line_buffered(&self) -> bool {
+        self.window().contains(&b'\n')
+    }
+
     /// bufio.ReadSlice: the bytes up to and including `delim`, or the
     /// bytes so far with the error (BufferFull when 4096 bytes hold none).
     pub(super) async fn read_slice(

@@ -418,20 +418,106 @@ impl Chunked {
     ) -> Result<bool, ClientError> {
         loop {
             if self.check_end {
-                let mut two: Vec<u8> = Vec::new();
-                while two.len() < 2 {
-                    match c.read_byte(deadline).await {
-                        Ok(b) => two.push(b),
-                        Err(e) => return Err(no_eof(e)),
-                    }
-                }
-                if two != b"\r\n" {
-                    return Err(ClientError::text_of("malformed chunked encoding"));
-                }
-                self.check_end = false;
+                self.end_chunk(c, deadline).await?;
             }
             if self.n == 0 {
-                // beginChunk.
+                if self.begin_chunk(c, deadline).await? {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let max = usize::try_from(self.n).unwrap_or(usize::MAX);
+            return self.data(c, out, max, deadline).await.map(|_| true);
+        }
+    }
+
+    /// chunkedReader.Read(p) with len(p) = `max`: chunk after chunk into
+    /// `out` while the next chunk's line is already buffered (Go never
+    /// blocks for another chunk once it has bytes). Ok(true) at the last
+    /// chunk (its trailer still unread). An error leaves the bytes read
+    /// before it in `out` (Go returns them with the error).
+    async fn read(
+        &mut self,
+        c: &mut Conn,
+        out: &mut Zeroizing<Vec<u8>>,
+        max: usize,
+        deadline: Option<Instant>,
+    ) -> Result<bool, ClientError> {
+        let start = out.len();
+        loop {
+            let got = out.len().saturating_sub(start);
+            if self.check_end {
+                if got > 0 && c.buffered() < 2 {
+                    return Ok(false);
+                }
+                self.end_chunk(c, deadline).await?;
+            }
+            if self.n == 0 {
+                if got > 0 && !c.line_buffered() {
+                    return Ok(false);
+                }
+                if self.begin_chunk(c, deadline).await? {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let room = max.saturating_sub(got);
+            if room == 0 {
+                return Ok(false);
+            }
+            let k = usize::try_from(self.n).unwrap_or(usize::MAX).min(room);
+            self.data(c, out, k, deadline).await?;
+        }
+    }
+
+    /// The two bytes after a chunk's data.
+    async fn end_chunk(
+        &mut self,
+        c: &mut Conn,
+        deadline: Option<Instant>,
+    ) -> Result<(), ClientError> {
+        let mut two: Vec<u8> = Vec::new();
+        while two.len() < 2 {
+            match c.read_byte(deadline).await {
+                Ok(b) => two.push(b),
+                Err(e) => return Err(no_eof(e)),
+            }
+        }
+        if two != b"\r\n" {
+            return Err(ClientError::text_of("malformed chunked encoding"));
+        }
+        self.check_end = false;
+        Ok(())
+    }
+
+    /// One read of the current chunk's data, at most `max` bytes.
+    async fn data(
+        &mut self,
+        c: &mut Conn,
+        out: &mut Zeroizing<Vec<u8>>,
+        max: usize,
+        deadline: Option<Instant>,
+    ) -> Result<usize, ClientError> {
+        match c.read_into(max, out, deadline).await {
+            Ok(k) => {
+                self.n = self.n.saturating_sub(u64::try_from(k).unwrap_or(u64::MAX));
+                if self.n == 0 {
+                    self.check_end = true;
+                }
+                Ok(k)
+            }
+            Err(e) => Err(no_eof(e)),
+        }
+    }
+
+    /// beginChunk: Ok(true) at the last (zero) chunk.
+    async fn begin_chunk(
+        &mut self,
+        c: &mut Conn,
+        deadline: Option<Instant>,
+    ) -> Result<bool, ClientError> {
+        {
+            {
                 let (line, err) = c.read_slice(b'\n', deadline).await;
                 if let Some(e) = err {
                     return Err(match e {
@@ -486,26 +572,15 @@ impl Chunked {
                 self.excess = self.excess.max(0);
                 let too_much = self.excess > 16 * 1024;
                 if self.n == 0 {
-                    return Ok(false);
+                    return Ok(true);
                 }
                 if too_much {
                     return Err(ClientError::text_of(
                         "chunked encoding contains too much non-data",
                     ));
                 }
-                continue;
+                Ok(false)
             }
-            let max = usize::try_from(self.n).unwrap_or(usize::MAX);
-            return match c.read_into(max, out, deadline).await {
-                Ok(k) => {
-                    self.n = self.n.saturating_sub(u64::try_from(k).unwrap_or(u64::MAX));
-                    if self.n == 0 {
-                        self.check_end = true;
-                    }
-                    Ok(true)
-                }
-                Err(e) => Err(no_eof(e)),
-            };
         }
     }
 }
@@ -756,6 +831,91 @@ impl BodyStream {
                 Err(e)
             }
         }
+    }
+
+    /// Go's `resp.Body.Read(p)` with `len(p) = max` (at least 1): the next
+    /// bytes, at most `max`, `None` at the clean end. Unlike
+    /// [`BodyStream::next_chunk`] a chunked body gives every chunk whose
+    /// line is already buffered in one read (chunkedReader.Read), so a
+    /// caller acting on each read (proxy.go's copyBounded: a cut in the
+    /// first read is never flushed) sees Go's reads. An error after some
+    /// bytes is returned on the next call (Go returns both at once). Go's
+    /// bufio reads a `p` of 4 KiB or more straight from the socket when
+    /// its buffer is empty; here every read goes through the 4 KiB
+    /// buffer, so a read can be shorter than Go's, never longer.
+    pub async fn read(
+        &mut self,
+        max: usize,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, ClientError> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        if self.done {
+            return Ok(None);
+        }
+        let max = max.max(1);
+        let Some(mut c) = self.conn.take() else {
+            self.done = true;
+            return Ok(None);
+        };
+        let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+        if self.gz.is_some() {
+            return match self.gz_read(&mut c, &mut out, max, deadline).await {
+                Ok(ended) => {
+                    if ended {
+                        self.finish(c);
+                    } else {
+                        self.conn = Some(c);
+                    }
+                    Ok(if out.is_empty() { None } else { Some(out) })
+                }
+                Err(e) => {
+                    self.failed = Some(e.clone());
+                    Err(e)
+                }
+            };
+        }
+        // Ok(true): the body ended (cleanly) with this read.
+        let res: Result<bool, ClientError> = match self.kind {
+            BodyKind::None => Ok(true),
+            BodyKind::Chunked => match self.chunked.read(&mut c, &mut out, max, deadline).await {
+                Ok(true) => read_trailer(&mut c, deadline).await.map(|()| true),
+                other => other,
+            },
+            BodyKind::Limited(_) => {
+                if self.left == 0 {
+                    Ok(true)
+                } else {
+                    let k = usize::try_from(self.left).unwrap_or(usize::MAX).min(max);
+                    match c.read_into(k, &mut out, deadline).await {
+                        Ok(k) => {
+                            self.left = self
+                                .left
+                                .saturating_sub(u64::try_from(k).unwrap_or(u64::MAX));
+                            Ok(self.left == 0)
+                        }
+                        Err(e) => Err(no_eof(e)),
+                    }
+                }
+            }
+            BodyKind::ToEof => match c.read_into(max, &mut out, deadline).await {
+                Ok(_) => Ok(false),
+                Err(RdErr::Eof) => Ok(true),
+                Err(e) => Err(e.into_err()),
+            },
+        };
+        match res {
+            Ok(true) => self.finish(c),
+            Ok(false) => self.conn = Some(c),
+            Err(e) => {
+                self.failed = Some(e.clone());
+                if out.is_empty() {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(if out.is_empty() { None } else { Some(out) })
     }
 
     /// The clean end: pooled when keep-alive.
