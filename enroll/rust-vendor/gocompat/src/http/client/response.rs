@@ -375,6 +375,16 @@ pub(super) async fn read_response(
         Err(TpErr::Rd(RdErr::Eof)) => return Err(ClientError::text_of("unexpected EOF")),
         Err(e) => return Err(e.into_err()),
     };
+    // fixPragmaCacheControl (response.go:201, :218): a first Pragma value
+    // of exactly `no-cache` and no Cache-Control key adds
+    // `Cache-Control: no-cache`.
+    let pragma_no_cache = header
+        .get_raw(b"Pragma")
+        .and_then(|v| v.first())
+        .is_some_and(|v| v == b"no-cache");
+    if pragma_no_cache && !header.contains_raw(b"Cache-Control") {
+        header.insert_raw(b"Cache-Control".to_vec(), vec![b"no-cache".to_vec()]);
+    }
     let (kind, close, content_length) = read_transfer(status, major, minor, &mut header, method)?;
     Ok(Head {
         status,
@@ -516,72 +526,68 @@ impl Chunked {
         c: &mut Conn,
         deadline: Option<Instant>,
     ) -> Result<bool, ClientError> {
-        {
-            {
-                let (line, err) = c.read_slice(b'\n', deadline).await;
-                if let Some(e) = err {
-                    return Err(match e {
-                        RdErr::Eof => ClientError::text_of("unexpected EOF"),
-                        RdErr::BufferFull => ClientError::text_of("header line too long"),
-                        e => e.into_err(),
-                    });
-                }
-                let Some(cr) = line.iter().position(|&b| b == b'\r') else {
-                    return Err(ClientError::text_of("chunked line ends with bare LF"));
-                };
-                if cr != line.len().saturating_sub(2) {
-                    return Err(ClientError::text_of("invalid CR in chunked line"));
-                }
-                let p = line.get(..cr).unwrap_or_default();
-                if p.len() >= BUF_SIZE {
-                    return Err(ClientError::text_of("header line too long"));
-                }
-                self.excess = self
-                    .excess
-                    .wrapping_add(i64::try_from(p.len()).unwrap_or(i64::MAX).wrapping_add(2));
-                let mut p = p;
-                while let Some((&last, rest)) = p.split_last() {
-                    if last == b' ' || last == b'\t' {
-                        p = rest;
-                    } else {
-                        break;
-                    }
-                }
-                let (p, _, _) = crate::strings::cut(p, b";");
-                if p.is_empty() {
-                    return Err(ClientError::text_of("empty hex number for chunk length"));
-                }
-                let mut v: u64 = 0;
-                for (i, &b) in p.iter().enumerate() {
-                    let d = match b {
-                        b'0'..=b'9' => b.wrapping_sub(b'0'),
-                        b'a'..=b'f' => b.wrapping_sub(b'a').wrapping_add(10),
-                        b'A'..=b'F' => b.wrapping_sub(b'A').wrapping_add(10),
-                        _ => return Err(ClientError::text_of("invalid byte in chunk length")),
-                    };
-                    if i == 16 {
-                        return Err(ClientError::text_of("http chunk length too large"));
-                    }
-                    v = (v << 4) | u64::from(d);
-                }
-                self.n = v;
-                let n64 = i64::from_ne_bytes(self.n.to_ne_bytes());
-                self.excess = self
-                    .excess
-                    .wrapping_sub(16i64.wrapping_add(n64.wrapping_mul(2)));
-                self.excess = self.excess.max(0);
-                let too_much = self.excess > 16 * 1024;
-                if self.n == 0 {
-                    return Ok(true);
-                }
-                if too_much {
-                    return Err(ClientError::text_of(
-                        "chunked encoding contains too much non-data",
-                    ));
-                }
-                Ok(false)
+        let (line, err) = c.read_slice(b'\n', deadline).await;
+        if let Some(e) = err {
+            return Err(match e {
+                RdErr::Eof => ClientError::text_of("unexpected EOF"),
+                RdErr::BufferFull => ClientError::text_of("header line too long"),
+                e => e.into_err(),
+            });
+        }
+        let Some(cr) = line.iter().position(|&b| b == b'\r') else {
+            return Err(ClientError::text_of("chunked line ends with bare LF"));
+        };
+        if cr != line.len().saturating_sub(2) {
+            return Err(ClientError::text_of("invalid CR in chunked line"));
+        }
+        let p = line.get(..cr).unwrap_or_default();
+        if p.len() >= BUF_SIZE {
+            return Err(ClientError::text_of("header line too long"));
+        }
+        self.excess = self
+            .excess
+            .wrapping_add(i64::try_from(p.len()).unwrap_or(i64::MAX).wrapping_add(2));
+        let mut p = p;
+        while let Some((&last, rest)) = p.split_last() {
+            if last == b' ' || last == b'\t' {
+                p = rest;
+            } else {
+                break;
             }
         }
+        let (p, _, _) = crate::strings::cut(p, b";");
+        if p.is_empty() {
+            return Err(ClientError::text_of("empty hex number for chunk length"));
+        }
+        let mut v: u64 = 0;
+        for (i, &b) in p.iter().enumerate() {
+            let d = match b {
+                b'0'..=b'9' => b.wrapping_sub(b'0'),
+                b'a'..=b'f' => b.wrapping_sub(b'a').wrapping_add(10),
+                b'A'..=b'F' => b.wrapping_sub(b'A').wrapping_add(10),
+                _ => return Err(ClientError::text_of("invalid byte in chunk length")),
+            };
+            if i == 16 {
+                return Err(ClientError::text_of("http chunk length too large"));
+            }
+            v = (v << 4) | u64::from(d);
+        }
+        self.n = v;
+        let n64 = i64::from_ne_bytes(self.n.to_ne_bytes());
+        self.excess = self
+            .excess
+            .wrapping_sub(16i64.wrapping_add(n64.wrapping_mul(2)));
+        self.excess = self.excess.max(0);
+        let too_much = self.excess > 16 * 1024;
+        if self.n == 0 {
+            return Ok(true);
+        }
+        if too_much {
+            return Err(ClientError::text_of(
+                "chunked encoding contains too much non-data",
+            ));
+        }
+        Ok(false)
     }
 }
 

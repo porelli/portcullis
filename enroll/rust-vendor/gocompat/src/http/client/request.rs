@@ -130,6 +130,9 @@ enum Framing<'a> {
     Length(&'a [u8]),
     /// `Transfer-Encoding: chunked`; `probe` = the one-byte first chunk.
     Chunked { body: &'a [u8], probe: bool },
+    /// CONNECT of an unknown length: no length header, the bytes as they
+    /// are.
+    Raw(&'a [u8]),
 }
 
 /// requestMethodUsuallyLacksBody (transfer.go): the methods whose
@@ -144,6 +147,12 @@ fn usually_lacks_body(method: &str) -> bool {
 fn framing<'a>(req: &'a Request, method: &str) -> Framing<'a> {
     // outgoingLength(): 0, n, or -1 (unknown).
     let unknown = |b: &'a [u8]| {
+        if method == "CONNECT" {
+            // shouldSendChunkedRequestBody: never for CONNECT; writeBody
+            // then copies the body as it is (ContentLength -1): no length,
+            // no chunks, nothing for an empty one (transfer.go:184, :373).
+            return Framing::Raw(b);
+        }
         let probe = usually_lacks_body(method);
         if probe && b.is_empty() {
             // probeRequestBody saw EOF: no body at all.
@@ -213,7 +222,15 @@ pub(super) fn request_bytes_as(
         host.clear();
     }
     let host = remove_zone(&host);
-    let ruri = req.url.request_uri();
+    let mut ruri = req.url.request_uri();
+    if method == "CONNECT" && req.url.path.is_empty() {
+        // CONNECT requests normally give just the host and port.
+        ruri = if req.url.opaque.is_empty() {
+            host.to_vec()
+        } else {
+            req.url.opaque.clone()
+        };
+    }
     if ruri.iter().any(|&c| c < 0x20 || c == 0x7f) {
         return Err(ClientError::text_of(
             "net/http: can't write control character in Request.URL",
@@ -245,7 +262,7 @@ pub(super) fn request_bytes_as(
     }
     let framing = framing(req, method);
     match framing {
-        Framing::None => {}
+        Framing::None | Framing::Raw(_) => {}
         Framing::Length(b) => put(format!("Content-Length: {}\r\n", b.len()).as_bytes()),
         Framing::Chunked { .. } => put(b"Transfer-Encoding: chunked\r\n"),
     }
@@ -299,7 +316,7 @@ pub(super) fn request_bytes_as(
     put(b"\r\n");
     match framing {
         Framing::None => {}
-        Framing::Length(b) => put(b),
+        Framing::Length(b) | Framing::Raw(b) => put(b),
         Framing::Chunked { body, probe } => {
             // The probe's byte is its own first chunk (io.MultiReader of
             // the byte and the rest), then io.Copy's 32 KiB reads.
@@ -430,11 +447,16 @@ mod tests {
     fn method_given_apart() {
         let mut r = req(Header::new(), vec![]);
         r.method = "POST";
-        let cases: [(&str, &[u8]); 4] = [
+        let cases: [(&str, &[u8]); 7] = [
             ("FOO", b"FOO /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
             ("get", b"get /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
             ("DELETE", b"DELETE /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
             ("GET", b"GET /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
+            // shouldSendChunkedRequestBody: never for CONNECT.
+            ("CONNECT", b"CONNECT /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
+            // requestMethodUsuallyLacksBody: probed, empty = no framing.
+            ("PROPFIND", b"PROPFIND /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
+            ("SEARCH", b"SEARCH /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
         ];
         r.body = Body::Opaque(Zeroizing::new(Vec::new()));
         for (m, want) in cases {
@@ -445,5 +467,28 @@ mod tests {
                 "{m}"
             );
         }
+        // A CONNECT of unknown length: the bytes as they are, no framing;
+        // a known length: Content-Length as for any method.
+        r.body = Body::Unknown(Zeroizing::new(b"abc".to_vec()));
+        let b = request_bytes_as(&r, "CONNECT", "mcp-gate", "Hub", false).unwrap_or_default();
+        assert_eq!(
+            String::from_utf8_lossy(&b),
+            "CONNECT /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\nabc"
+        );
+        r.body = Body::Opaque(Zeroizing::new(b"abc".to_vec()));
+        let b = request_bytes_as(&r, "CONNECT", "mcp-gate", "Hub", false).unwrap_or_default();
+        assert_eq!(
+            String::from_utf8_lossy(&b),
+            "CONNECT /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 3\r\n\r\nabc"
+        );
+        // An empty path: the request target is the host (request.go:662).
+        r.url.path.clear();
+        r.url.raw_path.clear();
+        r.body = Body::None;
+        let b = request_bytes_as(&r, "CONNECT", "mcp-gate", "Hub", false).unwrap_or_default();
+        assert_eq!(
+            String::from_utf8_lossy(&b),
+            "CONNECT vault:8200 HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"
+        );
     }
 }
