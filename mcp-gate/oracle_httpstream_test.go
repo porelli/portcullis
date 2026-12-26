@@ -71,6 +71,8 @@ type ssCase struct {
 	waitMs      int
 	readChunk   int // 0 = 32 KiB reads
 	readDelayMs int
+	readStartMs int // the client's first read, ms after the start (0 = at once)
+	outHead     int // record only the first N bytes read, Date normalised, and snapshot counts capped at N (0 = all): what a full socket buffer holds is the OS's
 }
 
 type ssRec struct {
@@ -150,6 +152,18 @@ func ssHandler(rec *ssRec, ops []string) http.Handler {
 				n := ssAtoi(arg(1))
 				_, err := w.Write(ssPattern(n))
 				rec.add(fmt.Sprintf("w %d %s", n, ssWriteClass(err)))
+			case "wloop":
+				// Up to N writes of SIZE bytes, stopping at the first error:
+				// its class only (how many fit is the OS's buffers).
+				p := ssPattern(ssAtoi(arg(1)))
+				class := "ok"
+				for i := 0; i < ssAtoi(arg(2)); i++ {
+					if _, err := w.Write(p); err != nil {
+						class = ssWriteClass(err)
+						break
+					}
+				}
+				rec.add("wloop " + class)
 			case "wtext":
 				text := strings.TrimPrefix(op, "wtext ")
 				_, err := io.WriteString(w, text)
@@ -257,12 +271,19 @@ func ssRun(t *testing.T, c ssCase) map[string]any {
 		}
 	}()
 	snapLens := []int{}
+	snapEnds := []bool{}
+	ended := false
 	go func() {
 		defer wg.Done()
 		for _, ms := range c.snaps {
 			time.Sleep(time.Until(start.Add(time.Duration(ms) * time.Millisecond)))
 			mu.Lock()
-			snapLens = append(snapLens, len(out))
+			n := len(out)
+			if c.outHead > 0 && n > c.outHead {
+				n = c.outHead
+			}
+			snapLens = append(snapLens, n)
+			snapEnds = append(snapEnds, ended)
 			mu.Unlock()
 		}
 	}()
@@ -272,11 +293,15 @@ func ssRun(t *testing.T, c ssCase) map[string]any {
 		size = 32 << 10
 	}
 	buf := make([]byte, size)
+	if c.readStartMs > 0 {
+		time.Sleep(time.Until(start.Add(time.Duration(c.readStartMs) * time.Millisecond)))
+	}
 	end := ""
 	for end == "" {
 		n, err := conn.Read(buf)
 		mu.Lock()
 		out = append(out, buf[:n]...)
+		ended = err != nil
 		mu.Unlock()
 		var ne net.Error
 		switch {
@@ -315,6 +340,10 @@ func ssRun(t *testing.T, c ssCase) map[string]any {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	norm := ssDateRe.ReplaceAll(out, []byte("Date: *\r\n"))
+	if c.outHead > 0 && len(norm) > c.outHead {
+		norm = norm[:c.outHead]
+	}
 	return map[string]any{
 		"name":          c.name,
 		"server":        c.server,
@@ -324,9 +353,12 @@ func ssRun(t *testing.T, c ssCase) map[string]any {
 		"wait_ms":       c.waitMs,
 		"read_chunk":    c.readChunk,
 		"read_delay_ms": c.readDelayMs,
-		"out":           hex.EncodeToString(ssDateRe.ReplaceAll(out, []byte("Date: *\r\n"))),
+		"read_start_ms": c.readStartMs,
+		"out_head":      c.outHead,
+		"out":           hex.EncodeToString(norm),
 		"end":           end,
 		"snap_lens":     snapLens,
+		"snap_ends":     snapEnds,
 		"events":        events,
 	}
 }
@@ -438,6 +470,12 @@ func ssCases() []ssCase {
 	add(ssCase{name: "log_done_handler_deadline", server: "log", steps: one(get), ops: []string{"rd 400", "done 1500", "wtext x"}})
 	add(ssCase{name: "log_flush", server: "log", steps: one(get), ops: []string{"set Cache-Control no-store", "flush", "wtext a"}})
 	add(ssCase{name: "log_done_client_shut", server: "log", steps: []ssStep{{data: get}, {delayMs: 300, shut: true}}, ops: []string{"done 2000", "wtext x"}})
+	// A client that reads nothing until past the 30 s WriteTimeout (and
+	// the slot's end): the blocked write fails, chunkWriter.Write closes
+	// the socket at once and the handler runs on for 4 s. The client
+	// sees EOF as soon as it drains (snap_ends at 33 s), not at the
+	// handler's end; Done has fired; later writes fail.
+	add(ssCase{name: "log_write_timeout_closes", server: "log", steps: one(get), ops: []string{"wloop 65536 4096", "done 100", "pause 4000", "w 10"}, readStartMs: 31000, snaps: []int{29000, 33000}, outHead: 160, waitMs: 36000})
 	return cs
 }
 
