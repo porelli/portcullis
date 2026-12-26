@@ -708,12 +708,11 @@ pub fn check(schema: &Value, content: &mut BTreeMap<String, GoAny>) -> Result<()
         check_property(name, p)?;
     }
     validate(&root, content).map_err(|e| format!("{MISMATCH}{e}"))?;
+    // ApplyDefaults' `required` set, built once.
+    let required: std::collections::BTreeSet<&str> =
+        root.required.iter().flatten().map(String::as_str).collect();
     for (name, p) in &root.properties {
-        let required = root
-            .required
-            .as_ref()
-            .is_some_and(|r| r.iter().any(|x| x == name));
-        if required || content.contains_key(name) {
+        if required.contains(name.as_str()) || content.contains_key(name) {
             continue;
         }
         if let Some(d) = &p.default {

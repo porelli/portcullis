@@ -1,6 +1,6 @@
 {
   "class": "R13",
-  "what": "An accepted elicitation answer whose requestedSchema is outside the subset elicit_schema.rs ports (another keyword or spelling, another value type, a non-object or boolean schema, arrays, nested objects, pattern, $ref, oneOf beside enum or on a non-string property): Rust fails Elicit with the R13 text (the gate declines), where Go checks it with jsonschema-go and may accept (go_allows) or refuse with its own text",
+  "what": "An accepted elicitation answer whose requestedSchema is outside the subset elicit_schema.rs ports (another keyword or spelling, another value type, a non-object or boolean schema, arrays, nested objects, pattern, $ref, oneOf beside enum or on a non-string property): Rust fails Elicit with the R13 text (the gate declines), where Go checks it with jsonschema-go and may accept (go_allows) or refuse with its own text. Rust only refuses; where Go accepts, the gate declines (ruled)",
   "vector": "mcp-gate/tests/vectors/oracle/elicit_schema.json.gz cases[name]",
   "test": "mcp-gate/tests/mcpsdk_server.rs elicit_schema_vectors",
   "cases": [

@@ -67,6 +67,22 @@ type ssSlow struct {
 }
 
 func (sl *ssSlow) add(s *mcp.Server) {
+	// roots/list_changed holds the handler queue for 300 ms.
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "notifications/roots/list_changed" {
+				time.Sleep(300 * time.Millisecond)
+			}
+			return next(ctx, method, req)
+		}
+	})
+	s.AddTool(&mcp.Tool{Name: "closeme", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			_ = req.Session.Close()
+		}()
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"closing": true}}, nil
+	})
 	s.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		select {
 		case <-time.After(200 * time.Millisecond):
@@ -490,6 +506,53 @@ func ssScripts() []*ssCase {
 		)
 		add("elicit schema "+answer, "stateful", steps...)
 	}
+
+	// jsonrpc2 conn.go against the read loop (Task 15's M5 audit).
+	// A duplicate id inside one batch (2025-03-26: no version header):
+	// acceptRequest clears the second's id, so nothing answers it and
+	// the first's result is the stream's.
+	t0 := call(2, "tools/call", `{"name":"t0","arguments":{}}`)
+	steps = append([]*ssStep{}, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps,
+		ssPost("", `[`+t0+`,`+t0+`]`, "tok-alice", "", sid()),
+	)
+	add("duplicate id in a batch", "stateful", steps...)
+	// A call queued behind a notification whose handler is still
+	// running (handleAsync runs notifications to their end), cancelled
+	// by the peer while it waits: answered with the cause, never run.
+	for _, p := range []string{`{"requestId":2}`, `{"requestId":2,"reason":"stop"}`} {
+		steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+		steps = append(steps,
+			ssPost("", `{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`, "tok-alice", "2025-11-25", sid()),
+			slow(2, "a", "2025-11-25", sid()),
+			ssPost("", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":`+p+`}`, "tok-alice", "2025-11-25", sid()),
+			&ssStep{Op: "recv", H: "a"},
+			state(3, "2025-11-25", sid()),
+		)
+		add("queued call cancelled "+p, "stateful", steps...)
+	}
+	// notifications/cancelled sent as a call: the canceller's decode or
+	// MakeID error is the call's answer; valid params go on.
+	for _, p := range []string{`{"requestId":true}`, `{"requestId":2,"reason":5}`, `{"requestId":99}`} {
+		steps = append([]*ssStep{}, ssInitSteps("2025-11-25", "tok-alice")...)
+		steps = append(steps,
+			ssPost("", call(5, "notifications/cancelled", p), "tok-alice", "2025-11-25", sid()),
+		)
+		add("cancelled as a call "+p, "stateful", steps...)
+	}
+	// Close begun while a call runs (closeme closes the session 50 ms
+	// later): a new call is refused unanswered, the running call's
+	// answer is dropped (jsonrpc2's write during shutdown).
+	steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps,
+		slow(2, "a", "2025-11-25", sid()),
+		ssPost("", call(3, "tools/call", `{"name":"closeme","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		&ssStep{Op: "sleep", N: 60},
+		ssPost("", call(4, "tools/call", `{"name":"t0","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		&ssStep{Op: "recv", H: "a"},
+		state(5, "2025-11-25", sid()),
+	)
+	add("close while a call runs", "stateful", steps...)
 	return cases
 }
 
@@ -623,6 +686,21 @@ func ssRun(t *testing.T, c *ssCase) []*ssStep {
 				t.Fatal(err)
 			}
 			conns[s.H] = &ssConn{c: nc}
+		case "recv":
+			// The answer to a "send", read now.
+			sc := conns[s.H]
+			_ = sc.c.SetDeadline(time.Now().Add(10 * time.Second))
+			resp, err := http.ReadResponse(bufio.NewReader(sc.c), nil)
+			if err != nil {
+				t.Fatalf("%s: recv: %v", c.Name, err)
+			}
+			ssRecord(&s, resp, &sid)
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("%s: recv: %v", c.Name, err)
+			}
+			s.Data = string(b)
+			sc.c.Close()
 		case "close":
 			conns[s.H].c.Close()
 			time.Sleep(50 * time.Millisecond)

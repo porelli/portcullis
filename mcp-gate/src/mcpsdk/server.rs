@@ -1160,8 +1160,11 @@ impl Server {
             key: SESSION_KEYS.fetch_add(1, Ordering::Relaxed),
         });
         lock(&self.inner.state).sessions.push(ss.clone());
+        let (qtx, qrx) = mpsc::unbounded_channel();
         let reader = ss.clone();
-        tokio::spawn(async move { reader.read_loop(rx).await });
+        tokio::spawn(async move { reader.read_loop(rx, qtx).await });
+        let handler = ss.clone();
+        tokio::spawn(async move { handler.handle_async(qrx).await });
         ss
     }
 
@@ -1556,6 +1559,23 @@ pub trait Connection: Send + Sync + 'static {
 
 struct InFlight {
     cancel: CancelCtx,
+    /// `context.Cause` once the peer cancelled it (peerCancelledError's
+    /// text).
+    cause: Option<String>,
+}
+
+/// A request in the handler queue (`incomingRequest`).
+struct Queued {
+    ctx: Ctx,
+    id: Id,
+    method: String,
+    params: Option<Arc<Vec<u8>>>,
+    extra: Option<Arc<RequestExtra>>,
+}
+
+/// jsonrpc2's `ErrConnClosing`.
+fn conn_closing() -> RpcError {
+    RpcError::wire(CODE_CONN_CLOSING, "connection is closing")
 }
 
 /// `*mcp.ServerSession` with its jsonrpc2 connection.
@@ -1647,6 +1667,14 @@ impl ServerSession {
         }
     }
 
+    /// `inFlightState.shuttingDown`: Close was called. (Go's readErr /
+    /// writeErr come after it here: the transport's read side ends only
+    /// when the session closes, and a write fails only once the
+    /// transport is closed.)
+    fn shutting_down(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
     fn busy_add(&self, n: i64) {
         let left = self.busy.fetch_add(n, Ordering::SeqCst).saturating_add(n);
         if left <= 0 {
@@ -1654,9 +1682,13 @@ impl ServerSession {
         }
     }
 
+    /// jsonrpc2's `readIncoming`: responses retire outgoing calls,
+    /// requests go through `acceptRequest` ([`Self::accept`]) into the
+    /// handler queue that [`Self::handle_async`] drains.
     async fn read_loop(
         self: Arc<Self>,
         mut rx: mpsc::Receiver<(Message, Option<Arc<RequestExtra>>, Ctx)>,
+        queue: mpsc::UnboundedSender<Queued>,
     ) {
         loop {
             let next = tokio::select! {
@@ -1675,8 +1707,7 @@ impl ServerSession {
                 }
                 Message::Response { .. } => {}
                 Message::Request { id, method, params } => {
-                    self.clone()
-                        .accept(ctx, id, method, params.map(Arc::new), extra)
+                    self.accept(ctx, id, method, params.map(Arc::new), extra, &queue)
                         .await;
                 }
             }
@@ -1688,30 +1719,26 @@ impl ServerSession {
         }
     }
 
-    /// jsonrpc2's `acceptRequest` + `handleAsync` for one request.
+    /// jsonrpc2's `acceptRequest`, on the read side: `incoming++`, a
+    /// call registered by id, the canceller, then the handler queue.
     async fn accept(
-        self: Arc<Self>,
+        &self,
         ctx: Ctx,
         id: Id,
         method: String,
         params: Option<Arc<Vec<u8>>>,
         extra: Option<Arc<RequestExtra>>,
+        queue: &mpsc::UnboundedSender<Queued>,
     ) {
         let is_call = id.is_valid();
         // The request's own cancel, under the transport's base (never
         // done unless the transport propagates the HTTP request's).
-        let req_cancel = ctx.cancel.child();
+        let hctx = Ctx {
+            cancel: ctx.cancel.child(),
+            ..ctx
+        };
+        self.busy_add(1);
         if is_call {
-            if self.closing.load(Ordering::SeqCst) {
-                let err = RpcError::wire(CODE_CONN_CLOSING, "connection is closing");
-                let resp = Message::Response {
-                    id: id.clone(),
-                    result: None,
-                    error: Some(err.to_wire(&method)),
-                };
-                let _ = self.conn.write(ctx.with_request_id(id), resp).await;
-                return;
-            }
             let dup = {
                 let mut fl = lock(&self.in_flight);
                 if fl.contains_key(&id) {
@@ -1720,46 +1747,99 @@ impl ServerSession {
                     fl.insert(
                         id.clone(),
                         InFlight {
-                            cancel: req_cancel.clone(),
+                            cancel: hctx.cancel.clone(),
+                            cause: None,
                         },
                     );
                     false
                 }
             };
             if dup {
-                let text = format!("request ID {} already in use", id_text(&id));
-                let resp = Message::Response {
-                    id: id.clone(),
-                    result: None,
-                    error: Some(RpcError::invalid_request(&text).to_wire(&method)),
-                };
-                let _ = self.conn.write(ctx.with_request_id(id), resp).await;
+                // acceptRequest$1 clears the id ("Don't misattribute this
+                // error to the existing request"): processResult then
+                // treats it as a notification, so nothing is sent.
+                self.busy_add(-1);
+                return;
+            }
+            if self.shutting_down() {
+                // Registered, then refused: processResult's write is
+                // refused during shutdown, so nothing is sent.
+                self.finish(hctx, id, method, Err(conn_closing())).await;
                 return;
             }
         }
         // The canceller (`canceller.Preempt`), after the in-flight
-        // registration as in acceptRequest. A params that doesn't decode
-        // or a requestId MakeID refuses is processResult's: a
-        // notification is dropped (never reaches the handler), a call
-        // gets the error.
+        // registration. A params that doesn't decode or a requestId
+        // MakeID refuses is processResult's: a notification is dropped
+        // (never reaches the handler), a call gets the error.
         if method == "notifications/cancelled" {
             if let Err(e) = self.preempt_cancelled(params.as_deref().map(Vec::as_slice)) {
-                if is_call {
-                    self.busy_add(1);
-                    let hctx = Ctx {
-                        cancel: req_cancel,
-                        ..ctx
-                    };
-                    self.finish(hctx, id, method, Err(e)).await;
-                }
+                self.finish(hctx, id, method, Err(e)).await;
                 return;
             }
         }
-        self.busy_add(1);
-        let hctx = Ctx {
-            cancel: req_cancel,
-            ..ctx
+        // Nothing is enqueued once shutdown began, not even a
+        // notification.
+        if self.shutting_down() {
+            self.finish(hctx, id, method, Err(conn_closing())).await;
+            return;
+        }
+        let q = Queued {
+            ctx: hctx,
+            id,
+            method,
+            params,
+            extra,
         };
+        if let Err(mpsc::error::SendError(q)) = queue.send(q) {
+            // The handler task is gone (the session closed).
+            self.finish(q.ctx, q.id, q.method, Err(conn_closing()))
+                .await;
+        }
+    }
+
+    /// jsonrpc2's `handleAsync`: the queue in order; a request whose
+    /// context ended while it waited is answered with that context's
+    /// error (its cause: the peer's cancellation) and never run; a call
+    /// other than initialize is released to its own task once
+    /// `ServerSession.handle`'s checks pass (`jsonrpc2.Async`), initialize
+    /// and notifications run to their end before the next.
+    async fn handle_async(self: Arc<Self>, mut queue: mpsc::UnboundedReceiver<Queued>) {
+        while let Some(q) = queue.recv().await {
+            let Queued {
+                ctx: hctx,
+                id,
+                method,
+                params,
+                extra,
+            } = q;
+            if hctx.cancel.is_done() {
+                let cause = if id.is_valid() {
+                    lock(&self.in_flight).get(&id).and_then(|f| f.cause.clone())
+                } else {
+                    None
+                };
+                let text = cause.unwrap_or_else(|| "context canceled".to_string());
+                self.finish(hctx, id, method, Err(RpcError::plain(text)))
+                    .await;
+                continue;
+            }
+            self.clone()
+                .run_handler(hctx, id, method, params, extra)
+                .await;
+        }
+    }
+
+    /// One dequeued request: `ServerSession.handle` and processResult.
+    async fn run_handler(
+        self: Arc<Self>,
+        hctx: Ctx,
+        id: Id,
+        method: String,
+        params: Option<Arc<Vec<u8>>>,
+        extra: Option<Arc<RequestExtra>>,
+    ) {
+        let is_call = id.is_valid();
         let pre = self.pre_handle(&hctx, &id, &method, params.as_deref().map(Vec::as_slice));
         match pre {
             Err(e) => self.finish(hctx, id, method, Err(e)).await,
@@ -1802,7 +1882,16 @@ impl ServerSession {
         let target = super::jsonrpc::make_id(&cp.request_id.0)
             .map_err(|e| RpcError::wire(CODE_PARSE_ERROR, e.text()))?;
         if target.is_valid() {
-            if let Some(f) = lock(&self.in_flight).get(&target) {
+            if let Some(f) = lock(&self.in_flight).get_mut(&target) {
+                // peerCancelledError, set before the cancel as Go's
+                // cancel(cause).
+                if f.cause.is_none() && !f.cancel.is_done() {
+                    f.cause = Some(if cp.reason.is_empty() {
+                        "request cancelled by the peer".to_string()
+                    } else {
+                        format!("request cancelled by the peer: {}", cp.reason)
+                    });
+                }
                 f.cancel.cancel();
             }
         }
@@ -1838,7 +1927,11 @@ impl ServerSession {
                 },
             };
             lock(&self.in_flight).remove(&id);
-            let _ = self.conn.write(ctx.with_request_id(id), msg).await;
+            // jsonrpc2's write fails at once during shutdown: an answer
+            // finished after Close began is never sent.
+            if !self.shutting_down() {
+                let _ = self.conn.write(ctx.with_request_id(id), msg).await;
+            }
         }
         self.busy_add(-1);
     }
@@ -1994,7 +2087,7 @@ impl ServerSession {
 
     /// `handleNotify` from the server: a notification to the client.
     pub async fn notify(&self, ctx: &Ctx, method: &str, params: Vec<u8>) -> Result<(), String> {
-        if self.closing.load(Ordering::SeqCst)
+        if self.shutting_down()
             && lock(&self.outgoing).is_empty()
             && lock(&self.in_flight).is_empty()
         {
@@ -2211,15 +2304,6 @@ fn elicit_params_bytes(p: &ElicitParams, mode: &str) -> Vec<u8> {
         }
     }
     json::marshal_no_html(&WithMode(p, mode))
-}
-
-/// `%v` of `id.Raw()`.
-fn id_text(id: &Id) -> String {
-    match id {
-        Id::None => "<nil>".to_string(),
-        Id::Str(s) => s.clone(),
-        Id::Int(n) => n.to_string(),
-    }
 }
 
 /// `json.Marshal(UnsupportedProtocolVersionData{…})` (HTML-escaped).

@@ -123,6 +123,25 @@ fn ss_server() -> Server {
 /// slowstate (the counts) and elicitschema (nextcloud-mcp-server's
 /// LoginConfirmation form).
 fn add_slow(s: &Server) {
+    // roots/list_changed holds the handler queue for 300 ms.
+    let mw: Middleware = Arc::new(|ctx, method, req, next| -> BoxFuture<_> {
+        Box::pin(async move {
+            if method == "notifications/roots/list_changed" {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            next(ctx, method, req).await
+        })
+    });
+    s.add_receiving_middleware(mw);
+    let closeme: ToolHandler = Arc::new(|_ctx, req| -> BoxFuture<_> {
+        let session = req.session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            session.close().await;
+        });
+        Box::pin(async { Ok(result_of(r#"{"closing":true}"#)) })
+    });
+    s.add_tool(tool("closeme", ""), Some(closeme)).expect("add");
     let counts = Arc::new(std::sync::Mutex::new((0u32, 0u32)));
     let c1 = counts.clone();
     let slow: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
@@ -415,6 +434,11 @@ fn request_bytes(step: &Json, sid: &str) -> Vec<u8> {
 async fn send(addr: std::net::SocketAddr, raw: &[u8], head_method: &str) -> Resp {
     let mut c = TcpStream::connect(addr).await.expect("dial");
     c.write_all(raw).await.expect("write");
+    read_resp(c, head_method).await
+}
+
+/// `http.ReadResponse` on a connection whose request was written.
+async fn read_resp(c: TcpStream, head_method: &str) -> Resp {
     let mut r = BufReader::new(c);
     let mut line = String::new();
     r.read_line(&mut line).await.expect("status line");
@@ -519,10 +543,18 @@ async fn streamable_server_vectors() {
             let op = step["op"].as_str().unwrap();
             let mut got_data = String::new();
             match op {
-                "req" | "open" => {
+                "req" | "open" | "recv" => {
                     m.checked();
-                    let method = step["method"].as_str().unwrap();
-                    let mut resp = send(run.addr, &request_bytes(step, &sid), method).await;
+                    let mut resp = if op == "recv" {
+                        // The answer to a "send", read now.
+                        let c = sent.remove(step["h"].as_str().unwrap()).unwrap();
+                        tokio::time::timeout(Duration::from_secs(10), read_resp(c, "POST"))
+                            .await
+                            .unwrap_or_else(|_| panic!("{what}: no answer"))
+                    } else {
+                        let method = step["method"].as_str().unwrap();
+                        send(run.addr, &request_bytes(step, &sid), method).await
+                    };
                     if let Some(s) = resp.header.get_mut("Mcp-Session-Id") {
                         sid = s[0].clone();
                         s[0] = "{sid}".to_string();
@@ -550,7 +582,7 @@ async fn streamable_server_vectors() {
                             resp.te
                         ));
                     }
-                    if op == "req" {
+                    if op != "open" {
                         got_data = tokio::time::timeout(Duration::from_secs(10), resp.read_all())
                             .await
                             .unwrap_or_else(|_| panic!("{what}: body never ended"));
@@ -1248,4 +1280,52 @@ async fn list_changed_fan_out_concurrent_10s_timeout() {
         tokio::task::yield_now().await;
     }
     assert_eq!(stalled.dropped.load(O::SeqCst), 1);
+}
+
+/// N3: `notifications/cancelled` sent as a call with params the
+/// canceller refuses is answered with processResult's error (Go:
+/// acceptRequest's `Preempt` error). The streamable server refuses that
+/// shape before the session (`unexpected id`, `streamable_server.json.gz`
+/// "cancelled as a call"), so this is the session's own path.
+#[tokio::test]
+async fn cancelled_as_a_call_answers_the_canceller_error() {
+    let server = ss_server();
+    for (params, code, text) in [
+        (
+            r#"{"requestId":true}"#,
+            -32700,
+            Some("parse error: invalid ID type bool"),
+        ),
+        (r#"{"requestId":2,"reason":5}"#, 0, None),
+    ] {
+        let (rec, ss) = recorded_session(&server);
+        let msg = Message::Request {
+            id: Id::Int(5),
+            method: "notifications/cancelled".to_string(),
+            params: Some(params.as_bytes().to_vec()),
+        };
+        assert!(ss.deliver(msg, None, Ctx::default()).await);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rec.sent.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{params}: no answer"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sent = rec.sent.lock().unwrap();
+        match &sent[..] {
+            [Message::Response {
+                id: Id::Int(5),
+                result: None,
+                error: Some(e),
+            }] => {
+                assert_eq!(e.code, code, "{params}");
+                if let Some(t) = text {
+                    assert_eq!(e.message, t);
+                }
+            }
+            other => panic!("{params}: {other:?}"),
+        }
+    }
 }
