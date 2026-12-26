@@ -575,16 +575,17 @@ pub(crate) fn parse_uint(b: &[u8]) -> (u64, bool) {
     (v, true)
 }
 
-/// Go `AppendQuote` (encode.go:65) with v1's flags: EscapeForHTML,
-/// EscapeForJS, AllowInvalidUTF8 (each invalid byte becomes U+FFFD).
-pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8]) {
+/// Go `AppendQuote` (encode.go:65) with v1's flags: EscapeForHTML (when
+/// `html`; `Encoder.SetEscapeHTML(false)` turns only it off), EscapeForJS,
+/// AllowInvalidUTF8 (each invalid byte becomes U+FFFD).
+pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8], html: bool) {
     dst.reserve(add(src.len(), 2));
     dst.push(b'"');
     let (mut i, mut n) = (0usize, 0usize);
     while let Some(c) = at(src, n) {
         if c < utf8::RUNE_SELF {
             n = add(n, 1);
-            if !escape_ascii(c) {
+            if !escape_ascii(c) || (!html && matches!(c, b'&' | b'<' | b'>')) {
                 continue;
             }
             dst.extend_from_slice(src.get(i..n.saturating_sub(1)).unwrap_or_default());

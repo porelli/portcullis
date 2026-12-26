@@ -40,7 +40,10 @@ pub use decode::{
     GoDecode, Int32, Int64, JoseDecoder, Mode, ReaderDecoder, SegDecoder, Tok, Token,
     UnmarshalOpts, Unmarshaler,
 };
-pub use encode::{encode, marshal, marshal_indent, Bytes, Encoder, GoEncode, GoStr, GoString};
+pub use encode::{
+    encode, format_float64, marshal, marshal_indent, marshal_no_html, Bytes, Encoder, GoEncode,
+    GoStr, GoString,
+};
 pub use value::{
     grow_cap, GoElem, GoMap, GoTime, Number, RawMessage, Slice, Value, GO_ZERO_TIME_UNIX,
 };

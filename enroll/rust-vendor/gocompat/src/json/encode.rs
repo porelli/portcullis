@@ -22,6 +22,10 @@ thread_local! {
 #[derive(Debug, Default)]
 pub struct Encoder {
     buf: Vec<u8>,
+    /// `Encoder.SetEscapeHTML(false)`: `<`, `>`, `&` written as they are
+    /// (U+2028 / U+2029 stay escaped: EscapeForJS is on either way).
+    /// `false` (the default) = Go's default, HTML-safe.
+    no_html: bool,
 }
 
 /// A Go value `encoding/json` can encode. `go_struct!` implements it for
@@ -115,12 +119,49 @@ pub fn encode<T: GoEncode + ?Sized>(v: &T) -> Vec<u8> {
     b
 }
 
+/// An `Encoder` with `SetEscapeHTML(false)`, `Encode(v)`, the trailing
+/// "\n" trimmed (go-sdk's `jsonMarshal`, `internal/jsonrpc2/messages.go`):
+/// `<`, `>`, `&` unescaped in strings and in raw values, U+2028 / U+2029
+/// still escaped. A [`GoEncode`] whose Go type has a `MarshalJSON` built
+/// on `json.Marshal` writes through [`Encoder::marshal_nested`], so its
+/// subtree stays HTML-escaped as in Go.
+pub fn marshal_no_html<T: GoEncode + ?Sized>(v: &T) -> Vec<u8> {
+    let mut e = Encoder {
+        buf: Vec::new(),
+        no_html: true,
+    };
+    v.encode_go(&mut e);
+    e.buf
+}
+
 impl Encoder {
     /// A Go string (any bytes).
     pub fn string(&mut self, s: &[u8]) {
         // Quoting grows a byte to at most 6 (`\u00XX`), plus the quotes.
         self.grow(s.len().saturating_mul(6).saturating_add(2));
-        super::wire::append_quote(&mut self.buf, s);
+        super::wire::append_quote(&mut self.buf, s, !self.no_html);
+    }
+
+    /// A value whose Go `MarshalJSON` returns `json.Marshal(...)`: its
+    /// bytes are always HTML-escaped, and the outer encoder (escaping or
+    /// not) keeps them as they are.
+    pub fn marshal_nested<T: GoEncode + ?Sized>(&mut self, v: &T) {
+        let outer = self.no_html;
+        self.no_html = false;
+        v.encode_go(self);
+        self.no_html = outer;
+    }
+
+    /// A pre-encoded value written as it is (the caller holds Go's exact
+    /// bytes, e.g. a nested `MarshalJSON`'s output).
+    pub fn raw_bytes(&mut self, b: &[u8]) {
+        self.raw(b);
+    }
+
+    /// One struct member's key and colon (the comma before it unless
+    /// `first`), for a hand-written struct encoder.
+    pub fn key(&mut self, first: &mut bool, name: &str) {
+        self.member(first, name);
     }
 
     /// Raw bytes.
@@ -249,6 +290,42 @@ impl GoEncode for i64 {
     }
     fn is_empty_go(&self) -> bool {
         *self == 0
+    }
+}
+
+/// `jsonwire.AppendFloat(dst, f, 64)`: encoding/json's text for a Go
+/// `float64` ('f' shortest, 'e' below 1e-6 or from 1e21, `e-07` cleaned
+/// to `e-7`). Non-finite values have no JSON text (Go's Marshal fails);
+/// the caller never holds one (every float64 here was parsed from JSON).
+pub fn format_float64(f: f64) -> String {
+    let abs = f.abs();
+    let fmt = if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
+        b'e'
+    } else {
+        b'f'
+    };
+    let mut s = crate::strconv::format_float(f, fmt, -1, 64);
+    if fmt == b'e' {
+        let b = s.as_bytes();
+        let n = b.len();
+        if n >= 4
+            && b.get(n.wrapping_sub(4)) == Some(&b'e')
+            && b.get(n.wrapping_sub(3)) == Some(&b'-')
+            && b.get(n.wrapping_sub(2)) == Some(&b'0')
+        {
+            s.remove(n.wrapping_sub(2));
+        }
+    }
+    s
+}
+
+/// Go `float64`.
+impl GoEncode for f64 {
+    fn encode_go(&self, e: &mut Encoder) {
+        e.raw(format_float64(*self).as_bytes());
+    }
+    fn is_empty_go(&self) -> bool {
+        *self == 0.0
     }
 }
 
@@ -393,6 +470,7 @@ impl GoEncode for RawMessage {
                     in_string = false;
                     e.buf.push(c);
                 }
+                b'<' | b'>' | b'&' if e.no_html => e.buf.push(c),
                 b'<' => e.buf.extend_from_slice(b"\\u003c"),
                 b'>' => e.buf.extend_from_slice(b"\\u003e"),
                 b'&' => e.buf.extend_from_slice(b"\\u0026"),
@@ -498,6 +576,45 @@ impl std::fmt::Debug for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Nested(String);
+    impl GoEncode for Nested {
+        fn encode_go(&self, e: &mut Encoder) {
+            e.marshal_nested(&self.0);
+        }
+    }
+
+    /// SetEscapeHTML(false): `<>&` literal in strings and raw values,
+    /// U+2028 still escaped; a nested json.Marshal keeps its escapes.
+    #[test]
+    fn no_html_mode() {
+        let s = "a<b>&\u{2028}".to_string();
+        assert_eq!(marshal_no_html(&s), b"\"a<b>&\\u2028\"");
+        assert_eq!(marshal(&s), b"\"a\\u003cb\\u003e\\u0026\\u2028\"");
+        let raw = RawMessage(Some(b"{ \"k\": \"<\\u003c\" }".to_vec()));
+        assert_eq!(marshal_no_html(&raw), b"{\"k\":\"<\\u003c\"}");
+        assert_eq!(marshal(&raw), b"{\"k\":\"\\u003c\\u003c\"}");
+        let v = vec![Nested("<".into())];
+        assert_eq!(marshal_no_html(&v), b"[\"\\u003c\"]");
+    }
+
+    #[test]
+    fn float64_text() {
+        for (f, want) in [
+            (0.0, "0"),
+            (-0.0, "-0"),
+            (1.0, "1"),
+            (100.0, "100"),
+            (0.5, "0.5"),
+            (1e-7, "1e-7"),
+            (1e21, "1e+21"),
+            (1e20, "100000000000000000000"),
+            (9007199254740993.0, "9007199254740992"),
+            (1.5e-300, "1.5e-300"),
+        ] {
+            assert_eq!(format_float64(f), want, "{f}");
+        }
+    }
 
     /// Every reallocation goes through `grow` (which zeroes the old
     /// buffer): the buffer's final capacity is the one `grow` chose, so
