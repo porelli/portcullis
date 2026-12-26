@@ -1,0 +1,1620 @@
+{
+  "limits": {
+    "key_max_age_ms": 600000,
+    "max_bytes": 1048576,
+    "refresh_empty_ms": 5000,
+    "refresh_every_ms": 60000,
+    "timeout_ms": 10000
+  },
+  "scenarios": [
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "cold_start",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 1000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 540000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"},{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "unknown_kid_throttled_60s",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 10000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 59999,
+          "token": "r2"
+        },
+        {
+          "at_ms": 60000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 61000,
+          "token": "r9"
+        },
+        {
+          "at_ms": 119999,
+          "token": "r9"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "unknown_kid_after_throttle_fetches",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r9"
+        },
+        {
+          "at_ms": 60000,
+          "token": "r9"
+        },
+        {
+          "at_ms": 119000,
+          "token": "r9"
+        },
+        {
+          "at_ms": 120000,
+          "token": "r9"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "status": 500
+        },
+        {
+          "err": "dial tcp 10.0.0.1:8081: connect: connection refused"
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "before_first_success_5s",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 500"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: Get \"http://jwks.test/certs\": dial tcp 10.0.0.1:8081: connect: connection refused"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 4999,
+          "token": "r1"
+        },
+        {
+          "at_ms": 5000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 10000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 11000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "status": 503
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"},{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "first_success_then_60s",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 503"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r2"
+        },
+        {
+          "at_ms": 5000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 10000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 64000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 65000,
+          "token": "r2"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "rotation_key_removed_at_refresh",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 599999,
+          "token": "r1"
+        },
+        {
+          "at_ms": 600000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 600001,
+          "token": "r2"
+        },
+        {
+          "at_ms": 660000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "status": 500
+        },
+        {
+          "err": "EOF"
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "stale_failed_fetch_keeps_set",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 500"
+          ],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: Get \"http://jwks.test/certs\": EOF"
+          ],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 600000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 601000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 660000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 690000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 720000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 720001,
+          "token": "r2"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"},{\"kid\":\"bad\",\"kty\":\"RSA\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "not json"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "stale_bad_set_keeps_set",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: not a JWK set"
+          ],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: not a JWK set"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 600000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 600000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 660000,
+          "token": "r2"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "location": "http://evil.test/certs",
+          "status": 302
+        },
+        {
+          "location": "%zz",
+          "status": 301
+        },
+        {
+          "location": "/x",
+          "status": 307
+        },
+        {
+          "status": 404
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "redirect_and_statuses",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 302"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: Get \"http://jwks.test/certs\": failed to parse Location header \"%zz\": parse \"%zz\": invalid URL escape \"%zz\""
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 307"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 404"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 5000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 10000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 15000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 20000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]"
+            },
+            {
+              "count": 1048182,
+              "text": " "
+            },
+            {
+              "text": "}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]"
+            },
+            {
+              "count": 1048181,
+              "text": " "
+            },
+            {
+              "text": "}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "size_bound",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: key set too large"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 5000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "no_fetch_without_kid_or_shape",
+      "out": [
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "no kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "malformed or disallowed signature"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "go-jose/go-jose: error in cryptographic primitive"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "go-jose/go-jose: error in cryptographic primitive"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "no kid"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "no_kid"
+        },
+        {
+          "at_ms": 1,
+          "token": "malformed"
+        },
+        {
+          "at_ms": 2,
+          "token": "r1"
+        },
+        {
+          "at_ms": 3,
+          "token": "r1_bad_sig"
+        },
+        {
+          "at_ms": 4,
+          "token": "r1_by_r2"
+        },
+        {
+          "at_ms": 5,
+          "token": "no_kid"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"},{\"crv\":\"P-256\",\"kid\":\"e1\",\"kty\":\"EC\",\"x\":\"TwNw0neXE_gQQCdQFqlJH6kYJ2EvHfCviXykXVfHnL0\",\"y\":\"PGioPUnZqcP87uSvKo5SsJYvbKwe_gCRS8FH20Sy1iE\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "known_kid_bad_sig_no_fetch",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "go-jose/go-jose: error in cryptographic primitive"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "go-jose/go-jose: error in cryptographic primitive"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 1000,
+          "token": "r1_bad_sig"
+        },
+        {
+          "at_ms": 2000,
+          "token": "r1_by_r2"
+        },
+        {
+          "at_ms": 3000,
+          "token": "e1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "stale_bad_sig_refetches",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "err": "go-jose/go-jose: error in cryptographic primitive"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "go-jose/go-jose: error in cryptographic primitive"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1"
+        },
+        {
+          "at_ms": 600000,
+          "token": "r1_bad_sig"
+        },
+        {
+          "at_ms": 600001,
+          "token": "r1_bad_sig"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "block": true,
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"},{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "single_flight_waiters",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            },
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r2",
+          "waiters": 7
+        },
+        {
+          "at_ms": 1000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "block": true,
+          "status": 500
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "single_flight_waiters_failure",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [
+            "mcp-gate: JWKS fetch failed: HTTP 500"
+          ],
+          "results": [
+            {
+              "err": "unknown kid"
+            },
+            {
+              "err": "unknown kid"
+            },
+            {
+              "err": "unknown kid"
+            },
+            {
+              "err": "unknown kid"
+            },
+            {
+              "err": "unknown kid"
+            },
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 0,
+          "token": "r1",
+          "waiters": 5
+        },
+        {
+          "at_ms": 1000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 5000,
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "answers": [
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"}]}"
+            }
+          ],
+          "status": 200
+        },
+        {
+          "body": [
+            {
+              "text": "{\"keys\":[{\"e\":\"AQAB\",\"kid\":\"r1\",\"kty\":\"RSA\",\"n\":\"soL6y-jmHoOcEDYU0a790vFRvLdYeYh1DDPHkUBf9vj5mLyU9N-AFujK1TfkPy77xRAon7ecw7BXgeXRtvZGe1OxGEbnvc-2OxUggEkernGO2dlpgjN1f0qnfkfOCt_J67EIyy4kDjAX-JKX-_ENc2QTkeHW7KuF5DfJZWpHmoUdXSEW_xeABEmbIYk2ZwpnPboPKBzdhMAZdyd5H57Yg4txMC-e32IDOTnt7PegjVi8v-0lC3FK85tQZ0G11pyE3dsEvXAASS0_VCbFe7Lg48VAs-MSmGToBWR4yTgN4oKReQpnUitYgfdvgOKBzo3qG6ftnR2_pHmoPQUsdsnkFw\"},{\"e\":\"AQAB\",\"kid\":\"r2\",\"kty\":\"RSA\",\"n\":\"tsbGi1eHXiSHSX6_bwb8bAJYx-AvJGzRABnIoKTtiLMAbwlfC6opm9QAh4WWy9S3Ce-DppvPSrLxJf07IHBExi2JDWJfkMPsL8Gi6GXSTMnh1aYxdRKtSAGOS1OJvvWflXqjsDeEpASBuitPnRUmBeG3xFz_xJitzanrGUIPlMoH7lXjYQ0z8Pqjws8EO4IRac8CzD1MtswOzFSc9BRxGqz36KNE5clSK8wK6rKv9xSarCiI9tStRbGEinDYWFtra6Hj4wWpsLa0sl_FTAqH9OkiGUJCU7z8pdpKRJYmdw6MwRVcI_wrAHiJp_1HVmRAJJFNI2Bj5xItCnUyot5Hbw\"}]}"
+            }
+          ],
+          "status": 200
+        }
+      ],
+      "name": "clock_backwards",
+      "out": [
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [],
+          "logs": [],
+          "results": [
+            {
+              "err": "unknown kid"
+            }
+          ]
+        },
+        {
+          "fetches": [
+            {
+              "accept": "application/json",
+              "method": "GET",
+              "url": "http://jwks.test/certs"
+            }
+          ],
+          "logs": [],
+          "results": [
+            {
+              "payload": "7b22697373223a22687474703a2f2f6b632e746573742f7265616c6d732f706f727463756c6c6973222c22747970223a22426561726572227d"
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "at_ms": 600000,
+          "token": "r1"
+        },
+        {
+          "at_ms": 0,
+          "token": "r2"
+        },
+        {
+          "at_ms": 659000,
+          "token": "r2"
+        },
+        {
+          "at_ms": 660000,
+          "token": "r2"
+        }
+      ]
+    }
+  ],
+  "tokens": {
+    "e1": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImUxIn0.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.21gzl0qK3N4tC6uUMTEHqsVZ4ArkemWwXkcecqkF5Y_jz8KqLh-pLTKYfIoiYEDq_soMyW-a1uz7-ARWiXCMfg",
+    "malformed": "eyJhbGciOiJub25lIiwia2lkIjoicjEifQ.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.c2ln",
+    "no_kid": "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.c2ln",
+    "r1": "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.GMJ3r2RzhM81V-8XxMjPghsqn3EqE3_ZjnmcjrbfwxdXIIQVxf6QDQIheYurJ9jPxL37XLVyRVcPcJMGRHr9ZZTUt9-KlV4RtDL2A1G-7eowwruX6Hd6sbe9Fd1xR9PP43_4bke6uRVsPtVIVd6BCz_sQsJOD8SvCv4PCQ_wLVXWIZClh-z-pHHc3653v0pIhFKNd0lTBpdXWEPaoRfjSjFvijeDz6K-_kOoGJ1BOrhOpbnRUirnwHr5TWl074e2mUBD-O_YgkdFkDID1XqdJyMAUiFbNnzMEHwACcfBDbuItcYCG0XSvOkL-gmPGwd4D-67ThCqJHz2rf-4UbuZCA",
+    "r1_bad_sig": "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.c2ln",
+    "r1_by_r2": "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.V3WN8wwDP4RmjoAKrbgkeBRd6eh7iLJdDVtcbNAgqRunGBbNCAVDagVy7heRtNy2OzVpg7dX_RV9mZK56AiJJWd5gAfLofxYpX5l_xhb1MxINkqwecmCuUqCFloWbXLVvHcW-6csO9tp4JkfwmOm3M6DxjES65J3zbvfO0WtpMrXVatAf7C492aV8TIiAZd4GsdlHHbMUJ4yeJjb08B7QI5VcLAwduQXYgld9978qdM8MJ1PoQEv9oFbJRN-n_gda2OIzs8ddDmbdp9WkIt5L53EiFh7r2B9pacxlkC4PJeDMry71S-2L4btKfsFxr4S4pd97ZKl0dhGdjvwdn5Vew",
+    "r2": "eyJhbGciOiJSUzI1NiIsImtpZCI6InIyIn0.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.BXkWGgsbom6uqiqv49ijq4pnc9qjhC4wkLiPDP1M_6h4cRDBN4cyCJo2CBe45q84LBeYUXNHHkNnmqhF0R18Xeu1-OuaCOvONYL2DzdyvAE5rxhxA5uQ6MFTtTKIn_A_g1FpCitiEpySIO4iWVMOjcdHdzJs4btz2i8IuCS-05EZFNbxjw1I1AgxRr4nctoAMlXC8dooABgEMvNCs3pCPtfS0FlcOqnuo0FJgpxL_5woITvYRTDB1O9rRrEJ9SQcTpOYiysiU-xm9UfHU-NATUvTj8eAaxfEBf4zfvY40XVoRnd_xUIfyqfEte4nk0I4L365MLyzQEs2mNUo4ZtG_Q",
+    "r9": "eyJhbGciOiJSUzI1NiIsImtpZCI6InI5In0.eyJpc3MiOiJodHRwOi8va2MudGVzdC9yZWFsbXMvcG9ydGN1bGxpcyIsInR5cCI6IkJlYXJlciJ9.lK0yoAvA73_BtmBsUQ0Kw8-yVSBznOIH5X0nxrWZO8rQqboc9LnJVlWDYA5wp95n83XJF8YnyG3ro6qS85iVxlU_LpkFnF7Yn-vOKhZOoRTtIkqxEShcrV-FsdbUapHUawn0C9lnO0vLaQwgC8sIaHOScahsmDdCQ4f3UeNJ5LxKm47TED8oQBqoX9vRyqklgPiWGGVNrZn4JWwqZTFGJCMLuPo2b8w-ewAM069Tpk44wuZVIhWKdt-kGW0MxGF7qEYpZrqAgMIUfRAkNEqPiyjKNKB3HcZbNS3kEYxYZYX9G6W_ZCdUYnDB_m15yzgf0Nzr5yivjjoznIwN02rtPw"
+  },
+  "url": "http://jwks.test/certs"
+}
