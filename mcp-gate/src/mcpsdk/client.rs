@@ -38,7 +38,7 @@
 //! nothing is logged; [`ClientError::log_text`] is the text a caller logs
 //! (E10: no decoder text, upstream fragments clipped).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
@@ -75,6 +75,15 @@ pub const CODE_UNSUPPORTED_METHOD: i64 = -31001;
 const NOTIFY_CANCELLATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// `maxCacheEntries`.
 const MAX_CACHE_ENTRIES: usize = 512;
+/// R15: the most `tools/list` pages a refresh asks for (the bridge's own
+/// `maxToolPages`, internal/bridge/upstream.go).
+pub const MAX_TOOL_PAGES: usize = 100;
+/// R15: the tools cache keeps at most this many pages…
+pub const MAX_TOOLS_CACHE_PAGES: usize = 100;
+/// …and at most this many bytes of results (as received); the oldest
+/// other pages go first, the newest always stays. go-sdk's tools cache
+/// has no bound.
+pub const MAX_TOOLS_CACHE_BYTES: usize = 32 << 20;
 
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -570,7 +579,7 @@ impl Client {
                             }
                             let data = w.data.as_deref().filter(|d| !d.is_empty())?;
                             let mut d = SupportedData::default();
-                            json::unmarshal_bytes(data, &mut d).ok()?;
+                            sdk_unmarshal(data, &mut d).ok()?;
                             let v = negotiate(d.supported.as_slice())?;
                             (v >= V20260728).then(|| v.to_string())
                         });
@@ -607,10 +616,16 @@ impl Client {
         };
         if !SUPPORTED_PROTOCOL_VERSIONS.contains(&res.protocol_version.as_str()) {
             let _ = cs.close().await;
-            return Err(ClientError::leaf(format!(
-                "unsupported protocol version: {}",
-                strconv::quote(&res.protocol_version)
-            )));
+            return Err(ClientError::leaf_log(
+                format!(
+                    "unsupported protocol version: {}",
+                    strconv::quote(&res.protocol_version)
+                ),
+                format!(
+                    "unsupported protocol version: {}",
+                    protocol::quote_clipped(&res.protocol_version)
+                ),
+            ));
         }
         let v = res.protocol_version.clone();
         cs.inner.set_init(res);
@@ -683,6 +698,12 @@ fn plain_decode<T: GoDecode + Default>(raw: &[u8]) -> Result<T, DecodeError> {
     let mut v = T::default();
     sdk_unmarshal(raw, &mut v)?;
     Ok(v)
+}
+
+/// [`plain_decode`] with the result's size in bytes (the tools cache's
+/// bound).
+fn sized_decode<T: GoDecode + Default>(raw: &[u8]) -> Result<(T, usize), DecodeError> {
+    plain_decode(raw).map(|v| (v, raw.len()))
 }
 
 fn sdk_result<T: SdkResult>(raw: &[u8]) -> Result<T, DecodeError> {
@@ -795,6 +816,9 @@ fn meta_bytes(meta: &Meta, inject: Option<&[(&str, Vec<u8>)]>) -> Option<Vec<u8>
 struct CacheEntry<R> {
     result: Arc<R>,
     ttl_ms: i64,
+    /// The result's bytes as received (the tools cache's bound; 0 in the
+    /// others).
+    size: usize,
     received_at: Instant,
 }
 
@@ -825,15 +849,39 @@ impl<R> MethodCache<R> {
         Some(e.result.clone())
     }
 
-    fn put(&self, key: &str, result: Arc<R>, ttl_ms: i64) {
-        lock(&self.0).insert(
+    /// `put` (whatever the TTL: `lookupTool` reads expired pages too),
+    /// bounded (R15): at most [`MAX_TOOLS_CACHE_PAGES`] pages and
+    /// [`MAX_TOOLS_CACHE_BYTES`] bytes, `size` being the page's result as
+    /// received. The oldest other pages are dropped first; the new one
+    /// always stays.
+    fn put(&self, key: &str, result: Arc<R>, ttl_ms: i64, size: usize) {
+        let mut m = lock(&self.0);
+        m.insert(
             key.to_string(),
             CacheEntry {
                 result,
                 ttl_ms,
+                size,
                 received_at: Instant::now(),
             },
         );
+        loop {
+            let bytes = m.values().fold(0usize, |a, e| a.saturating_add(e.size));
+            if m.len() <= MAX_TOOLS_CACHE_PAGES && bytes <= MAX_TOOLS_CACHE_BYTES {
+                return;
+            }
+            let oldest = m
+                .iter()
+                .filter(|(k, _)| k.as_str() != key)
+                .min_by_key(|(_, e)| e.received_at)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    m.remove(&k);
+                }
+                None => return,
+            }
+        }
     }
 
     fn put_cacheable(&self, key: &str, result: Arc<R>, ttl_ms: i64) {
@@ -859,6 +907,7 @@ impl<R> MethodCache<R> {
             CacheEntry {
                 result,
                 ttl_ms,
+                size: 0,
                 received_at: Instant::now(),
             },
         );
@@ -1175,7 +1224,9 @@ impl ClientSession {
             .and_then(|m| m.get(META_KEY_SERVER_INFO))
             .and_then(|v| {
                 let mut i: Option<Implementation> = None;
-                json::unmarshal_bytes(&enc(v), &mut i).ok()?;
+                // decodeMetaValue's remarshal: json.Marshal, then
+                // internal/json (segmentio).
+                sdk_unmarshal(&json::marshal(v), &mut i).ok()?;
                 i
             });
         Ok(InitializeResult {
@@ -1218,8 +1269,8 @@ impl ClientSession {
                 return Ok(r);
             }
         }
-        let mut r: ListToolsResult = s
-            .call(ctx, "tools/list", s.list_params(p), plain_decode)
+        let (mut r, size): (ListToolsResult, usize) = s
+            .call(ctx, "tools/list", s.list_params(p), sized_decode)
             .await?;
         let tools: Vec<Option<Tool>> = std::mem::take(&mut r.tools)
             .into_vec()
@@ -1234,7 +1285,7 @@ impl ClientSession {
         let ttl = r.ttl_ms;
         let r = Arc::new(r);
         if newp {
-            s.tools_cache.put(&p.cursor, r.clone(), ttl);
+            s.tools_cache.put(&p.cursor, r.clone(), ttl, size);
         }
         Ok(r)
     }
@@ -1421,10 +1472,20 @@ impl ClientSession {
 
     /// `refreshTool`: the tools cache dropped, every page listed until
     /// the tool (go-sdk's pagination: bounded by the context only).
+    ///
+    /// R15 (Rust only): go-sdk pages until an empty cursor with no bound
+    /// (a cached page repeating its cursor spins it for ever, past the
+    /// context). Here it stops at a cursor already asked for, after
+    /// [`MAX_TOOL_PAGES`] pages, and when the context is done (checked
+    /// every round, a cache hit included).
     async fn refresh_tool(&self, ctx: &Ctx, name: &str) -> Option<Arc<Tool>> {
         self.inner.tools_cache.invalidate();
         let mut p = ListParams::default();
-        loop {
+        let mut asked: HashSet<String> = HashSet::new();
+        for _ in 0..MAX_TOOL_PAGES {
+            if ctx.err().is_some() || !asked.insert(p.cursor.clone()) {
+                return None;
+            }
             let r = self.list_tools(ctx, &p).await.ok()?;
             for t in r.tools.as_slice().iter().flatten() {
                 if t.name == name {
@@ -1436,6 +1497,7 @@ impl ClientSession {
             }
             p.cursor.clone_from(&r.next_cursor);
         }
+        None
     }
 }
 
@@ -2145,5 +2207,45 @@ fn id_text(id: &Id) -> String {
         Id::None => "<nil>".to_string(),
         Id::Str(s) => s.clone(),
         Id::Int(i) => i.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn keys(c: &MethodCache<u8>) -> usize {
+        lock(&c.0).len()
+    }
+
+    /// R15: the tools cache keeps at most 100 pages; the new page stays.
+    #[test]
+    fn tools_cache_page_cap() {
+        let c: MethodCache<u8> = MethodCache::default();
+        for i in 0..=MAX_TOOLS_CACHE_PAGES {
+            c.put(&format!("c{i}"), Arc::new(0), 0, 1);
+        }
+        assert_eq!(keys(&c), MAX_TOOLS_CACHE_PAGES);
+        let last = format!("c{MAX_TOOLS_CACHE_PAGES}");
+        assert!(lock(&c.0).contains_key(&last));
+    }
+
+    /// R15: the tools cache keeps at most 32 MiB of result bytes; a page
+    /// over the cap alone stays (the call that fetched it uses it).
+    #[test]
+    fn tools_cache_byte_cap() {
+        let c: MethodCache<u8> = MethodCache::default();
+        let half = MAX_TOOLS_CACHE_BYTES / 2;
+        c.put("a", Arc::new(0), 0, half);
+        c.put("b", Arc::new(0), 0, half);
+        assert_eq!(keys(&c), 2);
+        c.put("c", Arc::new(0), 0, 1);
+        assert_eq!(keys(&c), 2);
+        assert!(lock(&c.0).contains_key("c"));
+        c.put("d", Arc::new(0), 0, MAX_TOOLS_CACHE_BYTES.saturating_add(1));
+        assert_eq!(keys(&c), 1);
+        assert!(lock(&c.0).contains_key("d"));
     }
 }

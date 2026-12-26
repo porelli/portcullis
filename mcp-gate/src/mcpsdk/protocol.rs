@@ -2,12 +2,15 @@
 //! as the gate relays them: an upstream's result decoded the way go-sdk's
 //! client decodes it, then encoded the way go-sdk's server writes it.
 //!
-//! Decode (M9, MG4): the client decodes a result with `encoding/json`
-//! (`conn.go`'s `json.Unmarshal(resp.Result, res)`, [`json::unmarshal_bytes`],
-//! keys folded); `CallToolResult`, `GetPromptResult`, `ReadResourceResult`,
+//! Decode (M9, MG4): the client decodes a result with go-sdk's
+//! `internal/json` (`conn.go:446`'s `json.Unmarshal(ac.response.Result,
+//! result)`: segmentio, exact keys, depth 1000, [`sdk_unmarshal`]);
+//! `CallToolResult`, `GetPromptResult`, `ReadResourceResult`,
 //! `PromptMessage`, `Annotations` and `InputRequestMap` have their own
-//! `UnmarshalJSON` over go-sdk's `internal/json` (segmentio, exact keys,
-//! [`sdk_unmarshal`]), and everything under them decodes that way. An
+//! `UnmarshalJSON`, also over `internal/json`, and everything under them
+//! decodes that way (Task 15 fix round 1: Task 13 had the plain structs
+//! and the syntax check on stdlib `encoding/json`, which only its
+//! generator used). An
 //! `any` holds a float64 ([`GoAny`]: numbers rewritten with Go's float64
 //! formatting) except `CallToolResult.structuredContent`
 //! (`UnmarshalUseNumber`: the literal kept).
@@ -1466,20 +1469,20 @@ pub trait SdkResult: GoEncode + Sized {
     fn decode(data: &[u8]) -> Result<Self, DecodeError>;
 }
 
-/// Plain structs: `encoding/json` (keys folded).
-macro_rules! stdlib_result {
+/// Plain structs: go-sdk's `internal/json` (exact keys).
+macro_rules! plain_result {
     ($($t:ty),*) => {$(
         impl SdkResult for $t {
             fn decode(data: &[u8]) -> Result<Self, DecodeError> {
                 let mut v = <$t>::default();
-                json::unmarshal_bytes(data, &mut v)?;
+                sdk_unmarshal(data, &mut v)?;
                 Ok(v)
             }
         }
     )*};
 }
 
-stdlib_result!(
+plain_result!(
     ListToolsResult,
     ListResourcesResult,
     ListResourceTemplatesResult,
@@ -1488,11 +1491,12 @@ stdlib_result!(
     ElicitResult
 );
 
-/// `json.Unmarshal` of a type with its own `UnmarshalJSON`: the syntax
-/// check, then the method on the bytes (`null` included).
+/// `internal/json.Unmarshal` of a type with its own `UnmarshalJSON`: the
+/// syntax and depth check, then the method on the bytes (`null`
+/// included).
 fn custom_unmarshal(data: &[u8]) -> Result<(), DecodeError> {
     let mut raw = RawMessage::default();
-    json::unmarshal_bytes(data, &mut raw)
+    sdk_unmarshal(data, &mut raw)
 }
 
 go_struct! {

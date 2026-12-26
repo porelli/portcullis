@@ -1,6 +1,6 @@
 {
   "class": "R13",
-  "what": "An elicitation/create request from a companion whose requestedSchema has an array property: go-sdk's client checks it (validateElicitArrayProperty) and refuses this one for its missing items, or would accept a well-formed array and run the handler; the Rust client refuses every array property before the handler with the R13 text (elicit_schema.rs does not port arrays). Both answer -32602 and the bridge's handler never runs; the text differs",
+  "what": "An elicitation/create request from a companion whose requestedSchema has an array property without items: go-sdk's client refuses it (validateElicitArrayProperty, missing items) and the Rust client refuses it with the R13 text (elicit_schema.rs does not port arrays). Both answer -32602 and the bridge's handler never runs; only the text differs. The schemas go-sdk accepts and Rust refuses (a well-formed array, pattern, unknown keywords) are pinned in client_elicit_r13_go_accepts.json",
   "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name].posts[post]",
   "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors",
   "cases": [

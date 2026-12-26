@@ -8,8 +8,10 @@ package mcpsdk
 //     (the error text, the message's parts) and jsonrpc.EncodeMessage of
 //     each decoded message;
 //   - protocol_encode.json.gz: the result types the gate passes through,
-//     decoded as go-sdk's client does (encoding/json, conn.go:446, which
-//     reaches the types' own UnmarshalJSON) and encoded as go-sdk's
+//     decoded as go-sdk's client does (conn.go:446: go-sdk's internal/json,
+//     segmentio with exact keys and a depth limit of 1000, reached by
+//     go:linkname as sdkJSONUnmarshal; it calls the types' own
+//     UnmarshalJSON) and encoded as go-sdk's
 //     server answers them: a real mcp.Server whose receiving middleware
 //     returns the decoded value (the bridge's own mechanism), over a
 //     capturing Connection, the answer through jsonrpc.EncodeMessage;
@@ -42,10 +44,17 @@ import (
 	"sync"
 	"testing"
 	"time"
+	_ "unsafe" // go:linkname to go-sdk's internal/json.Unmarshal
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// sdkJSONUnmarshal is go-sdk's internal/json.Unmarshal, the decoder
+// jsonrpc2's AsyncCall.Await uses on every result the client receives.
+//
+//go:linkname sdkJSONUnmarshal github.com/modelcontextprotocol/go-sdk/internal/json.Unmarshal
+func sdkJSONUnmarshal(data []byte, v any) error
 
 // ---------------------------------------------------------------- jsonrpc
 
@@ -662,7 +671,7 @@ func protoTypeCases(ws *wireServer, pt protoType, bases []string, rng *rand.Rand
 			seen[pt.name+"\x00"+in] = true
 			c := protoCase{Type: pt.name, Input: sdkB([]byte(in))}
 			r := pt.fresh()
-			if err := json.Unmarshal([]byte(in), r); err != nil {
+			if err := sdkJSONUnmarshal([]byte(in), r); err != nil {
 				c.Err = sdkB([]byte(err.Error()))
 			} else {
 				c.Answer = sdkB(ws.answer(pt.method, pt.params, r))

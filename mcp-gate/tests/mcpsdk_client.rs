@@ -272,7 +272,7 @@ fn op_outcome<T: json::GoEncode + ?Sized>(
             serde_json::json!({"result": String::from_utf8(json::marshal_no_html(v)).unwrap()})
         }
         Err(e) => {
-            let mut o = serde_json::json!({"err": e.text()});
+            let mut o = serde_json::json!({"err": e.text(), "_log": e.log_text()});
             if let Some(w) = e.rpc_error() {
                 if w.code != 0 {
                     o["code"] = Json::from(w.code);
@@ -362,6 +362,8 @@ async fn run_case(c: &Json) -> Json {
         )
     };
     let mut out = c.clone();
+    // Every error's log text (E10), outside the compared fields.
+    let mut logs: Vec<String> = Vec::new();
     let cctx = Ctx::background().with_timeout(Duration::from_secs(10));
     let cs = client
         .connect(&cctx, &tr, c["version"].as_str().unwrap_or(""))
@@ -377,6 +379,7 @@ async fn run_case(c: &Json) -> Json {
         Err(e) => {
             out["connect"] = Json::from("");
             out["connect_err"] = Json::from(e.text());
+            logs.push(e.log_text());
             closed = true;
             None
         }
@@ -471,6 +474,10 @@ async fn run_case(c: &Json) -> Json {
         let failed = outcome.as_ref().is_some_and(|o| o.get("err").is_some());
         if let Some(oc) = outcome {
             for (k, v) in oc.as_object().unwrap() {
+                if k == "_log" {
+                    logs.push(v.as_str().unwrap().to_string());
+                    continue;
+                }
                 o[k] = v.clone();
             }
         }
@@ -497,6 +504,7 @@ async fn run_case(c: &Json) -> Json {
     out["events"] = Json::from(g.events.clone());
     out["list_changed"] = Json::from(g.changed);
     out["close_err"] = Json::from(close_err);
+    out["_logs"] = Json::from(logs);
     if !rec.fail.is_empty() {
         out["server_fail"] = Json::from(rec.fail);
     }
@@ -511,9 +519,11 @@ fn cases() -> Vec<Json> {
 }
 
 /// The pin files (PORTING.md "Reviewed exceptions").
-const PIN_FILES: [&str; 2] = [
+const PIN_FILES: [&str; 4] = [
     "accepted/client_elicit_r13_array.json",
+    "accepted/client_elicit_r13_go_accepts.json",
     "accepted/client_completion_refused.json",
+    "accepted/client_refresh_r15.json",
 ];
 
 /// The pinned deny-side differences: each case's Go value (one request,
@@ -527,10 +537,23 @@ fn expected(c: &Json) -> Json {
             if pin["name"] != name {
                 continue;
             }
+            if let Some(i) = pin.get("posts_from") {
+                // The tail of the requests from index i (Go sends more).
+                let i = i.as_u64().unwrap() as usize;
+                let posts = want["posts"].as_array_mut().unwrap();
+                let tail: Vec<Json> = posts.split_off(i);
+                assert_eq!(
+                    Json::from(tail),
+                    pin["go"],
+                    "{f}: {name}: the pin's Go value is not the vector's"
+                );
+                posts.extend(pin["rust"].as_array().unwrap().iter().cloned());
+                continue;
+            }
             let slot = match (pin.get("post"), pin.get("field")) {
                 (Some(i), None) => &mut want["posts"][i.as_u64().unwrap() as usize],
                 (None, Some(k)) => &mut want[k.as_str().unwrap()],
-                _ => panic!("{f}: a pin names one post or one field"),
+                _ => panic!("{f}: a pin names one post, one field or posts_from"),
             };
             assert_eq!(
                 *slot, pin["go"],
@@ -614,4 +637,125 @@ async fn delete_on_close() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn max_event_size_enforced() {
     check_named("max_event_size_enforced").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refresh_over_cap() {
+    check_named("v2_refresh_over_cap").await;
+}
+
+// ------------------------------------------------------- Rust-only cases
+
+fn case_named(name: &str) -> Json {
+    cases()
+        .into_iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("no case {name}"))
+}
+
+/// R15: a cached page (ttlMs > 0) whose nextCursor repeats. go-sdk's
+/// refresh would take it from the cache for ever without checking the
+/// context (the oracle can't record it); the Rust client stops at the
+/// repeated cursor and answers the call's -32020 error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refresh_stops_on_cached_repeating_cursor() {
+    let mut c = case_named("v2_refresh_cursor_repeats");
+    for (i, id) in [(2usize, 3), (3, 4), (4, 5)] {
+        c["post"][i]["parts"][0]["data"] = Json::from(format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"ttlMs":60000,"tools":[],"nextCursor":"a"}}}}"#
+        ));
+    }
+    let got = tokio::time::timeout(Duration::from_secs(20), run_case(&c))
+        .await
+        .expect("the refresh must end");
+    assert_eq!(got["ops"][0]["code"], -32020, "{}", got["ops"]);
+    assert_eq!(
+        got["posts"].as_array().unwrap().len(),
+        4,
+        "{}",
+        got["posts"]
+    );
+}
+
+/// Runs `c` and checks E10 on every error: Go's text keeps the
+/// companion's bytes (`secret` appears in some op's or connect's text),
+/// the log text never has them raw (no newline) and clips them at 256.
+async fn assert_logs_clipped(c: &Json, secret: &str) {
+    let got = run_case(c).await;
+    let mut texts: Vec<String> = got["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["err"].as_str().map(str::to_string))
+        .collect();
+    if let Some(e) = got["connect_err"].as_str() {
+        texts.push(e.to_string());
+    }
+    assert!(
+        texts.iter().any(|t| t.contains(secret)),
+        "{}: no error text holds the companion's bytes: {texts:?}",
+        c["name"]
+    );
+    let logs = got["_logs"].as_array().unwrap();
+    assert!(!logs.is_empty(), "{}: no log text", c["name"]);
+    for l in logs {
+        let l = l.as_str().unwrap();
+        assert!(
+            !l.contains(secret),
+            "{}: log text not clipped: {l}",
+            c["name"]
+        );
+        assert!(
+            !l.contains('\n'),
+            "{}: raw newline in the log: {l}",
+            c["name"]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_text_rpc_body_message() {
+    let mut c = case_named("call_http_400_rpc_body");
+    let msg = format!("{}\nRDSECRET1", "x".repeat(300));
+    c["post"][2]["parts"][0]["data"] = Json::from(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": msg}})
+            .to_string(),
+    );
+    assert_logs_clipped(&c, "RDSECRET1").await;
+    // A short message is kept, quoted: its newline escaped.
+    let mut c = case_named("call_http_400_rpc_body");
+    c["post"][2]["parts"][0]["data"] = Json::from(
+        r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"bad\nRDSECRET1"}}"#,
+    );
+    let got = run_case(&c).await;
+    let l = got["_logs"][0].as_str().unwrap();
+    assert!(l.contains(r#""bad\nRDSECRET1""#), "{l}");
+    assert!(!l.contains('\n'), "{l}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_text_session_id_mismatch() {
+    let mut c = case_named("session_id_mismatch");
+    c["post"][2]["headers"][1][1] = Json::from(format!("{}RDSECRET2", "o".repeat(300)));
+    assert_logs_clipped(&c, "RDSECRET2").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_text_content_type() {
+    let mut c = case_named("call_content_type");
+    c["post"][2]["headers"][0][1] = Json::from(format!("text/{}RDSECRET3", "y".repeat(300)));
+    // The media type is lowercased (mime.ParseMediaType) before it is quoted.
+    assert_logs_clipped(&c, "rdsecret3").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_text_protocol_version() {
+    let mut c = case_named("legacy_basic");
+    let data = c["post"][0]["parts"][0]["data"].as_str().unwrap().replace(
+        r#""protocolVersion":"2025-11-25""#,
+        &format!(r#""protocolVersion":"{}\nRDSECRET4""#, "v".repeat(300)),
+    );
+    c["post"][0]["parts"][0]["data"] = Json::from(data);
+    c["ops"] = Json::from(Vec::<Json>::new());
+    assert_logs_clipped(&c, "RDSECRET4").await;
 }

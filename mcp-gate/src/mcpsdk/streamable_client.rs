@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 
 use super::client::{ClientError, Ctx, Kind};
 use super::jsonrpc::{self, Id, Message};
-use super::protocol::Tool;
+use super::protocol::{quote_clipped, Tool};
 use super::server::{self, V20260728};
 
 /// A boxed future borrowing for `'a`.
@@ -330,8 +330,17 @@ fn ctx_url_error(method: &str, u: &gocompat::url::Url, kind: Kind) -> ClientErro
 fn http_error(method: &str, u: &gocompat::url::Url, e: HttpError) -> ClientError {
     match e {
         HttpError::Deadline => ctx_url_error(method, u, Kind::Deadline),
-        HttpError::Text(t) => ClientError::leaf(String::from_utf8_lossy(&t).into_owned()),
+        HttpError::Text(t) => transport_text(&t),
     }
+}
+
+/// An HTTP client error text: it can hold the companion's bytes (a
+/// malformed status line, a header), so its log form is quoted and
+/// clipped (E10).
+fn transport_text(t: &[u8]) -> ClientError {
+    let s = String::from_utf8_lossy(t).into_owned();
+    let log = quote_clipped(&s);
+    ClientError::leaf_log(s, log)
 }
 
 impl StreamConn {
@@ -413,7 +422,7 @@ impl StreamConn {
                     );
                     let log = format!(
                         "standalone SSE request failed (session ID: {}): {}",
-                        self.session(),
+                        quote_clipped(&self.session()),
                         e.log_text()
                     );
                     self.fail_connection(ClientError::leaf_log(text, log));
@@ -583,11 +592,18 @@ impl StreamConn {
                 had
             };
             if !had.is_empty() && had != sid {
-                return Err(ClientError::leaf(format!(
-                    "mismatching session IDs {} and {}",
-                    strconv::quote(&had),
-                    strconv::quote(&sid)
-                )));
+                return Err(ClientError::leaf_log(
+                    format!(
+                        "mismatching session IDs {} and {}",
+                        strconv::quote(&had),
+                        strconv::quote(&sid)
+                    ),
+                    format!(
+                        "mismatching session IDs {} and {}",
+                        quote_clipped(&had),
+                        quote_clipped(&sid)
+                    ),
+                ));
             }
         }
         let Some(for_call) = for_call else {
@@ -610,10 +626,16 @@ impl StreamConn {
                 );
             }
             _ => {
-                return Err(ClientError::leaf(format!(
-                    "{summary}: unsupported content type {}",
-                    strconv::quote_bytes(&ct)
-                )));
+                return Err(ClientError::leaf_log(
+                    format!(
+                        "{summary}: unsupported content type {}",
+                        strconv::quote_bytes(&ct)
+                    ),
+                    format!(
+                        "{summary}: unsupported content type {}",
+                        quote_clipped(&String::from_utf8_lossy(&ct))
+                    ),
+                ));
             }
         }
         Ok(())
@@ -695,11 +717,18 @@ impl StreamConn {
                 retries_without_progress = retries_without_progress.saturating_add(1);
                 if retries_without_progress > self.max_retries {
                     if ctx.err().is_none() {
-                        self.fail_connection(ClientError::leaf(format!(
-                            "{summary}: exceeded {} retries without progress (session ID: {})",
-                            self.max_retries,
-                            self.session()
-                        )));
+                        let sid = self.session();
+                        self.fail_connection(ClientError::leaf_log(
+                            format!(
+                                "{summary}: exceeded {} retries without progress (session ID: {sid})",
+                                self.max_retries
+                            ),
+                            format!(
+                                "{summary}: exceeded {} retries without progress (session ID: {})",
+                                self.max_retries,
+                                quote_clipped(&sid)
+                            ),
+                        ));
                     }
                     return;
                 }
@@ -715,7 +744,8 @@ impl StreamConn {
                                 e.text()
                             ),
                             format!(
-                                "{summary}: failed to reconnect (session ID: {sid}): {}",
+                                "{summary}: failed to reconnect (session ID: {}): {}",
+                                quote_clipped(&sid),
                                 e.log_text()
                             ),
                         ));
@@ -758,16 +788,27 @@ impl StreamConn {
                     we.message,
                     status_text(code)
                 );
-                return Err(ClientError::wrap(
+                // E10: the companion's message is quoted and clipped.
+                let log = format!(
+                    "{summary}: {}: rejected by transport: {}",
+                    quote_clipped(&we.message),
+                    status_text(code)
+                );
+                return Err(ClientError::wrap_log(
                     text,
+                    log,
                     vec![ClientError::wire(we), ClientError::rejected()],
                 ));
             }
         }
         let sid = self.session();
         if code == 404 && !sid.is_empty() {
-            return Err(ClientError::wrap(
+            return Err(ClientError::wrap_log(
                 format!("{summary}: failed to connect (session ID: {sid}): session not found"),
+                format!(
+                    "{summary}: failed to connect (session ID: {}): session not found",
+                    quote_clipped(&sid)
+                ),
                 vec![ClientError::kind(Kind::SessionMissing, "session not found")],
             ));
         }
@@ -992,7 +1033,7 @@ async fn next_chunk(
     tokio::select! {
         r = body.next_chunk(deadline) => r.map_err(|e| match e {
             HttpError::Deadline => ClientError::kind(Kind::Deadline, Kind::Deadline.ctx_text()),
-            HttpError::Text(t) => ClientError::leaf(String::from_utf8_lossy(&t).into_owned()),
+            HttpError::Text(t) => transport_text(&t),
         }),
         k = ctx.done() => Err(ClientError::kind(k, k.ctx_text())),
     }

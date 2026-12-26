@@ -835,6 +835,20 @@ func scScripts() []*scCase {
 		scReq(6, "elicitation/create", `{"message":"m","requestedSchema":{"type":"object","properties":{"a":{"type":"array"}}}}`),
 		scReq(7, "elicitation/create", `null`),
 		scReq(8, "elicitation/create", `{"message":5}`))
+	// Schemas go-sdk's precheck accepts but outside R13's subset: Go
+	// calls the handler, Rust refuses before it.
+	// A $ref property is refused by both (go-sdk sees no type).
+	for _, s := range []struct{ name, schema, root string }{
+		{"go_accepts_items_enum", `{"type":"array","items":{"type":"string","enum":["x","y"]}}`, ``},
+		{"go_accepts_items_anyof", `{"type":"array","items":{"anyOf":[{"const":"x","title":"X"}]}}`, ``},
+		{"go_accepts_pattern", `{"type":"string","pattern":"^x"}`, ``},
+		{"go_accepts_unknown_keyword", `{"type":"string","x-unknown":1}`, ``},
+		{"go_accepts_root_keyword", `{"type":"string"}`, `,"additionalProperties":false`},
+		{"ref_both_refuse", `{"$ref":"#/$defs/s"}`, `,"$defs":{"s":{"type":"string"}}`},
+	} {
+		eli("elicit_r13_"+s.name, []scElicit{{Action: "decline"}},
+			scReq("s1", "elicitation/create", `{"mode":"form","message":"m","requestedSchema":{"type":"object","properties":{"a":`+s.schema+`}`+s.root+`}}`))
+	}
 	eli("sampling_and_roots_declined_32601", nil,
 		scReq("a", "sampling/createMessage", `{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":5}`),
 		scReq("b", "roots/list", `{}`),
@@ -902,6 +916,24 @@ func scScripts() []*scCase {
 		scJSON(scErr(2, -32020, "header mismatch")),
 		scJSON(scRes(3, `{"tools":[{"name":"h","inputSchema":{"type":"object"}}]}`)),
 	), opCall("h", `{"a":"v"}`)))
+	// The -32020 refresh pages tools/list until an empty cursor: go-sdk
+	// has no page cap and no repeat check (R15: Rust stops after 100
+	// pages, or at a cursor it already asked for).
+	overCap := []scResp{scJSON(scErr(2, -32020, "header mismatch"))}
+	for i := 1; i <= 100; i++ {
+		overCap = append(overCap, scJSON(scRes(2+i, fmt.Sprintf(`{"tools":[],"nextCursor":"c%d"}`, i))))
+	}
+	overCap = append(overCap,
+		scJSON(scRes(103, `{"tools":[{"name":"h","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}]}`)),
+		scJSON(scRes(104, scText)))
+	add(scOps(v2("v2_refresh_over_cap", scDisc, overCap...), opCall("h", `{"a":"v"}`)))
+	add(scOps(v2("v2_refresh_cursor_repeats", scDisc,
+		scJSON(scErr(2, -32020, "header mismatch")),
+		scJSON(scRes(3, `{"tools":[],"nextCursor":"a"}`)),
+		scJSON(scRes(4, `{"tools":[],"nextCursor":"a"}`)),
+		scJSON(scRes(5, `{"tools":[],"nextCursor":"a"}`)),
+		scJSON(scErr(6, -32603, "enough")),
+	), opCall("h", `{"a":"v"}`)))
 	add(scOps(v2("v2_discover_unsupported_fallback", `{"supportedVersions":["2025-11-25"]}`,
 		scJSON(scInitID(2, scV1, caps), scSID), scStatus(202), scJSON(scRes(3, `{"tools":[]}`)), scStatus(200)), op("list_tools")))
 	cs[len(cs)-1].Get = []scResp{get405}
@@ -916,6 +948,15 @@ func scScripts() []*scCase {
 	add(scOps(v2("v2_discover_renegotiate", ``,
 		scJSON(scRes(2, scDisc)), scJSON(scRes(3, `{"tools":[]}`))), op("list_tools")))
 	cs[len(cs)-1].Post[0] = scJSON(`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"unsupported","data":{"supported":["2026-07-28","2025-11-25"]}}}`)
+	// -32022's data and the serverInfo _meta decode with go-sdk's
+	// internal/json (exact keys): "SUPPORTED" and "NAME" are ignored.
+	add(scOps(v2("v2_discover_renegotiate_folded_key", ``,
+		scJSON(scInitID(2, scV1, caps), scSID), scStatus(202), scJSON(scRes(3, `{"tools":[]}`)), scStatus(200)), op("list_tools")))
+	cs[len(cs)-1].Post[0] = scJSON(`{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"unsupported","data":{"SUPPORTED":["2026-07-28"]}}}`)
+	cs[len(cs)-1].Get = []scResp{get405}
+	add(scOps(v2("v2_server_info_folded_keys",
+		`{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"NAME":"up","Version":"2","name":"n"}}}`,
+		scJSON(scRes(2, `{"tools":[]}`))), op("list_tools")))
 	// The listen for tools/list_changed (the bridge has a handler): its
 	// acknowledgment, a change, then the stream ends.
 	add(scOps(v2("v2_listen_tools_changed", `{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true}}}`,
