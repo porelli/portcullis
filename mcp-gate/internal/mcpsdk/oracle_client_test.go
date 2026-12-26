@@ -1041,9 +1041,17 @@ func scScripts() []*scCase {
 // JSON-RPC body's ErrRejected, an unsupported content type or a session
 // id mismatch, which Write returns without failing the connection. That
 // is a connect error from the initialize call whose cause is an HTTP
-// status text, and an op's error when a later op reads "connection
-// closed: calling …: " + that op's own cause.
+// status text (or ErrSessionMissing's), and an op whose own write failed
+// that way (`calling "<m>": sending "<m>": <status text>`) when a later
+// op reads "connection closed: calling …: " + that op's cause.
+//
+// Either side of the race may be the one a run lands on, so the marks
+// are taken from the text with or without its "connection closed: "
+// prefix, and every marked outcome (the hand marks too) is recorded
+// bare. scRaces runs on every run of a case before the runs are
+// compared: a case varies only in what the race can't explain.
 func scRaces(c *scCase) {
+	c.RaceClosed = append([]string(nil), c.RaceClosed...)
 	has := map[string]bool{}
 	for _, r := range c.RaceClosed {
 		has[r] = true
@@ -1054,45 +1062,75 @@ func scRaces(c *scCase) {
 			c.RaceClosed = append(c.RaceClosed, r)
 		}
 	}
-	// cause drops the `calling "<method>": ` prefix.
-	cause := func(s string) (string, bool) {
+	const closedPrefix = "connection closed: "
+	bare := func(s string) string { return strings.TrimPrefix(s, closedPrefix) }
+	// split parts `calling "<method>": <cause>`.
+	split := func(s string) (method, cause string, ok bool) {
 		rest, ok := strings.CutPrefix(s, `calling "`)
 		if !ok {
-			return "", false
+			return "", "", false
 		}
-		_, after, ok := strings.Cut(rest, `": `)
-		return after, ok
+		return strings.Cut(rest, `": `)
 	}
-	const initSend = `calling "initialize": sending "initialize": `
-	if c.ConnectErr != nil && strings.HasPrefix(*c.ConnectErr, initSend) {
-		text := strings.TrimPrefix(*c.ConnectErr, initSend)
+	// checkResponse's own texts, the ones Write returns after
+	// failConnection: an HTTP status text, or ErrSessionMissing's 404.
+	// Every other failure of a call (a bad JSON body or SSE event, a
+	// stream's retries) comes from the reader after Write returned, so
+	// the call is always retired "connection closed: " and doesn't race.
+	failed := func(text string) bool {
+		if strings.HasPrefix(text, "failed to connect (session ID: ") && strings.HasSuffix(text, "): session not found") {
+			return true
+		}
 		for code := 100; code < 600; code++ {
 			if st := http.StatusText(code); st != "" && st == text {
-				mark("connect_err")
-				break
+				return true
 			}
+		}
+		return false
+	}
+	const initSend = `calling "initialize": sending "initialize": `
+	if c.ConnectErr != nil && strings.HasPrefix(bare(*c.ConnectErr), initSend) {
+		if text := strings.TrimPrefix(bare(*c.ConnectErr), initSend); failed(text) {
+			mark("connect_err")
 		}
 	}
 	for i, o := range c.Ops {
-		if o.Err == nil || strings.HasPrefix(*o.Err, "connection closed: ") {
+		if o.Err == nil {
 			continue
 		}
-		own, ok := cause(*o.Err)
+		m, own, ok := split(bare(*o.Err))
 		if !ok {
+			continue
+		}
+		if text, ok := strings.CutPrefix(own, `sending "`+m+`": `); !ok || !failed(text) {
 			continue
 		}
 		for _, later := range c.Ops[i+1:] {
 			if later.Err == nil {
 				continue
 			}
-			rest, ok := strings.CutPrefix(*later.Err, "connection closed: ")
+			rest, ok := strings.CutPrefix(*later.Err, closedPrefix)
 			if !ok {
 				continue
 			}
-			if got, ok := cause(rest); ok && got == own {
+			if _, got, ok := split(rest); ok && got == own {
 				mark(fmt.Sprintf("ops.%d", i))
 				break
 			}
+		}
+	}
+	for _, r := range c.RaceClosed {
+		if r == "connect_err" {
+			if c.ConnectErr != nil {
+				s := bare(*c.ConnectErr)
+				c.ConnectErr = &s
+			}
+			continue
+		}
+		var i int
+		if _, err := fmt.Sscanf(r, "ops.%d", &i); err == nil && i < len(c.Ops) && c.Ops[i].Err != nil {
+			s := bare(*c.Ops[i].Err)
+			c.Ops[i].Err = &s
 		}
 	}
 }
@@ -1104,16 +1142,18 @@ func TestOracleClient(t *testing.T) {
 	for _, c := range cases {
 		start := time.Now()
 		first := runSC(t, c)
+		scRaces(first)
 		if testing.Verbose() {
 			t.Logf("client case %s (%v)", c.Name, time.Since(start).Round(time.Millisecond))
 		}
 		want := scMarshal(first)
 		for run := 0; run < 3; run++ {
-			if got := scMarshal(runSC(t, c)); got != want {
+			again := runSC(t, c)
+			scRaces(again)
+			if got := scMarshal(again); got != want {
 				t.Fatalf("%s varies between runs:\n%s\n%s", c.Name, want, got)
 			}
 		}
-		scRaces(first)
 		out = append(out, first)
 	}
 	writeVectors(t, "streamable_client.json.gz", map[string]any{"cases": out})
