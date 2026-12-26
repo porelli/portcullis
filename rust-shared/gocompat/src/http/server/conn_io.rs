@@ -46,6 +46,45 @@ impl Shared {
     }
 }
 
+/// What a closed connection's stream is ([`ConnIo::close_stream`]): Go's
+/// `net.ErrClosed` for every operation.
+struct ClosedIo;
+
+fn closed_err() -> io::Error {
+    io::Error::other("use of closed network connection")
+}
+
+impl tokio::io::AsyncRead for ClosedIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(closed_err()))
+    }
+}
+
+impl tokio::io::AsyncWrite for ClosedIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Err(closed_err()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(closed_err()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(closed_err()))
+    }
+}
+
 /// The stream, whatever a panic elsewhere left in the mutex.
 pub(crate) fn lock_stream(s: &Shared) -> MutexGuard<'_, Box<dyn Io>> {
     match s.0.lock() {
@@ -466,6 +505,21 @@ impl ConnIo {
     pub(crate) async fn shutdown_write(&mut self) {
         let s = self.cr.stream.clone();
         let _ = poll_fn(|cx| Pin::new(&mut **lock_stream(&s)).poll_shutdown(cx)).await;
+    }
+
+    /// `cw.res.conn.rwc.Close()` (chunkWriter.Write's error path,
+    /// server.go:388): the socket is closed at once, while the handler may
+    /// still run, and every later read or write on it (the background
+    /// read's included) fails with `use of closed network connection`.
+    /// Dropping the stream also drops what it carries: the listener's
+    /// connection permit ([`super::Config::max_conns`]), as the gate's
+    /// `slotConn.Close` releases its slot.
+    pub(crate) fn close_stream(&mut self) {
+        let old = {
+            let mut g = lock_stream(&self.cr.stream);
+            std::mem::replace(&mut *g, Box::new(ClosedIo))
+        };
+        drop(old);
     }
 
     /// Go `Reader.Buffered` (bufio.go:336).

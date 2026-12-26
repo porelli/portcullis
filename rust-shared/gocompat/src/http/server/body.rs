@@ -618,6 +618,11 @@ impl Body<'_> {
     }
 
     async fn read_err(&mut self, p: &mut [u8]) -> (usize, Option<Err>) {
+        // After Go's panic (an invalid WriteHeader code) the handler never
+        // runs on in Go: nothing is read, and no 100 Continue goes out.
+        if self.ex.resp.panicked.is_some() {
+            return (0, Some(Err::Text("http: handler panicked".to_string())));
+        }
         // expectContinueReader.Read (server.go:990)
         if let Some(closed) = self.ex.ec {
             if closed {

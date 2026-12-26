@@ -43,8 +43,10 @@
 //! `Context().Done()`; `conn.bufw`'s 4 KiB flushes are kept for them
 //! (conn_io.rs). The background read clears the socket's read deadline
 //! when it starts (`startBackgroundRead`, server.go:737) and follows one
-//! the handler sets later. [`Config::max_conns`] is also mcp-gate's E6 cap
-//! (8192 on the main listener; Go has none).
+//! the handler sets later. A failed write of the answer's body closes the
+//! socket at once (chunkWriter's `rwc.Close()`), the handler still
+//! running. [`Config::max_conns`] is also mcp-gate's E6 cap: `Some(8192)`
+//! on the main listener is the plan's `max_connections` (Go has none).
 //!
 //! Not ported (no server here uses them): TLS, HTTP/2, `Shutdown`,
 //! `ConnState` hooks, `ResponseController.SetWriteDeadline` /
@@ -239,9 +241,12 @@ pub struct Config {
     pub idle_timeout: Option<Duration>,
     /// Connections open at once (`netutil.LimitListener`; None = no cap):
     /// a permit is taken before each Accept, so a connection over the cap
-    /// waits in the listen backlog until one closes. enroll's D12 (1024),
-    /// wg's status port (4), mcp-gate's E6 (8192 on the main listener, a
-    /// cap Go doesn't have).
+    /// waits in the listen backlog until one closes; the permit is
+    /// released when the socket closes (see `TcpIo`). enroll's D12 (1024),
+    /// wg's status port (4), mcp-gate's E6: `max_conns: Some(8192)` on the
+    /// main listener is the mcp-gate plan's `max_connections` (ruled: this
+    /// field, no second one), a cap Go doesn't have; the gate's server
+    /// task wires it.
     pub max_conns: Option<usize>,
 }
 
@@ -351,8 +356,9 @@ pub async fn serve(
         let handler = handler.clone();
         let cfg = cfg.clone();
         tokio::spawn(async move {
-            serve_tcp(stream, handler, &cfg).await;
-            drop(permit);
+            // The permit goes with the socket (TcpIo): released when it
+            // closes.
+            serve_tcp(stream, permit, handler, &cfg).await;
         });
     }
 }
@@ -560,7 +566,12 @@ fn segments<'b>(body: &'b [u8], writes: Option<&[usize]>) -> Vec<&'b [u8]> {
 
 /// Go `conn.serve` (server.go:1953) on one connection.
 /// One accepted TCP connection (`Server.Serve`'s `go c.serve(ctx)`).
-async fn serve_tcp(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &ServerOptions) {
+async fn serve_tcp(
+    stream: TcpStream,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    handler: Arc<dyn Handler>,
+    cfg: &ServerOptions,
+) {
     // newTCPConn (net/tcpsock.go:400): TCP_NODELAY, and the listener's
     // default keep-alive (KeepAliveConfig: 15 s idle, 15 s interval, 9
     // probes; tcpsock.go:213). Errors are ignored, as Go ignores them.
@@ -573,7 +584,10 @@ async fn serve_tcp(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &ServerOpt
     let laddr = addr_text(stream.local_addr());
     let raddr = addr_text(stream.peer_addr());
     serve_io(
-        Box::new(TcpIo(stream)),
+        Box::new(TcpIo {
+            stream,
+            _permit: permit,
+        }),
         laddr,
         raddr,
         handler,
@@ -587,7 +601,15 @@ async fn serve_tcp(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &ServerOpt
 /// `read(2)` loop: tokio's own `poll_read` clears the readiness after a
 /// short read, so a FIN that arrived with the request's last bytes would
 /// not wake the background read (Go's goroutine sees it at once).
-struct TcpIo(TcpStream);
+///
+/// It carries the connection's [`Config::max_conns`] permit, released when
+/// the socket is closed (dropped): at the connection's end, at
+/// chunkWriter's `rwc.Close()` while the handler still runs, or by a
+/// hijacker (x/net's `limitListenerConn.Close`, the gate's `slotConn.Close`).
+struct TcpIo {
+    stream: TcpStream,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
 
 impl AsyncRead for TcpIo {
     fn poll_read(
@@ -596,13 +618,13 @@ impl AsyncRead for TcpIo {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         loop {
-            match self.0.try_read(buf.initialize_unfilled()) {
+            match self.stream.try_read(buf.initialize_unfilled()) {
                 Ok(n) => {
                     buf.advance(n);
                     return Poll::Ready(Ok(()));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    match self.0.poll_read_ready(cx) {
+                    match self.stream.poll_read_ready(cx) {
                         Poll::Ready(Ok(())) => continue,
                         Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                         Poll::Pending => return Poll::Pending,
@@ -620,14 +642,14 @@ impl AsyncWrite for TcpIo {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
+        Pin::new(&mut self.stream).poll_write(cx, buf)
     }
 
     fn poll_flush(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
 
     /// `Shutdown(Write)`.
@@ -635,7 +657,7 @@ impl AsyncWrite for TcpIo {
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -846,12 +868,12 @@ async fn serve_io(
         // w.cancelCtx()
         req.ctx.cancel();
         let streamed = ex.resp.streamed;
+        // Every panic path below ends with c.close()'s finalFlush: what
+        // conn.bufw holds goes out (for a replayed answer nothing is
+        // buffered at those points: a no-op).
         let Some(reply) = reply else {
             io.logf(&format!("http: panic serving {raddr}"));
-            if streamed {
-                // c.close()'s finalFlush: what conn.bufw holds.
-                io.flush().await;
-            }
+            io.flush().await;
             return;
         };
         if let Some(msg) = ex.resp.panicked.take() {
@@ -895,10 +917,12 @@ async fn serve_io(
         drop(reply);
         if let Err(msg) = outcome {
             w.io.logf(&format!("http: panic serving {raddr}: {msg}"));
+            w.io.flush().await;
             return;
         }
         if let Err(msg) = w.finish_request().await {
             w.io.logf(&format!("http: panic serving {raddr}: {msg}"));
+            w.io.flush().await;
             return;
         }
         // c.rwc.SetWriteDeadline(time.Time{}) (server.go:2167).

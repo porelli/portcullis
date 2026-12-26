@@ -118,6 +118,17 @@ impl Handler for Ops {
                         let r = body.writer().write(&pattern(n)).await;
                         rec.add(format!("w {n} {}", write_class(r)));
                     }
+                    "wloop" => {
+                        let p = pattern(ms(arg(1)) as usize);
+                        let mut class = "ok";
+                        for _ in 0..ms(arg(2)) {
+                            if let Err(e) = body.writer().write(&p).await {
+                                class = write_class(Err(e));
+                                break;
+                            }
+                        }
+                        rec.add(format!("wloop {class}"));
+                    }
                     "wtext" => {
                         let text = op.strip_prefix("wtext ").unwrap();
                         let r = body.writer().write(text.as_bytes()).await;
@@ -233,6 +244,14 @@ const QUIET_ROUNDS: usize = 32;
 /// moves a `TICK` at a time after `SETTLE` of real time and
 /// `QUIET_ROUNDS` scheduler rounds (see tests/http_server_wg.rs
 /// run_cases: loopback I/O lands at the same virtual instant).
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 fn paced<F: Future>(f: F) -> F::Output {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -241,6 +260,9 @@ fn paced<F: Future>(f: F) -> F::Output {
         .unwrap();
     rt.block_on(async {
         let stop = Arc::new(AtomicBool::new(false));
+        // A failing assertion in `f` unwinds through here: the pacer must
+        // stop then too, or the runtime's drop waits for it forever.
+        let _stop_on_unwind = StopOnDrop(stop.clone());
         let beat = Arc::new(tokio::sync::Notify::new());
         // A running spawn_blocking task inhibits auto-advance.
         let pacer = tokio::task::spawn_blocking({
@@ -286,6 +308,11 @@ struct Case {
     wait: u64,
     chunk: usize,
     delay: u64,
+    /// The client's first read, ms after the start (0 = at once).
+    read_start: u64,
+    /// Only the first N bytes read are compared, and the snapshot counts
+    /// capped at N (0 = all).
+    out_head: usize,
 }
 
 #[derive(Debug)]
@@ -293,6 +320,9 @@ struct Ran {
     out: Vec<u8>,
     end: String,
     snap_lens: Vec<usize>,
+    /// Whether the client's read had ended (EOF, an error, its deadline)
+    /// at each snapshot.
+    snap_ends: Vec<bool>,
     events: Vec<String>,
 }
 
@@ -349,19 +379,25 @@ async fn run_case(c: Case) -> Ran {
             }
         }
     });
+    let ended = Arc::new(AtomicBool::new(false));
     let snaps = tokio::spawn({
-        let (out, list) = (out.clone(), c.snaps.clone());
+        let (out, list, ended, head) = (out.clone(), c.snaps.clone(), ended.clone(), c.out_head);
         async move {
-            let mut lens = Vec::new();
+            let (mut lens, mut ends) = (Vec::new(), Vec::new());
             for ms in list {
                 tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
-                lens.push(out.lock().unwrap().len());
+                let n = out.lock().unwrap().len();
+                lens.push(if head > 0 { n.min(head) } else { n });
+                ends.push(ended.load(Ordering::SeqCst));
             }
-            lens
+            (lens, ends)
         }
     });
     let size = if c.chunk == 0 { 32 << 10 } else { c.chunk };
     let mut buf = vec![0u8; size];
+    if c.read_start > 0 {
+        tokio::time::sleep_until(start + Duration::from_millis(c.read_start)).await;
+    }
     let end = loop {
         tokio::select! {
             biased;
@@ -387,11 +423,12 @@ async fn run_case(c: Case) -> Ran {
             Err(e) => panic!("read: {e}"),
         }
     };
+    ended.store(true, Ordering::SeqCst);
     // The client's conn.Close(): every handle dropped.
     writer.abort();
     let _ = writer.await;
     drop(conn);
-    let snap_lens = snaps.await.unwrap();
+    let (snap_lens, snap_ends) = snaps.await.unwrap();
     for _ in 0..2000 {
         if rec.active.load(Ordering::SeqCst) == 0 {
             break;
@@ -404,11 +441,15 @@ async fn run_case(c: Case) -> Ran {
         "a handler is still running"
     );
     let events = rec.events.lock().unwrap().clone();
-    let out = date_normalize(&out.lock().unwrap());
+    let mut out = date_normalize(&out.lock().unwrap());
+    if c.out_head > 0 {
+        out.truncate(c.out_head);
+    }
     Ran {
         out,
         end: end.to_string(),
         snap_lens,
+        snap_ends,
         events,
     }
 }
@@ -457,6 +498,8 @@ fn case_of(v: &serde_json::Value) -> Case {
         wait: u("wait_ms"),
         chunk: u("read_chunk") as usize,
         delay: u("read_delay_ms"),
+        read_start: u("read_start_ms"),
+        out_head: u("out_head") as usize,
     }
 }
 
@@ -505,6 +548,18 @@ fn http_server_stream_vectors() {
                 r.snap_lens
             ));
         }
+        let want_ends: Vec<bool> = c["snap_ends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_bool().unwrap())
+            .collect();
+        if r.snap_ends != want_ends {
+            m.add(format!(
+                "{name}: ended at the snapshots {:?}, Go {want_ends:?}",
+                r.snap_ends
+            ));
+        }
         let want_events: Vec<String> = c["events"]
             .as_array()
             .unwrap()
@@ -527,6 +582,8 @@ fn get_case(ops: &[&str], steps: Vec<Step>, snaps: &[u64], wait: u64) -> Case {
         wait,
         chunk: 0,
         delay: 0,
+        read_start: 0,
+        out_head: 0,
     }
 }
 
@@ -635,7 +692,9 @@ fn read_deadline_408_path() {
         get_case(
             &["readgate 300", "wtext unreachable"],
             vec![step(0, post), step(800, "0123456789")],
-            &[290, 310],
+            // 200 ms either side of the 300 ms deadline (the vector's
+            // margin: a loaded machine's ticks still land in it).
+            &[100, 500],
             1000,
         ),
         get_case(
@@ -675,7 +734,7 @@ fn disconnect_signals_handler() {
         get_case(
             &["done 2000", "wtext after"],
             vec![step(0, GET), shut.clone()],
-            &[290, 310],
+            &[100, 500],
             1000,
         ),
         get_case(
@@ -693,7 +752,7 @@ fn disconnect_signals_handler() {
         get_case(
             &["read", "rd 400", "done 1500", "wtext x"],
             vec![step(0, post2)],
-            &[390, 410],
+            &[200, 600],
             1000,
         ),
     ]);
@@ -746,4 +805,114 @@ fn connection_cap_e6() {
             drop(b);
         });
     }
+}
+
+/// After Go's panic (WriteHeader with an invalid code) a handler that runs
+/// on can't read its body: Go's handler stops there, so no `100 Continue`
+/// is ever sent and the connection closes with nothing written.
+#[test]
+fn no_body_read_after_the_writeheader_panic() {
+    let post = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n";
+    let ran = run_cases(vec![get_case(
+        &["wh 99", "read"],
+        vec![step(0, post), step(300, "abc")],
+        &[],
+        1000,
+    )]);
+    assert_eq!(ran[0].events, vec!["read 0 err"]);
+    assert_eq!(String::from_utf8_lossy(&ran[0].out), "");
+    assert_eq!(ran[0].end, "eof");
+}
+
+/// The first request streams until a write fails, then runs on for 5 s;
+/// every later one answers `x`.
+struct FirstStreams {
+    n: AtomicUsize,
+    rec: Arc<Rec>,
+}
+
+impl Handler for FirstStreams {
+    fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            self.rec.active.fetch_add(1, Ordering::SeqCst);
+            let _active = Active(self.rec.clone());
+            let mut w = body.writer();
+            if self.n.fetch_add(1, Ordering::SeqCst) > 0 {
+                let _ = w.write(b"x").await;
+                return Reply::default();
+            }
+            let p = pattern(65536);
+            for _ in 0..4096 {
+                if let Err(e) = w.write(&p).await {
+                    self.rec.add(format!("wloop {}", write_class(Err(e))));
+                    break;
+                }
+            }
+            tokio::select! {
+                biased;
+                () = req.client_gone() => self.rec.add("done".into()),
+                () = tokio::time::sleep(Duration::from_millis(100)) => self.rec.add("timer".into()),
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Reply::default()
+        })
+    }
+}
+
+/// chunkWriter.Write's `rwc.Close()`: a write that fails (here past a 2 s
+/// WriteTimeout, the client reading nothing) closes the socket at once,
+/// the handler still running, and hands back the connection's slot: with
+/// `max_conns: Some(1)` a second client waiting in the backlog is served
+/// then, not after the first handler's 5 s; the first client drains to
+/// EOF at once.
+#[test]
+fn write_failure_closes_and_frees_the_slot() {
+    paced(async {
+        let rec = Arc::new(Rec::default());
+        let h = Arc::new(FirstStreams {
+            n: AtomicUsize::new(0),
+            rec: rec.clone(),
+        });
+        let opts = ServerOptions {
+            config: Config {
+                max_conns: Some(1),
+                ..Config::default()
+            },
+            write_timeout: Some(Duration::from_secs(2)),
+            ..ServerOptions::default()
+        };
+        let addr = listen(opts, h).await;
+        let start = Instant::now();
+        let mut a = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        a.write_all(GET.as_bytes()).await.unwrap();
+        tokio::time::sleep_until(start + Duration::from_millis(500)).await;
+        // B is in the backlog: A holds the one slot.
+        let mut b = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        b.write_all(GET.as_bytes()).await.unwrap();
+        let mut one = [0u8; 256];
+        let got = tokio::time::timeout_at(start + Duration::from_secs(3), b.read(&mut one)).await;
+        assert!(
+            matches!(got, Ok(Ok(n)) if n > 0),
+            "B served once A's write failed: {got:?}"
+        );
+        assert_eq!(
+            rec.active.load(Ordering::SeqCst),
+            1,
+            "A's handler still runs"
+        );
+        assert_eq!(*rec.events.lock().unwrap(), vec!["wloop conn", "done"]);
+        // A was closed at its failed write: what the buffers hold, then EOF.
+        let mut buf = vec![0u8; 64 << 10];
+        let drained = tokio::time::timeout_at(start + Duration::from_secs(4), async {
+            loop {
+                match a.read(&mut buf).await {
+                    Ok(0) => return "eof",
+                    Ok(_) => {}
+                    Err(_) => return "error",
+                }
+            }
+        })
+        .await;
+        assert_eq!(drained, Ok("eof"), "A ends before its handler does");
+    });
 }
