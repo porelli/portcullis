@@ -892,6 +892,194 @@ async fn idle_pool_reuse_and_expiry() {
     s.finish().await;
 }
 
+/// One gzip member of `n` zero bytes (best compression: ~1 KiB per MiB).
+fn gzip_zeros(n: usize) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    e.write_all(&vec![0u8; n]).unwrap();
+    e.finish().unwrap()
+}
+
+/// A server answering one GET with a chunked gzip body made of `members`
+/// (each chunk `split` bytes at most, or the member whole), then the
+/// last chunk; the compressed bytes it managed to write.
+async fn gzip_server(
+    members: impl Iterator<Item = Vec<u8>> + Send + 'static,
+    split: usize,
+) -> (u16, tokio::task::JoinHandle<usize>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let h = tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut r = BufReader::new(&mut s);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            r.read_line(&mut line).await.unwrap();
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let head =
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n";
+        if s.write_all(head.as_bytes()).await.is_err() {
+            return 0;
+        }
+        let mut sent = 0usize;
+        for m in members {
+            for part in m.chunks(split.max(1)) {
+                let mut c = format!("{:x}\r\n", part.len()).into_bytes();
+                c.extend_from_slice(part);
+                c.extend_from_slice(b"\r\n");
+                if s.write_all(&c).await.is_err() {
+                    return sent;
+                }
+                sent += part.len();
+            }
+        }
+        let _ = s.write_all(b"0\r\n\r\n").await;
+        let mut b = [0u8; 1];
+        let _ = s.read(&mut b).await;
+        sent
+    });
+    (port, h)
+}
+
+fn gzip_get(port: u16) -> Request {
+    Request {
+        method: "GET",
+        url: gocompat::url::parse(format!("http://127.0.0.1:{port}/certs").as_bytes()).unwrap(),
+        host: Vec::new(),
+        header: Header::new(),
+        secret_header: Vec::new(),
+        body: Body::None,
+    }
+}
+
+/// A gzip bomb (~10 MiB compressed, 10 GiB of zeros) read chunk by chunk
+/// up to 1 MiB + 1 (the JWKS fetch's `io.LimitReader`) stops there: every
+/// chunk at most 32 KiB, and only a few MiB of the compressed body read
+/// before the caller drops it (Go's gzipReader under a LimitReader reads
+/// as little).
+#[tokio::test]
+async fn gzip_bomb_stops_at_the_callers_limit() {
+    const LIMIT: usize = (1 << 20) + 1;
+    let member = gzip_zeros(1 << 20);
+    let n = (10 << 20) / member.len();
+    let (port, server) = gzip_server(std::iter::repeat_n(member.clone(), n), 1 << 16).await;
+    let client = Client::new(ClientConfig {
+        disable_compression: false,
+        ..config("bridge")
+    });
+    let deadline = Some(Instant::now() + Duration::from_secs(10));
+    let mut r = client.send(gzip_get(port), deadline).await.unwrap();
+    let start = std::time::Instant::now();
+    let mut got = 0usize;
+    while got < LIMIT {
+        let c = r.body.next_chunk(deadline).await.unwrap().unwrap();
+        assert!(
+            !c.is_empty() && c.len() <= 32 * 1024,
+            "chunk of {}",
+            c.len()
+        );
+        assert!(c.iter().all(|&b| b == 0));
+        got += c.len();
+    }
+    assert!(got < LIMIT + 32 * 1024, "{got}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    drop(r);
+    let sent = server.await.unwrap();
+    // The whole bomb is n members; the client stopped after a few.
+    assert!(
+        sent < n * member.len() / 2,
+        "sent {sent} of {}",
+        n * member.len()
+    );
+}
+
+/// Streaming decompression gives what `gunzip_into` gives over the whole
+/// body, bytes and error, however the raw body is split: several members
+/// with header fields, a bad checksum, a truncated member, corrupt
+/// deflate, trailing garbage.
+#[tokio::test]
+async fn gzip_streamed_equals_whole() {
+    let a = gzip_zeros(100_000);
+    let mut named = flate2::GzBuilder::new()
+        .filename("f.txt")
+        .comment("c")
+        .extra(vec![1, 2, 3])
+        .write(Vec::new(), flate2::Compression::fast());
+    {
+        use std::io::Write;
+        named.write_all(b"hello, streamed gzip").unwrap();
+    }
+    let named = named.finish().unwrap();
+    let mut bad_crc = a.clone();
+    let k = bad_crc.len() - 8;
+    bad_crc[k] ^= 1;
+    let truncated = a[..a.len() - 3].to_vec();
+    let mut corrupt = named.clone();
+    corrupt[40] ^= 0xff;
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("two_members", [a.clone(), named.clone()].concat()),
+        ("bad_crc", [named.clone(), bad_crc].concat()),
+        ("truncated", truncated),
+        ("corrupt", corrupt),
+        (
+            "trailing_garbage",
+            [named.clone(), b"not a gzip header".to_vec()].concat(),
+        ),
+        ("trailing_short", [named.clone(), b"xyz".to_vec()].concat()),
+        ("empty_member", gzip_zeros(0)),
+    ];
+    for (name, body) in cases {
+        let mut want = zeroize::Zeroizing::new(Vec::new());
+        let want_err = gocompat::http::client::gunzip_into(&body, None, &mut want)
+            .err()
+            .map(|e| e.text());
+        let clean = matches!(name, "two_members" | "empty_member");
+        assert_eq!(want_err.is_none(), clean, "{name}: {want_err:?}");
+        if name == "trailing_garbage" {
+            assert_eq!(want_err.as_deref(), Some(&b"gzip: invalid header"[..]));
+        }
+        if name == "truncated" || name == "trailing_short" {
+            assert_eq!(want_err.as_deref(), Some(&b"unexpected EOF"[..]));
+        }
+        for split in [1usize, 7, 4096, usize::MAX] {
+            let (port, server) = gzip_server(std::iter::once(body.clone()), split).await;
+            let client = Client::new(ClientConfig {
+                disable_compression: false,
+                ..config("bridge")
+            });
+            let deadline = Some(Instant::now() + Duration::from_secs(10));
+            let mut r = client.send(gzip_get(port), deadline).await.unwrap();
+            let mut got = Vec::new();
+            let mut err = None;
+            loop {
+                match r.body.next_chunk(deadline).await {
+                    Ok(Some(c)) => got.extend_from_slice(&c),
+                    Ok(None) => break,
+                    Err(e) => {
+                        err = Some(e.text());
+                        break;
+                    }
+                }
+            }
+            assert_eq!(err, want_err, "{name} split {split}");
+            if want_err.is_none() {
+                assert_eq!(got, want.to_vec(), "{name} split {split}");
+            }
+            drop(r);
+            client.close_idle();
+            server.abort();
+        }
+    }
+}
+
 /// Runs the futures concurrently (no futures crate).
 async fn futures_join<F: std::future::Future + Send + 'static>(fs: Vec<F>) -> Vec<F::Output>
 where

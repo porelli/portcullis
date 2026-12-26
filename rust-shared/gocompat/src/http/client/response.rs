@@ -7,9 +7,10 @@
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use super::gunzip::{Gunzip, Step, OUT_CHUNK};
 use super::request::trim_string;
 use super::transport::{bad_string, no_eof, Client, Conn, RdErr, BUF_SIZE};
-use super::{push_secret, ClientError};
+use super::ClientError;
 use crate::http::Header;
 
 // ---- textproto
@@ -516,7 +517,10 @@ impl Chunked {
 pub struct BodyStream {
     kind: BodyKind,
     conn: Option<Conn>,
-    gzip: bool,
+    /// The gzip reader when the transport asked for gzip and got it.
+    gz: Option<Gunzip>,
+    /// gzip: the raw body ended (with its error; `None` = clean).
+    raw_end: Option<Option<ClientError>>,
     alive: bool,
     client: Client,
     /// Limited: the bytes left.
@@ -541,7 +545,8 @@ impl BodyStream {
         BodyStream {
             kind,
             conn,
-            gzip,
+            gz: gzip.then(Gunzip::new),
+            raw_end: None,
             alive,
             client,
             left,
@@ -624,26 +629,63 @@ impl BodyStream {
         let Some(mut c) = self.conn.take() else {
             return Ok(out);
         };
+        if self.gz.is_some() {
+            // The gzip reader sits between the caller and bodyEOFSignal: a
+            // gunzip error stops the read before the body's EOF, so Go's
+            // Close drops the connection. Pooled only after a clean gunzip.
+            while !self.gz_read(&mut c, &mut out, usize::MAX, deadline).await? {}
+            self.finish(c);
+            return Ok(out);
+        }
         let res = self.raw_all(&mut c, &mut out, deadline).await;
         let reusable = res.is_ok() && self.alive && !c.saw_eof;
-        if !self.gzip {
-            if reusable {
-                self.client.put_idle(c);
-            }
-            return res.map(|()| out);
-        }
-        let tail = res.err();
-        if matches!(tail, Some(ClientError::Deadline)) {
-            return Err(ClientError::Deadline);
-        }
-        // The gzip reader sits between the caller and bodyEOFSignal: a
-        // gunzip error stops the read before the body's EOF, so Go's Close
-        // drops the connection. Pooled only after a clean gunzip.
-        let plain = gunzip(&out, tail)?;
         if reusable {
             self.client.put_idle(c);
         }
-        Ok(plain)
+        res.map(|()| out)
+    }
+
+    /// gzip: decompresses into `out`, at most `max` bytes, reading the raw
+    /// body only when the gzip reader needs more. Ok(true) at the clean end
+    /// of both; Ok(false) once some bytes were written (or `max` reached).
+    /// The raw body's deadline is [`ClientError::Deadline`] as it is.
+    async fn gz_read(
+        &mut self,
+        c: &mut Conn,
+        out: &mut Zeroizing<Vec<u8>>,
+        max: usize,
+        deadline: Option<Instant>,
+    ) -> Result<bool, ClientError> {
+        let start = out.len();
+        loop {
+            let Some(gz) = self.gz.as_mut() else {
+                return Ok(true);
+            };
+            let room = max.saturating_sub(out.len().saturating_sub(start));
+            match gz.run(self.raw_end.as_ref(), out, room)? {
+                Step::End => return Ok(true),
+                Step::Full => return Ok(false),
+                Step::NeedInput => {}
+            }
+            if out.len() > start {
+                return Ok(false);
+            }
+            match Self::raw_step(
+                self.kind,
+                &mut self.left,
+                &mut self.chunked,
+                c,
+                gz.input(),
+                deadline,
+            )
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => self.raw_end = Some(None),
+                Err(ClientError::Deadline) => return Err(ClientError::Deadline),
+                Err(e) => self.raw_end = Some(Some(e)),
+            }
+        }
     }
 
     /// The next bytes of the body as they arrive (one read of the
@@ -651,7 +693,9 @@ impl BodyStream {
     /// clean end; an error is returned again on every later call, as Go's
     /// body does. A Content-Length body is pooled with its last bytes; a
     /// chunked or to-EOF body at the `None`. A gzip body (compression on)
-    /// comes whole, decompressed, in one chunk.
+    /// comes decompressed, at most 32 KiB per chunk, the raw body read
+    /// only as the gzip reader needs it (so a caller's limit bounds both
+    /// sides, as `io.LimitReader` over Go's gzipReader does).
     pub async fn next_chunk(
         &mut self,
         deadline: Option<Instant>,
@@ -667,21 +711,15 @@ impl BodyStream {
             return Ok(None);
         };
         let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
-        if self.gzip {
-            let res = self.raw_all(&mut c, &mut out, deadline).await;
-            let reusable = res.is_ok() && self.alive && !c.saw_eof;
-            let tail = res.err();
-            let plain = match tail {
-                Some(ClientError::Deadline) => Err(ClientError::Deadline),
-                tail => gunzip(&out, tail),
-            };
-            return match plain {
-                Ok(p) => {
-                    if reusable {
-                        self.client.put_idle(c);
+        if self.gz.is_some() {
+            return match self.gz_read(&mut c, &mut out, OUT_CHUNK, deadline).await {
+                Ok(ended) => {
+                    if ended {
+                        self.finish(c);
+                    } else {
+                        self.conn = Some(c);
                     }
-                    self.done = true;
-                    Ok(if p.is_empty() { None } else { Some(p) })
+                    Ok(if out.is_empty() { None } else { Some(out) })
                 }
                 Err(e) => {
                     self.failed = Some(e.clone());
@@ -769,166 +807,5 @@ async fn read_trailer(c: &mut Conn, deadline: Option<Instant>) -> Result<(), Cli
         Ok(_) => Ok(()),
         Err(TpErr::Rd(RdErr::Eof)) => Err(ClientError::text_of(TRAILER_EOF)),
         Err(e) => Err(e.into_err()),
-    }
-}
-
-// ---- gzip (compress/gzip.Reader, multistream, over the whole body)
-
-/// Decompresses `data` as Go's gzip.Reader reads a body that ends with
-/// `tail` (None = a clean io.EOF).
-fn gunzip(data: &[u8], tail: Option<ClientError>) -> Result<Zeroizing<Vec<u8>>, ClientError> {
-    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
-    gunzip_into(data, tail, &mut out)?;
-    Ok(out)
-}
-
-/// [`gunzip`] for a reader that keeps what was decompressed before an
-/// error (`io.ReadAll` over Go's gzip.Reader: the bytes, then the error).
-/// The partial output after a corrupt stream is best-effort (flate's
-/// chunking), never vector-pinned.
-pub fn gunzip_into(
-    data: &[u8],
-    tail: Option<ClientError>,
-    out: &mut Zeroizing<Vec<u8>>,
-) -> Result<(), ClientError> {
-    let mut pos = 0usize;
-    // Running out of input: the body's own error, else EOF.
-    let short = |tail: &Option<ClientError>, partial: bool| -> ClientError {
-        match tail {
-            Some(e) => e.clone(),
-            None if partial => ClientError::text_of("unexpected EOF"),
-            None => ClientError::text_of("EOF"),
-        }
-    };
-    loop {
-        // readHeader.
-        let rest = data.get(pos..).unwrap_or_default();
-        if rest.is_empty() {
-            return match tail {
-                // The first header's io.EOF ends the body too.
-                None => Ok(()),
-                Some(e) => Err(e),
-            };
-        }
-        let Some(hdr) = rest.get(..10) else {
-            return Err(short(&tail, true));
-        };
-        if hdr.first() != Some(&0x1f) || hdr.get(1) != Some(&0x8b) || hdr.get(2) != Some(&8) {
-            return Err(ClientError::text_of("gzip: invalid header"));
-        }
-        let flg = hdr.get(3).copied().unwrap_or(0);
-        let mut digest = flate2::Crc::new();
-        digest.update(hdr);
-        pos = pos.saturating_add(10);
-        if flg & 4 != 0 {
-            let Some(x) = data.get(pos..pos.saturating_add(2)) else {
-                return Err(short(&tail, true));
-            };
-            digest.update(x);
-            let xlen = usize::from(u16::from_le_bytes([
-                x.first().copied().unwrap_or(0),
-                x.get(1).copied().unwrap_or(0),
-            ]));
-            pos = pos.saturating_add(2);
-            let Some(extra) = data.get(pos..pos.saturating_add(xlen)) else {
-                return Err(short(&tail, true));
-            };
-            digest.update(extra);
-            pos = pos.saturating_add(xlen);
-        }
-        for flag in [8u8, 16u8] {
-            if flg & flag != 0 {
-                // readString: at most 512 bytes with the NUL.
-                let mut i = 0usize;
-                loop {
-                    if i >= 512 {
-                        return Err(ClientError::text_of("gzip: invalid header"));
-                    }
-                    let Some(&b) = data.get(pos.saturating_add(i)) else {
-                        return Err(short(&tail, true));
-                    };
-                    i = i.saturating_add(1);
-                    if b == 0 {
-                        break;
-                    }
-                }
-                if let Some(s) = data.get(pos..pos.saturating_add(i)) {
-                    digest.update(s);
-                }
-                pos = pos.saturating_add(i);
-            }
-        }
-        if flg & 2 != 0 {
-            let Some(x) = data.get(pos..pos.saturating_add(2)) else {
-                return Err(short(&tail, true));
-            };
-            let want = u16::from_le_bytes([
-                x.first().copied().unwrap_or(0),
-                x.get(1).copied().unwrap_or(0),
-            ]);
-            let have = digest.sum().to_le_bytes();
-            if want
-                != u16::from_le_bytes([
-                    have.first().copied().unwrap_or(0),
-                    have.get(1).copied().unwrap_or(0),
-                ])
-            {
-                return Err(ClientError::text_of("gzip: invalid header"));
-            }
-            pos = pos.saturating_add(2);
-        }
-        // The deflate stream.
-        let mut z = flate2::Decompress::new(false);
-        let mut crc = flate2::Crc::new();
-        let mut size: u32 = 0;
-        let start_in = pos;
-        let mut chunk = Zeroizing::new(vec![0u8; 32 * 1024]);
-        loop {
-            let input = data.get(pos..).unwrap_or_default();
-            let before_in = z.total_in();
-            let before_out = z.total_out();
-            let st = z.decompress(input, &mut chunk, flate2::FlushDecompress::None);
-            let used = usize::try_from(z.total_in().saturating_sub(before_in)).unwrap_or(0);
-            let made = usize::try_from(z.total_out().saturating_sub(before_out)).unwrap_or(0);
-            pos = pos.saturating_add(used);
-            let produced = chunk.get(..made).unwrap_or_default();
-            crc.update(produced);
-            size = size.wrapping_add(u32::try_from(made).unwrap_or(u32::MAX));
-            push_secret(out, produced);
-            match st {
-                Ok(flate2::Status::StreamEnd) => break,
-                Ok(_) => {
-                    if used == 0 && made == 0 {
-                        // Needs more input than the body holds.
-                        return Err(short(&tail, true));
-                    }
-                }
-                Err(_) => {
-                    return Err(ClientError::Text(
-                        format!(
-                            "flate: corrupt input before offset {}",
-                            pos.saturating_sub(start_in)
-                        )
-                        .into_bytes(),
-                    ))
-                }
-            }
-        }
-        // The trailer: CRC-32 and size.
-        let Some(t) = data.get(pos..pos.saturating_add(8)) else {
-            return Err(short(&tail, true));
-        };
-        let le = |i: usize| {
-            u32::from_le_bytes([
-                t.get(i).copied().unwrap_or(0),
-                t.get(i.saturating_add(1)).copied().unwrap_or(0),
-                t.get(i.saturating_add(2)).copied().unwrap_or(0),
-                t.get(i.saturating_add(3)).copied().unwrap_or(0),
-            ])
-        };
-        if le(0) != crc.sum() || le(4) != size {
-            return Err(ClientError::text_of("gzip: invalid checksum"));
-        }
-        pos = pos.saturating_add(8);
     }
 }
