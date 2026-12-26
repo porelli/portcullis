@@ -961,6 +961,37 @@ func scScripts() []*scCase {
 	// Mcp-Param-A; Rust's refresh stopped at 100 pages with pages left, so
 	// its cache is lost again and the call is refused (R15).
 	add(scOps(v2("v2_refresh_over_cap", scDisc, overCap...), opCall("h", `{"a":"v"}`), opCall("h", `{"a":"v"}`)))
+	// After a cut refresh, a reset (list_changed, or a later -32020
+	// refresh) doesn't vouch for the cache again (fix round 6, C3): go-sdk's
+	// refresh may still be paging and caching pages Rust never fetched.
+	// "list_changed": the companion's notification lands while go-sdk asks
+	// for page 101 (its answer is the notification, then the page 200 ms
+	// later), so go-sdk invalidates first and then caches page 101: the
+	// later call to h carries Mcp-Param-A. The server answers in request
+	// order, so Rust's next request after its cut (the list_prompts) gets
+	// that stream: the notification reaches both (the page's "prompts"
+	// key gives that list_prompts go-sdk's own result). Rust refuses the
+	// call.
+	cutNote := append([]scResp{}, overCap[:101]...)
+	cutNote = append(cutNote,
+		scSSE(scEv(scNote("notifications/tools/list_changed", `{}`)), scPart{SleepMs: 200},
+			scEv(scRes(103, `{"prompts":[],"tools":[{"name":"h","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}]}`))),
+		scJSON(scRes(104, scText)), scJSON(scRes(105, `{"prompts":[]}`)), scJSON(scRes(106, scText)))
+	add(scOps(v2("v2_refresh_cut_list_changed", scDisc, cutNote...), opCall("h", `{"a":"v"}`), op("list_prompts"), opCall("h", `{"a":"v"}`)))
+	// "second_refresh": page "" holds g; after the cut, a call to g is
+	// answered -32020, and its refresh (go-sdk's and, before round 6,
+	// Rust's) invalidates and finds g on page "" again. go-sdk sends the
+	// call to g and then h; Rust refuses both with nothing sent.
+	cutTwice := []scResp{scJSON(scErr(2, -32020, "header mismatch")),
+		scJSON(scRes(3, `{"tools":[{"name":"g","inputSchema":{"type":"object"}}],"nextCursor":"c1"}`))}
+	for i := 2; i <= 100; i++ {
+		cutTwice = append(cutTwice, scJSON(scRes(2+i, fmt.Sprintf(`{"tools":[],"nextCursor":"c%d"}`, i))))
+	}
+	cutTwice = append(cutTwice,
+		scJSON(scRes(103, `{"tools":[{"name":"h","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}]}`)),
+		scJSON(scRes(104, scText)), scJSON(scErr(105, -32020, "header mismatch")),
+		scJSON(scRes(106, `{"tools":[{"name":"g","inputSchema":{"type":"object"}}]}`)), scJSON(scRes(107, scText)))
+	add(scOps(v2("v2_refresh_cut_second_refresh", scDisc, cutTwice...), opCall("h", `{"a":"v"}`), opCall("g", `{}`), opCall("h", `{"a":"v"}`)))
 	add(scOps(v2("v2_refresh_cursor_repeats", scDisc,
 		scJSON(scErr(2, -32020, "header mismatch")),
 		scJSON(scRes(3, `{"tools":[],"nextCursor":"a"}`)),

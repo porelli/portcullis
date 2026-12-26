@@ -19,10 +19,12 @@
 //!   decoded: multi round-trip is off, an `inputRequests` result is the
 //!   caller's (Tasks 17 / 18).
 //! - 2026-07-28: the request `_meta` on every call, the list / read
-//!   caches (`cache.go`; the tools cache is go-sdk's unbounded `put`, the
-//!   others `putCacheable`, 512 entries), invalid tools dropped from
-//!   `tools/list`, the `Mcp-Param-*` headers from the cached tool and one
-//!   retry after -32020 with a refreshed tool whose bindings differ.
+//!   caches (`cache.go`; the tools cache is go-sdk's `put`, bounded here
+//!   (R15), the others `putCacheable`, 512 entries), invalid tools
+//!   dropped from `tools/list`, the `Mcp-Param-*` headers from the cached
+//!   tool and one retry after -32020 with a refreshed tool whose bindings
+//!   differ, each send through R15's one send invariant
+//!   (`SessionInner::tools_send_gate`).
 //! - Requests from the server (`clientMethodInfos`): `ping`,
 //!   `elicitation/create` (the form / URL checks, `validateElicitSchema`,
 //!   the handler, the answer's schema check: [`super::elicit_schema`]),
@@ -91,9 +93,9 @@ pub const MAX_TOOLS_CACHE_PAGES: usize = 100;
 /// 85 MiB decoded, well under the 1 GiB container limit.
 pub const MAX_TOOLS_CACHE_BYTES: usize = 3 << 20;
 /// R15: the text of a [`Kind::ToolsCache`] refusal. Nothing inside the
-/// session recovers it (only the companion's `tools/list_changed` or a
-/// new session does, and a companion still over the cap loses a page
-/// again), so it asks for nothing to be retried.
+/// session recovers it (only a new session does, and a companion still
+/// over the cap loses a page again), so it asks for nothing to be
+/// retried.
 pub const TOOLS_CACHE_REFUSED: &str = "more tools than Portcullis can keep track of";
 
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -116,12 +118,13 @@ pub enum Kind {
     SessionMissing,
     /// `mcp.ErrConnectionClosed`.
     ConnectionClosed,
-    /// R15 (Rust only): a page of the tools cache was dropped at its cap,
-    /// so the call or list is refused rather than sent without its
-    /// `Mcp-Param-*` headers or refetched (the bridge logs
-    /// `deny:tools_cache`). It lasts until the cache is invalidated
-    /// (`notifications/tools/list_changed`, a -32020 refresh) or the
-    /// session ends; the bridge must not drop its session for it.
+    /// R15 (Rust only): the tools cache is no longer go-sdk's (a page
+    /// dropped at its cap, not kept, or left unfetched by a cut refresh),
+    /// so every `tools/call` and `tools/list` is refused rather than sent
+    /// without its `Mcp-Param-*` headers, with stale ones, or refetched
+    /// (the bridge logs `deny:tools_cache`). It lasts for the rest of the
+    /// session (fix round 6: list_changed and a later -32020 refresh
+    /// don't end it); the bridge must not drop its session for it.
     ToolsCache,
 }
 
@@ -315,8 +318,8 @@ impl ClientError {
         self.is(Kind::ConnectionClosed)
     }
 
-    /// R15: refused because the tools cache dropped a page (the bridge
-    /// maps it to `deny:tools_cache` and its own text naming the
+    /// R15: refused because the tools cache is no longer go-sdk's (the
+    /// bridge maps it to `deny:tools_cache` and its own text naming the
     /// companion).
     pub fn is_tools_cache(&self) -> bool {
         self.is(Kind::ToolsCache)
@@ -856,8 +859,13 @@ impl<R> CacheEntry<R> {
     }
 }
 
-/// `methodCache`. The flag (tools cache, R15) says a page was lost since
-/// the last `invalidate`; it changes only under the map's lock.
+/// `methodCache`. The flag (the tools cache, R15) is the session's
+/// divergence: set when a page go-sdk would hold is missing here (one
+/// dropped at the caps, one not kept, one a cut refresh never fetched),
+/// set only under the map's lock, and never cleared (fix round 6:
+/// `invalidate` empties the map only), so it lasts for the rest of the
+/// ClientSession. [`SessionInner::tools_send_gate`] and `list_tools`
+/// read it.
 struct MethodCache<R>(StdMutex<HashMap<String, CacheEntry<R>>>, AtomicBool);
 
 impl<R> Default for MethodCache<R> {
@@ -867,14 +875,29 @@ impl<R> Default for MethodCache<R> {
 }
 
 impl<R> MethodCache<R> {
-    /// R15: whether a tools page was lost since the last `invalidate`.
-    fn lost(&self) -> bool {
+    /// R15: whether the tools cache diverged from go-sdk's (the unit
+    /// tests; the send paths read it under their own lock).
+    #[cfg(test)]
+    fn diverged(&self) -> bool {
         let _m = lock(&self.0);
         self.1.load(Ordering::SeqCst)
     }
 
     fn get(&self, key: &str) -> Option<Arc<R>> {
+        Self::get_locked(&mut lock(&self.0), key)
+    }
+
+    /// R15: `get` unless the cache diverged (`None`), both under one
+    /// lock, so that a page dropped meanwhile can't be read as a miss.
+    fn get_unless_diverged(&self, key: &str) -> Option<Option<Arc<R>>> {
         let mut m = lock(&self.0);
+        if self.1.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(Self::get_locked(&mut m, key))
+    }
+
+    fn get_locked(m: &mut HashMap<String, CacheEntry<R>>, key: &str) -> Option<Arc<R>> {
         let e = m.get(key)?;
         if e.ttl_ms <= 0 || !e.is_valid() {
             m.remove(key);
@@ -890,8 +913,9 @@ impl<R> MethodCache<R> {
     /// always stays.
     ///
     /// Returns whether a page was lost: one dropped, or this one not kept
-    /// because alone it is over the byte cap (the caller then refuses
-    /// what would need it, R15).
+    /// because alone it is over the byte cap. A loss sets the divergence
+    /// under the same lock (R15: from then on every call and list is
+    /// refused).
     fn put(&self, key: &str, result: Arc<R>, ttl_ms: i64, size: usize) -> bool {
         let mut m = lock(&self.0);
         let size = size.saturating_add(key.len());
@@ -960,14 +984,15 @@ impl<R> MethodCache<R> {
         );
     }
 
+    /// `invalidate`: the map emptied. The divergence stays (R15, fix
+    /// round 6): after a cut or a loss, go-sdk's own refresh may still be
+    /// paging and caching pages Rust never fetched.
     fn invalidate(&self) {
-        let mut m = lock(&self.0);
-        m.clear();
-        self.1.store(false, Ordering::SeqCst);
+        lock(&self.0).clear();
     }
 
     /// R15: pages go-sdk would hold are missing (a refresh cut short).
-    fn mark_lost(&self) {
+    fn mark_diverged(&self) {
         let _m = lock(&self.0);
         self.1.store(true, Ordering::SeqCst);
     }
@@ -1320,13 +1345,15 @@ impl ClientSession {
         let s = &self.inner;
         let newp = s.uses_new_protocol();
         if newp {
-            if let Some(r) = s.tools_cache.get(&p.cursor) {
-                return Ok(r);
-            }
-            // R15: a dropped page may be this one, which go-sdk would
-            // answer from its cache: refused, never refetched.
-            if s.tools_cache.lost() {
-                return Err(s.tools_cache_refused());
+            // R15: once the cache diverged, no list is answered: a miss
+            // may be a page go-sdk still holds (never refetched), and a
+            // hit may be older than go-sdk's page (its refresh after a
+            // call Rust refused lists again). Fix round 6 refuses hits
+            // too; the state lasts for the session.
+            match s.tools_cache.get_unless_diverged(&p.cursor) {
+                None => return Err(s.tools_cache_refused()),
+                Some(Some(r)) => return Ok(r),
+                Some(None) => {}
             }
         }
         let (mut r, size): (ListToolsResult, usize) = s
@@ -1499,13 +1526,7 @@ impl ClientSession {
         o.raw("arguments", &args);
         add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
         let params = o.finish();
-        let (tool, lost) = s.lookup_tool(&p.name);
-        // R15: the tool may be on a dropped page (or one a cut refresh
-        // never fetched), whose Mcp-Param-* bindings go-sdk would still
-        // send: refused, never sent without them and never refetched.
-        if tool.is_none() && lost && s.uses_new_protocol() {
-            return Err(s.tools_cache_refused());
-        }
+        let tool = s.tools_send_gate(&p.name, None)?;
         let res = s
             .call(
                 &ctx.clone().with_tool(tool.clone()),
@@ -1521,9 +1542,10 @@ impl ClientSession {
             {
                 if let Some(fresh) = self.refresh_tool(ctx, &p.name).await {
                     if param_header_paths(tool.as_deref()) != param_header_paths(Some(&fresh)) {
+                        let fresh = s.tools_send_gate(&p.name, Some(fresh))?;
                         return s
                             .call(
-                                &ctx.clone().with_tool(Some(fresh)),
+                                &ctx.clone().with_tool(fresh),
                                 "tools/call",
                                 params,
                                 sdk_result,
@@ -1546,18 +1568,20 @@ impl ClientSession {
     /// every round, a cache hit included).
     ///
     /// A stop of R15's own (the page cap, or a cursor already asked for)
-    /// leaves pages go-sdk would have fetched and cached, so the cache is
-    /// marked lost again (fix round 5): a later call to a tool on one of
-    /// them is refused rather than sent without its `Mcp-Param-*` headers.
-    /// A done context or a failed list stops go-sdk's refresh at the same
-    /// page, so the cache is go-sdk's and nothing is marked (a list
-    /// refused because the cache is already lost keeps it lost).
+    /// leaves pages go-sdk would have fetched and cached, so the cache
+    /// diverges (fix round 5; for the rest of the session since fix round
+    /// 6): every later call is refused rather than sent without its
+    /// `Mcp-Param-*` headers. A done context or a failed list stops
+    /// go-sdk's refresh at the same page, so the cache is go-sdk's and
+    /// nothing is marked. Once diverged (before or during the refresh),
+    /// its later lists are refused, so it finds nothing (or its retry is
+    /// refused by [`SessionInner::tools_send_gate`]).
     async fn refresh_tool(&self, ctx: &Ctx, name: &str) -> Option<Arc<Tool>> {
         self.inner.tools_cache.invalidate();
         let mut p = ListParams::default();
         // Each cursor kept as its SHA-256 (a cursor can be megabytes); a
-        // collision only stops the refresh early (and marks the cache
-        // lost, as a real repeat does).
+        // collision only stops the refresh early (and the cache diverges,
+        // as on a real repeat: deny-side).
         let mut asked: HashSet<Vec<u8>> = HashSet::new();
         for _ in 0..MAX_TOOL_PAGES {
             if ctx.err().is_some() {
@@ -1566,7 +1590,7 @@ impl ClientSession {
             let digest = Sha256::digest(p.cursor.as_bytes()).to_vec();
             if !asked.insert(digest) {
                 // Only a non-empty cursor can repeat: pages are left.
-                self.inner.tools_cache.mark_lost();
+                self.inner.tools_cache.mark_diverged();
                 return None;
             }
             let r = self.list_tools(ctx, &p).await.ok()?;
@@ -1581,7 +1605,7 @@ impl ClientSession {
             p.cursor.clone_from(&r.next_cursor);
         }
         // The page cap with a next cursor still to fetch.
-        self.inner.tools_cache.mark_lost();
+        self.inner.tools_cache.mark_diverged();
         None
     }
 }
@@ -1663,22 +1687,44 @@ impl SessionInner {
         o.finish()
     }
 
-    /// R15's refusal once the tools cache lost a page. The cache is left
-    /// as it is: the lost state lasts until an invalidation go-sdk makes
-    /// too (`notifications/tools/list_changed`, a -32020 refresh) or the
-    /// session ends, so a retry is refused the same way with nothing sent
-    /// (emptying it here would send the retried call without the
-    /// Mcp-Param-* headers go-sdk's cache still has).
+    /// R15's refusal once the tools cache diverged. The cache is left as
+    /// it is and the divergence lasts for the session, so a retry is
+    /// refused the same way with nothing sent.
     fn tools_cache_refused(&self) -> ClientError {
         ClientError::kind(Kind::ToolsCache, TOOLS_CACHE_REFUSED)
     }
 
-    /// `lookupTool`: the first cached tool of that name, and whether the
-    /// cache had lost a page (R15), both read under one lock so that an
-    /// invalidation can't fall between them.
-    fn lookup_tool(&self, name: &str) -> (Option<Arc<Tool>>, bool) {
+    /// R15's one send invariant for the tools cache (fix round 6). On
+    /// 2026-07-28 a `tools/call` takes its `Mcp-Param-*` headers from the
+    /// cached tool (none when it isn't cached), so it goes out only while
+    /// the cache is go-sdk's: built by listings and refreshes in this
+    /// ClientSession with no page dropped, not kept or left unfetched by
+    /// a cut refresh since it began. Every tools/call send path calls
+    /// this last before sending: the call (`refreshed` none: the cached
+    /// tool, `lookupTool`, the first of that name, read under the same
+    /// lock as the divergence, so a page dropped meanwhile can't be read
+    /// as an absent tool) and the retry after a -32020 refresh (the
+    /// refreshed tool). Once the cache diverged, nothing vouches for it
+    /// again in the session — list_changed and a later refresh empty it,
+    /// but go-sdk's own refresh may still be paging and caching pages
+    /// Rust never fetched, and a call Rust refused may have refreshed
+    /// go-sdk's cache — so every call is refused with nothing sent; only
+    /// a new ClientSession starts clean. Below 2026-07-28 there is no
+    /// cache and no header.
+    fn tools_send_gate(
+        &self,
+        name: &str,
+        refreshed: Option<Arc<Tool>>,
+    ) -> Result<Option<Arc<Tool>>, ClientError> {
+        let newp = self.uses_new_protocol();
         let m = lock(&self.tools_cache.0);
-        let tool = m.values().find_map(|e| {
+        if newp && self.tools_cache.1.load(Ordering::SeqCst) {
+            return Err(self.tools_cache_refused());
+        }
+        if refreshed.is_some() {
+            return Ok(refreshed);
+        }
+        Ok(m.values().find_map(|e| {
             e.result
                 .tools
                 .as_slice()
@@ -1686,8 +1732,7 @@ impl SessionInner {
                 .flatten()
                 .find(|t| t.name == name)
                 .map(|t| Arc::new(clone_tool(t)))
-        });
-        (tool, self.tools_cache.1.load(Ordering::SeqCst))
+        }))
     }
 
     /// transport.go's `call` with `Await`'s decode.
@@ -2328,30 +2373,40 @@ mod tests {
         assert_eq!(keys(&c), MAX_TOOLS_CACHE_PAGES);
         let last = format!("c{MAX_TOOLS_CACHE_PAGES}");
         assert!(lock(&c.0).contains_key(&last));
-        assert!(c.lost());
+        assert!(c.diverged());
     }
 
     /// R15: the tools cache keeps at most `MAX_TOOLS_CACHE_BYTES` of
     /// results and keys; a page over the cap alone isn't kept; every loss
-    /// sets the flag, which `invalidate` clears.
+    /// sets the divergence, which nothing clears (fix round 6:
+    /// `invalidate` empties the map only), and `get_unless_diverged`
+    /// answers nothing from then on, a hit included.
     #[test]
     fn tools_cache_byte_cap() {
         let c: MethodCache<u8> = MethodCache::default();
         let half = (MAX_TOOLS_CACHE_BYTES >> 1).saturating_sub(1);
-        assert!(!c.put("a", Arc::new(0), 0, half));
-        assert!(!c.put("b", Arc::new(0), 0, half));
+        assert!(!c.put("a", Arc::new(0), 60_000, half));
+        assert!(!c.put("b", Arc::new(0), 60_000, half));
         assert_eq!(keys(&c), 2);
-        assert!(!c.lost());
-        assert!(c.put("c", Arc::new(0), 0, 1));
+        assert!(!c.diverged());
+        assert!(c.get_unless_diverged("b").unwrap().is_some());
+        assert!(c.put("c", Arc::new(0), 60_000, 1));
         assert_eq!(keys(&c), 2);
         assert!(lock(&c.0).contains_key("c"));
-        assert!(c.lost());
+        assert!(c.diverged());
+        assert!(c.get("c").is_some());
+        assert!(c.get_unless_diverged("c").is_none());
         c.invalidate();
-        assert!(!c.lost());
+        assert_eq!(keys(&c), 0);
+        assert!(c.diverged());
+        assert!(!c.put("e", Arc::new(0), 60_000, 1));
+        assert!(c.diverged());
+        assert!(c.get_unless_diverged("e").is_none());
         // The key's bytes count: a page exactly at the cap with a
         // one-byte key is over it.
+        let c: MethodCache<u8> = MethodCache::default();
         assert!(c.put("d", Arc::new(0), 0, MAX_TOOLS_CACHE_BYTES));
         assert_eq!(keys(&c), 0);
-        assert!(c.lost());
+        assert!(c.diverged());
     }
 }
