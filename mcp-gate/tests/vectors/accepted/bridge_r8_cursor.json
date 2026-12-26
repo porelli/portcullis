@@ -1,0 +1,11 @@
+{
+  "class": "R8",
+  "what": "A direct companion list request (bridge.go forward, via direct) carrying a non-empty cursor the gate didn't issue in this process for this method, person, downstream session and resource: tampered, replayed by another person, in another session, on another resource, on another list method, from before a restart (a new key), or forged (the scope report's gob, deep-nesting and huge-map shapes, raw text). Go forwards the cursor to the companion as it is (and gitea-mcp / mcp-grafana crash or hang on the crafted ones). Rust refuses before anything is sent or minted: JSON-RPC invalid params with the envelope's fixed text (never the cursor), one access-log event per request with decision deny:cursor, via direct, no tool, no arguments, upstream status 0. Through the aggregate the companion's cursor lives inside the aggregate's own envelope (Task 18)",
+  "test": "mcp-gate/tests/bridge_cursor.rs r8_cursor_envelope_through_bridge",
+  "cases": [
+    {"method": "tools/list", "go_allows": true, "go": "forwarded upstream as sent (allow, 200)", "rust": {"code": -32602, "message_prefix": "cursor ", "decision": "deny:cursor", "upstream_status": 0}},
+    {"method": "resources/list", "go_allows": true, "go": "forwarded upstream as sent (allow, 200)", "rust": {"code": -32602, "message_prefix": "cursor ", "decision": "deny:cursor", "upstream_status": 0}},
+    {"method": "resources/templates/list", "go_allows": true, "go": "forwarded upstream as sent (allow, 200)", "rust": {"code": -32602, "message_prefix": "cursor ", "decision": "deny:cursor", "upstream_status": 0}},
+    {"method": "prompts/list", "go_allows": true, "go": "forwarded upstream as sent (allow, 200)", "rust": {"code": -32602, "message_prefix": "cursor ", "decision": "deny:cursor", "upstream_status": 0}}
+  ]
+}

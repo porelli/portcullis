@@ -134,6 +134,11 @@ pub struct LinkDeps {
     pub timeout: Duration,
     /// `emit` (None = no events).
     pub on_event: Option<Arc<dyn Fn(LinkEvent) + Send + Sync>>,
+    /// Go reads `maxResult()` (the event size) and `timeout()` again at
+    /// every connect, from the current snapshot's limits (the identity
+    /// transport keeps `max_result` from the link's creation). None =
+    /// `max_result` and `timeout` above (tests).
+    pub connect_limits: Option<Arc<dyn Fn() -> (u64, Duration) + Send + Sync>>,
 }
 
 /// Why [`Link::session`] has no session.
@@ -320,6 +325,17 @@ impl Link {
         lock(&self.0.st).last_use
     }
 
+    /// Reconcile's idle test, under one lock as Go's: the last use when no
+    /// downstream request is in flight (None = busy).
+    pub fn idle_since(&self) -> Option<Time> {
+        let st = lock(&self.0.st);
+        if st.active.is_empty() {
+            st.last_use
+        } else {
+            None
+        }
+    }
+
     /// `session`: connects on first use (identity first: never
     /// anonymous).
     pub async fn session(&self, ctx: &Ctx) -> Result<ClientSession, LinkError> {
@@ -346,10 +362,13 @@ impl Link {
             }));
         }
         let client = self.client();
-        let max_event =
-            usize::try_from(l.deps.max_result.saturating_add(1 << 20)).unwrap_or(usize::MAX);
+        let (max_result, timeout) = match &l.deps.connect_limits {
+            Some(f) => f(),
+            None => (l.deps.max_result, l.deps.timeout),
+        };
+        let max_event = usize::try_from(max_result.saturating_add(1 << 20)).unwrap_or(usize::MAX);
         let tr = Transport::with_round_trip(&l.endpoint, Arc::new(l.idt.clone()), max_event);
-        let cctx = ctx.clone().with_timeout(l.deps.timeout);
+        let cctx = ctx.clone().with_timeout(timeout);
         let cs = client
             .connect(&cctx, &tr, &l.want)
             .await

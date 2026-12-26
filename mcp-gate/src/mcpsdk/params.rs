@@ -13,6 +13,8 @@
 //! `protocolVersion`, the raw `arguments`) matter; every other field is
 //! decoded for its errors and dropped.
 
+use std::collections::BTreeMap;
+
 use gocompat::go_struct;
 use gocompat::json::{
     self, Any, DecodeError, GoDecode, GoElem, GoMap, Int64, Mode, RawMessage, SegDecoder, Slice,
@@ -361,6 +363,55 @@ fn input_response(data: &[u8]) -> Result<(), DecodeError> {
     Err(sdk_error(
         "cannot determine InputResponse type: expected \"action\", \"role\", or \"roots\" key",
     ))
+}
+
+/// One downstream input response, typed as `unmarshalInputResponse` types
+/// it (the bridge forwards only elicitation answers).
+#[derive(Debug)]
+pub enum InputResponse {
+    /// `*ElicitResult` (the probe found `action` and no `roots`).
+    Elicit(super::protocol::ElicitResult),
+    /// `*ListRootsResult` or `*CreateMessageWithToolsResult`.
+    Other,
+}
+
+go_struct! {
+    decode:
+    /// The params' `inputResponses` member alone.
+    #[derive(Debug, Default)]
+    struct InputResponsesProbe: "struct { InputResponses json.RawMessage \"json:\\\"inputResponses,omitempty\\\"\" }", "" {
+        input_responses: RawMessage => "inputResponses,omitempty",
+    }
+}
+
+/// `CallToolParamsRaw.InputResponses` with its values (the request's
+/// params already passed the server's decode of the whole tree, so an
+/// error here is the same one Go's decode would have refused). Absent or
+/// empty = an empty map (Go: nil or empty; both omitted when forwarded,
+/// both of length 0).
+pub fn input_responses(params: &[u8]) -> Result<BTreeMap<String, InputResponse>, DecodeError> {
+    let mut probe = InputResponsesProbe::default();
+    sdk_unmarshal(params, &mut probe)?;
+    let mut out = BTreeMap::new();
+    let Some(raw) = probe.input_responses.0.as_deref() else {
+        return Ok(out);
+    };
+    let mut m: GoMap<RawMessage> = GoMap(None);
+    sdk_unmarshal(raw, &mut m)?;
+    for (k, v) in m.0.into_iter().flatten() {
+        input_response(v.bytes())?;
+        let mut p = Probe::default();
+        sdk_unmarshal(v.bytes(), &mut p)?;
+        let r = if p.roots.0.is_none() && p.action.0.is_some() {
+            let mut e = super::protocol::ElicitResult::default();
+            sdk_unmarshal(v.bytes(), &mut e)?;
+            InputResponse::Elicit(e)
+        } else {
+            InputResponse::Other
+        };
+        out.insert(k, r);
+    }
+    Ok(out)
 }
 
 /// The content types a list allows (`createMessageWithToolsResultAllow`,

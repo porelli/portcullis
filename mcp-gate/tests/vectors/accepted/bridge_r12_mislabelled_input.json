@@ -1,0 +1,19 @@
+{
+  "class": "R12",
+  "what": "A companion's tools/call result that asks for input (an inputRequests map, even empty, or a requestState: go-sdk server's annotateResultType would label it input_required) while its own resultType says something else. Go's callTool reads res.NeedsInput() (the resultType) and relays the result whole: its input requests reach the person's client unscreened (no form-only / 8-request / roots / sampling screen), and go-sdk's client acts on them. The Rust bridge refuses it outright before anything reaches the person: -32603 with the text below, decision deny:input (set explicitly), status 200 (the companion answered). A correctly labelled result keeps Go's screen",
+  "test": "mcp-gate/tests/bridge_confirm.rs r12_mislabelled_input_refused",
+  "cases": [
+    {
+      "name": "tools/call answer labelled complete with an elicitation request",
+      "go_allows": true,
+      "upstream_result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}},\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "go": "the result relayed to the person's client as it came (decision allow, status 200)",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea asked for input here, which Portcullis doesn't pass on",
+        "decision": "deny:input",
+        "upstream_status": 200
+      }
+    }
+  ]
+}

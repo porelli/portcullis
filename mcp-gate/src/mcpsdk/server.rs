@@ -568,6 +568,9 @@ pub struct ListResult {
     pub cache_scope: String,
     pub next_cursor: String,
     pub items: Vec<Arc<Vec<u8>>>,
+    /// The list is Go's nil slice (`null`): the bridge relays an
+    /// upstream's list as it decoded (`up.Resources`, …).
+    pub nil_items: bool,
 }
 
 impl GoEncode for ListResult {
@@ -584,7 +587,12 @@ impl GoEncode for ListResult {
             .iter()
             .map(|b| RawMessage(Some(b.as_ref().clone())))
             .collect();
-        e.field(&mut first, self.key, &Slice::from_vec(items));
+        let items = if self.nil_items {
+            Slice::nil()
+        } else {
+            Slice::from_vec(items)
+        };
+        e.field(&mut first, self.key, &items);
         e.end_object();
     }
 }
