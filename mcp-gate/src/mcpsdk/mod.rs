@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod cursor;
+pub mod elicit_schema;
 pub mod features;
 pub mod jsonrpc;
 pub mod params;

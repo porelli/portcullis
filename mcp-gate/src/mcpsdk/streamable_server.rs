@@ -40,6 +40,8 @@ use super::sse;
 const PROTOCOL_VERSION_HEADER: &[u8] = b"Mcp-Protocol-Version";
 const SESSION_ID_HEADER: &[u8] = b"Mcp-Session-Id";
 const LAST_EVENT_ID_HEADER: &[u8] = b"Last-Event-ID";
+/// E2: no session or stream id without the CSPRNG (Go's is fatal).
+const RNG_FAILED: &str = "no random source for an id";
 
 /// `DefaultStreamKeepAlive`.
 pub const DEFAULT_STREAM_KEEP_ALIVE: Duration = Duration::from_secs(30);
@@ -286,8 +288,17 @@ impl Connection for StreamConn {
             if response_to.is_valid() {
                 g.requests.remove(&response_to);
             }
+            // deliverLocked: `done` first, and Write drops a done stream
+            // whatever the delivery gave (a client gone mid-call leaves
+            // no stream behind).
             let done = g.requests.is_empty() && !s.id.is_empty();
             let Some(tx) = g.tx.clone() else {
+                if done {
+                    if let Some(d) = g.done.take() {
+                        d.cancel();
+                    }
+                    lock(&state).streams.remove(&s.id);
+                }
                 return Err(
                     "rejected by transport: undelivered message: stream not connected or already closed"
                         .to_string(),
@@ -554,6 +565,14 @@ impl Handler {
         lock(&self.inner.sessions)
             .get(id)
             .map(|i| i.session.clone())
+    }
+
+    /// A session's open streams and in-flight request routes (the
+    /// standalone stream `""` counts as one), for tests.
+    pub fn open_streams(&self, id: &str) -> Option<(usize, usize)> {
+        let conn = lock(&self.inner.sessions).get(id).map(|i| i.conn.clone())?;
+        let st = lock(&conn.state);
+        Some((st.streams.len(), st.request_streams.len()))
     }
 
     /// `closeAll`.
@@ -841,7 +860,9 @@ impl Handler {
         let Some(server) = server else {
             return error("no server available", 400);
         };
-        let session_id = server.new_session_id();
+        let Ok(session_id) = server.new_session_id() else {
+            return error(RNG_FAILED, 503);
+        };
         let conn = StreamConn::new(session_id.clone(), false, self.inner.opts.keep_alive);
         let weak = Arc::downgrade(&self.inner);
         let key = session_id.clone();
@@ -947,7 +968,9 @@ impl Handler {
             }
             return status_only(202);
         }
-        let stream_id = super::server::rand_text();
+        let Ok(stream_id) = super::server::rand_text() else {
+            return error(RNG_FAILED, 503);
+        };
         let stream = Stream::new(stream_id.clone(), post.calls.clone(), post.is_listen);
         let mut preset = Header::new();
         preset.set(b"Cache-Control", b"no-cache, no-transform");
@@ -966,7 +989,14 @@ impl Handler {
         }
         {
             let mut st = lock(&conn.state);
-            for id in &post.calls {
+            // Go ranges over its calls map (random order: with several
+            // ids in flight the one named is any of them, D3); the
+            // first in message order is one of Go's outcomes.
+            let ids = post.incoming.iter().filter_map(|m| match m {
+                Message::Request { id, .. } if id.is_valid() => Some(id),
+                _ => None,
+            });
+            for id in ids {
                 if st.request_streams.contains_key(id) {
                     drop(st);
                     return json_rpc_error(
@@ -1020,7 +1050,13 @@ impl Handler {
         g.tx = None;
         g.done = None;
         drop(g);
-        base.cancel.cancel();
+        // Only a propagated context ends with the request (Go's
+        // r.Context()); otherwise the handlers run to completion, as
+        // go-sdk's detached context does, and their late answers drop
+        // the stream in `write`.
+        if propagate {
+            base.cancel.cancel();
+        }
         streamed()
     }
 

@@ -31,6 +31,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,7 +52,48 @@ type ssStep struct {
 	Status int                 `json:"status,omitempty"`
 	Header map[string][]string `json:"header,omitempty"`
 	TE     []string            `json:"te,omitempty"`
+	Close  bool                `json:"close,omitempty"` // resp.Close: the server ends the connection
 	Data   string              `json:"data"`
+}
+
+// ssSlow is a run's slow tools (op addslow): slow waits 200 ms unless its
+// context ends first; slowstate reports how many slow calls returned and
+// how many saw their context cancelled; elicitschema asks with a real
+// companion's schema (nextcloud-mcp-server's LoginConfirmation) and
+// returns the answer.
+type ssSlow struct {
+	mu              sync.Mutex
+	done, cancelled int
+}
+
+func (sl *ssSlow) add(s *mcp.Server) {
+	s.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+		}
+		sl.mu.Lock()
+		sl.done++
+		if ctx.Err() != nil {
+			sl.cancelled++
+		}
+		sl.mu.Unlock()
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"slow": true}}, nil
+	})
+	s.AddTool(&mcp.Tool{Name: "slowstate", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sl.mu.Lock()
+		defer sl.mu.Unlock()
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"done": sl.done, "cancelled": sl.cancelled}}, nil
+	})
+	s.AddTool(&mcp.Tool{Name: "elicitschema", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var schema any
+		_ = json.Unmarshal([]byte(`{"description":"Schema for login confirmation elicitation.","properties":{"acknowledged":{"default":false,"description":"Check this box after completing login at the provided URL","title":"Acknowledged","type":"boolean"}},"title":"LoginConfirmation","type":"object"}`), &schema)
+		res, err := req.Session.Elicit(ctx, &mcp.ElicitParams{Message: "log in", RequestedSchema: schema})
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"action": res.Action, "content": res.Content}}, nil
+	})
 }
 
 type ssCase struct {
@@ -369,6 +411,85 @@ func ssScripts() []*ssCase {
 		ssPost("", call(20, "subscriptions/listen", `{`+ssMeta26+`}`), "tok-alice", v, m("subscriptions/listen")...),
 		ssPost("", call(21, "subscriptions/listen", `{`+ssMeta26+`,"notifications":{}}`), "tok-alice", v, m("subscriptions/listen")...),
 	)
+
+	// A client that goes away mid-call: the handler runs to its end, its
+	// context never cancelled (jsonrpc2's is detached from the request).
+	slow := func(id int, h, version string, extra ...[2]string) *ssStep {
+		s := ssPost(h, call(id, "tools/call", `{"name":"slow","arguments":{}}`), "tok-alice", version, extra...)
+		s.Op = "send"
+		return s
+	}
+	state := func(id int, version string, extra ...[2]string) *ssStep {
+		return ssPost("", call(id, "tools/call", `{"name":"slowstate","arguments":{}}`), "tok-alice", version, extra...)
+	}
+	steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps,
+		slow(2, "a", "2025-11-25", sid()),
+		&ssStep{Op: "close", H: "a"},
+		&ssStep{Op: "sleep", N: 300},
+		state(3, "2025-11-25", sid()),
+		ssPost("", call(4, "tools/call", `{"name":"slow","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		state(5, "2025-11-25", sid()),
+	)
+	add("disconnect mid-call", "stateful", steps...)
+	add("disconnect mid-call stateless", "stateless",
+		&ssStep{Op: "addslow"},
+		slow(2, "a", "2025-11-25"),
+		&ssStep{Op: "close", H: "a"},
+		&ssStep{Op: "sleep", N: 300},
+		state(3, "2025-11-25"),
+	)
+
+	// notifications/cancelled: go-sdk's canceller decodes CancelledParams
+	// (segmentio, UseNumber) and MakeID; a decode or ID error cancels
+	// nothing.
+	for _, p := range []string{
+		`{"requestId":2}`,
+		`{"requestId":2.0}`,
+		`{"requestId":2.5}`,
+		`{"requestId":2e0}`,
+		`{"requestId":"2"}`,
+		`{"requestId":2,"reason":5}`,
+		`{"requestId":2,"_meta":1}`,
+		`{"requestId":2,"reason":"r","_meta":{}}`,
+		`{"requestId":2,"REQUESTID":3}`,
+		`{"requestId":true}`,
+		`{"requestId":null}`,
+		`null`,
+		``,
+	} {
+		body := `{"jsonrpc":"2.0","method":"notifications/cancelled"}`
+		if p != "" {
+			body = `{"jsonrpc":"2.0","method":"notifications/cancelled","params":` + p + `}`
+		}
+		steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+		steps = append(steps,
+			slow(2, "a", "2025-11-25", sid()),
+			ssPost("", body, "tok-alice", "2025-11-25", sid()),
+			&ssStep{Op: "sleep", N: 300},
+			state(3, "2025-11-25", sid()),
+		)
+		add("cancelled "+p, "stateful", steps...)
+	}
+
+	// Elicitation answers with a schema: accepted (defaults applied),
+	// refused content, cancel.
+	for _, answer := range []string{
+		`{"action":"accept","content":{}}`,
+		`{"action":"accept","content":{"acknowledged":true,"x":"y"}}`,
+		`{"action":"accept","content":{"acknowledged":"yes"}}`,
+		`{"action":"accept"}`,
+		`{"action":"cancel"}`,
+	} {
+		steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+		steps = append(steps,
+			ssPost("a", call(2, "tools/call", `{"name":"elicitschema","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+			&ssStep{Op: "frames", H: "a", N: 1},
+			ssPost("", `{"jsonrpc":"2.0","id":1,"result":`+answer+`}`, "tok-alice", "2025-11-25", sid()),
+			&ssStep{Op: "rest", H: "a"},
+		)
+		add("elicit schema "+answer, "stateful", steps...)
+	}
 	return cases
 }
 
@@ -414,6 +535,7 @@ func ssRecord(step *ssStep, resp *http.Response, sid *string) {
 		step.Header[k] = vs
 	}
 	step.TE = resp.TransferEncoding
+	step.Close = resp.Close
 }
 
 // ssFrames reads n SSE frames (each ends with a blank line).
@@ -489,9 +611,25 @@ func ssRun(t *testing.T, c *ssCase) []*ssStep {
 			}
 			s.Data = string(b)
 			sc.c.Close()
+		case "send":
+			// The request alone: nothing is read (the answer may never
+			// come before the client goes).
+			nc, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer nc.Close()
+			if _, err := nc.Write(ssRequest(&s, sid)); err != nil {
+				t.Fatal(err)
+			}
+			conns[s.H] = &ssConn{c: nc}
 		case "close":
 			conns[s.H].c.Close()
 			time.Sleep(50 * time.Millisecond)
+		case "sleep":
+			time.Sleep(time.Duration(s.N) * time.Millisecond)
+		case "addslow":
+			(&ssSlow{}).add(srv)
 		case "addtool":
 			srv.AddTool(&mcp.Tool{Name: s.Tool, InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				return &mcp.CallToolResult{}, nil

@@ -205,8 +205,8 @@ fn go_type_name(v: &Value) -> &'static str {
     }
 }
 
-/// `MakeID` on the decoded `any`.
-fn make_id(v: &Value) -> Result<Id, JsonRpcError> {
+/// `MakeID` on the decoded `any` (also the canceller's).
+pub(crate) fn make_id(v: &Value) -> Result<Id, JsonRpcError> {
     match v {
         Value::Null => Ok(Id::None),
         Value::String(s) => Ok(Id::Str(s.clone())),

@@ -1,0 +1,296 @@
+{
+  "class": "R13",
+  "what": "An accepted elicitation answer whose requestedSchema is outside the subset elicit_schema.rs ports (another keyword or spelling, another value type, a non-object or boolean schema, arrays, nested objects, pattern, $ref, oneOf beside enum or on a non-string property): Rust fails Elicit with the R13 text (the gate declines), where Go checks it with jsonschema-go and may accept (go_allows) or refuse with its own text",
+  "vector": "mcp-gate/tests/vectors/oracle/elicit_schema.json.gz cases[name]",
+  "test": "mcp-gate/tests/mcpsdk_server.rs elicit_schema_vectors",
+  "cases": [
+    {
+      "name": "r13_enum_with_oneof",
+      "go_allows": false,
+      "go": [
+        "err:elicitation result content does not match requested schema: validating root: validating /properties/a: oneOf: did not validate against any of [<anonymous schema>]"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has oneOf beside enum or on a non-string type"
+    },
+    {
+      "name": "r13_pattern",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"pattern\""
+    },
+    {
+      "name": "r13_pattern_bad",
+      "go_allows": false,
+      "go": [
+        "err:jsonschema.Schema: <anonymous schema>: pattern: error parsing regexp: missing closing ): `(`"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"pattern\""
+    },
+    {
+      "name": "r13_additional_false",
+      "go_allows": false,
+      "go": [
+        "err:elicitation result content does not match requested schema: validating root: unexpected additional properties [\"b\"]"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the root has the keyword \"additionalProperties\""
+    },
+    {
+      "name": "r13_ref",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" has unsupported type \"\", only string, number, integer, boolean, and array are allowed"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the root has the keyword \"$defs\""
+    },
+    {
+      "name": "r13_allof",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the root has the keyword \"allOf\""
+    },
+    {
+      "name": "r13_array_enum",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":[\"x\"]}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"items\""
+    },
+    {
+      "name": "r13_array_anyof",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":[\"x\"]}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"items\""
+    },
+    {
+      "name": "r13_array_no_items",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" is array but missing 'items' definition"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" is an array (not ported)"
+    },
+    {
+      "name": "r13_extra_key",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"x-ui\""
+    },
+    {
+      "name": "r13_case_key",
+      "go_allows": false,
+      "go": [
+        "err:elicitation result content does not match requested schema: validating root: validating /properties/a: minLength: \"x\" contains 1 Unicode code points, fewer than 5"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"MinLength\""
+    },
+    {
+      "name": "r13_root_case_key",
+      "go_allows": false,
+      "go": [
+        "err:elicitation result content does not match requested schema: validating root: validating /properties/a: type: 1 has type \"integer\", want \"string\""
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the root has the keyword \"Properties\""
+    },
+    {
+      "name": "r13_property_null",
+      "go_allows": false,
+      "go": [
+        "err:jsonschema: schema at /properties/a is nil"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" is not an object"
+    },
+    {
+      "name": "r13_property_true",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" has unsupported type \"\", only string, number, integer, boolean, and array are allowed"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" is not an object"
+    },
+    {
+      "name": "r13_properties_array",
+      "go_allows": false,
+      "go": [
+        "err:json: cannot unmarshal array into Go struct field .properties of type map[string]*jsonschema.Schema"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties is not an object"
+    },
+    {
+      "name": "r13_required_string",
+      "go_allows": false,
+      "go": [
+        "err:json: cannot unmarshal string into Go struct field .required of type []string"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): required is not an array"
+    },
+    {
+      "name": "r13_title_number",
+      "go_allows": false,
+      "go": [
+        "err:json: cannot unmarshal number into Go struct field .title of type string"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): title is not a string"
+    },
+    {
+      "name": "r13_minlength_frac",
+      "go_allows": false,
+      "go": [
+        "err:not an integer value"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/minLength is not an int32 integer"
+    },
+    {
+      "name": "r13_minlength_big",
+      "go_allows": false,
+      "go": [
+        "err:integer is out of range"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/minLength is not an int32 integer"
+    },
+    {
+      "name": "r13_type_array",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" has unsupported type \"\", only string, number, integer, boolean, and array are allowed"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/type is not a string"
+    },
+    {
+      "name": "r13_root_type_number",
+      "go_allows": false,
+      "go": [
+        "err:invalid value for \"type\": \"5\""
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): type is not a string"
+    },
+    {
+      "name": "r13_oneof_entry_type",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"a\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/oneOf/0 has the keyword \"type\""
+    },
+    {
+      "name": "r13_oneof_entry_true",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" oneOf has invalid entry: const is required for titled enum entries"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/oneOf/0 is not an object"
+    },
+    {
+      "name": "r13_enum_number",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/enum entry is not a string"
+    },
+    {
+      "name": "r13_default_object",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" has invalid default value, must be a string: json: cannot unmarshal \"{\\\"x\\\":1}\" into Go value of type string"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\"/default is not a primitive"
+    },
+    {
+      "name": "r13_root_true",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the schema is not an object"
+    },
+    {
+      "name": "r13_root_false",
+      "go_allows": false,
+      "go": [
+        "err:elicitation result content does not match requested schema: validating root: not: validated against <anonymous schema>"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the schema is not an object"
+    },
+    {
+      "name": "r13_root_string",
+      "go_allows": false,
+      "go": [
+        "err:json: cannot unmarshal string into Go value of type struct { Type jsontext.Value \"json:\\\"type,omitempty\\\"\"; Dependencies map[string]jsontext.Value \"json:\\\"dependencies,omitempty\\\"\"; Items jsontext.Value \"json:\\\"items,omitempty\\\"\"; Const jsontext.Value \"json:\\\"const,omitempty\\\"\"; MinLength *jsonschema.integer \"json:\\\"minLength,omitempty\\\"\"; MaxLength *jsonschema.integer \"json:\\\"maxLength,omitempty\\\"\"; MinItems *jsonschema.integer \"json:\\\"minItems,omitempty\\\"\"; MaxItems *jsonschema.integer \"json:\\\"maxItems,omitempty\\\"\"; MinProperties *jsonschema.integer \"json:\\\"minProperties,omitempty\\\"\"; MaxProperties *jsonschema.integer \"json:\\\"maxProperties,omitempty\\\"\"; MinContains *jsonschema.integer \"json:\\\"minContains,omitempty\\\"\"; MaxContains *jsonschema.integer \"json:\\\"maxContains,omitempty\\\"\"; *jsonschema.schemaWithoutMethods }"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the schema is not an object"
+    },
+    {
+      "name": "r13_root_array",
+      "go_allows": false,
+      "go": [
+        "err:json: cannot unmarshal array into Go value of type struct { Type jsontext.Value \"json:\\\"type,omitempty\\\"\"; Dependencies map[string]jsontext.Value \"json:\\\"dependencies,omitempty\\\"\"; Items jsontext.Value \"json:\\\"items,omitempty\\\"\"; Const jsontext.Value \"json:\\\"const,omitempty\\\"\"; MinLength *jsonschema.integer \"json:\\\"minLength,omitempty\\\"\"; MaxLength *jsonschema.integer \"json:\\\"maxLength,omitempty\\\"\"; MinItems *jsonschema.integer \"json:\\\"minItems,omitempty\\\"\"; MaxItems *jsonschema.integer \"json:\\\"maxItems,omitempty\\\"\"; MinProperties *jsonschema.integer \"json:\\\"minProperties,omitempty\\\"\"; MaxProperties *jsonschema.integer \"json:\\\"maxProperties,omitempty\\\"\"; MinContains *jsonschema.integer \"json:\\\"minContains,omitempty\\\"\"; MaxContains *jsonschema.integer \"json:\\\"maxContains,omitempty\\\"\"; *jsonschema.schemaWithoutMethods }"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the schema is not an object"
+    },
+    {
+      "name": "r13_exclusive_minimum",
+      "go_allows": false,
+      "go": [
+        "err:elicitation result content does not match requested schema: validating root: validating /properties/a: exclusiveMinimum: 1/1 is less than or equal to 1.000000"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"exclusiveMinimum\""
+    },
+    {
+      "name": "r13_property_schema",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"$schema\""
+    },
+    {
+      "name": "r13_root_schema_number",
+      "go_allows": false,
+      "go": [
+        "err:json: cannot unmarshal number into Go struct field .$schema of type string"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): $schema is not a string"
+    },
+    {
+      "name": "r13_examples",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"examples\""
+    },
+    {
+      "name": "r13_root_id",
+      "go_allows": true,
+      "go": [
+        "ok:{\"action\":\"accept\",\"content\":{\"a\":\"x\"}}"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): the root has the keyword \"$id\""
+    },
+    {
+      "name": "r13_nested_properties",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" contains nested properties, only primitive properties are allowed"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"a\" has the keyword \"properties\""
+    },
+    {
+      "name": "r13_with_go_error_too",
+      "go_allows": false,
+      "go": [
+        "err:elicit schema property \"a\" has invalid minLength -1, must be non-negative"
+      ],
+      "rust": "err:elicit schema outside the subset Portcullis checks (R13): properties/\"b\" has the keyword \"pattern\""
+    }
+  ]
+}

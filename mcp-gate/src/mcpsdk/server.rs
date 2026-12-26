@@ -25,8 +25,9 @@
 //! the multi round-trip middleware's fulfilment (the gate's middleware
 //! answers every method it would act on), resource templates' URI
 //! matching, `ResourceUpdated`, logging, keepalive, sampling and roots
-//! requests, the completion handler, and the JSON Schema validation of an
-//! accepted elicitation result (google/jsonschema-go).
+//! requests and the completion handler. The JSON Schema check of an
+//! accepted elicitation result is [`super::elicit_schema`] (the MCP
+//! subset; R13 refuses the rest).
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -860,10 +861,10 @@ impl Server {
         lock(&self.inner.handler).clone()
     }
 
-    /// `GetSessionID()`.
-    pub fn new_session_id(&self) -> String {
+    /// `GetSessionID()`; an RNG failure is E2 (the caller answers 503).
+    pub fn new_session_id(&self) -> Result<String, gocompat::rand_text::RngError> {
         match &self.inner.opts.get_session_id {
-            Some(f) => f(),
+            Some(f) => Ok(f()),
             None => rand_text(),
         }
     }
@@ -1078,13 +1079,17 @@ impl Server {
                 .unwrap_or_default();
             (legacy, subs)
         };
-        for s in legacy {
-            let _ = s.notify(&Ctx::default(), n, b"{}".to_vec()).await;
-        }
-        for (s, id) in subscribers {
-            let params = subscription_meta_params(&id);
-            let _ = s.notify(&Ctx::default(), n, params).await;
-        }
+        // shared.go notifySessions, then notifySubscribedSessions: one
+        // task per notification, each under its own notifyTimeout (a
+        // stalled peer neither delays nor fails the others), joined.
+        fan_out(legacy.into_iter().map(|s| (s, b"{}".to_vec())), n).await;
+        fan_out(
+            subscribers
+                .into_iter()
+                .map(|(s, id)| (s, subscription_meta_params(&id))),
+            n,
+        )
+        .await;
     }
 
     /// `capabilities()`.
@@ -1193,10 +1198,28 @@ fn subscription_meta_params(id: &Id) -> Vec<u8> {
     out
 }
 
-/// `crypto/rand.Text()`.
-pub fn rand_text() -> String {
+/// go-sdk's `notifyTimeout`.
+pub const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One notification per (session, params), concurrently, each under
+/// [`NOTIFY_TIMEOUT`] (its context ends there too); returns once every
+/// one was attempted (`wg.Wait`).
+async fn fan_out(to: impl Iterator<Item = (Arc<ServerSession>, Vec<u8>)>, n: &'static str) {
+    let mut set = tokio::task::JoinSet::new();
+    for (s, params) in to {
+        set.spawn(async move {
+            let ctx = Ctx::default();
+            let _ = tokio::time::timeout(NOTIFY_TIMEOUT, s.notify(&ctx, n, params)).await;
+            ctx.cancel.cancel();
+        });
+    }
+    while set.join_next().await.is_some() {}
+}
+
+/// `crypto/rand.Text()`. Go's is fatal on an RNG failure; this one
+/// fails closed (E2): the caller answers 503, never an empty id.
+pub fn rand_text() -> Result<String, gocompat::rand_text::RngError> {
     gocompat::rand_text::text(|b| getrandom::fill(b).map_err(|_| gocompat::rand_text::RngError))
-        .unwrap_or_default()
 }
 
 // ------------------------------------------------------- AddTool's refusals
@@ -1675,36 +1698,6 @@ impl ServerSession {
         extra: Option<Arc<RequestExtra>>,
     ) {
         let is_call = id.is_valid();
-        // The canceller preempts `notifications/cancelled`.
-        if method == "notifications/cancelled" {
-            if let Some(p) = &params {
-                let mut cp = Any::default();
-                if json::unmarshal_opts(
-                    p,
-                    &mut cp,
-                    UnmarshalOpts {
-                        mode: Mode::Stdlib,
-                        use_number: true,
-                        max_depth: 0,
-                    },
-                )
-                .is_ok()
-                {
-                    if let Some(rid) = cp.0.get("requestId") {
-                        let target = match rid {
-                            Value::String(s) => Some(Id::Str(s.clone())),
-                            Value::Number(n) => n.int64().ok().map(Id::Int),
-                            _ => None,
-                        };
-                        if let Some(t) = target {
-                            if let Some(f) = lock(&self.in_flight).get(&t) {
-                                f.cancel.cancel();
-                            }
-                        }
-                    }
-                }
-            }
-        }
         // The request's own cancel, under the transport's base (never
         // done unless the transport propagates the HTTP request's).
         let req_cancel = ctx.cancel.child();
@@ -1744,6 +1737,24 @@ impl ServerSession {
                 return;
             }
         }
+        // The canceller (`canceller.Preempt`), after the in-flight
+        // registration as in acceptRequest. A params that doesn't decode
+        // or a requestId MakeID refuses is processResult's: a
+        // notification is dropped (never reaches the handler), a call
+        // gets the error.
+        if method == "notifications/cancelled" {
+            if let Err(e) = self.preempt_cancelled(params.as_deref().map(Vec::as_slice)) {
+                if is_call {
+                    self.busy_add(1);
+                    let hctx = Ctx {
+                        cancel: req_cancel,
+                        ..ctx
+                    };
+                    self.finish(hctx, id, method, Err(e)).await;
+                }
+                return;
+            }
+        }
         self.busy_add(1);
         let hctx = Ctx {
             cancel: req_cancel,
@@ -1772,6 +1783,30 @@ impl ServerSession {
                 }
             }
         }
+    }
+
+    /// `canceller.Preempt`: `UnmarshalUseNumber` (segmentio) into
+    /// CancelledParams, `MakeID`, `CancelFromPeer`.
+    fn preempt_cancelled(&self, params: Option<&[u8]>) -> Result<(), RpcError> {
+        let mut cp = CancelledParams::default();
+        json::unmarshal_opts(
+            params.unwrap_or_default(),
+            &mut cp,
+            UnmarshalOpts {
+                mode: Mode::Segmentio,
+                use_number: true,
+                max_depth: 0,
+            },
+        )
+        .map_err(|e| RpcError::plain(e.text()))?;
+        let target = super::jsonrpc::make_id(&cp.request_id.0)
+            .map_err(|e| RpcError::wire(CODE_PARSE_ERROR, e.text()))?;
+        if target.is_valid() {
+            if let Some(f) = lock(&self.in_flight).get(&target) {
+                f.cancel.cancel();
+            }
+        }
+        Ok(())
     }
 
     /// `processResult`: the response for a call (a notification's
@@ -2044,16 +2079,15 @@ impl ServerSession {
         };
         let out = self.await_call(ctx, n, call, rx, timeout).await;
         self.busy_add(-1);
-        let res = out?;
-        // Go checks an accepted answer's content against the requested
-        // schema (validateElicitSchema, Resolve, Validate) and applies its
-        // defaults. Not ported (OPEN, PORTING "Open items"): fail closed,
-        // so an answer Go would refuse is never handed on.
-        if res.action == "accept" && res.content.0.is_some() && !params.requested_schema.0.is_null()
-        {
-            return Err(ElicitError(
-                "elicitation result content does not match requested schema: not checked (not ported)".to_string(),
-            ));
+        let mut res = out?;
+        // An accepted answer's content is checked against the requested
+        // schema and gets its defaults (validateElicitSchema, Resolve,
+        // Validate, ApplyDefaults: elicit_schema; R13 outside the subset).
+        if res.action == "accept" && !params.requested_schema.0.is_null() {
+            if let Some(content) = res.content.0.as_mut() {
+                super::elicit_schema::check(&params.requested_schema.0, content)
+                    .map_err(ElicitError)?;
+            }
         }
         Ok(res)
     }
@@ -2115,7 +2149,13 @@ impl ServerSession {
     }
 
     /// `Close()`: cancel the listens, wait until nothing is in flight,
-    /// close the transport, leave the server, `onClose` once.
+    /// close the transport, leave the server, `onClose` once. The wait is
+    /// jsonrpc2's `Close`: new calls are refused (`connection is
+    /// closing`), the active ones are NOT cancelled and run to their
+    /// answer; with the detached handler context (no cancel on a client
+    /// gone) and the canceller's decode (`preempt_cancelled`) a handler
+    /// ends only on its own or on the peer's `notifications/cancelled`,
+    /// as in Go.
     pub async fn close(&self) {
         let ids: Vec<Id> = std::mem::take(&mut *lock(&self.listen_ids));
         for id in ids {

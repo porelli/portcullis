@@ -32,6 +32,7 @@ use tokio::net::{TcpListener, TcpStream};
 use gocompat::http::server::{self as http_server, ServerOptions as HttpOptions};
 use gocompat::json::Value;
 use mcp_gate::mcpsdk::auth::{self, TokenInfo, Verifier, VerifyError};
+use mcp_gate::mcpsdk::elicit_schema;
 use mcp_gate::mcpsdk::jsonrpc::{Id, Message};
 use mcp_gate::mcpsdk::protocol::{self, CallToolResult, ElicitParams, GoAny, Implementation, Tool};
 use mcp_gate::mcpsdk::server::{
@@ -116,6 +117,60 @@ fn ss_server() -> Server {
     });
     s.add_tool(tool("elicit", ""), Some(el)).expect("add");
     s
+}
+
+/// `ssSlow.add`: slow (200 ms or its context's end, counted),
+/// slowstate (the counts) and elicitschema (nextcloud-mcp-server's
+/// LoginConfirmation form).
+fn add_slow(s: &Server) {
+    let counts = Arc::new(std::sync::Mutex::new((0u32, 0u32)));
+    let c1 = counts.clone();
+    let slow: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+        let counts = c1.clone();
+        Box::pin(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                _ = ctx.cancel.done() => {}
+            }
+            let mut g = counts.lock().unwrap();
+            g.0 += 1;
+            if ctx.cancel.is_done() {
+                g.1 += 1;
+            }
+            Ok(result_of(r#"{"slow":true}"#))
+        })
+    });
+    s.add_tool(tool("slow", ""), Some(slow)).expect("add");
+    let state: ToolHandler = Arc::new(move |_ctx, _req| -> BoxFuture<_> {
+        let (done, cancelled) = *counts.lock().unwrap();
+        let r = result_of(&format!(r#"{{"done":{done},"cancelled":{cancelled}}}"#));
+        Box::pin(async move { Ok(r) })
+    });
+    s.add_tool(tool("slowstate", ""), Some(state)).expect("add");
+    let el: ToolHandler = Arc::new(|ctx, req| -> BoxFuture<_> {
+        Box::pin(async move {
+            let p = ElicitParams {
+                message: "log in".to_string(),
+                requested_schema: any(
+                    r#"{"description":"Schema for login confirmation elicitation.","properties":{"acknowledged":{"default":false,"description":"Check this box after completing login at the provided URL","title":"Acknowledged","type":"boolean"}},"title":"LoginConfirmation","type":"object"}"#,
+                ),
+                ..ElicitParams::default()
+            };
+            match req.session.elicit(&ctx, &p, Duration::from_secs(60)).await {
+                Ok(r) => {
+                    let content =
+                        String::from_utf8(gocompat::json::marshal(&r.content)).expect("utf-8");
+                    let action =
+                        String::from_utf8(gocompat::json::marshal(&r.action)).expect("utf-8");
+                    Ok(result_of(&format!(
+                        r#"{{"action":{action},"content":{content}}}"#
+                    )))
+                }
+                Err(e) => Err(RpcError::plain(e.0)),
+            }
+        })
+    });
+    s.add_tool(tool("elicitschema", ""), Some(el)).expect("add");
 }
 
 fn ss_verifier() -> Verifier {
@@ -209,6 +264,8 @@ enum Framing {
 
 struct Resp {
     status: u16,
+    /// `resp.Close`: a Connection header with the close token.
+    close: bool,
     header: BTreeMap<String, Vec<String>>,
     te: Vec<String>,
     r: BufReader<TcpStream>,
@@ -381,13 +438,14 @@ async fn send(addr: std::net::SocketAddr, raw: &[u8], head_method: &str) -> Resp
             .push(v.trim_matches([' ', '\t']).to_string());
     }
     // Go's ReadResponse (transfer.go shouldClose) drops a Connection
-    // header carrying the close token.
-    if header.get("Connection").is_some_and(|vs| {
+    // header carrying the close token (and sets resp.Close).
+    let close = header.get("Connection").is_some_and(|vs| {
         vs.iter().any(|v| {
             v.split(',')
                 .any(|t| gocompat::strings::to_lower(t.trim().as_bytes()) == b"close")
         })
-    }) {
+    });
+    if close {
         header.remove("Connection");
     }
     let mut te = Vec::new();
@@ -407,6 +465,7 @@ async fn send(addr: std::net::SocketAddr, raw: &[u8], head_method: &str) -> Resp
     };
     Resp {
         status,
+        close,
         header,
         te,
         r,
@@ -453,6 +512,7 @@ async fn streamable_server_vectors() {
         let name = c["name"].as_str().unwrap();
         let run = start(c["server"].as_str().unwrap() == "stateless").await;
         let mut open: BTreeMap<String, Open> = BTreeMap::new();
+        let mut sent: BTreeMap<String, TcpStream> = BTreeMap::new();
         let mut sid = String::new();
         for (i, step) in c["steps"].as_array().unwrap().iter().enumerate() {
             let what = format!("{name} step {i}");
@@ -478,6 +538,10 @@ async fn streamable_server_vectors() {
                             "{what}: header\n  rust {:?}\n  go   {want_header:?}",
                             resp.header
                         ));
+                    }
+                    let want_close = step["close"].as_bool().unwrap_or(false);
+                    if resp.close != want_close {
+                        m.add(format!("{what}: close {} (Go {want_close})", resp.close));
                     }
                     let want_te = str_list(&step["te"]);
                     if resp.te != want_te {
@@ -515,10 +579,24 @@ async fn streamable_server_vectors() {
                         .await
                         .unwrap_or_else(|_| panic!("{what}: stream never ended"));
                 }
+                "send" => {
+                    // The request alone, nothing read.
+                    let mut c = TcpStream::connect(run.addr).await.expect("dial");
+                    c.write_all(&request_bytes(step, &sid))
+                        .await
+                        .expect("write");
+                    sent.insert(step["h"].as_str().unwrap().to_string(), c);
+                }
                 "close" => {
-                    open.remove(step["h"].as_str().unwrap());
+                    let h = step["h"].as_str().unwrap();
+                    open.remove(h);
+                    sent.remove(h);
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
+                "sleep" => {
+                    tokio::time::sleep(Duration::from_millis(step["n"].as_u64().unwrap())).await;
+                }
+                "addslow" => add_slow(&run.server),
                 "addtool" => {
                     let n = step["tool"].as_str().unwrap();
                     run.server
@@ -539,6 +617,7 @@ async fn streamable_server_vectors() {
             settle().await;
         }
         drop(open);
+        drop(sent);
         run.handler.close_all().await;
     }
     m.finish("streamable_server");
@@ -865,44 +944,132 @@ fn recorded_session(
     (rec, ss)
 }
 
-/// The requested-schema check isn't ported (PORTING, OPEN): an accepted
-/// answer with content to a request with a schema fails closed; without a
-/// schema, or declined, it is handed on as Go does.
-#[tokio::test]
-async fn elicit_schema_check_fails_closed() {
-    let server = ss_server();
-    for (schema, answer, ok) in [
-        (
-            r#"{"type":"object"}"#,
-            r#"{"action":"accept","content":{"a":"b"}}"#,
-            false,
+/// One Elicit on a fresh recorded session: `schema` ("" = none) and the
+/// client's `answer`; Go's vector form of the outcome.
+async fn elicit_outcome(server: &Server, schema: &str, answer: &str) -> String {
+    let (rec, ss) = recorded_session(server);
+    let p = ElicitParams {
+        message: "m".to_string(),
+        requested_schema: if schema.is_empty() {
+            GoAny::default()
+        } else {
+            any(schema)
+        },
+        ..ElicitParams::default()
+    };
+    let ss2 = ss.clone();
+    let call = tokio::spawn(async move {
+        ss2.elicit(&Ctx::default(), &p, Duration::from_secs(60))
+            .await
+    });
+    while rec.sent.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let reply = Message::Response {
+        id: Id::Int(1),
+        result: Some(answer.as_bytes().to_vec()),
+        error: None,
+    };
+    assert!(ss.deliver(reply, None, Ctx::default()).await);
+    match call.await.unwrap() {
+        Ok(res) => format!(
+            "ok:{}",
+            String::from_utf8(gocompat::json::marshal(&res)).unwrap()
         ),
-        (r#"{"type":"object"}"#, r#"{"action":"decline"}"#, true),
-        (r#"{"type":"object"}"#, r#"{"action":"accept"}"#, true),
-        ("null", r#"{"action":"accept","content":{"a":"b"}}"#, true),
-    ] {
-        let (rec, ss) = recorded_session(&server);
-        let p = ElicitParams {
-            message: "ok?".to_string(),
-            requested_schema: any(schema),
-            ..ElicitParams::default()
-        };
-        let ss2 = ss.clone();
-        let call = tokio::spawn(async move {
-            ss2.elicit(&Ctx::default(), &p, Duration::from_secs(60))
-                .await
-        });
-        while rec.sent.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
+        Err(e) => format!("err:{}", e.0),
+    }
+}
+
+/// The accepted answer's schema check (elicit_schema.rs) against Go's
+/// (`elicit_schema.json.gz`, TestOracleElicitSchema): inside the subset
+/// Rust's outcome is one of Go's (the error text, or the content with
+/// Go's defaults byte for byte); outside it Rust refuses with R13, and
+/// exactly the cases pinned in `accepted/elicit_r13_outside_subset.json`
+/// are refused so, with Go's outcomes as the pin records them.
+#[tokio::test]
+async fn elicit_schema_vectors() {
+    let server = ss_server();
+    let v = load_obj_gz("oracle/elicit_schema.json.gz");
+    let pin = common::load_obj("accepted/elicit_r13_outside_subset.json");
+    assert_eq!(pin["class"], "R13");
+    let pinned: BTreeMap<String, &Json> = pin["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap().to_string(), c))
+        .collect();
+    let mut m = Mismatches::default();
+    let mut r13 = 0;
+    let cases = v["cases"].as_array().unwrap();
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let go: Vec<&str> = c["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o.as_str().unwrap())
+            .collect();
+        let got = elicit_outcome(
+            &server,
+            c["schema"].as_str().unwrap(),
+            c["answer"].as_str().unwrap(),
+        )
+        .await;
+        m.checked();
+        let is_r13 = got.starts_with(&format!("err:{}", elicit_schema::R13_PREFIX));
+        match (is_r13, pinned.get(name)) {
+            (true, Some(p)) => {
+                r13 += 1;
+                let pgo: Vec<&str> = p["go"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|o| o.as_str().unwrap())
+                    .collect();
+                if pgo != go || p["rust"].as_str() != Some(&got) {
+                    m.add(format!("{name}: pin {p} vs go {go:?} rust {got}"));
+                }
+            }
+            (true, None) => m.add(format!("{name}: R13 but not pinned: {got}")),
+            (false, Some(_)) => m.add(format!("{name}: pinned but not R13: {got}")),
+            (false, None) => {
+                if !go.contains(&got.as_str()) {
+                    m.add(format!("{name}: rust {got}\n  go {go:?}"));
+                }
+            }
         }
-        let reply = Message::Response {
-            id: Id::Int(1),
-            result: Some(answer.as_bytes().to_vec()),
-            error: None,
-        };
-        assert!(ss.deliver(reply, None, Ctx::default()).await);
-        let got = call.await.unwrap();
-        assert_eq!(got.is_ok(), ok, "{schema} {answer}: {got:?}");
+    }
+    assert_eq!(r13, pinned.len(), "pinned cases missing from the vector");
+    m.finish("elicit_schema");
+}
+
+/// Go's checks on what the companion gets back: an answer with no
+/// content, or declined, is handed on unchecked; defaults fill only
+/// absent, optional properties.
+#[tokio::test]
+async fn elicit_schema_defaults_and_passthrough() {
+    let server = ss_server();
+    let nc = r#"{"description":"d","properties":{"acknowledged":{"default":false,"type":"boolean"}},"type":"object"}"#;
+    for (schema, answer, want) in [
+        (
+            nc,
+            r#"{"action":"accept","content":{}}"#,
+            r#"ok:{"action":"accept","content":{"acknowledged":false}}"#,
+        ),
+        (nc, r#"{"action":"accept"}"#, r#"ok:{"action":"accept"}"#),
+        (
+            r#"{"type":"string"}"#,
+            r#"{"action":"decline","content":{"a":1}}"#,
+            r#"ok:{"action":"decline","content":{"a":1}}"#,
+        ),
+        (
+            "null",
+            r#"{"action":"accept","content":{"a":5}}"#,
+            r#"ok:{"action":"accept","content":{"a":5}}"#,
+        ),
+    ] {
+        let got = elicit_outcome(&server, schema, answer).await;
+        assert_eq!(got, want, "{schema} {answer}");
     }
 }
 
@@ -949,4 +1116,136 @@ async fn elicit_times_out_60s() {
         }
         m => panic!("second write {m:?}"),
     }
+}
+
+/// I1: a client gone mid-call cancels nothing (go-sdk's detached
+/// context: the call runs to completion), and the late answer drops its
+/// stream and route, so the session is back to its standalone stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_mid_call_completes_and_drops_stream() {
+    let run = start(false).await;
+    add_slow(&run.server);
+    let sid = initialize(run.addr, "tok-alice").await;
+    let base = run.handler.open_streams(&sid).expect("session");
+    assert_eq!(base, (1, 0));
+    let hdrs = [
+        ("Mcp-Session-Id", sid.as_str()),
+        ("Mcp-Protocol-Version", "2025-11-25"),
+    ];
+    let call =
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow","arguments":{}}}"#;
+    let mut c = TcpStream::connect(run.addr).await.expect("dial");
+    c.write_all(&post(call, "tok-alice", &hdrs))
+        .await
+        .expect("write");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while run.handler.open_streams(&sid) != Some((2, 1)) {
+        assert!(tokio::time::Instant::now() < deadline, "the call's stream");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(c);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while run.handler.open_streams(&sid) != Some(base) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stream left behind: {:?}",
+            run.handler.open_streams(&sid)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let state = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"slowstate","arguments":{}}}"#;
+    let mut r = send(run.addr, &post(state, "tok-alice", &hdrs), "POST").await;
+    assert_eq!(r.status, 200);
+    let body = r.read_all().await;
+    assert!(
+        body.contains(r#""structuredContent":{"cancelled":0,"done":1}"#),
+        "{body}"
+    );
+    assert_eq!(run.handler.open_streams(&sid), Some(base));
+}
+
+/// A transport whose writes never finish (a peer that stopped reading);
+/// counts the writes started and the ones dropped.
+#[derive(Default)]
+struct Stalled {
+    started: Arc<std::sync::atomic::AtomicUsize>,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct DropCount(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for DropCount {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Connection for Stalled {
+    fn write(&self, _ctx: Ctx, _msg: Message) -> BoxFuture<Result<(), String>> {
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let guard = DropCount(self.dropped.clone());
+        Box::pin(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+    fn session_id(&self) -> String {
+        "stalled".to_string()
+    }
+    fn supports_protocol_version(&self, _v: &str) -> bool {
+        true
+    }
+    fn close(&self) {}
+}
+
+/// I4: list_changed goes to every session concurrently, each under
+/// notifyTimeout (10 s): a stalled session neither delays the others
+/// nor holds its write past the timeout.
+#[tokio::test(start_paused = true)]
+async fn list_changed_fan_out_concurrent_10s_timeout() {
+    use std::sync::atomic::Ordering as O;
+    let server = ss_server();
+    let stalled = Arc::new(Stalled::default());
+    let state = SessionState {
+        initialize_params: Some(InitInfo {
+            protocol_version: "2025-11-25".to_string(),
+            has_capabilities: true,
+            elicitation: None,
+            client_name: "c".to_string(),
+        }),
+        initialized: true,
+        negotiated_version: "2025-11-25".to_string(),
+        ..SessionState::default()
+    };
+    let _ss1 = server.connect(stalled.clone(), Some(state), None);
+    let (rec, _ss2) = recorded_session(&server);
+    let t0 = tokio::time::Instant::now();
+    server
+        .add_tool(tool("new", ""), Some(empty_tool()))
+        .unwrap();
+    // The debounce (10 ms), then both writes start at once.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(stalled.started.load(O::SeqCst), 1);
+    let sent: Vec<String> = rec
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| match m {
+            Message::Request { method, .. } => method.clone(),
+            m => format!("{m:?}"),
+        })
+        .collect();
+    assert_eq!(sent, vec!["notifications/tools/list_changed".to_string()]);
+    assert_eq!(stalled.dropped.load(O::SeqCst), 0);
+    // Still held just before notifyTimeout, ended after it.
+    tokio::time::sleep_until(t0 + Duration::from_millis(9_900)).await;
+    assert_eq!(stalled.dropped.load(O::SeqCst), 0);
+    tokio::time::sleep_until(t0 + Duration::from_millis(10_050)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(stalled.dropped.load(O::SeqCst), 1);
 }
