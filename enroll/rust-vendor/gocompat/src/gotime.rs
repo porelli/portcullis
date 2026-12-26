@@ -79,6 +79,38 @@ impl Time {
         self.unix == ZERO_TIME_UNIX && self.nsec == 0
     }
 
+    /// Go's zero `Time` (`time.Time{}`, 0001-01-01T00:00:00Z).
+    pub const ZERO: Time = Time {
+        unix: ZERO_TIME_UNIX,
+        nsec: 0,
+        offset: 0,
+    };
+
+    /// Go `t.UnixNano()` (time.go:1250): Unix seconds × 1e9 + the
+    /// nanoseconds, wrapping outside the int64 range as Go's does.
+    pub fn unix_nano(self) -> i64 {
+        self.unix
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(i64::from(self.nsec))
+    }
+
+    /// mcp-gate's accesslog.Read rounding of a `from` up to the next whole
+    /// second: `if t.Nanosecond() != 0 { t = t.Truncate(time.Second).
+    /// Add(time.Second) }` (read.go:226). `Truncate(time.Second)` clears
+    /// the nanoseconds (Go's zero time is a whole second, so the absolute
+    /// rounding is the Unix one), `Add` moves one second on; the zone stays.
+    /// Pinned by mcp-gate's `time_mcp` vector.
+    pub fn round_up_to_second(self) -> Time {
+        if self.nsec == 0 {
+            return self;
+        }
+        Time {
+            unix: self.unix.wrapping_add(1),
+            nsec: 0,
+            offset: self.offset,
+        }
+    }
+
     /// Go `t.Before(u)` on the instants.
     pub fn before(self, u: Time) -> bool {
         (self.unix, self.nsec) < (u.unix, u.nsec)
