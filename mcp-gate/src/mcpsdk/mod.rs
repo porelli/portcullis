@@ -1,11 +1,17 @@
 //! internal/mcpsdk and go-sdk v1.9.1: the gate's one place for the SDK.
 //!
 //! Task 9 ports sdk.go's decode helpers ([`sdk`]) and the param types
-//! they decode into ([`params`]); the server side (jsonrpc framing, SSE,
-//! cursors) lands with its own task.
+//! they decode into ([`params`]). Task 13 ports go-sdk's wire layer:
+//! JSON-RPC messages ([`jsonrpc`]), the result types the gate relays
+//! ([`protocol`]), SSE framing ([`sse`]) and list cursors with the gate's
+//! cursor envelope ([`cursor`], ruling R8).
 
+pub mod cursor;
+pub mod jsonrpc;
 pub mod params;
+pub mod protocol;
 pub mod sdk;
+pub mod sse;
 
 pub use sdk::{
     call_params, decode, initialize_version, name, CallParamsError, DecodeFailed, Message,
