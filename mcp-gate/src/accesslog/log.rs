@@ -264,6 +264,10 @@ impl Log {
 
     /// `Write`: queues a line; waits at most 50 ms for room, else drops
     /// the line (counted) and returns [`LogError::QueueFull`].
+    ///
+    /// Dropping the returned future during that wait loses the line
+    /// (neither queued nor counted), where Go's synchronous `Write` always
+    /// finishes: callers must run it to completion (Task 19 wires them).
     pub async fn write(&self, ln: Line) -> Result<(), LogError> {
         let l = &self.inner;
         if l.closed.load(Ordering::SeqCst) {
@@ -271,9 +275,19 @@ impl Log {
         }
         let b = l.encode(&ln);
         if !l.take_slot() {
-            match tokio::time::timeout(WRITE_WAIT, l.slots.acquire()).await {
-                Ok(Ok(p)) => p.forget(),
-                _ => {
+            // The timer first: a slot that frees at or after the 50 ms
+            // wait is a drop, as when Go's timer case wins (tokio's
+            // `timeout` would poll the slot first and keep the line).
+            let now = tokio::time::Instant::now();
+            let deadline = now.checked_add(WRITE_WAIT).unwrap_or(now);
+            let got = tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(deadline) => None,
+                r = l.slots.acquire() => r.ok(),
+            };
+            match got {
+                Some(p) => p.forget(),
+                None => {
                     l.dropped.fetch_add(1, Ordering::SeqCst);
                     l.log_drop();
                     return Err(LogError::QueueFull);

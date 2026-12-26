@@ -487,11 +487,24 @@ async fn log_slot_held_until_written() {
         .await
         .expect("first answer")
         .unwrap();
+    // The production 4 MiB cap: the file holds more than LOG_ANSWER_MAX
+    // in fewer lines than the limit, so the page stops at the byte cap,
+    // on a line boundary, and says so.
+    let first = parse_resp(&sink, false);
+    assert_eq!(first.code, 200);
     assert!(
-        sink.len() > LOG_ANSWER_MAX / 2,
-        "first answer {} bytes",
-        sink.len()
+        first.body.len() <= LOG_ANSWER_MAX,
+        "page {} bytes over the cap",
+        first.body.len()
     );
+    assert!(
+        first.body.len() > LOG_ANSWER_MAX - one.len(),
+        "page {} bytes: stopped short of the cap",
+        first.body.len()
+    );
+    assert_eq!(first.body.len() % one.len(), 0, "page cut inside a line");
+    assert_eq!(first.header("X-Portcullis-Truncated"), "true");
+    assert_eq!(first.header("Content-Length"), first.body.len().to_string());
     let w = tokio::time::timeout(Duration::from_secs(10), second)
         .await
         .expect("the second read never ran")

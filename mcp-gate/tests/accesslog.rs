@@ -720,6 +720,39 @@ async fn queue_full() {
     o.l.close().await;
 }
 
+/// Go's Write selects on the slot and its 50 ms timer: a slot that frees
+/// at the deadline, before the waiting write runs again, is a drop
+/// (deny side: tokio's `timeout` would poll the slot first and keep the
+/// line).
+#[tokio::test]
+async fn write_slot_at_deadline_is_a_drop() {
+    let o = open(Options {
+        queue_size: 2,
+        ..Options::default()
+    })
+    .await;
+    let a = o.l.reserve().expect("slot 1");
+    let b = o.l.reserve().expect("slot 2");
+    tokio::time::pause();
+    let w = o.l.write(full());
+    tokio::pin!(w);
+    let first = tokio::select! {
+        biased;
+        r = w.as_mut() => Some(r),
+        () = std::future::ready(()) => None,
+    };
+    assert!(first.is_none(), "write didn't wait for a slot");
+    // Past the deadline by a tick: tokio's timer wheel rounds a deadline
+    // up to its next millisecond.
+    tokio::time::advance(mcp_gate::accesslog::log::WRITE_WAIT + Duration::from_millis(1)).await;
+    a.release();
+    assert_eq!(w.await, Err(LogError::QueueFull));
+    assert_eq!(o.l.dropped(), 1, "drop not counted");
+    b.release();
+    tokio::time::resume();
+    o.l.close().await;
+}
+
 /// TestLowPriorityKeepsRoom.
 #[tokio::test]
 async fn low_priority_keeps_room() {

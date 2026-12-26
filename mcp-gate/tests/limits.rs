@@ -558,3 +558,134 @@ async fn inflight_budget_concurrent_admits() {
     assert!(f.people().is_empty(), "slots left {:?}", f.people());
     assert_eq!(f.available() as i64, BUDGET, "budget bytes left over");
 }
+
+/// Polls `fut` exactly once: its output if it was ready.
+async fn poll_once<F: std::future::Future>(fut: std::pin::Pin<&mut F>) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        r = fut => Some(r),
+        () = std::future::ready(()) => None,
+    }
+}
+
+const M: i64 = 64 << 10;
+
+/// x/sync's Acquire refuses once the context is done even when the
+/// semaphore was granted too ("Acquired the semaphore after we were
+/// canceled. Pretend we didn't"): budget handed to a waiter at the 2 s
+/// deadline, before that waiter runs again, is a 503, and the bytes go
+/// back.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn budget_granted_at_deadline_refused() {
+    let f = InFlight::with(6, M, mcp_gate::limits::inflight::BUDGET_WAIT);
+    let held = f
+        .admit("alice", M, std::future::pending())
+        .await
+        .expect("held");
+    let bob = f.admit("bob", M, std::future::pending());
+    tokio::pin!(bob);
+    assert!(
+        poll_once(bob.as_mut()).await.is_none(),
+        "bob admitted early"
+    );
+    tokio::time::advance(mcp_gate::limits::inflight::BUDGET_WAIT).await;
+    drop(held);
+    let r = bob.await;
+    assert_eq!(r.err(), Some(InFlightRefusal::GateBusy));
+    assert!(f.people().is_empty(), "slots left {:?}", f.people());
+    assert_eq!(f.available() as i64, M, "budget bytes left over");
+}
+
+/// Go's `case <-ready:` re-checks `done`: a client gone by the time the
+/// budget arrives is refused, and the bytes go back.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn budget_granted_after_client_gone_refused() {
+    let f = InFlight::with(6, M, StdDuration::from_secs(5));
+    let held = f
+        .admit("alice", M, std::future::pending())
+        .await
+        .expect("held");
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let bob = f.admit("bob", M, async move {
+        let _ = rx.await;
+    });
+    tokio::pin!(bob);
+    assert!(
+        poll_once(bob.as_mut()).await.is_none(),
+        "bob admitted early"
+    );
+    drop(held);
+    tx.send(()).unwrap();
+    let r = bob.await;
+    assert_eq!(r.err(), Some(InFlightRefusal::GateBusy));
+    assert!(f.people().is_empty(), "slots left {:?}", f.people());
+    assert_eq!(f.available() as i64, M, "budget bytes left over");
+}
+
+/// An admit dropped while it waits (an aborted task, a caller's select or
+/// timeout) gives the person's slot back, as Go's Admit always reaches
+/// `leave`; six of them used to make the person 429 for good.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn dropped_admit_gives_the_slot_back() {
+    let f = InFlight::with(6, M, StdDuration::from_secs(5));
+    let held = f
+        .admit("alice", M, std::future::pending())
+        .await
+        .expect("held");
+    for _ in 0..7 {
+        let bob = f.admit("bob", M, std::future::pending());
+        tokio::pin!(bob);
+        assert!(poll_once(bob.as_mut()).await.is_none());
+        assert_eq!(f.people().get("bob"), Some(&1));
+    }
+    // A spawned admit, aborted while it waits.
+    let f2 = f.clone();
+    let h = tokio::spawn(async move { f2.admit("bob", M, std::future::pending()).await });
+    tokio::task::yield_now().await;
+    assert_eq!(f.people().get("bob"), Some(&1));
+    h.abort();
+    let _ = h.await;
+    assert_eq!(
+        f.people().keys().cloned().collect::<Vec<_>>(),
+        vec!["alice".to_string()]
+    );
+    drop(held);
+    assert!(f.people().is_empty(), "slots left {:?}", f.people());
+    assert_eq!(f.available() as i64, M, "budget bytes left over");
+    // Bob still gets in.
+    let c = f
+        .admit("bob", M, std::future::pending())
+        .await
+        .expect("bob after the dropped waits");
+    drop(c);
+}
+
+/// x/sync's FIFO: a large waiter at the head holds back a smaller later
+/// one even while the smaller one would fit.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn budget_head_of_line() {
+    let f = InFlight::with(6, 4 * M, StdDuration::from_secs(5));
+    let alice = f
+        .admit("alice", 3 * M, std::future::pending())
+        .await
+        .expect("alice");
+    let bob = f.admit("bob", 2 * M, std::future::pending());
+    tokio::pin!(bob);
+    assert!(
+        poll_once(bob.as_mut()).await.is_none(),
+        "bob doesn't fit yet"
+    );
+    let carol = f.admit("carol", M, std::future::pending());
+    tokio::pin!(carol);
+    assert!(
+        poll_once(carol.as_mut()).await.is_none(),
+        "carol passed bob at the head of the queue"
+    );
+    drop(alice);
+    let b = bob.await.expect("bob");
+    let c = carol.await.expect("carol");
+    assert_eq!(b.bytes() + c.bytes(), 3 * M);
+    drop((b, c));
+    assert!(f.people().is_empty());
+    assert_eq!(f.available() as i64, 4 * M);
+}

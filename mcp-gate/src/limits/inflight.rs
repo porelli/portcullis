@@ -7,7 +7,9 @@
 //!
 //! The budget is x/sync v0.25.0's `semaphore.Weighted` as a tokio
 //! semaphore: both are FIFO (a large waiter at the head holds back smaller
-//! later ones), so admissions come in Go's order. A [`Charge`] is Go's
+//! later ones), so admissions come in Go's order. tokio lets the head
+//! waiter take the free permits while it waits for the rest; x/sync grants
+//! each waiter all or nothing. The outcomes are the same. A [`Charge`] is Go's
 //! `Ticket`: [`Charge::shrink`] gives back what the body didn't need, and
 //! dropping it is `Done` (exactly once, on every path).
 
@@ -157,15 +159,31 @@ impl InFlight {
             }
             p.insert(user.to_string(), n.saturating_add(1));
         }
+        // From here the person's count is held: Go always reaches
+        // `f.leave(user)` (refusal or Done). A dropped admit future (an
+        // aborted task, a caller's select or timeout) must too, or six of
+        // them would make the person 429 for good.
+        let slot = Slot {
+            f: Arc::clone(f),
+            user: Some(user.to_string()),
+        };
+        // Go's context.WithTimeout(ctx, f.wait).
+        // (An unrepresentable deadline refuses at once: the deny side.)
+        let now = tokio::time::Instant::now();
+        let deadline = now.checked_add(f.wait).unwrap_or(now);
         let charge = charge.min(f.max);
         let n = u32::try_from(charge.max(0)).unwrap_or(u32::MAX);
+        // x/sync's Acquire checks `done` first and, when the semaphore was
+        // granted after the context ended ("Pretend we didn't"), gives the
+        // tokens back and refuses. So the client going away and the
+        // deadline are polled before the budget, every time: a grant that
+        // lands at or after the deadline is refused (the dropped acquire
+        // future hands its permits back).
         let acquired = tokio::select! {
             biased;
             () = gone => None,
-            r = tokio::time::timeout(f.wait, f.budget.clone().acquire_many_owned(n)) => match r {
-                Ok(Ok(p)) => Some(p),
-                _ => None,
-            },
+            () = tokio::time::sleep_until(deadline) => None,
+            r = f.budget.clone().acquire_many_owned(n) => r.ok(),
         };
         match acquired {
             Some(p) => {
@@ -174,12 +192,12 @@ impl InFlight {
                 p.forget();
                 Ok(Charge {
                     f: self.inner.clone(),
-                    user: user.to_string(),
+                    user: slot.disarm(),
                     charge: Mutex::new(i64::from(n)),
                 })
             }
             None => {
-                f.leave(user);
+                drop(slot);
                 Err(InFlightRefusal::GateBusy)
             }
         }
@@ -193,6 +211,27 @@ impl InFlight {
     /// The budget's free bytes (tests).
     pub fn available(&self) -> usize {
         self.inner.budget.available_permits()
+    }
+}
+
+/// The person's count while [`InFlight::admit`] waits: `leave` on drop
+/// unless it was handed to the [`Charge`].
+struct Slot {
+    f: Arc<Inner>,
+    user: Option<String>,
+}
+
+impl Slot {
+    fn disarm(mut self) -> String {
+        self.user.take().unwrap_or_default()
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(u) = self.user.take() {
+            self.f.leave(&u);
+        }
     }
 }
 

@@ -96,15 +96,18 @@ pub fn log_query(raw: &[u8]) -> Result<(Option<Cursor>, Time, i64), String> {
 /// `newLogHandler`.
 pub struct LogHandler {
     log_file: PathBuf,
-    /// `one`: one read at a time, held until its answer is written.
-    one: Semaphore,
+    /// `one`: one read at a time, held until its answer is written. The
+    /// permit moves into the blocking read and comes back with its page,
+    /// so a handler future dropped mid-read still holds it until that
+    /// read ends.
+    one: Arc<Semaphore>,
 }
 
 impl LogHandler {
     pub fn new(log_file: PathBuf) -> LogHandler {
         LogHandler {
             log_file,
-            one: Semaphore::new(1),
+            one: Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -134,8 +137,8 @@ impl Handler for LogHandler {
                 Ok(q) => q,
                 Err(e) => return answer(error(base_header(), e.as_bytes(), 400)),
             };
-            let _held = tokio::select! {
-                p = self.one.acquire() => match p {
+            let held = tokio::select! {
+                p = Arc::clone(&self.one).acquire_owned() => match p {
                     Ok(p) => p,
                     Err(_) => return Reply::default(),
                 },
@@ -143,11 +146,19 @@ impl Handler for LogHandler {
             };
             let path = self.log_file.clone();
             let limit = usize::try_from(limit).unwrap_or(0);
-            let pg = tokio::task::spawn_blocking(move || {
-                accesslog::read(&path, cur.as_ref(), from, limit, LOG_ANSWER_MAX)
+            let (_held, pg) = match tokio::task::spawn_blocking(move || {
+                let pg = accesslog::read(&path, cur.as_ref(), from, limit, LOG_ANSWER_MAX);
+                (held, pg)
             })
             .await
-            .unwrap_or_else(|_| Err(ReadError::Io("read failed".to_string())));
+            {
+                Ok(r) => r,
+                // The closure panicked: its permit was dropped with it,
+                // after the read.
+                Err(_) => {
+                    return answer(error(base_header(), b"the access log can't be read", 500))
+                }
+            };
             let pg = match pg {
                 Ok(pg) => pg,
                 Err(ReadError::CursorExpired) => {

@@ -19,7 +19,11 @@ pub const REDACTED: &str = "[redacted]";
 /// `confirmation_id` (empty = absent). `time` = [`Time::ZERO`] means the
 /// log's clock at encode. Callers pass only the §15.8 fields: never
 /// arguments, results, tokens or credentials.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` shows only the numbers and each string's length: the
+/// fields are unredacted until [`encode`] cleans them, so a `{:?}` must
+/// never print them.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Line {
     pub time: Time,
     pub user: String,
@@ -35,6 +39,33 @@ pub struct Line {
     pub upstream_status: i64,
     pub duration_ms: i64,
     pub confirmation_id: String,
+}
+
+impl std::fmt::Debug for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Len(usize);
+        impl std::fmt::Debug for Len {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "<{} bytes>", self.0)
+            }
+        }
+        f.debug_struct("Line")
+            .field("time_unix_nano", &self.time.unix_nano())
+            .field("user", &Len(self.user.len()))
+            .field("client", &Len(self.client.len()))
+            .field("resource", &Len(self.resource.len()))
+            .field("instance", &Len(self.instance.len()))
+            .field("companion", &Len(self.companion.len()))
+            .field("via", &Len(self.via.len()))
+            .field("method", &Len(self.method.len()))
+            .field("tool", &Len(self.tool.len()))
+            .field("args_sha256", &Len(self.args_sha256.len()))
+            .field("decision", &Len(self.decision.len()))
+            .field("upstream_status", &self.upstream_status)
+            .field("duration_ms", &self.duration_ms)
+            .field("confirmation_id", &Len(self.confirmation_id.len()))
+            .finish()
+    }
 }
 
 impl Default for Line {
