@@ -10,7 +10,8 @@ use crate::url::Url;
 
 /// One request as Go's http.Request holds it.
 pub struct Request {
-    /// "GET", "POST", "PUT", "DELETE", ...
+    /// "GET", "POST", "PUT", "DELETE", ... (a method known only at run time
+    /// goes through `Client::send_method`, which doesn't read this one).
     pub method: &'static str,
     /// req.URL.
     pub url: Url,
@@ -140,10 +141,10 @@ fn usually_lacks_body(method: &str) -> bool {
     )
 }
 
-fn framing<'a>(req: &'a Request) -> Framing<'a> {
+fn framing<'a>(req: &'a Request, method: &str) -> Framing<'a> {
     // outgoingLength(): 0, n, or -1 (unknown).
     let unknown = |b: &'a [u8]| {
-        let probe = usually_lacks_body(req.method);
+        let probe = usually_lacks_body(method);
         if probe && b.is_empty() {
             // probeRequestBody saw EOF: no body at all.
             Framing::None
@@ -158,7 +159,7 @@ fn framing<'a>(req: &'a Request) -> Framing<'a> {
         // outgoingLength 0 (an empty in-memory reader is NoBody):
         // shouldSendContentLength's methods.
         Body::None | Body::InMemory(_) => {
-            if matches!(req.method, "POST" | "PUT" | "PATCH") {
+            if matches!(method, "POST" | "PUT" | "PATCH") {
                 Framing::Length(&[])
             } else {
                 Framing::None
@@ -179,8 +180,21 @@ fn put_chunk(put: &mut impl FnMut(&[u8]), data: &[u8]) {
 /// Request.write's bytes (the head, then the body). `name` and `service`
 /// word the refusals; `requested_gzip` adds the transport's
 /// `Accept-Encoding: gzip`.
+#[cfg(test)]
 pub(super) fn request_bytes(
     req: &Request,
+    name: &str,
+    service: &str,
+    requested_gzip: bool,
+) -> Result<Zeroizing<Vec<u8>>, ClientError> {
+    request_bytes_as(req, req.method, name, service, requested_gzip)
+}
+
+/// [`request_bytes`] with the method given apart from `req.method`
+/// (which is then not read): [`super::Client::send_method`].
+pub(super) fn request_bytes_as(
+    req: &Request,
+    method: &str,
     name: &str,
     service: &str,
     requested_gzip: bool,
@@ -207,7 +221,7 @@ pub(super) fn request_bytes(
     }
     let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(1024));
     let mut put = |b: &[u8]| push_secret(&mut out, b);
-    put(req.method.as_bytes());
+    put(method.as_bytes());
     put(b" ");
     put(&ruri);
     put(b" HTTP/1.1\r\nHost: ");
@@ -229,7 +243,7 @@ pub(super) fn request_bytes(
         put(trim_string(&ua));
         put(b"\r\n");
     }
-    let framing = framing(req);
+    let framing = framing(req, method);
     match framing {
         Framing::None => {}
         Framing::Length(b) => put(format!("Content-Length: {}\r\n", b.len()).as_bytes()),
@@ -408,5 +422,28 @@ mod tests {
         let b = request_bytes(&r, "enroll", "Vault", true).unwrap_or_default();
         let want = b"GET /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nAccept: */*\r\nAuthorization: Basic eDp5\r\nX-Vault-Request: true\r\nX-Vault-Token: tok\r\nAccept-Encoding: gzip\r\n\r\n";
         assert_eq!(String::from_utf8_lossy(&b), String::from_utf8_lossy(want));
+    }
+
+    /// `request_bytes_as`: the given method frames and writes the request
+    /// (Go's transferWriter keys on `t.Method`); `req.method` isn't read.
+    #[test]
+    fn method_given_apart() {
+        let mut r = req(Header::new(), vec![]);
+        r.method = "POST";
+        let cases: [(&str, &[u8]); 4] = [
+            ("FOO", b"FOO /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+            ("get", b"get /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+            ("DELETE", b"DELETE /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
+            ("GET", b"GET /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\n\r\n"),
+        ];
+        r.body = Body::Opaque(Zeroizing::new(Vec::new()));
+        for (m, want) in cases {
+            let b = request_bytes_as(&r, m, "mcp-gate", "Hub", false).unwrap_or_default();
+            assert_eq!(
+                String::from_utf8_lossy(&b),
+                String::from_utf8_lossy(want),
+                "{m}"
+            );
+        }
     }
 }

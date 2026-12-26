@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use super::request::{request_bytes, Request, SecretHeader};
+use super::request::{request_bytes_as, Request, SecretHeader};
 use super::resolve::{addr_text, dial_tcp, os_text};
 use super::response::{read_response, BodyKind, BodyStream, Response};
 use super::{push_secret, ClientError};
@@ -477,6 +477,16 @@ impl Client {
         req: &Request,
         deadline: Option<Instant>,
     ) -> Result<Response, ClientError> {
+        self.round_trip_as(req.method, req, deadline).await
+    }
+
+    /// [`Client::round_trip`] with `method` in place of `req.method`.
+    async fn round_trip_as(
+        &self,
+        method: &str,
+        req: &Request,
+        deadline: Option<Instant>,
+    ) -> Result<Response, ClientError> {
         let scheme = req.url.scheme.as_slice();
         if scheme != b"http" && scheme != b"https" {
             return Err(bad_string("unsupported protocol scheme", scheme));
@@ -551,8 +561,8 @@ impl Client {
         let requested_gzip = !self.cfg.disable_compression
             && req.header.get(b"Accept-Encoding").is_empty()
             && req.header.get(b"Range").is_empty()
-            && req.method != "HEAD";
-        let bytes = request_bytes(req, name, service, requested_gzip)?;
+            && method != "HEAD";
+        let bytes = request_bytes_as(req, method, name, service, requested_gzip)?;
         loop {
             // Transport.roundTrip (transport.go:694): `select { case
             // <-ctx.Done(): return nil, ctx.Err() }` at the top of every
@@ -568,7 +578,7 @@ impl Client {
                 None => self.dial(&host, &port, &key, deadline).await?,
             };
             match self
-                .exchange(conn, req, &bytes, requested_gzip, deadline)
+                .exchange(conn, method, req, &bytes, requested_gzip, deadline)
                 .await
             {
                 Ok(r) => return Ok(r),
@@ -582,6 +592,7 @@ impl Client {
     async fn exchange(
         &self,
         mut c: Conn,
+        method: &str,
         req: &Request,
         bytes: &[u8],
         requested_gzip: bool,
@@ -648,13 +659,13 @@ impl Client {
             // transportReadFromServerError: replayable requests retry on
             // a reused connection (errServerClosedIdle on EOF too); the
             // error is returned unwrapped.
-            if reused && replayable(req) {
+            if reused && replayable(req, method) {
                 return Err(fail(e.into_err(), true));
             }
             return Err(fail(e.into_err(), false));
         }
         let head = loop {
-            match read_response(&mut c, req.method.as_bytes(), head_deadline).await {
+            match read_response(&mut c, method.as_bytes(), head_deadline).await {
                 Ok(h) if (100..=199).contains(&h.status) && h.status != 101 => continue,
                 Ok(h) => break h,
                 Err(ClientError::Deadline) => return Err(fail(timed_out(), false)),
@@ -680,7 +691,7 @@ impl Client {
         };
         c.limit = i64::MAX;
         let alive = !(head.close || head.status <= 199);
-        let has_body = req.method != "HEAD" && head.content_length != 0;
+        let has_body = method != "HEAD" && head.content_length != 0;
         let mut header = head.header;
         let mut content_length = head.content_length;
         if !has_body {
@@ -722,6 +733,40 @@ impl Client {
     /// [`ClientError::Deadline`].
     pub async fn send(
         &self,
+        req: Request,
+        deadline: Option<Instant>,
+    ) -> Result<Response, ClientError> {
+        let method = req.method;
+        self.send_as(method, req, deadline).await
+    }
+
+    /// [`Client::send`] with a method known only at run time (Go's
+    /// `http.NewRequestWithContext(ctx, r.Method, …)` of a request a server
+    /// read: proxy.go's `Hub.Serve` forwards any token the gate's server
+    /// accepted); `req.method` is not read. A method that isn't a token is
+    /// `NewRequest`'s refusal, `net/http: invalid method "<m>"`, and nothing
+    /// is sent.
+    pub async fn send_method(
+        &self,
+        method: &str,
+        req: Request,
+        deadline: Option<Instant>,
+    ) -> Result<Response, ClientError> {
+        if !crate::http::is_token(method.as_bytes()) {
+            return Err(ClientError::Text(
+                format!(
+                    "net/http: invalid method {}",
+                    crate::strconv::quote_bytes(method.as_bytes())
+                )
+                .into_bytes(),
+            ));
+        }
+        self.send_as(method, req, deadline).await
+    }
+
+    async fn send_as(
+        &self,
+        method: &str,
         mut req: Request,
         deadline: Option<Instant>,
     ) -> Result<Response, ClientError> {
@@ -747,13 +792,11 @@ impl Client {
                 });
             }
         }
-        let resp = match self.round_trip(&req, deadline).await {
+        let resp = match self.round_trip_as(method, &req, deadline).await {
             Ok(r) => r,
             Err(ClientError::Deadline) => return Err(ClientError::Deadline),
             Err(ClientError::Text(e)) => {
-                return Err(ClientError::Text(super::url_error(
-                    req.method, &req.url, &e,
-                )))
+                return Err(ClientError::Text(super::url_error(method, &req.url, &e)))
             }
         };
         // redirectBehavior: a 307 / 308 for a body without GetBody is
@@ -772,7 +815,7 @@ impl Client {
                         crate::strconv::quote_bytes(&loc)
                     );
                     return Err(ClientError::Text(super::url_error(
-                        req.method,
+                        method,
                         &req.url,
                         msg.as_bytes(),
                     )));
@@ -793,9 +836,9 @@ fn rewindable(req: &Request) -> bool {
 /// Go `Request.isReplayable`: a rewindable body and an idempotent method,
 /// or the `Idempotency-Key` / `X-Idempotency-Key` header (`h.has`: the key
 /// as given, any value).
-fn replayable(req: &Request) -> bool {
+fn replayable(req: &Request, method: &str) -> bool {
     rewindable(req)
-        && (matches!(req.method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
+        && (matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
             || req.header.contains_raw(b"Idempotency-Key")
             || req.header.contains_raw(b"X-Idempotency-Key"))
 }
