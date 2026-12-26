@@ -136,6 +136,21 @@ impl Admitted {
     pub fn token(&self) -> &str {
         &self.token
     }
+
+    /// Tests only (feature `test-hooks`, never in a release build): Go's
+    /// tests hand `Serve` an `authz.Decision{Status: 200, User, Client,
+    /// Resource}` literal; this is that literal (no token, no methods).
+    #[cfg(feature = "test-hooks")]
+    pub fn for_tests(resource: Resource, user: &str, client: &str) -> Admitted {
+        Admitted {
+            path: String::new(),
+            resource,
+            user: user.to_string(),
+            client: client.to_string(),
+            methods: Methods::default(),
+            token: Zeroizing::new(String::new()),
+        }
+    }
 }
 
 /// `Check`'s outcome.

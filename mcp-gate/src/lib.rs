@@ -26,9 +26,8 @@ pub mod jose;
 pub mod limits;
 pub mod logport;
 pub mod meta;
+pub mod portcullis;
 pub mod signin;
-/// internal/portcullis: forwarding to the Portcullis MCP resources.
-pub mod portcullis {}
 /// internal/bridge: the per-app MCP endpoint.
 pub mod bridge {}
 /// internal/aggregate: "All my apps".
