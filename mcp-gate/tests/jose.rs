@@ -296,6 +296,9 @@ impl Fetch for Scripted {
                 self.entered.notify_one();
                 self.release.notified().await;
             }
+            if a.get("panic").and_then(Value::as_bool) == Some(true) {
+                panic!("scripted fetcher panic");
+            }
             if let Some(e) = a.get("err").and_then(Value::as_str) {
                 // Client.Do's url.Error around the RoundTripper's error.
                 return Err(format!("Get \"{url}\": {e}"));
@@ -338,8 +341,46 @@ fn keyset_for(url: &str, f: &Scripted, now: &Arc<Mutex<Instant>>) -> (KeySet, Lo
         let logs = logs.clone();
         Arc::new(move |line: &str| logs.lock().unwrap().push(line.to_string()))
     };
-    let ks = KeySet::new(url, Arc::new(f.clone()), clock).with_log(sink);
+    let ks = KeySet::new(url, Arc::new(f.clone()), clock, sink);
     (ks, logs)
+}
+
+/// A fetch task that panics is a failed fetch (IMPORTANT 3 of the Task 7
+/// review): its waiters are woken, the failure is logged, the flight is
+/// cleared, so the next attempt after the throttle fetches again — never
+/// a frozen set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyset_fetch_panic_is_a_failed_fetch() {
+    let v = load("keyset.json");
+    let body = v["scenarios"].as_array().unwrap()[0]["answers"][0]["body"].clone();
+    let tok = v["tokens"]["r1"].as_str().unwrap().to_string();
+    let f = Scripted::new(vec![
+        serde_json::json!({"status": 200, "body": body}),
+        serde_json::json!({"panic": true}),
+        serde_json::json!({"status": 200, "body": body}),
+    ]);
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let (ks, logs) = keyset_for(s(&v, "url"), &f, &now);
+    assert!(ks.verify(&tok).await.is_ok());
+    assert_eq!(f.take().len(), 1);
+    // Stale after 10 min: the re-fetch panics; the old set still verifies
+    // (a failed fetch keeps it) and the failure is logged.
+    *now.lock().unwrap() += keyset::KEY_MAX_AGE;
+    let r = tokio::time::timeout(Duration::from_secs(5), ks.verify(&tok)).await;
+    assert!(r.expect("the waiter was woken").is_ok());
+    assert_eq!(f.take().len(), 1);
+    let lines = std::mem::take(&mut *logs.lock().unwrap());
+    assert_eq!(
+        lines,
+        vec!["mcp-gate: JWKS fetch failed: the JWKS fetch did not finish (panicked or cancelled)"]
+    );
+    // Within the throttle: no fetch. After it: a new fetch runs.
+    assert!(ks.verify(&tok).await.is_ok());
+    assert!(f.take().is_empty());
+    *now.lock().unwrap() += keyset::REFRESH_EVERY;
+    assert!(ks.verify(&tok).await.is_ok());
+    assert_eq!(f.take().len(), 1, "the flight was cleared");
+    assert!(logs.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -630,13 +671,15 @@ async fn keyset_transcripts_match_go() {
     );
 }
 
-/// 64 verifies of an unknown kid at once: one fetch, and all 64 get the
-/// same answer.
+/// 64 verifies at once of a kid the empty set lacks and the fetched one
+/// holds: one fetch, and every one of the 64 verifies — so each waited
+/// for that fetch (one refused by the throttle instead would be "unknown
+/// kid").
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn jwks_refresh_race_one_fetch() {
     let v = load("keyset.json");
     let body = v["scenarios"].as_array().unwrap()[0]["answers"][0]["body"].clone();
-    let tok = v["tokens"]["r9"].as_str().unwrap().to_string();
+    let tok = v["tokens"]["r1"].as_str().unwrap().to_string();
     let f = Scripted::new(vec![
         serde_json::json!({"status": 200, "body": body, "block": true}),
     ]);
@@ -657,12 +700,9 @@ async fn jwks_refresh_race_one_fetch() {
     f.release.notify_one();
     for t in tasks {
         let r = t.await.unwrap();
-        assert_eq!(
-            r.err().map(|e| e.text().to_string()).as_deref(),
-            Some("unknown kid")
-        );
+        assert!(r.is_ok(), "{:?}", r.err());
     }
-    assert_eq!(f.take().len(), 1, "one fetch for 64 unknown kids");
+    assert_eq!(f.take().len(), 1, "one fetch for 64 verifies");
 }
 
 // ---- the real fetcher over a local listener ----
@@ -754,6 +794,56 @@ async fn jwks_http_fetcher() {
         let text = String::from_utf8_lossy(req);
         assert!(text.starts_with("GET /certs HTTP/1.1\r\n"), "{text}");
         assert!(text.contains("\r\nAccept: application/json\r\n"), "{text}");
+    }
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+/// A gzip JWKS (the fetcher asks for gzip, as Go's transport does) is
+/// decompressed; a gzip bomb (~1 MiB of members decompressing to 1 GiB of
+/// zeros) is read only up to 1 MiB + 1 decompressed bytes — "key set too
+/// large", in well under the 10 s budget — never whole (IMPORTANT 1 of
+/// the Task 7 review).
+#[tokio::test]
+async fn jwks_gzip_body_bounded() {
+    let v = load("keyset.json");
+    let set = input(&v["scenarios"].as_array().unwrap()[0]["answers"][0]["body"]);
+    let member = gzip(&vec![0u8; 1 << 20]);
+    let bomb: Vec<u8> = std::iter::repeat_n(member.as_slice(), 1024)
+        .flatten()
+        .copied()
+        .collect();
+    let (url, seen) = serve_once(vec![
+        http_answer("200 OK", "Content-Encoding: gzip\r\n", &gzip(&set)),
+        http_answer("200 OK", "Content-Encoding: gzip\r\n", &bomb),
+    ])
+    .await;
+    let fetch = keyset::http_fetch();
+    let limit = keyset::JWKS_MAX_BYTES + 1;
+    let a = fetch.get(&url, "application/json", limit).await.unwrap();
+    let keys = keyset::answer_to_keys(a.status, &a.body.unwrap()).unwrap();
+    assert_eq!(keys.keys().len(), 1);
+    let start = std::time::Instant::now();
+    let a = fetch.get(&url, "application/json", limit).await.unwrap();
+    let body = a.body.unwrap();
+    assert_eq!(body.len(), limit);
+    assert_eq!(
+        keyset::answer_to_keys(200, &body).err().unwrap(),
+        "key set too large"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    for req in seen.lock().unwrap().iter() {
+        let text = String::from_utf8_lossy(req);
+        assert!(text.contains("\r\nAccept-Encoding: gzip\r\n"), "{text}");
     }
 }
 

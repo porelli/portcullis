@@ -489,10 +489,12 @@ struct RsaPrivate<'a> {
 /// all present, else `NewPrivateKey` (fips140/rsa `newPrivateKey`), and
 /// `checkPrivateKey`. True when Go keeps the key.
 ///
-/// One difference: Go multiplies `e` unreduced modulo p − 1 and q − 1
-/// (bigmod `Mul` on a value `ExpandFor` didn't reduce); this reduces it
-/// first. They differ only when p − 1 or q − 1 is at most e (≤ 2^31 − 1),
-/// i.e. a modulus of at most ~62 bits, which no Keycloak key has.
+/// Go multiplies `e` unreduced modulo p − 1 and q − 1 (bigmod `Mul` on a
+/// value `ExpandFor` didn't reduce); this reduces it first, which gives
+/// the same product modulo p − 1. That matters only for tiny keys (p − 1
+/// or q − 1 at most e ≤ 2^31 − 1, a modulus of at most ~62 bits): the
+/// Task 7 review found no difference against Go's `Validate` on 3,800
+/// such keys, and the oracle pins five (`rsa_private_tiny_*`).
 fn rsa_private_ok(k: &RsaPrivate<'_>) -> bool {
     rsa_private_check(k).unwrap_or(false)
 }

@@ -2035,6 +2035,52 @@
     {
       "body": [
         {
+          "text": "{\"keys\":[{\"d\":\"CsE\",\"dp\":\"NQ\",\"dq\":\"MQ\",\"e\":\"AQAB\",\"kid\":\"RDSECRET1-rsa-private\",\"kty\":\"RSA\",\"n\":\"DKE\",\"p\":\"PQ\",\"q\":\"NQ\",\"qi\":\"Jg\"}]}"
+        }
+      ],
+      "name": "rsa_private_tiny_61_53_e65537",
+      "status": 200
+    },
+    {
+      "body": [
+        {
+          "text": "{\"keys\":[{\"d\":\"-AE\",\"dp\":\"AQ\",\"dq\":\"VQ\",\"e\":\"AQAB\",\"kid\":\"RDSECRET1-rsa-private\",\"kty\":\"RSA\",\"n\":\"AQgH\",\"p\":\"AQE\",\"q\":\"AQc\",\"qi\":\"Kw\"}]}"
+        }
+      ],
+      "name": "rsa_private_tiny_257_263_e65537",
+      "status": 200
+    },
+    {
+      "body": [
+        {
+          "text": "{\"keys\":[{\"d\":\"2Mfdfw\",\"dp\":\"as8\",\"dq\":\"HJ0\",\"e\":\"f____w\",\"kid\":\"RDSECRET1-rsa-private\",\"kty\":\"RSA\",\"n\":\"_-AA_w\",\"p\":\"__E\",\"q\":\"_-8\",\"qi\":\"f_g\"}]}"
+        }
+      ],
+      "name": "rsa_private_tiny_65521_65519_e2p31m1",
+      "status": 200
+    },
+    {
+      "body": [
+        {
+          "text": "{\"keys\":[{\"d\":\"-AE\",\"e\":\"AQAB\",\"kid\":\"RDSECRET1-rsa-private\",\"kty\":\"RSA\",\"n\":\"AQgH\",\"p\":\"AQE\",\"q\":\"AQc\"}]}"
+        }
+      ],
+      "name": "rsa_private_tiny_257_263_e65537_no_crt",
+      "status": 200
+    },
+    {
+      "body": [
+        {
+          "text": "{\"keys\":[{\"d\":\"-AE\",\"dp\":\"Aw\",\"dq\":\"VQ\",\"e\":\"AQAB\",\"kid\":\"RDSECRET1-rsa-private\",\"kty\":\"RSA\",\"n\":\"AQgH\",\"p\":\"AQE\",\"q\":\"AQc\",\"qi\":\"Kw\"}]}"
+        }
+      ],
+      "err": "not a JWK set",
+      "name": "rsa_private_tiny_257_263_dp_wrong",
+      "status": 200
+    },
+    {
+      "body": [
+        {
           "text": "{\"keys\":[{\"crv\":\"P-256\",\"kid\":\"e1\",\"kty\":\"EC\",\"x\":\"TwNw0neXE_gQQCdQFqlJH6kYJ2EvHfCviXykXVfHnL0\",\"y\":\"PGioPUnZqcP87uSvKo5SsJYvbKwe_gCRS8FH20Sy1iE\"}]}"
         }
       ],
@@ -2819,6 +2865,16 @@
       ],
       "err": "not a JWK set",
       "name": "akp_private_mismatch_beside_rsa",
+      "status": 200
+    },
+    {
+      "body": [
+        {
+          "text": "{\"keys\":5,\"keys\":[{\"alg\":\"ML-DSA-44\",\"kid\":\"RDSECRET1-ml-private\",\"kty\":\"AKP\",\"priv\":\"me83kpzzYHPtxfkDcN2Y8ijfxJvc1II8hiHweWo0cxo\",\"pub\":\"M-lsuK966uIhWwUJ-vta9t7OIYKAmL9auv3te7kqKZfrF2DE7KiM8eDREy3lsqCQwqGKFMBusiklE4ouprT6ZormlGEzljJSnKDg4HWzc3IPZdFuORdhNgAjxyFWwdntxDGQRZdub9WA2Gt6F6FKLKBmCq0pZTPXpS4j8rS5iLET9LjT0GtmcyS1IvZ9noCyKev-UidH6BdVYIENOBs9SuOBS9Jc4ODWb8ZUszOwnGo_5sdwFbaGoxvCCK-7YzVwqMUPwg2ncg5OBzPxRFWqavW1il5Ny-wz4z7W6ls5Eit0Ro0Az7SOUY2VBPWw9Z5PkHfzSwi25_QGATtOy2iQAeMsK1zrxp74Bq09FMHXYmQkgMQxawZi7hiyOaJ9_NBRpLhc00DGvsLspGjrNxgYMNcx337lD2M5msuG1Q9ISjTBKaA0zwi3aNN4LGioL9-B4lQLZJXG3pYhawWsXt7_BuD1y-EHyDFwlIazD1PBq9wjkXgwv7vIjki9S4RqT5zu-_1e0nyFexh5lvrVDyMRdz_ylnKp4ocHh2iAnMekbmVcfKYVW9VzA5D49EWUcp6FvQYwnQsz14Uop2Omq0BC8i1lyyTI-1qNQVCipoyXUb2d3WCVxyn61Mht20lBTnxj110i-DWNvkLwTwHR4JMt__5BYwTDi9ApbT8SukGifwE8JeytzI0ckUeY4w14hg0mgYElfBk3VeHLdF5laUaCsWokNpMWeN_maW1itgdcpEODXFdDGF60Ii04WBEgg0oOM4YSMNG9Wj4bXZywYnI02sSVKDKI2McSYkbNRcbOdX2ogXd922vM0uPxtlze4k7qTgta22qMd-jbEAn1JrsVYKExi-xcssNTJAhXQae5uJZ4jW2p0iL9NA7CQyuN5h7jJ6tJI51GQtxYMjPQcsPKdPu5o7WZA6wr7l1_W3XYgpYo9d2SYvCPjQHnS5llred1JiVrFwtPjDwA4qLPRJ4B36FcDrvKxxTWvJqlp8yS7aUjrr4bLSdAVYpYXKkey-ESX-mRHzayUNUwJujYvupcgab2ykqYP2f_hd_g4fVmdzDDvgqu0U3ahiOdmqbnQQjjFHVhINuQVbWpSl-Jrxk9oGxBoIkpCRQmoJoevkQza8_vCbBqrhNBrdXIqTUIICScPoGh7zmM8KcY0f200CNwvPCGpx8QLvmIRSITG40cSMw7MY_0EM7f7RuH4fEYwTnVzabMqmw10N9xealYuUKrdDUnhiGc34jMrdrmboYfpUy-XGCDi189rlZlo6U9SVCQTWMdiBP3ls7dlEMe-Mv6V05BBsWIvo7s-Sh4yGmPbnwXYfrtXspSLnbzw8FaRUxYs-KMXbdwaXotD9Tzt8AvT9Fj_xrYgwilTxCGCLQHQraqqInIg_YrMySTOzZzkaiwwFYLYJ8JPg_FtibjlVPvm7P0GJ_P8m3ODuLwySkP1AUz0dI1qzSPZR2d-u97Dglax76j_oxZfEEPS8cYYnYXNC8DRPPJQt4zupWdJjXuNbSB147NGO4osuo8Iu4k2jbIFlLrqv68x0J8g4NpeiScql46sI686IjlKj4sDsuKD0GGLMUZfX05TsiA6NPYZcvkGRGh6ePOswAd1UYxWkgYlZ03itkLFnj4npsh6IvRmVItzbGGD1p5iv7p1gSMN0LsLPAYH6Uak4z7rGfqI2DX9o9eD-F7s0JtYEzWZcpC-tlImwYC97RLO3w24Px1_1uEyHE4zQxWxJcrZ3C_96i9Ow\"}]}"
+        }
+      ],
+      "err": "not a JWK set",
+      "name": "akp_private_after_type_error",
       "status": 200
     },
     {

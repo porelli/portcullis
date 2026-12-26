@@ -4,7 +4,7 @@
 //! decoded by go-jose's own JSON (`rawHeader` = `map[HeaderKey]*json.RawMessage`,
 //! duplicate members refused, `null` members skipped).
 //!
-//! Deny-side (PORTING "Reviewed exceptions" R8): the JSON serialisation
+//! Deny-side (PORTING "Reviewed exceptions" R9): the JSON serialisation
 //! (`{` first) and whitespace inside the token (Go strips it) are
 //! refused; both are unreachable after Check's `compactJWS` pattern
 //! (`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`).

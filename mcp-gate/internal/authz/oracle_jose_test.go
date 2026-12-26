@@ -830,6 +830,20 @@ func joseJWKSVectors(t *testing.T, f *joseFixtures) map[string]any {
 	one("rsa_private_e2p31p1", rp(r["e2p31p1"]))
 	one("rsa_private_1024", rp(r["r1024"]))
 	one("rsa_private_4097", rp(r["r4097"]))
+	// Tiny keys whose p − 1 and q − 1 are at most e (bigmod then
+	// multiplies e unreduced).
+	tiny := func(p, q, e int64) joseRSA {
+		k := joseRSA{name: "tiny", p: big.NewInt(p), q: big.NewInt(q), e: big.NewInt(e)}
+		k.n = new(big.Int).Mul(k.p, k.q)
+		phi := new(big.Int).Mul(new(big.Int).Sub(k.p, big.NewInt(1)), new(big.Int).Sub(k.q, big.NewInt(1)))
+		k.d = new(big.Int).ModInverse(k.e, phi)
+		return k
+	}
+	one("rsa_private_tiny_61_53_e65537", rp(tiny(61, 53, 65537)))
+	one("rsa_private_tiny_257_263_e65537", rp(tiny(257, 263, 65537)))
+	one("rsa_private_tiny_65521_65519_e2p31m1", rp(tiny(65521, 65519, 2147483647)))
+	one("rsa_private_tiny_257_263_e65537_no_crt", with(rp(tiny(257, 263, 65537)), "dp", nil, "dq", nil, "qi", nil))
+	one("rsa_private_tiny_257_263_dp_wrong", with(rp(tiny(257, 263, 65537)), "dp", joseU(big.NewInt(3).Bytes())))
 
 	// EC.
 	one("ec_p256_ok", e1)
@@ -911,6 +925,8 @@ func joseJWKSVectors(t *testing.T, f *joseFixtures) map[string]any {
 	one("akp_private_seed_mismatch", with(mlPriv, "priv", joseU(badSeed)))
 	add("akp_private_ok_beside_rsa", set(mlPriv, r1))
 	add("akp_private_mismatch_beside_rsa", set(with(mlPriv, "priv", joseU(badSeed)), r1))
+	// A saved type error before the AKP private key: Go refuses the set.
+	add("akp_private_after_type_error", `{"keys":5,"keys":[`+joseJSON(t, mlPriv)+`]}`)
 	one("akp_with_x5c", with(ml, "x5c", []string{base64.StdEncoding.EncodeToString(f.certs["ml"])}))
 	one("akp_with_x5c_rsa", with(ml, "x5c", []string{base64.StdEncoding.EncodeToString(f.certs["r2048a"])}))
 
