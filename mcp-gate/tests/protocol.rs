@@ -555,3 +555,84 @@ fn header_body_mismatch() {
         "2025-11-25"
     );
 }
+
+/// `{"name":"a","k0":0,…}`: `n` distinct keys after `name`.
+fn many_keys(n: usize) -> String {
+    let mut s = String::from(r#"{"name":"a""#);
+    for i in 0..n {
+        s.push_str(&format!(",\"k{i}\":0"));
+    }
+    s.push('}');
+    s
+}
+
+/// Keys in the small run; the large run has 8 times as many.
+const SMALL: usize = 20_000;
+
+/// Fails if `f` scales worse than linear: 8 times the keys must cost
+/// well under 64 times the time (linear is ~8, the old `Vec::contains`
+/// checks ~64). A ratio, so a slow machine does not make it flaky.
+fn assert_linear(f: impl Fn(usize)) {
+    let time = |n: usize| {
+        let t = std::time::Instant::now();
+        f(n);
+        t.elapsed()
+    };
+    f(SMALL); // warm up
+    let small = time(SMALL).min(time(SMALL));
+    let large = time(8 * SMALL);
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
+    assert!(
+        ratio < 30.0,
+        "{small:?} for {SMALL} keys, {large:?} for 8x: ratio {ratio:.1}"
+    );
+}
+
+/// R10's duplicate check is linear (a set, as Go's map): a 2026-07-28
+/// tools/call with many distinct keys (R10's three passes:
+/// `PROTOCOL_META`, `CALL_TOOL` twice, plus `call_params`) is accepted
+/// and scales linearly, and one repeat at the end is still refused.
+#[test]
+fn r10_duplicate_check_linear() {
+    let h = hdr(&[
+        "MCP-Protocol-Version",
+        "2026-07-28",
+        "Mcp-Method",
+        "tools/call",
+        "Mcp-Name",
+        "a",
+    ]);
+    let call = |n: usize| {
+        let params = many_keys(n);
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{params}}}"#)
+    };
+    assert_linear(|n| {
+        let body = call(n);
+        let got = authz::check_protocol(&h, body.as_bytes());
+        assert_eq!(got.map(|i| i.version).as_deref(), Ok("2026-07-28"));
+    });
+    let params = many_keys(SMALL);
+    let list = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{},"k0":1}}}}"#,
+        &params[..params.len() - 1]
+    );
+    let got = authz::check_protocol(
+        &hdr(&["MCP-Protocol-Version", "2025-11-25"]),
+        list.as_bytes(),
+    );
+    assert_eq!(got, Err(ProtoRefusal::DuplicateKey));
+}
+
+/// `uniqueFoldedKeys`' set is linear too: many distinct keys through
+/// `call_params` scale linearly; a folded repeat at the end is refused.
+#[test]
+fn call_params_unique_keys_linear() {
+    assert_linear(|n| {
+        let params = many_keys(n);
+        let (name, _) = mcpsdk::call_params(Some(params.as_bytes())).unwrap();
+        assert_eq!(name, "a");
+    });
+    let params = many_keys(SMALL);
+    let dup = format!("{},\"K0\":1}}", &params[..params.len() - 1]);
+    assert!(mcpsdk::call_params(Some(dup.as_bytes())).is_err());
+}

@@ -165,3 +165,44 @@ fn depth_bound() {
     assert!(canon::arguments(nest(64).as_bytes()).is_ok());
     assert!(canon::arguments(nest(65).as_bytes()).is_err());
 }
+
+/// `n` distinct keys in one object: `{"k0":0,"k1":0,…}` (plus `extra`
+/// members first).
+pub fn many_keys(extra: &str, n: usize) -> String {
+    let mut s = String::from("{");
+    s.push_str(extra);
+    for i in 0..n {
+        if i > 0 || !extra.is_empty() {
+            s.push(',');
+        }
+        s.push_str(&format!("\"k{i}\":0"));
+    }
+    s.push('}');
+    s
+}
+
+/// The duplicate-key check is linear (a set, as Go's map): 8 times the
+/// distinct keys must cost well under 64 times the time (linear is ~8,
+/// the old `Vec::contains` ~64; a ratio, so a slow machine does not make
+/// it flaky), and one repeat at the end is still refused.
+#[test]
+fn duplicate_check_linear() {
+    const SMALL: usize = 20_000;
+    let time = |n: usize| {
+        let doc = many_keys("", n);
+        let t = std::time::Instant::now();
+        assert!(canon::arguments(doc.as_bytes()).is_ok());
+        t.elapsed()
+    };
+    time(SMALL); // warm up
+    let small = time(SMALL).min(time(SMALL));
+    let large = time(8 * SMALL);
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
+    assert!(
+        ratio < 30.0,
+        "{small:?} for {SMALL} keys, {large:?} for 8x: ratio {ratio:.1}"
+    );
+    let doc = many_keys("", SMALL);
+    let dup = format!("{},\"k0\":1}}", &doc[..doc.len() - 1]);
+    assert!(canon::arguments(dup.as_bytes()).is_err());
+}

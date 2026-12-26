@@ -8,6 +8,8 @@
 //! `inputResponses` decode with segmentio, [`super::params`]);
 //! `uniqueFoldedKeys` is an `encoding/json` `Decoder` token walk.
 
+use std::collections::BTreeSet;
+
 use gocompat::go_struct;
 use gocompat::json::{
     self, Any, DecodeError, DecodeOpts, Decoder, Mode, RawMessage, Token, UnmarshalOpts, Value,
@@ -174,7 +176,8 @@ fn unique_folded_keys(b: &[u8]) -> Result<(), CallParamsError> {
     if dec.token() != Ok(Token::Delim('{')) {
         return Err(CallParamsError);
     }
-    let mut seen: Vec<String> = Vec::new();
+    // A set, as Go's map: linear in the keys.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     while dec.more() {
         let k = match dec.token() {
             Ok(Token::String(k)) => k,
@@ -190,7 +193,7 @@ fn unique_folded_keys(b: &[u8]) -> Result<(), CallParamsError> {
         {
             return Err(CallParamsError);
         }
-        seen.push(f);
+        seen.insert(f);
         if dec.decode_raw().is_err() {
             return Err(CallParamsError);
         }

@@ -7,6 +7,8 @@
 //! keys match case-insensitively, the last wins), the R5 key walk through
 //! an `encoding/json` `Decoder`.
 
+use std::collections::BTreeSet;
+
 use gocompat::go_struct;
 use gocompat::http::Header;
 use gocompat::json::{self, DecodeOpts, Decoder, GoMap, RawMessage, Token};
@@ -372,15 +374,14 @@ fn r10_object(raw: &[u8], l: &Level, found: &mut Found) {
     if dec.token() != Ok(Token::Delim('{')) {
         return;
     }
-    let mut seen: Vec<String> = Vec::new();
+    // A set, as Go's map: linear in the keys (an 8 MiB body holds ~1M).
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     while dec.more() {
         let Ok(Token::String(k)) = dec.token() else {
             return;
         };
-        if seen.contains(&k) {
+        if !seen.insert(k.clone()) {
             found.dup = true;
-        } else {
-            seen.push(k.clone());
         }
         let Ok(v) = dec.decode_raw() else {
             return;

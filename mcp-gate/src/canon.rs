@@ -10,6 +10,8 @@
 //! `Decoder` token walk with `UseNumber` ([`gocompat::json::Decoder`]);
 //! the canonical form is jcs's own parser, ported here.
 
+use std::collections::BTreeSet;
+
 use gocompat::json::{DecodeError, DecodeOpts, Decoder, Token};
 use gocompat::{strconv, strings, utf8};
 use sha2::{Digest, Sha256};
@@ -136,16 +138,16 @@ fn value(dec: &mut Decoder<'_>, depth: usize) -> Result<(), CanonError> {
     let next = depth.checked_add(1).ok_or(CanonError)?;
     match dec.token().map_err(|_| CanonError)? {
         Token::Delim('{') => {
-            let mut seen: Vec<String> = Vec::new();
+            // A set, as Go's map: linear in the keys.
+            let mut seen: BTreeSet<String> = BTreeSet::new();
             while dec.more() {
                 let key = match dec.token() {
                     Ok(Token::String(k)) => k,
                     _ => return Err(CanonError),
                 };
-                if seen.contains(&key) {
+                if !seen.insert(key) {
                     return Err(CanonError);
                 }
-                seen.push(key);
                 value(dec, next)?;
             }
             close(dec)
