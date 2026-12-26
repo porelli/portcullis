@@ -21,13 +21,12 @@ pub mod authz;
 pub mod canon;
 pub mod config;
 pub mod confirm;
+pub mod hubapi;
 pub mod jose;
 pub mod limits;
 pub mod logport;
 pub mod meta;
 pub mod signin;
-/// internal/hubapi: the Hub client.
-pub mod hubapi {}
 /// internal/portcullis: forwarding to the Portcullis MCP resources.
 pub mod portcullis {}
 /// internal/bridge: the per-app MCP endpoint.
@@ -35,8 +34,7 @@ pub mod bridge {}
 /// internal/aggregate: "All my apps".
 pub mod aggregate {}
 pub mod mcpsdk;
-/// x/sync/singleflight.
-pub mod singleflight {}
+pub mod singleflight;
 /// Supervised long-lived tasks (design E1).
 pub mod supervise {}
 pub mod secret;
