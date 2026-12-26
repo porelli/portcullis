@@ -225,19 +225,15 @@ fn protocol_answer(typ: &str, input: &[u8], id: i64) -> Result<Vec<u8>, String> 
     }
 }
 
-/// The deny-side sampling cases (pinned by
-/// accepted/protocol_r11_sampling_input_request.json): Go accepts an
-/// `inputRequests` entry of method sampling/createMessage, Rust refuses.
-fn is_sampling(input: &[u8]) -> bool {
-    show(input).contains("\"sampling/createMessage\"")
-}
-
 #[test]
 fn protocol_encode_vectors() {
     let v = load_obj_gz("oracle/protocol_encode.json.gz");
     let mut m = Mismatches::default();
     let mut sampling = 0usize;
     for c in v["cases"].as_array().expect("cases") {
+        if show(&bytes_of(&c["input"])).contains("\"sampling/createMessage\"") {
+            sampling += 1;
+        }
         m.checked();
         let typ = c["type"].as_str().expect("type");
         let input = bytes_of(&c["input"]);
@@ -259,9 +255,6 @@ fn protocol_encode_vectors() {
                     ));
                 }
             }
-            (None, Some(_), Err(e)) if e == protocol::ERR_SAMPLING_INPUT && is_sampling(&input) => {
-                sampling += 1;
-            }
             (None, Some(_), Err(e)) => m.add(format!(
                 "{typ} {}: Go answers, Rust refuses: {e}",
                 show(&input)
@@ -279,29 +272,207 @@ fn protocol_encode_vectors() {
             (None, None, _) => panic!("case with neither err nor answer"),
         }
     }
-    assert!(sampling > 0, "no sampling deny-side case");
-    println!("protocol_encode: {sampling} sampling cases refused (deny-side, pinned)");
+    assert!(sampling > 1000, "too few sampling cases: {sampling}");
     m.finish("protocol_encode");
 }
 
-/// The pin's request is refused by Rust and answered by Go (the answer
-/// is in protocol_encode.json.gz).
+/// R11 withdrawn: the sampling relays Go makes (a tools/call result whose
+/// sampling entry isn't marked input_required, so the bridge relays it
+/// whole; prompts and resources, where the bridge drops inputRequests),
+/// answered byte for byte as Go does. Each must also be in the vector.
 #[test]
-fn protocol_sampling_pin() {
-    let pin = common::load_obj("accepted/protocol_r11_sampling_input_request.json");
+fn protocol_sampling_relays_pinned() {
+    const P: &str =
+        r#"{"s":{"method":"sampling/createMessage","params":{"messages":[],"maxTokens":5}}}"#;
+    const A: &str =
+        r#"{"s":{"method":"sampling/createMessage","params":{"maxTokens":5,"messages":[]}}}"#;
+    let pins: [(&str, i64, String, String); 6] = [
+        (
+            "CallToolResult",
+            520,
+            format!(r#"{{"inputRequests":{P},"RESULTTYPE":"input_required"}}"#),
+            format!(r#"{{"content":[],"inputRequests":{A}}}"#),
+        ),
+        (
+            "CallToolResult",
+            521,
+            format!(r#"{{"inputRequests":{P},"resultType":null}}"#),
+            format!(r#"{{"content":[],"inputRequests":{A}}}"#),
+        ),
+        (
+            "CallToolResult",
+            522,
+            format!(r#"{{"inputRequests":{P},"resultType":"s"}}"#),
+            format!(r#"{{"content":[],"resultType":"s","inputRequests":{A}}}"#),
+        ),
+        (
+            "CallToolResult",
+            524,
+            format!(r#"{{"inputRequests":{P}}}"#),
+            format!(r#"{{"content":[],"inputRequests":{A}}}"#),
+        ),
+        (
+            "GetPromptResult",
+            1694,
+            format!(r#"{{"messages":[],"inputRequests":{P}}}"#),
+            format!(r#"{{"messages":[],"inputRequests":{A}}}"#),
+        ),
+        (
+            "ReadResourceResult",
+            2298,
+            format!(r#"{{"contents":[],"inputRequests":{P}}}"#),
+            format!(r#"{{"ttlMs":0,"cacheScope":"","contents":[],"inputRequests":{A}}}"#),
+        ),
+    ];
     let v = load_obj_gz("oracle/protocol_encode.json.gz");
     let cases = v["cases"].as_array().expect("cases");
-    let inputs = pin["inputs"].as_array().expect("inputs");
-    assert!(!inputs.is_empty());
-    for i in inputs {
-        let input = i.as_str().expect("input");
+    for (typ, id, input, result) in pins {
+        let want = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#);
         let go = cases
             .iter()
-            .find(|c| c["type"] == "CallToolResult" && bytes_of(&c["input"]) == input.as_bytes())
-            .unwrap_or_else(|| panic!("{input}: not in protocol_encode"));
-        assert!(go.get("answer").is_some(), "{input}: Go no longer answers");
+            .find(|c| c["type"] == typ && c["id"].as_i64() == Some(id))
+            .unwrap_or_else(|| panic!("{typ} {id}: not in protocol_encode"));
+        assert_eq!(
+            bytes_of(&go["input"]),
+            input.as_bytes(),
+            "{typ} {id}: input"
+        );
+        assert_eq!(bytes_of(&go["answer"]), want.as_bytes(), "{typ} {id}: Go");
+        assert_eq!(
+            protocol_answer(typ, input.as_bytes(), id).unwrap(),
+            want.as_bytes(),
+            "{typ} {id}: Rust"
+        );
+        if typ == "CallToolResult" {
+            let r = protocol::CallToolResult::decode(input.as_bytes()).unwrap();
+            // Go's bridge relays these whole; R12 screens them.
+            assert!(!r.needs_input(), "{id}");
+            assert!(r.wants_input(), "{id}");
+        }
+    }
+}
+
+/// The relay oracle (go-sdk's server and client in memory, the gate's
+/// tools/call answered with the case's result): what the client gets and
+/// does. Rust decodes the same result; on 2025-11-25 it re-encodes to the
+/// client's bytes; on both, R12's `wants_input` holds exactly where
+/// go-sdk's client acted on input requests, and where 2026-07-28 labels
+/// the result input_required.
+#[test]
+fn relay_input_requests_vectors() {
+    let v = load_obj_gz("oracle/relay_input_requests.json.gz");
+    let mut m = Mismatches::default();
+    let mut acted = 0usize;
+    for c in v["cases"].as_array().expect("cases") {
+        m.checked();
+        let name = c["name"].as_str().expect("name");
+        let proto = c["protocol"].as_str().expect("protocol");
+        let result = c["result"].as_str().expect("result");
+        let first = bytes_of(&c["first"]);
+        let r = match protocol::CallToolResult::decode(result.as_bytes()) {
+            Ok(r) => r,
+            Err(e) => {
+                m.add(format!("{name} {proto}: Rust refuses {}", e.text()));
+                continue;
+            }
+        };
+        let handled: u64 = ["sampling", "elicitation", "roots"]
+            .iter()
+            .map(|k| c["handled"][k].as_u64().expect("handled"))
+            .sum();
+        if (handled > 0) != r.wants_input() {
+            m.add(format!(
+                "{name} {proto}: client acted {handled}, wants_input {}",
+                r.wants_input()
+            ));
+        }
+        if handled > 0 {
+            acted += 1;
+            if r.needs_input() {
+                m.add(format!("{name} {proto}: expected a result Go relays whole"));
+            }
+        }
+        let labelled = show(&first).contains(r#""resultType":"input_required""#);
+        match proto {
+            "2025-11-25" => {
+                let enc = gocompat::json::marshal_no_html(&r);
+                if enc != first {
+                    m.add(format!(
+                        "{name} {proto}:\n  go:   {}\n  rust: {}",
+                        show(&first),
+                        show(&enc)
+                    ));
+                }
+                if labelled {
+                    m.add(format!("{name} {proto}: labelled on the old protocol"));
+                }
+            }
+            "2026-07-28" => {
+                if labelled != r.wants_input() {
+                    m.add(format!(
+                        "{name} {proto}: Go labels {labelled}, wants_input {}",
+                        r.wants_input()
+                    ));
+                }
+            }
+            p => panic!("protocol {p}"),
+        }
+    }
+    assert!(acted >= 10, "acted {acted}");
+    m.finish("relay_input_requests");
+}
+
+/// E10: a result's decode error logs go-sdk's own texts, never the
+/// decoder's (which quote the upstream's bytes).
+#[test]
+fn upstream_error_log_texts() {
+    let sdk = [
+        (
+            r#"{"content":[{"type":"bogus"}]}"#,
+            r#"unrecognized content type "bogus""#,
+        ),
+        (r#"{"content":[null]}"#, "nil content"),
+        (
+            r#"{"inputRequests":{"s":{"method":"RDSECRET5/x"}}}"#,
+            r#"unsupported InputRequest method: "RDSECRET5/x""#,
+        ),
+    ];
+    for (input, want) in sdk {
         let e = protocol::CallToolResult::decode(input.as_bytes()).unwrap_err();
-        assert_eq!(e.text(), pin["rust"]["text"].as_str().unwrap(), "{input}");
+        assert_eq!(protocol::upstream_log_text(&e.text()), want, "{input}");
+    }
+    for input in [
+        r#"{"content":"RDSECRET6"}"#,
+        r#"{"isError":"RDSECRET7"}"#,
+        "RDSECRET8",
+        r#"{"content":[{"type":"text","text":1}],"RDSECRET9":1"#,
+    ] {
+        let e = protocol::CallToolResult::decode(input.as_bytes()).unwrap_err();
+        let log = protocol::upstream_log_text(&e.text());
+        assert_eq!(
+            log,
+            protocol::DECODER_TEXT_WITHHELD,
+            "{input}: {}",
+            e.text()
+        );
+        assert!(!log.contains("RDSECRET"));
+    }
+    // JSON-RPC: jsonrpc2's own texts as they are, the decoder's withheld.
+    let e = jsonrpc::decode_message(br#"{"jsonrpc":"1.0","id":1,"result":{}}"#).unwrap_err();
+    assert_eq!(e.log_text(), e.text());
+    for body in [
+        &br#"{"jsonrpc":"2.0","id":1,"result":RDSECRET10}"#[..],
+        br#"{"jsonrpc":"2.0","id":1,"method":5}"#,
+    ] {
+        let e = jsonrpc::decode_message(body).unwrap_err();
+        assert!(e.text().starts_with("unmarshaling jsonrpc message: "));
+        assert_eq!(
+            e.log_text(),
+            format!(
+                "unmarshaling jsonrpc message: {}",
+                protocol::DECODER_TEXT_WITHHELD
+            )
+        );
     }
 }
 
@@ -498,6 +669,30 @@ fn sse_event_cap_is_result_plus_1mib() {
     let got = p.finish();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].as_ref().unwrap().data.len(), fill + 1);
+}
+
+/// E3 (deny-side, PORTING): an upstream that sends part of an over-cap
+/// event line and then stalls. Rust refuses at once (too large) without
+/// waiting for more bytes or the end of the body; Go's scanner waits for
+/// its next read and the call ends at the upstream timeout. Both deny;
+/// the label and the stderr line differ.
+#[test]
+fn sse_over_cap_line_refused_without_waiting_e3_stall() {
+    let cap = 64;
+    let mut p = Parser::new(cap);
+    let mut part = b"data: ".to_vec();
+    part.resize(cap + 1, b'x');
+    let got = p.push(&part);
+    assert_eq!(got.len(), 1, "refused before the line ends");
+    assert_eq!(
+        got[0].as_ref().unwrap_err().text(),
+        format!("malformed event: SSE event exceeded {cap} bytes without terminating")
+    );
+    assert!(p.is_done());
+    // At the cap and still open: nothing yet (no early refusal).
+    let mut p = Parser::new(cap);
+    assert!(p.push(&part[..cap]).is_empty());
+    assert!(!p.is_done());
 }
 
 // -------------------------------------------------------------- cursors
@@ -699,6 +894,20 @@ fn envelope_new_key_refused() {
     assert_eq!(format!("{fresh:?}"), "Key(<redacted>)");
 }
 
+/// I2: wrap takes any inner up to the result cap; a client cursor is
+/// capped at the request body cap before base64.
+#[test]
+fn envelope_bounds_are_the_gate_caps() {
+    assert_eq!(
+        envelope::MAX_INNER as i64,
+        mcp_gate::config::FIXED_MAX_RESULT_BYTES
+    );
+    assert_eq!(
+        envelope::MAX_ENVELOPE_LEN as i64,
+        mcp_gate::config::FIXED_MAX_REQUEST_BYTES
+    );
+}
+
 #[test]
 fn envelope_oversize_refused_before_base64() {
     let k = key(7);
@@ -718,12 +927,42 @@ fn envelope_oversize_refused_before_base64() {
         envelope::wrap(&k, &SCOPE, &big),
         Err(envelope::Refused::Oversize)
     );
-    let max = vec![0u8; envelope::MAX_INNER];
-    let w = envelope::wrap(&k, &SCOPE, &max).unwrap();
+    // The largest inner still fits the request cap once wrapped: 4/3 of
+    // (33 + n) ≤ 8 MiB.
+    let fits = envelope::MAX_ENVELOPE_LEN / 4 * 3 - envelope::OVERHEAD;
+    let w = envelope::wrap(&k, &SCOPE, &vec![7u8; fits]).unwrap();
     assert_eq!(w.len(), envelope::MAX_ENVELOPE_LEN);
+    assert_eq!(envelope::unwrap(&k, &SCOPE, &w).unwrap().len(), fits);
+    // The 6–8 MiB band (deny-side, PORTING R8): wrapped, but too long to
+    // come back; Go's bare cursor of that size could.
+    for n in [fits + 1, 7 << 20, envelope::MAX_INNER] {
+        let w = envelope::wrap(&k, &SCOPE, &vec![7u8; n]).unwrap();
+        assert!(w.len() > envelope::MAX_ENVELOPE_LEN);
+        assert_eq!(
+            envelope::unwrap(&k, &SCOPE, &w),
+            Err(envelope::Refused::Oversize),
+            "{n}"
+        );
+    }
+}
+
+/// I1: an empty cursor is no cursor, both ways.
+#[test]
+fn envelope_empty_cursor_passes_through() {
+    let k = key(7);
+    assert_eq!(envelope::wrap_next(&k, &SCOPE, "").unwrap(), "");
+    assert_eq!(envelope::unwrap_client(&k, &SCOPE, "").unwrap(), "");
+    let next = cursor::encode("t3");
+    let w = envelope::wrap_next(&k, &SCOPE, &next).unwrap();
+    assert!(!w.is_empty() && w != next);
+    assert_eq!(envelope::unwrap_client(&k, &SCOPE, &w).unwrap(), next);
+    // Anything non-empty must verify: a bare Go cursor is refused.
+    assert!(envelope::unwrap_client(&k, &SCOPE, &next).is_err());
+    // An inner that isn't UTF-8 (wrap only, never wrap_next) is refused.
+    let raw = envelope::wrap(&k, &SCOPE, &[0xff]).unwrap();
     assert_eq!(
-        envelope::unwrap(&k, &SCOPE, &w).unwrap().len(),
-        envelope::MAX_INNER
+        envelope::unwrap_client(&k, &SCOPE, &raw),
+        Err(envelope::Refused::Encoding)
     );
 }
 

@@ -25,13 +25,16 @@
 //! (`internal/mcpsdk/oracle_wire_test.go`): every case is a result body
 //! Go decodes (or refuses) and the server's encoded answer.
 //!
-//! Deny-side (PORTING.md "Reviewed exceptions" R11, pin
-//! `tests/vectors/accepted/protocol_r11_sampling_input_request.json`): an
-//! `inputRequests` entry with method `sampling/createMessage` is refused
-//! at decode ([`ERR_SAMPLING_INPUT`]); go-sdk decodes it into
-//! `CreateMessageWithToolsParams`. The bridge denies sampling input
-//! requests anyway (`deny:sampling`, bridge.go), so the gate never relays
-//! one; refusing it here keeps the sampling message tree out of the port.
+//! A `sampling/createMessage` input request decodes into
+//! [`CreateMessageWithToolsParams`] and its content tree, and re-encodes,
+//! as go-sdk's do: the bridge relays a tools/call result whole when its
+//! `resultType` isn't `input_required` (R11 withdrawn; R12 is the
+//! bridge's screen, Tasks 17 / 18).
+//!
+//! Error texts: [`upstream_log_text`] is the text the gate logs for a
+//! result that doesn't decode (PORTING.md E10): go-sdk's own texts as
+//! they are, any text the JSON decoder makes replaced by
+//! [`DECODER_TEXT_WITHHELD`].
 
 use std::collections::BTreeMap;
 
@@ -58,10 +61,32 @@ fn sdk_error(text: &str) -> DecodeError {
     DecodeError::Other(text.to_string())
 }
 
-/// The refusal of a `sampling/createMessage` input request (deny-side,
-/// see the module docs).
-pub const ERR_SAMPLING_INPUT: &str =
-    "mcp-gate: a sampling/createMessage input request is not relayed";
+/// E10: what the gate logs in place of a text the JSON decoder made (Go's
+/// would echo upstream bytes: tool results, prompts, resources).
+pub const DECODER_TEXT_WITHHELD: &str =
+    "mcp-gate: the upstream's JSON doesn't decode (the decoder's text is not logged)";
+
+/// go-sdk's own decode texts (content.go, protocol.go), each logged as it
+/// is; `tool_result nested content: ` wraps another error.
+const SDK_TEXT_PREFIXES: &[&str] = &[
+    "invalid content type ",
+    "unrecognized content type ",
+    "unsupported InputRequest method: ",
+];
+const SDK_NESTED_PREFIX: &str = "tool_result nested content: ";
+
+/// E10: the log text of a result decode error (`DecodeError::text()`):
+/// go-sdk's own texts byte for byte, a decoder-made text replaced by
+/// [`DECODER_TEXT_WITHHELD`] (no upstream byte).
+pub fn upstream_log_text(text: &str) -> String {
+    if text == "nil content" || SDK_TEXT_PREFIXES.iter().any(|p| text.starts_with(p)) {
+        return text.to_string();
+    }
+    if let Some(rest) = text.strip_prefix(SDK_NESTED_PREFIX) {
+        return format!("{SDK_NESTED_PREFIX}{}", upstream_log_text(rest));
+    }
+    DECODER_TEXT_WITHHELD.to_string()
+}
 
 /// Rewrites every number of `v` as Go prints the float64 it decodes to
 /// (`1.0` → `1`, `1e2` → `100`, `12345678901234567890` →
@@ -708,11 +733,154 @@ go_struct! {
     }
 }
 
-/// One `InputRequest` the gate can relay.
+go_struct! {
+    both:
+    /// `ModelHint`.
+    #[derive(Debug, Default)]
+    pub struct ModelHint: "mcp.ModelHint", "ModelHint" {
+        pub name: String => "name,omitempty",
+    }
+}
+
+go_struct! {
+    both:
+    /// `ModelPreferences`.
+    #[derive(Debug, Default)]
+    pub struct ModelPreferences: "mcp.ModelPreferences", "ModelPreferences" {
+        pub cost_priority: SegFloat => "costPriority,omitempty",
+        pub hints: Slice<Option<ModelHint>> => "hints,omitempty",
+        pub intelligence_priority: SegFloat => "intelligencePriority,omitempty",
+        pub speed_priority: SegFloat => "speedPriority,omitempty",
+    }
+}
+
+go_struct! {
+    both:
+    /// `ToolChoice`.
+    #[derive(Debug, Default)]
+    pub struct ToolChoice: "mcp.ToolChoice", "ToolChoice" {
+        pub mode: String => "mode,omitempty",
+    }
+}
+
+go_struct! {
+    decode:
+    /// `SamplingMessageV2.UnmarshalJSON`'s wire: the message's `role`, its
+    /// `content` shadowed by a raw value.
+    #[derive(Debug, Default)]
+    struct SamplingMessageWire: "struct { mcp.msg; Content json.RawMessage \"json:\\\"content\\\"\" }", "" {
+        role: String => "role",
+        content: RawMessage => "content",
+    }
+}
+
+/// The content types a sampling message allows (`samplingWithToolsAllow`).
+const SAMPLING_ALLOW: &[&str] = &["text", "image", "audio", "tool_use", "tool_result"];
+
+/// `unmarshalContent`: `null` or nothing is `nil content`; an array of
+/// blocks, else one block.
+fn unmarshal_content(raw: &[u8], allow: &[&str]) -> Result<Vec<Content>, DecodeError> {
+    if raw.is_empty() || raw == b"null" {
+        return Err(sdk_error("nil content"));
+    }
+    let mut wires: Slice<Option<WireContent>> = Slice::nil();
+    if sdk_unmarshal(raw, &mut wires).is_ok() {
+        return contents_from_wire(wires.into_vec(), Some(allow));
+    }
+    let mut wire = WireContent::default();
+    sdk_unmarshal(raw, &mut wire)?;
+    Ok(vec![content_from_wire(Some(wire), Some(allow))?])
+}
+
+/// `SamplingMessageV2`: content as one block or an array.
+#[derive(Debug, Default)]
+pub struct SamplingMessageV2 {
+    pub content: Vec<Content>,
+    pub role: String,
+}
+
+impl SamplingMessageV2 {
+    fn fill_from_raw(&mut self, raw: &[u8]) -> Result<(), DecodeError> {
+        let mut w = SamplingMessageWire::default();
+        sdk_unmarshal(raw, &mut w)?;
+        *self = SamplingMessageV2 {
+            content: unmarshal_content(w.content.bytes(), SAMPLING_ALLOW)?,
+            role: w.role,
+        };
+        Ok(())
+    }
+}
+
+impl GoDecode for SamplingMessageV2 {
+    fn go_type() -> String {
+        "mcp.SamplingMessageV2".to_string()
+    }
+    fn go_name() -> &'static str {
+        "SamplingMessageV2"
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        stdlib_unreached(u);
+    }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        let mut raw = RawMessage::default();
+        raw.decode_segmentio(d)?;
+        self.fill_from_raw(raw.bytes())
+    }
+}
+
+struct SamplingMessageBody<'a>(&'a SamplingMessageV2);
+
+impl GoEncode for SamplingMessageBody<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        let m = self.0;
+        e.begin_object();
+        let mut first = true;
+        match m.content.as_slice() {
+            // json.Marshal(&SamplingMessage{Content: m.Content[0], …}).
+            [one] => e.field(&mut first, "content", one),
+            // json.Marshal((*msg)(m)): a decoded Content is never nil.
+            _ => e.field(&mut first, "content", &m.content),
+        }
+        e.field(&mut first, "role", &m.role);
+        e.end_object();
+    }
+}
+
+/// `SamplingMessageV2.MarshalJSON`: one block as a `SamplingMessage`,
+/// else the array.
+impl GoEncode for SamplingMessageV2 {
+    fn encode_go(&self, e: &mut Encoder) {
+        e.marshal_nested(&SamplingMessageBody(self));
+    }
+}
+
+go_struct! {
+    both:
+    /// `CreateMessageWithToolsParams`: what a `sampling/createMessage`
+    /// input request decodes into (go-sdk's `InputRequestMap`).
+    #[derive(Debug, Default)]
+    pub struct CreateMessageWithToolsParams: "mcp.CreateMessageWithToolsParams", "CreateMessageWithToolsParams" {
+        pub meta: Meta => "_meta,omitempty",
+        pub include_context: String => "includeContext,omitempty",
+        pub max_tokens: GoInt64 => "maxTokens",
+        pub messages: Slice<Option<SamplingMessageV2>> => "messages",
+        pub metadata: GoAny => "metadata,omitempty",
+        pub model_preferences: Option<ModelPreferences> => "modelPreferences,omitempty",
+        pub stop_sequences: Slice<String> => "stopSequences,omitempty",
+        pub system_prompt: String => "systemPrompt,omitempty",
+        pub temperature: SegFloat => "temperature,omitempty",
+        pub tools: Slice<Option<Tool>> => "tools,omitempty",
+        pub tool_choice: Option<ToolChoice> => "toolChoice,omitempty",
+    }
+}
+
+/// One `InputRequest` (`InputRequestMap`'s values).
 #[derive(Debug)]
 pub enum InputRequest {
     /// `elicitation/create`.
     Elicit(ElicitParams),
+    /// `sampling/createMessage`.
+    Sampling(Box<CreateMessageWithToolsParams>),
     /// `roots/list`.
     Roots(ListRootsParams),
 }
@@ -754,7 +922,11 @@ impl InputRequestMap {
                     sdk_unmarshal(r.params.bytes(), &mut p)?;
                     InputRequest::Elicit(p)
                 }
-                "sampling/createMessage" => return Err(sdk_error(ERR_SAMPLING_INPUT)),
+                "sampling/createMessage" => {
+                    let mut p = CreateMessageWithToolsParams::default();
+                    sdk_unmarshal(r.params.bytes(), &mut p)?;
+                    InputRequest::Sampling(Box::new(p))
+                }
                 "roots/list" => {
                     let mut p = ListRootsParams::default();
                     if !r.params.bytes().is_empty() {
@@ -817,6 +989,10 @@ impl GoEncode for InputRequestsBody<'_> {
                     e.field(&mut f2, "method", "elicitation/create");
                     e.key(&mut f2, "params");
                     p.encode_with_mode(e, p.inferred_mode());
+                }
+                InputRequest::Sampling(p) => {
+                    e.field(&mut f2, "method", "sampling/createMessage");
+                    e.field(&mut f2, "params", p.as_ref());
                 }
                 InputRequest::Roots(p) => {
                     e.field(&mut f2, "method", "roots/list");
@@ -1281,6 +1457,20 @@ impl CallToolResult {
     pub fn needs_input(&self) -> bool {
         self.result_type == "input_required"
     }
+
+    /// Ruling R12 (deny-side): the bridge screens a result as needing
+    /// input when `NeedsInput` or when it carries any input request,
+    /// whatever its `resultType` (Go relays the second kind unscreened and
+    /// go-sdk's client acts on it). Tasks 17 / 18 call this, not
+    /// [`Self::needs_input`].
+    pub fn wants_input(&self) -> bool {
+        self.needs_input()
+            || self
+                .input_requests
+                .0
+                .as_ref()
+                .is_some_and(|m| !m.is_empty())
+    }
 }
 
 impl SdkResult for CallToolResult {
@@ -1593,11 +1783,47 @@ mod tests {
     }
 
     #[test]
-    fn sampling_input_request_refused() {
+    fn sampling_input_request_decodes() {
+        let r = CallToolResult::decode(
+            br#"{"inputRequests":{"s":{"method":"sampling/createMessage","params":{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":5}}}}"#,
+        )
+        .unwrap();
+        assert!(!r.needs_input());
+        assert_eq!(
+            json::marshal_no_html(&r),
+            br#"{"content":[],"inputRequests":{"s":{"method":"sampling/createMessage","params":{"maxTokens":5,"messages":[{"content":{"type":"text","text":"hi"},"role":"user"}]}}}}"#
+        );
         let e = CallToolResult::decode(
-            br#"{"inputRequests":{"s":{"method":"sampling/createMessage","params":{"messages":[],"maxTokens":5}}}}"#,
+            br#"{"inputRequests":{"s":{"method":"sampling/createMessage","params":{"messages":[{"role":"user","content":{"type":"resource_link","uri":"x"}}]}}}}"#,
         )
         .unwrap_err();
-        assert_eq!(e.text(), ERR_SAMPLING_INPUT);
+        assert_eq!(e.text(), r#"invalid content type "resource_link""#);
+    }
+
+    #[test]
+    fn upstream_log_text_keeps_sdk_texts_only() {
+        for t in [
+            "nil content",
+            r#"invalid content type "x""#,
+            r#"unrecognized content type "x""#,
+            r#"unsupported InputRequest method: "x""#,
+        ] {
+            assert_eq!(upstream_log_text(t), t);
+        }
+        assert_eq!(
+            upstream_log_text(r#"tool_result nested content: invalid content type "RDSECRET1""#),
+            r#"tool_result nested content: invalid content type "RDSECRET1""#
+        );
+        for t in [
+            "json: cannot unmarshal string into Go value of type RDSECRET2",
+            "invalid character 'R' looking for beginning of value RDSECRET3",
+            "",
+        ] {
+            assert_eq!(upstream_log_text(t), DECODER_TEXT_WITHHELD);
+        }
+        assert_eq!(
+            upstream_log_text("tool_result nested content: json: RDSECRET4"),
+            format!("{SDK_NESTED_PREFIX}{DECODER_TEXT_WITHHELD}")
+        );
     }
 }

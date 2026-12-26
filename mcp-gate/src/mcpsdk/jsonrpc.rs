@@ -70,14 +70,41 @@ pub enum Message {
     },
 }
 
-/// Why `DecodeMessage` refused: Go's `err.Error()`.
+/// Why `DecodeMessage` refused: Go's `err.Error()`; `decoder` = the text
+/// wraps a JSON decoder's (E10: never logged).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonRpcError(String);
+pub struct JsonRpcError(String, bool);
+
+/// `DecodeMessage`'s wrap of a decoder error.
+const UNMARSHAL_PREFIX: &str = "unmarshaling jsonrpc message: ";
 
 impl JsonRpcError {
+    fn sdk(text: String) -> JsonRpcError {
+        JsonRpcError(text, false)
+    }
+
+    fn decoder(e: &gocompat::json::DecodeError) -> JsonRpcError {
+        JsonRpcError(format!("{UNMARSHAL_PREFIX}{}", e.text()), true)
+    }
+
     /// Go's error text.
     pub fn text(&self) -> &str {
         &self.0
+    }
+
+    /// E10: the text the gate logs. jsonrpc2's own texts as they are; a
+    /// decoder's text (which can quote the upstream's bytes) replaced by
+    /// [`crate::mcpsdk::protocol::DECODER_TEXT_WITHHELD`] after Go's
+    /// `unmarshaling jsonrpc message: `.
+    pub fn log_text(&self) -> String {
+        if self.1 {
+            format!(
+                "{UNMARSHAL_PREFIX}{}",
+                crate::mcpsdk::protocol::DECODER_TEXT_WITHHELD
+            )
+        } else {
+            self.0.clone()
+        }
     }
 }
 
@@ -166,7 +193,7 @@ fn make_id(v: &Value) -> Result<Id, JsonRpcError> {
         Value::Null => Ok(Id::None),
         Value::String(s) => Ok(Id::Str(s.clone())),
         Value::Number(n) => number_id(n),
-        other => Err(JsonRpcError(format!(
+        other => Err(JsonRpcError::sdk(format!(
             "parse error: invalid ID type {}",
             go_type_name(other)
         ))),
@@ -181,7 +208,7 @@ fn number_id(n: &Number) -> Result<Id, JsonRpcError> {
     // error (±Inf), an underflow isn't.
     match n.as_str().parse::<f64>() {
         Ok(f) if f.is_finite() => Ok(Id::Int(go_int64_of_f64(f))),
-        _ => Err(JsonRpcError(format!(
+        _ => Err(JsonRpcError::sdk(format!(
             "parse error: invalid numeric ID {}",
             gocompat::strconv::quote(n.as_str())
         ))),
@@ -191,10 +218,9 @@ fn number_id(n: &Number) -> Result<Id, JsonRpcError> {
 /// `DecodeMessage`: one message (no batch).
 pub fn decode_message(data: &[u8]) -> Result<Message, JsonRpcError> {
     let mut msg = WireDecode::default();
-    json::unmarshal_opts(data, &mut msg, seg(true))
-        .map_err(|e| JsonRpcError(format!("unmarshaling jsonrpc message: {}", e.text())))?;
+    json::unmarshal_opts(data, &mut msg, seg(true)).map_err(|e| JsonRpcError::decoder(&e))?;
     if msg.version_tag != WIRE_VERSION {
-        return Err(JsonRpcError(format!(
+        return Err(JsonRpcError::sdk(format!(
             "invalid message version tag {}; expected {}",
             gocompat::strconv::quote(&msg.version_tag),
             gocompat::strconv::quote(WIRE_VERSION)
@@ -203,8 +229,7 @@ pub fn decode_message(data: &[u8]) -> Result<Message, JsonRpcError> {
     let id = make_id(&msg.id.0)?;
     if let Some(m) = msg.method.0.as_deref().filter(|m| !m.is_empty()) {
         let mut method = String::new();
-        json::unmarshal_opts(m, &mut method, seg(false))
-            .map_err(|e| JsonRpcError(format!("unmarshaling jsonrpc message: {}", e.text())))?;
+        json::unmarshal_opts(m, &mut method, seg(false)).map_err(|e| JsonRpcError::decoder(&e))?;
         return Ok(Message::Request {
             id,
             method,
@@ -212,7 +237,7 @@ pub fn decode_message(data: &[u8]) -> Result<Message, JsonRpcError> {
         });
     }
     if !id.is_valid() {
-        return Err(JsonRpcError("invalid request".to_string()));
+        return Err(JsonRpcError::sdk("invalid request".to_string()));
     }
     Ok(Message::Response {
         id,
@@ -231,7 +256,7 @@ pub fn read_batch(data: &[u8]) -> Result<(Vec<Message>, bool), JsonRpcError> {
     let mut raw: json::Slice<RawMessage> = json::Slice::nil();
     if json::unmarshal_opts(data, &mut raw, seg(false)).is_ok() {
         if raw.is_empty() {
-            return Err(JsonRpcError("empty batch".to_string()));
+            return Err(JsonRpcError::sdk("empty batch".to_string()));
         }
         let mut out = Vec::with_capacity(raw.len());
         for m in raw.as_slice() {

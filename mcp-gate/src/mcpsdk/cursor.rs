@@ -125,9 +125,16 @@ pub mod envelope {
     //!   in constant time (`verify_slice`).
     //! - A refusal says nothing of the cursor ([`Refused`]'s texts are
     //!   fixed).
+    //! - An empty cursor is no cursor (Go's `omitempty` `nextCursor`, a
+    //!   first-page request): it passes through as it is, never wrapped or
+    //!   checked ([`wrap_next`], [`unwrap_client`]; Tasks 17 / 18 call
+    //!   these, never [`wrap`] / [`unwrap`] on a list's cursor directly).
     //!
     //! Cost (accepted by the ruling): a cursor dies with the process (a new
-    //! key) and with the session; the client restarts the listing.
+    //! key) and with the session; the client restarts the listing. And an
+    //! upstream cursor of about 6 to 8 MiB, which Go's client could send
+    //! back inside the 8 MiB request cap, wraps to more than that cap
+    //! (base64 adds a third) and can't come back: deny-side (PORTING R8).
 
     use gocompat::base64::Encoding;
     use hmac::{Hmac, KeyInit, Mac};
@@ -138,24 +145,17 @@ pub mod envelope {
     pub const VERSION: u8 = 1;
     /// The MAC input's domain-separation label.
     pub const LABEL: &[u8] = b"pc-mcp-cursor-v1";
-    /// The largest inner cursor wrapped: the gate's request body cap
-    /// (8 MiB, `FIXED_MAX_REQUEST_BYTES`): a longer cursor can't come
-    /// back in a request anyway.
-    pub const MAX_INNER: usize = 8 << 20;
+    /// The largest inner cursor wrapped: the gate's result cap (16 MiB,
+    /// `config::FIXED_MAX_RESULT_BYTES`): any `nextCursor` of a result
+    /// the gate relays fits.
+    pub const MAX_INNER: usize = 16 << 20;
     const TAG_LEN: usize = 32;
     /// The version byte and the tag.
     pub const OVERHEAD: usize = 1 + TAG_LEN;
-    /// The longest envelope text: unpadded base64 of `OVERHEAD +
-    /// MAX_INNER` bytes.
-    pub const MAX_ENVELOPE_LEN: usize = b64_len(OVERHEAD + MAX_INNER);
-
-    /// Unpadded base64's length: ⌈4n/3⌉.
-    const fn b64_len(n: usize) -> usize {
-        match n.checked_mul(4) {
-            Some(x) => x.div_ceil(3),
-            None => usize::MAX,
-        }
-    }
+    /// The longest client cursor checked: the gate's request body cap
+    /// (8 MiB, `config::FIXED_MAX_REQUEST_BYTES`), tested before any
+    /// base64 decoding; a longer one can't arrive in a request anyway.
+    pub const MAX_ENVELOPE_LEN: usize = 8 << 20;
 
     const B64: Encoding = Encoding::RAW_URL.strict();
 
@@ -295,5 +295,25 @@ pub mod envelope {
             .verify_slice(tag)
             .map_err(|_| Refused::Tag)?;
         Ok(inner.to_vec())
+    }
+
+    /// A result's `nextCursor` as the client gets it: empty stays empty
+    /// (the last page), anything else wrapped.
+    pub fn wrap_next(key: &Key, scope: &Scope<'_>, next: &str) -> Result<String, Refused> {
+        if next.is_empty() {
+            return Ok(String::new());
+        }
+        wrap(key, scope, next.as_bytes())
+    }
+
+    /// A request's `cursor` as the upstream gets it: empty stays empty
+    /// (the first page), anything else must verify; the inner is the
+    /// upstream's own string.
+    pub fn unwrap_client(key: &Key, scope: &Scope<'_>, cursor: &str) -> Result<String, Refused> {
+        if cursor.is_empty() {
+            return Ok(String::new());
+        }
+        // Only [`wrap_next`] made a verified inner, from a `&str`.
+        String::from_utf8(unwrap(key, scope, cursor)?).map_err(|_| Refused::Encoding)
     }
 }

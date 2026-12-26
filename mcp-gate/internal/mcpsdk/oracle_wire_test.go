@@ -35,6 +35,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,6 +175,45 @@ func archID(body string) bool {
 	return err == nil && (f >= math.Exp2(63) || f < -math.Exp2(63))
 }
 
+// checkArchID asserts the id Go gave an arch-dependent float id, for the
+// architecture the generator runs on (the Rust port follows its own build
+// target the same way: jsonrpc.rs go_int64_of_f64): amd64's CVTTSD2SQ
+// gives MinInt64 outside int64, arm64's FCVTZS saturates. Any other
+// architecture is refused, so the oracle check proves one of the two.
+func checkArchID(body string, msg jsonrpc.Message) {
+	var probe struct {
+		ID json.Number `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &probe); err != nil {
+		panic(err)
+	}
+	f, err := probe.ID.Float64()
+	if err != nil {
+		panic(err)
+	}
+	var want int64
+	switch {
+	case f < 0:
+		want = math.MinInt64
+	case runtime.GOARCH == "amd64":
+		want = math.MinInt64
+	case runtime.GOARCH == "arm64":
+		want = math.MaxInt64
+	default:
+		panic("arch-dependent ids: no expectation for GOARCH " + runtime.GOARCH)
+	}
+	var id jsonrpc.ID
+	switch m := msg.(type) {
+	case *jsonrpc.Request:
+		id = m.ID
+	case *jsonrpc.Response:
+		id = m.ID
+	}
+	if got, ok := id.Raw().(int64); !ok || got != want {
+		panic(fmt.Sprintf("%s: id %v on %s, want %d", body, id.Raw(), runtime.GOARCH, want))
+	}
+}
+
 func wireDecodeVectors(rng *rand.Rand) []wireDecodeOut {
 	var out []wireDecodeOut
 	for _, body := range wireBodies(rng) {
@@ -203,6 +244,7 @@ func wireDecodeVectors(rng *rand.Rand) []wireDecodeOut {
 			}
 		}
 		if arch {
+			checkArchID(body, msg)
 			o.ID = &wireID{Kind: o.ID.Kind, Arch: true}
 		} else {
 			enc, err := jsonrpc.EncodeMessage(msg)
@@ -447,6 +489,82 @@ func protoTypes() []protoType {
 	}
 }
 
+// samplingParams: CreateMessageWithToolsParams bodies for a sampling
+// input request (Task 13 fix round 1: the type and its content tree are
+// ported, so each must decode and re-encode as Go does).
+func samplingParams() []string {
+	tool := `{"name":"t","description":"d <&>","inputSchema":{"type":"object","properties":{"a":{"default":1.0}}},"annotations":{"readOnlyHint":true},"_meta":{"k":"v"}}`
+	out := []string{
+		`{"messages":[],"maxTokens":5}`,
+		`{"_meta":{"m":1.0,"big":12345678901234567890},"includeContext":"thisServer","maxTokens":100,` +
+			`"messages":[{"role":"user","content":{"type":"text","text":"hi <&>"}},` +
+			`{"role":"assistant","content":[{"type":"tool_use","id":"1","name":"t","input":{"b":2,"a":1.0}}]},` +
+			`{"role":"user","content":[{"type":"tool_result","toolUseId":"1","content":[{"type":"text","text":"r"}],"structuredContent":{"z":[1.50]}},{"type":"image","data":"aGk=","mimeType":"image/png"}]}],` +
+			`"metadata":{"n":1.0,"x":[1e2,"<"]},"modelPreferences":{"costPriority":0.5,"hints":[{"name":"claude"},null,{}],"intelligencePriority":1,"speedPriority":0},` +
+			`"stopSequences":["\n","</s>"],"systemPrompt":"be <nice>","temperature":0.7,"tools":[` + tool + `,null],"toolChoice":{"mode":"auto"}}`,
+		`{"maxTokens":1,"messages":[null]}`,
+		`{"maxTokens":1,"messages":[{"role":"user"}]}`,
+		`{"maxTokens":1,"messages":[{"role":"user","content":null}]}`,
+		`{"maxTokens":1,"messages":[{"role":"user","content":[]}]}`,
+		`{"maxTokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}`,
+		`{"maxTokens":1,"messages":[{"role":"user","content":[null]}]}`,
+		`{"maxTokens":1,"messages":[{"role":"user","content":"x"}]}`,
+		`{"maxTokens":1,"messages":[{"role":5,"content":{"type":"text","text":"x"}}]}`,
+		`{"maxTokens":1,"messages":[{"ROLE":"user","CONTENT":{"type":"text","text":"x"}}]}`,
+		`{"maxTokens":1,"messages":[{"role":"user","content":{"type":"text","text":"x"},"role":"assistant"}]}`,
+		`{"messages":null}`, `{}`, `null`,
+		`{"MAXTOKENS":5,"Messages":[]}`,
+		`{"maxTokens":"5"}`, `{"maxTokens":1.5}`, `{"maxTokens":9223372036854775808}`, `{"maxTokens":-1}`,
+		`{"temperature":"x"}`, `{"temperature":1e400}`, `{"temperature":0}`, `{"temperature":-0.0}`,
+		`{"toolChoice":null}`, `{"toolChoice":{}}`, `{"toolChoice":{"mode":5}}`,
+		`{"modelPreferences":null}`, `{"modelPreferences":{}}`, `{"modelPreferences":{"hints":null}}`, `{"modelPreferences":{"hints":[]}}`, `{"modelPreferences":{"costPriority":"x"}}`,
+		`{"tools":[]}`, `{"tools":[null]}`, `{"tools":5}`,
+		`{"stopSequences":null}`, `{"stopSequences":[]}`, `{"stopSequences":[5]}`,
+		`{"metadata":null}`, `{"metadata":{}}`, `{"metadata":"s"}`, `{"metadata":[1,2.5]}`,
+		`{"includeContext":""}`, `{"systemPrompt":"\u2028<"}`,
+		`{"zz":1,"maxTokens":2}`, `[]`, `5`, `"s"`,
+	}
+	for _, c := range protoContents {
+		out = append(out, `{"maxTokens":1,"messages":[{"role":"user","content":`+c+`}]}`,
+			`{"maxTokens":1,"messages":[{"role":"assistant","content":[`+c+`]}]}`)
+	}
+	return out
+}
+
+// samplingTypes: the three result types that carry inputRequests, each
+// with a sampling entry: without a resultType (go-sdk's NeedsInput false:
+// the bridge relays a tools/call result whole and rebuilds a prompt or a
+// resource without it) and marked input_required, beside the other
+// methods, with no params or null params.
+func samplingTypes() []protoType {
+	var call, prompt, read []string
+	entry := func(p string) string {
+		return `{"s":{"method":"sampling/createMessage","params":` + p + `}}`
+	}
+	for _, p := range samplingParams() {
+		call = append(call, `{"inputRequests":`+entry(p)+`}`, `{"resultType":"input_required","inputRequests":`+entry(p)+`}`)
+		prompt = append(prompt, `{"messages":[],"inputRequests":`+entry(p)+`}`)
+		read = append(read, `{"contents":[],"inputRequests":`+entry(p)+`}`)
+	}
+	more := []string{
+		`{"s":{"method":"sampling/createMessage"}}`,
+		`{"s":{"method":"sampling/createMessage","params":null}}`,
+		`{"s":{"method":"sampling/createMessage","params":{"messages":[],"maxTokens":1}},"e":{"method":"elicitation/create","params":{"message":"m","requestedSchema":{"type":"object"}}},"r":{"method":"roots/list"}}`,
+		`{"s":{"method":"sampling/createMessage","params":{"messages":[],"maxTokens":1},"method":"roots/list"}}`,
+		`{"s":{"METHOD":"sampling/createMessage","params":{"messages":[],"maxTokens":1}}}`,
+	}
+	for _, m := range more {
+		call = append(call, `{"inputRequests":`+m+`}`, `{"content":[{"type":"text","text":"c"}],"inputRequests":`+m+`}`)
+		prompt = append(prompt, `{"resultType":"input_required","inputRequests":`+m+`}`)
+		read = append(read, `{"resultType":"input_required","inputRequests":`+m+`}`)
+	}
+	return []protoType{
+		{"CallToolResult", "tools/call", `{"name":"x"}`, func() mcp.Result { return new(mcp.CallToolResult) }, call},
+		{"GetPromptResult", "prompts/get", `{"name":"x"}`, func() mcp.Result { return new(mcp.GetPromptResult) }, prompt},
+		{"ReadResourceResult", "resources/read", `{"uri":"x"}`, func() mcp.Result { return new(mcp.ReadResourceResult) }, read},
+	}
+}
+
 // protoMutations: the base, its key case variants (encoding/json folds),
 // nulls, wrong types and extra or repeated keys.
 func protoMutations(base string, rng *rand.Rand) []string {
@@ -508,30 +626,49 @@ func protoMutations(base string, rng *rand.Rand) []string {
 	return out
 }
 
-func protoVectors(t *testing.T, rng *rand.Rand) []protoCase {
+func protoVectors(t *testing.T, rng, sampRng *rand.Rand) []protoCase {
 	ws := newWireServer(t)
 	defer ws.c.Close()
 	var out []protoCase
 	seen := map[string]bool{}
-	for _, pt := range protoTypes() {
-		// A top-level null: encoding/json hands it to a type's own
-		// UnmarshalJSON, and leaves a plain struct as it is.
-		for _, base := range append(pt.bases, "null") {
-			for _, in := range protoMutations(base, rng) {
-				if seen[pt.name+"\x00"+in] {
-					continue
-				}
-				seen[pt.name+"\x00"+in] = true
-				c := protoCase{Type: pt.name, Input: sdkB([]byte(in))}
-				r := pt.fresh()
-				if err := json.Unmarshal([]byte(in), r); err != nil {
-					c.Err = sdkB([]byte(err.Error()))
-				} else {
-					c.Answer = sdkB(ws.answer(pt.method, pt.params, r))
-					c.ID = ws.next
-				}
-				out = append(out, c)
+	type group struct {
+		types []protoType
+		rng   *rand.Rand
+		null  bool
+	}
+	// The sampling cases come last, with their own random stream, so the
+	// cases before them keep their ids and the later vectors their draws.
+	for _, g := range []group{{protoTypes(), rng, true}, {samplingTypes(), sampRng, false}} {
+		for _, pt := range g.types {
+			bases := pt.bases
+			if g.null {
+				// A top-level null: encoding/json hands it to a type's own
+				// UnmarshalJSON, and leaves a plain struct as it is.
+				bases = append(bases, "null")
 			}
+			out = append(out, protoTypeCases(ws, pt, bases, g.rng, seen)...)
+		}
+	}
+	return out
+}
+
+func protoTypeCases(ws *wireServer, pt protoType, bases []string, rng *rand.Rand, seen map[string]bool) []protoCase {
+	var out []protoCase
+	for _, base := range bases {
+		for _, in := range protoMutations(base, rng) {
+			if seen[pt.name+"\x00"+in] {
+				continue
+			}
+			seen[pt.name+"\x00"+in] = true
+			c := protoCase{Type: pt.name, Input: sdkB([]byte(in))}
+			r := pt.fresh()
+			if err := json.Unmarshal([]byte(in), r); err != nil {
+				c.Err = sdkB([]byte(err.Error()))
+			} else {
+				c.Answer = sdkB(ws.answer(pt.method, pt.params, r))
+				c.ID = ws.next
+			}
+			out = append(out, c)
 		}
 	}
 	return out
@@ -944,11 +1081,179 @@ func cursorVectors(t *testing.T, rng *rand.Rand) []cursorCase {
 	return out
 }
 
+// ------------------------------------------------- relayed input requests
+
+// relayCase: what a person's go-sdk client does when the gate's server
+// relays an upstream's tools/call result whole (bridge.go callTool when
+// NeedsInput is false: no resultType, or one other than input_required).
+// The server is the bridge's shape: a receiving middleware added after
+// NewServer (so outside go-sdk's own multi-round-trip middleware) answers
+// tools/call with the decoded result and never calls next. The client is
+// go-sdk's default (multi round trip on) with sampling, elicitation and
+// roots handlers that count their calls.
+type relayCase struct {
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	Result   string `json:"result"`
+	// First: the first tools/call answer as the client read it (its
+	// resultType says whether the 2026-07-28 annotation labelled it).
+	First *sdkBytes `json:"first"`
+	// Calls: how many tools/call requests the client sent (a retry per
+	// round it fulfilled).
+	Calls int `json:"calls"`
+	// Handled: each client handler's count (sampling, elicitation,
+	// roots), and the server-to-client requests the client read.
+	Handled  map[string]int `json:"handled"`
+	Incoming []string       `json:"incoming"`
+	// Outcome: the CallTool error, or "result" and the result's own
+	// resultType-free JSON.
+	Err     string    `json:"err,omitempty"`
+	Outcome *sdkBytes `json:"outcome,omitempty"`
+}
+
+// lockedBuf is LoggingTransport's writer (it writes from two goroutines).
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func relayOne(t *testing.T, name, protocol, result string) relayCase {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "gate", Version: "1"}, nil)
+	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "tools/call" {
+				return next(ctx, method, req)
+			}
+			r := new(mcp.CallToolResult)
+			if err := json.Unmarshal([]byte(result), r); err != nil {
+				return nil, err
+			}
+			return r, nil
+		}
+	})
+	var mu sync.Mutex
+	handled := map[string]int{"sampling": 0, "elicitation": 0, "roots": 0}
+	count := func(k string) {
+		mu.Lock()
+		handled[k]++
+		mu.Unlock()
+	}
+	cl := mcp.NewClient(&mcp.Implementation{Name: "person", Version: "1"}, &mcp.ClientOptions{
+		CreateMessageWithToolsHandler: func(context.Context, *mcp.CreateMessageWithToolsRequest) (*mcp.CreateMessageWithToolsResult, error) {
+			count("sampling")
+			return &mcp.CreateMessageWithToolsResult{Model: "m", Role: "assistant", Content: []mcp.Content{&mcp.TextContent{Text: "sampled"}}}, nil
+		},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			count("elicitation")
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		},
+		Capabilities: &mcp.ClientCapabilities{RootsV2: &mcp.RootCapabilities{}},
+	})
+	cl.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "roots/list" {
+				count("roots")
+			}
+			return next(ctx, method, req)
+		}
+	})
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	var log lockedBuf
+	cs, err := cl.Connect(ctx, &mcp.LoggingTransport{Transport: ct, Writer: &log}, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
+	if err != nil {
+		t.Fatalf("%s %s: connect: %v", name, protocol, err)
+	}
+	defer cs.Close()
+	res, callErr := cs.CallTool(ctx, &mcp.CallToolParams{Name: "x"})
+	c := relayCase{Name: name, Protocol: protocol, Result: result, Handled: handled}
+	if callErr != nil {
+		c.Err = callErr.Error()
+	} else {
+		b, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Outcome = sdkB(b)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range strings.Split(log.String(), "\n") {
+		switch {
+		case strings.HasPrefix(line, "write: ") && strings.Contains(line, `"method":"tools/call"`):
+			c.Calls++
+		case strings.HasPrefix(line, "read: "):
+			msg, err := jsonrpc.DecodeMessage([]byte(strings.TrimPrefix(line, "read: ")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch m := msg.(type) {
+			case *jsonrpc.Request:
+				if m.ID.IsValid() {
+					c.Incoming = append(c.Incoming, m.Method)
+				}
+			case *jsonrpc.Response:
+				if c.First == nil && bytes.Contains(m.Result, []byte(`"content"`)) && !bytes.Contains(m.Result, []byte(`"protocolVersion"`)) {
+					c.First = sdkB(m.Result)
+				}
+			}
+		}
+	}
+	sort.Strings(c.Incoming)
+	return c
+}
+
+func relayVectors(t *testing.T) []relayCase {
+	sampling := `{"s":{"method":"sampling/createMessage","params":{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":5}}}`
+	elicit := `{"e":{"method":"elicitation/create","params":{"message":"m","requestedSchema":{"type":"object"}}}}`
+	roots := `{"r":{"method":"roots/list"}}`
+	var nine []string
+	for i := 0; i < 9; i++ {
+		nine = append(nine, fmt.Sprintf(`"e%d":{"method":"elicitation/create","params":{"message":"m","requestedSchema":{"type":"object"}}}`, i))
+	}
+	results := []struct{ name, body string }{
+		{"sampling_no_result_type", `{"content":[],"inputRequests":` + sampling + `}`},
+		{"sampling_complete", `{"content":[],"resultType":"complete","inputRequests":` + sampling + `}`},
+		{"sampling_with_content", `{"content":[{"type":"text","text":"c"}],"inputRequests":` + sampling + `}`},
+		{"elicit_no_result_type", `{"content":[],"inputRequests":` + elicit + `}`},
+		{"roots_no_result_type", `{"content":[],"inputRequests":` + roots + `}`},
+		{"nine_elicits_no_result_type", `{"content":[],"inputRequests":{` + strings.Join(nine, ",") + `}}`},
+		{"no_input_requests", `{"content":[{"type":"text","text":"c"}]}`},
+	}
+	var out []relayCase
+	for _, r := range results {
+		for _, p := range []string{"2025-11-25", "2026-07-28"} {
+			out = append(out, relayOne(t, r.name, p, r.body))
+		}
+	}
+	return out
+}
+
 func TestOracleWire(t *testing.T) {
 	seed := oracleSeed(t)
 	rng := rand.New(rand.NewPCG(seed, 0x77697265))
+	sampRng := rand.New(rand.NewPCG(seed, 0x73616d70))
 	writeVectors(t, "jsonrpc_decode.json.gz", map[string]any{"cases": wireDecodeVectors(rng)})
-	writeVectors(t, "protocol_encode.json.gz", map[string]any{"cases": protoVectors(t, rng)})
+	writeVectors(t, "protocol_encode.json.gz", map[string]any{"cases": protoVectors(t, rng, sampRng)})
+	writeVectors(t, "relay_input_requests.json.gz", map[string]any{"cases": relayVectors(t)})
 	writeVectors(t, "sse_frames.json.gz", map[string]any{
 		"parse": sseParseVectors(t, rng),
 		"write": sseWriteVectors(t),
