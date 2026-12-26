@@ -331,6 +331,18 @@ impl Fetch for Scripted {
 
 type Logs = Arc<Mutex<Vec<String>>>;
 
+/// The fetch task wakes its waiters before it logs a failure (as Go's
+/// keyset.go:176-180 does), so on a multi-thread runtime a verify can
+/// return before the line is written: wait up to 5 s for `want` lines,
+/// then take them all.
+async fn take_logs(logs: &Logs, want: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while logs.lock().unwrap().len() < want && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    std::mem::take(&mut *logs.lock().unwrap())
+}
+
 fn keyset_for(url: &str, f: &Scripted, now: &Arc<Mutex<Instant>>) -> (KeySet, Logs) {
     let clock = {
         let now = now.clone();
@@ -369,7 +381,7 @@ async fn keyset_fetch_panic_is_a_failed_fetch() {
     let r = tokio::time::timeout(Duration::from_secs(5), ks.verify(&tok)).await;
     assert!(r.expect("the waiter was woken").is_ok());
     assert_eq!(f.take().len(), 1);
-    let lines = std::mem::take(&mut *logs.lock().unwrap());
+    let lines = take_logs(&logs, 1).await;
     assert_eq!(
         lines,
         vec!["mcp-gate: JWKS fetch failed: the JWKS fetch did not finish (panicked or cancelled)"]
@@ -650,10 +662,11 @@ async fn keyset_transcripts_match_go() {
                 }
                 out
             };
+            let want_logs = want["logs"].as_array().map_or(0, Vec::len);
             let got = serde_json::json!({
                 "fetches": f.take(),
                 "results": results,
-                "logs": std::mem::take(&mut *logs.lock().unwrap()),
+                "logs": take_logs(&logs, want_logs).await,
             });
             if &got != want {
                 failed.push(format!("{name} step {i}: got {got}\n want {want}"));
