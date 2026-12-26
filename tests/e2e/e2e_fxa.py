@@ -732,45 +732,70 @@ def mail_unwired_refuses() -> None:
     m.until(f"mail_sender_unwired for {INST} in the doctor", unwired, 300, every=15)
     code, out = people_api("POST", "/api/me/email/verify", "bob")
     assert code == 409, f"POST /api/me/email/verify with mail off: HTTP {code} {m.scrub(str(out))[:300]}"
-    # The restart's fxa-mail-check, watched while it runs (a failed start
-    # may be taken down with its containers). A run is a container AND its
-    # start: when the earlier restart already brought the mail-off env, this
-    # one's compose up starts the same exited one-shot container again
-    # (same id, a new StartedAt) — run 48475742067's flake skipped it by id.
-    def started(c: str) -> str:
-        return m.docker("inspect", "-f", "{{.State.StartedAt}}", c, check_rc=False).strip() if c else ""
-    before = cid("fxa-mail-check")
-    before_run = (before, started(before))
-    seen: dict[tuple[str, str], tuple[str, str]] = {}
-    stop = threading.Event()
+    # The restart's fxa-mail-check runs, from the daemon's `die` events:
+    # every run of the one-shot container ends in exactly one, whether it
+    # is a new container or the same exited one started again (run
+    # 48475742067), and however short it lives. Polling `docker ps` every
+    # 0.5 s missed runs: the op is done the moment compose sees the exit, so
+    # the poller could stop before it looked again. `--since` the moment
+    # before the restart replays what came before the subscription, so
+    # nothing between Popen and the daemon is lost either; the logs are read
+    # at the event, while the exited container is still there.
+    since = f"{time.time():.6f}"
+    proc = subprocess.Popen(["docker", "events", "--since", since, "--filter", "type=container", "--filter", "event=die",
+                             "--filter", f"label=com.docker.compose.project={PROJECT}",
+                             "--filter", "label=com.docker.compose.service=fxa-mail-check",
+                             "--format", '{{.Actor.ID}} {{index .Actor.Attributes "exitCode"}}'],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    runs: list[tuple[str, str, str]] = []  # (container, exit code, its logs), in die order
+    lock = threading.Lock()
 
-    def watch():
-        while not stop.is_set():
-            for c in m.docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
-                              "--filter", "label=com.docker.compose.service=fxa-mail-check", check_rc=False).split():
-                st = m.docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}", c, check_rc=False).split()
-                if len(st) < 3 or (c, st[2]) == before_run or (c, st[2]) in seen:
-                    continue
-                if st[0] == "exited":
-                    lg = m.run("docker", "logs", c, timeout=60, check_rc=False)  # its line is on stderr
-                    seen[(c, st[2])] = (st[1], (lg.stdout + lg.stderr).strip())
-            stop.wait(0.5)
-    w = threading.Thread(target=watch, daemon=True)
-    w.start()
+    def read():
+        for line in proc.stdout:
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            try:
+                lg = m.run("docker", "logs", parts[0], timeout=60, check_rc=False)  # its line is on stderr
+                out = (lg.stdout + lg.stderr).strip()
+            except Exception as e:  # noqa: BLE001
+                out = f"(docker logs: {type(e).__name__}: {e})"
+            with lock:
+                runs.append((parts[0], parts[1], out))
+    r = threading.Thread(target=read, daemon=True)
+    r.start()
     try:
         code, acc = m.hub("POST", f"/api/templates/restart/{INST}", {}, timeout=300)
         assert code == 202, f"restart: HTTP {code}: {m.scrub(str(acc))[:400]}"
         rec = e2e_ops.wait(get, e2e_ops.accepted(acc), 1200, every=5)
+        err = str(rec.get("error") or "")
+        print(f"    the restart without mail: ok={rec.get('ok')} {m.scrub(err)[:300]}", flush=True)
+        assert rec.get("ok") is not True, "the restart without mail succeeded"
+        # compose stopped the up at the check ("service "fxa-mail-check"
+        # didn't complete successfully: exit 1"): its exit came before the
+        # op's end, so its event is due (delivery only lags).
+        assert '"fxa-mail-check"' in err and "exit 1" in err, f"the restart didn't stop at fxa-mail-check: {m.scrub(err)[:400]}"
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            with lock:
+                if runs:
+                    break
+            assert proc.poll() is None, f"docker events exited ({proc.returncode})"
+            time.sleep(0.2)
     finally:
-        stop.set()
-        w.join(timeout=30)
-    print(f"    the restart without mail: ok={rec.get('ok')} {m.scrub(str(rec.get('error') or ''))[:300]}", flush=True)
-    assert seen, f"no fxa-mail-check ran in the restart (the earlier one: {before[:12] or 'none'})"
-    rc, out = next(iter(seen.values()))
-    assert rc == "1", f"fxa-mail-check exit {rc}: {m.scrub(out)[:300]}"
-    assert "portcullis: no mail" in out, f"fxa-mail-check's line: {m.scrub(out)[:300]}"
-    assert rec.get("ok") is not True, "the restart without mail succeeded"
-    print(f"    fxa-mail-check: exit 1: {m.scrub(out.splitlines()[-1])[:200]}", flush=True)
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        r.join(timeout=70)
+    with lock:
+        got = list(runs)
+    assert got, f"no fxa-mail-check die event since {since} though the restart stopped at it"
+    c, rc, out = got[0]
+    assert rc == "1", f"fxa-mail-check {c[:12]} exit {rc}: {m.scrub(out)[:300]}"
+    assert "portcullis: no mail" in out, f"fxa-mail-check {c[:12]}'s line: {m.scrub(out)[:300]}"
+    print(f"    fxa-mail-check: {len(got)} run(s), exit 1: {m.scrub(out.splitlines()[-1])[:200]}", flush=True)
 
 
 CA = None

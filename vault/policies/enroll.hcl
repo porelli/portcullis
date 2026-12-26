@@ -185,7 +185,7 @@ path "pki_node/crl/rotate" {
 #     numbers with the request's JSON numbers by type and never matches, live);
 #     enroll accepts only the four key types itself.
 #   - allowed_users "": a host group with no principals (an empty role signs
-#     nothing, live). Vault 2.2.3 checks an empty value against the list
+#     nothing, the same role as leaving allowed_users out, live). Vault 2.2.3 checks an empty value against the list
 #     too (2.2.2 let it through), so "" is listed.
 path "ssh_user/sign/hg-*" {
   capabilities = ["update"]
