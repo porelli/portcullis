@@ -383,7 +383,7 @@ func joseSegs(b []byte) []joseSeg {
 	return []joseSeg{{Hex: hex.EncodeToString(b)}}
 }
 
-func joseJoin(t *testing.T, segs []joseSeg) []byte {
+func joseJoin(t testing.TB, segs []joseSeg) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	for _, s := range segs {
@@ -903,6 +903,14 @@ func joseJWKSVectors(t *testing.T, f *joseFixtures) map[string]any {
 	one("akp_private_ok", mlPriv)
 	one("akp_private_seed_short", with(mlPriv, "priv", joseU(f.mlSeed[1:])))
 	one("akp_private_pub_short", with(mlPriv, "pub", joseU(f.mlPub[1:])))
+	// R7 (accepted/): Rust can't derive pub from the seed, so a set
+	// whose first fault is a right-length ML-DSA private key is empty
+	// there. Go keeps r1 beside a matching pair and refuses a mismatch.
+	badSeed := append([]byte(nil), f.mlSeed...)
+	badSeed[0] ^= 1
+	one("akp_private_seed_mismatch", with(mlPriv, "priv", joseU(badSeed)))
+	add("akp_private_ok_beside_rsa", set(mlPriv, r1))
+	add("akp_private_mismatch_beside_rsa", set(with(mlPriv, "priv", joseU(badSeed)), r1))
 	one("akp_with_x5c", with(ml, "x5c", []string{base64.StdEncoding.EncodeToString(f.certs["ml"])}))
 	one("akp_with_x5c_rsa", with(ml, "x5c", []string{base64.StdEncoding.EncodeToString(f.certs["r2048a"])}))
 
@@ -1612,4 +1620,49 @@ func joseKeysetVectors(t *testing.T, f *joseFixtures, rng *rand.Rand) map[string
 	return map[string]any{"url": joseJWKSURL, "tokens": tokens, "scenarios": scenarios,
 		"limits": map[string]any{"refresh_every_ms": refreshEvery.Milliseconds(), "refresh_empty_ms": refreshEmpty.Milliseconds(),
 			"key_max_age_ms": keyMaxAge.Milliseconds(), "max_bytes": jwksMaxBytes, "timeout_ms": jwksTimeout.Milliseconds()}}
+}
+
+// BenchmarkOracleJOSEVerifyRS256 times what VerifySignature does per
+// token on the known-kid path (ParseSigned + Verify), with the committed
+// jws.json's rs256_r1 token and set: the Go side of the Rust port's
+// rs256_timing (tests/jose.rs).
+func BenchmarkOracleJOSEVerifyRS256(b *testing.B) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "tests", "vectors", "oracle", "jws.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	var v struct {
+		JWKS  []joseSeg `json:"jwks"`
+		Cases []struct {
+			Name  string `json:"name"`
+			Token string `json:"token"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		b.Fatal(err)
+	}
+	var set jose.JSONWebKeySet
+	if err := json.Unmarshal(joseJoin(b, v.JWKS), &set); err != nil {
+		b.Fatal(err)
+	}
+	keys := set.Key("r1")
+	if len(keys) != 1 {
+		b.Fatalf("r1: %d keys", len(keys))
+	}
+	tok := ""
+	for _, c := range v.Cases {
+		if c.Name == "rs256_r1" {
+			tok = c.Token
+		}
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		jws, err := jose.ParseSigned(tok, signingAlgs)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := jws.Verify(keys[0].Key); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

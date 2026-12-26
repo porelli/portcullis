@@ -1,0 +1,16 @@
+{
+  "class": "R7",
+  "what": "a JWKS of an ML-DSA-44 AKP key whose 32-byte priv seed does not derive its pub, followed by the RSA public key r1",
+  "vector": "mcp-gate/tests/vectors/oracle/jwks.json cases[name=akp_private_mismatch_beside_rsa]",
+  "go": {
+    "outcome": "refused",
+    "text": "not a JWK set",
+    "effect": "the fetch fails: the old set keeps verifying, `mcp-gate: JWKS fetch failed: not a JWK set` is logged"
+  },
+  "rust": {
+    "kind": "empty_set",
+    "keys": 0,
+    "effect": "the set replaces the old one with no key: every token is refused 'unknown kid' until the next refresh; no log line"
+  },
+  "test": "mcp-gate/tests/jose.rs jwks_vectors, jose_accepted_pins"
+}

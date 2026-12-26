@@ -35,7 +35,7 @@ getrandom = "=0.4.4"
 # already pulls in (one copy each).
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
 ecdsa = "=0.17.1"
-rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
+rsa = { version = "=0.10.0", default-features = false, features = ["std", "pkcs1v15"] }
 sha2 = "=0.11.3"
 # age v1.4.0's X25519 recipient and STREAM payload (design M6; user ruling
 # Q2, 2026-12-25): HKDF-SHA256, HMAC-SHA256 for the header MAC,

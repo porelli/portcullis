@@ -15,10 +15,8 @@ pub mod cli;
 
 /// `newServer`, `newHandler`, gate.go: the pipeline and the dispatch.
 pub mod server {}
-/// internal/authz: target, check, protocol.
-pub mod authz {}
-/// go-oidc `Verify`, go-jose `ParseSigned` / `JSONWebKeySet`, keyset.go.
-pub mod jose {}
+pub mod authz;
+pub mod jose;
 /// internal/config: the Hub's files.
 pub mod config {}
 pub mod age;

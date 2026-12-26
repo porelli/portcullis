@@ -1,0 +1,16 @@
+{
+  "class": "R7",
+  "what": "a JWKS of a matching ML-DSA-44 AKP private key (32-byte seed, its pub) followed by the RSA public key r1",
+  "vector": "mcp-gate/tests/vectors/oracle/jwks.json cases[name=akp_private_ok_beside_rsa]",
+  "go": {
+    "outcome": "accepted",
+    "keys": ["r1"],
+    "effect": "the private key is dropped (not IsPublic), r1 replaces the old set and verifies RS256"
+  },
+  "rust": {
+    "kind": "empty_set",
+    "keys": 0,
+    "effect": "the set replaces the old one with no key: r1's tokens are refused 'unknown kid' until a set without the private key is fetched"
+  },
+  "test": "mcp-gate/tests/jose.rs jwks_vectors, jose_accepted_pins"
+}

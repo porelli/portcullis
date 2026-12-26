@@ -10,3 +10,6 @@ Each file pins one case where Rust refuses what Go does differently (PORTING.md 
 | `gob_nesting_3000000.json` | R6 | fatal stack overflow; the process dies | refused past 10,000 nested values | `gob_accepted_pins`, `gob_value_nesting_edge` |
 | `gob_map_pairs_2p24_plus1.json` | R6 | accepted after 0.14 s of CPU | refused past 2^24 empty map pairs | `gob_accepted_pins`, `gob_map_pairs_edge` |
 | `gob_map_pairs_2p62.json` | R6 | spins for ever | refused past 2^24 empty map pairs | `gob_accepted_pins`, `gob_map_pairs_edge` |
+| `jose_akp_private_seed_mismatch.json` | R7 | JWKS refused (`not a JWK set`): the old set kept | the empty set: nothing verifies until the next refresh | mcp-gate/tests/jose.rs `jose_accepted_pins`, `jwks_vectors` |
+| `jose_akp_private_ok_beside_rsa.json` | R7 | accepted: r1 kept, the private ML-DSA key dropped | the empty set: r1's tokens refused until the next refresh | `jose_accepted_pins`, `jwks_vectors` |
+| `jose_akp_private_mismatch_beside_rsa.json` | R7 | JWKS refused (`not a JWK set`): the old set kept | the empty set: nothing verifies until the next refresh | `jose_accepted_pins`, `jwks_vectors` |
