@@ -70,47 +70,65 @@ pub enum Message {
     },
 }
 
-/// Why `DecodeMessage` refused: Go's `err.Error()`; `decoder` = the text
-/// wraps a JSON decoder's (E10: never logged).
+/// Why `DecodeMessage` refused: Go's `err.Error()`, and the text the gate
+/// logs for it (E10).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonRpcError(String, bool);
+pub struct JsonRpcError {
+    text: String,
+    log: String,
+}
 
 /// `DecodeMessage`'s wrap of a decoder error.
 const UNMARSHAL_PREFIX: &str = "unmarshaling jsonrpc message: ";
 
 impl JsonRpcError {
+    /// A jsonrpc2 text with no upstream fragment: logged as it is.
     fn sdk(text: String) -> JsonRpcError {
-        JsonRpcError(text, false)
+        JsonRpcError {
+            log: text.clone(),
+            text,
+        }
+    }
+
+    /// A jsonrpc2 text quoting an upstream fragment: `make(q)` with Go's
+    /// `%q` of the whole fragment is Go's text; with the fragment clipped
+    /// (`protocol::quote_clipped`) it is the log text.
+    fn quoting(fragment: &str, make: impl Fn(&str) -> String) -> JsonRpcError {
+        JsonRpcError {
+            text: make(&gocompat::strconv::quote(fragment)),
+            log: make(&crate::mcpsdk::protocol::quote_clipped(fragment)),
+        }
     }
 
     fn decoder(e: &gocompat::json::DecodeError) -> JsonRpcError {
-        JsonRpcError(format!("{UNMARSHAL_PREFIX}{}", e.text()), true)
+        JsonRpcError {
+            text: format!("{UNMARSHAL_PREFIX}{}", e.text()),
+            log: format!(
+                "{UNMARSHAL_PREFIX}{}",
+                crate::mcpsdk::protocol::DECODER_TEXT_WITHHELD
+            ),
+        }
     }
 
     /// Go's error text.
     pub fn text(&self) -> &str {
-        &self.0
+        &self.text
     }
 
-    /// E10: the text the gate logs. jsonrpc2's own texts as they are; a
-    /// decoder's text (which can quote the upstream's bytes) replaced by
+    /// E10: the text the gate logs. jsonrpc2's own texts in Go's words,
+    /// an upstream fragment they quote (the version tag, a numeric id)
+    /// clipped to `protocol::LOG_FRAGMENT_MAX` bytes; a decoder's text
+    /// (which can quote the upstream's bytes) replaced by
     /// [`crate::mcpsdk::protocol::DECODER_TEXT_WITHHELD`] after Go's
     /// `unmarshaling jsonrpc message: `.
     pub fn log_text(&self) -> String {
-        if self.1 {
-            format!(
-                "{UNMARSHAL_PREFIX}{}",
-                crate::mcpsdk::protocol::DECODER_TEXT_WITHHELD
-            )
-        } else {
-            self.0.clone()
-        }
+        self.log.clone()
     }
 }
 
 impl std::fmt::Display for JsonRpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -208,10 +226,9 @@ fn number_id(n: &Number) -> Result<Id, JsonRpcError> {
     // error (±Inf), an underflow isn't.
     match n.as_str().parse::<f64>() {
         Ok(f) if f.is_finite() => Ok(Id::Int(go_int64_of_f64(f))),
-        _ => Err(JsonRpcError::sdk(format!(
-            "parse error: invalid numeric ID {}",
-            gocompat::strconv::quote(n.as_str())
-        ))),
+        _ => Err(JsonRpcError::quoting(n.as_str(), |q| {
+            format!("parse error: invalid numeric ID {q}")
+        })),
     }
 }
 
@@ -220,11 +237,12 @@ pub fn decode_message(data: &[u8]) -> Result<Message, JsonRpcError> {
     let mut msg = WireDecode::default();
     json::unmarshal_opts(data, &mut msg, seg(true)).map_err(|e| JsonRpcError::decoder(&e))?;
     if msg.version_tag != WIRE_VERSION {
-        return Err(JsonRpcError::sdk(format!(
-            "invalid message version tag {}; expected {}",
-            gocompat::strconv::quote(&msg.version_tag),
-            gocompat::strconv::quote(WIRE_VERSION)
-        )));
+        return Err(JsonRpcError::quoting(&msg.version_tag, |q| {
+            format!(
+                "invalid message version tag {q}; expected {}",
+                gocompat::strconv::quote(WIRE_VERSION)
+            )
+        }));
     }
     let id = make_id(&msg.id.0)?;
     if let Some(m) = msg.method.0.as_deref().filter(|m| !m.is_empty()) {

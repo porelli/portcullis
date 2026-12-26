@@ -27,9 +27,10 @@
 //!
 //! A `sampling/createMessage` input request decodes into
 //! [`CreateMessageWithToolsParams`] and its content tree, and re-encodes,
-//! as go-sdk's do: the bridge relays a tools/call result whole when its
-//! `resultType` isn't `input_required` (R11 withdrawn; R12 is the
-//! bridge's screen, Tasks 17 / 18).
+//! as go-sdk's do: Go's bridge relays a tools/call result whole when its
+//! `resultType` isn't `input_required` (R11 withdrawn; R12 refuses such a
+//! mislabelled result, [`CallToolResult::mislabelled_input`], Tasks 17 /
+//! 18).
 //!
 //! Error texts: [`upstream_log_text`] is the text the gate logs for a
 //! result that doesn't decode (PORTING.md E10): go-sdk's own texts as
@@ -75,12 +76,85 @@ const SDK_TEXT_PREFIXES: &[&str] = &[
 ];
 const SDK_NESTED_PREFIX: &str = "tool_result nested content: ";
 
+/// E10: the most bytes of one upstream fragment (a quoted value inside
+/// go-sdk's or jsonrpc2's own text) the log line keeps.
+pub const LOG_FRAGMENT_MAX: usize = 256;
+
+/// `s` cut to at most [`LOG_FRAGMENT_MAX`] bytes, at a character
+/// boundary.
+fn clip_fragment(s: &str) -> &str {
+    let end = s
+        .char_indices()
+        .map(|(i, c)| i.saturating_add(c.len_utf8()))
+        .take_while(|e| *e <= LOG_FRAGMENT_MAX)
+        .last()
+        .unwrap_or(0);
+    s.get(..end).unwrap_or("")
+}
+
+/// E10: Go's `%q` of an upstream fragment, the fragment clipped first
+/// ([`LOG_FRAGMENT_MAX`]).
+pub fn quote_clipped(s: &str) -> String {
+    gocompat::strconv::quote(clip_fragment(s))
+}
+
+fn hex_char(it: &mut std::str::Chars<'_>, n: usize) -> Option<char> {
+    let mut v: u32 = 0;
+    for _ in 0..n {
+        let d = it.next()?.to_digit(16)?;
+        v = v.checked_mul(16)?.checked_add(d)?;
+    }
+    char::from_u32(v)
+}
+
+/// The string `strconv::quote` made `q` from; `None` for anything else
+/// (the caller checks the round trip).
+fn go_unquote(q: &str) -> Option<String> {
+    let inner = q.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut it = inner.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => return None,
+            '\\' => out.push(match it.next()? {
+                'a' => '\u{7}',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'v' => '\u{b}',
+                '\\' => '\\',
+                '"' => '"',
+                'x' => hex_char(&mut it, 2)?,
+                'u' => hex_char(&mut it, 4)?,
+                'U' => hex_char(&mut it, 8)?,
+                _ => return None,
+            }),
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// E10: the log text of a result decode error (`DecodeError::text()`):
-/// go-sdk's own texts byte for byte, a decoder-made text replaced by
-/// [`DECODER_TEXT_WITHHELD`] (no upstream byte).
+/// go-sdk's own texts in Go's words, their quoted upstream fragment
+/// clipped to [`LOG_FRAGMENT_MAX`] bytes and quoted again as Go does; a
+/// decoder-made text (or a go-sdk text whose fragment doesn't read back)
+/// replaced by [`DECODER_TEXT_WITHHELD`] (no upstream byte).
 pub fn upstream_log_text(text: &str) -> String {
-    if text == "nil content" || SDK_TEXT_PREFIXES.iter().any(|p| text.starts_with(p)) {
+    if text == "nil content" {
         return text.to_string();
+    }
+    for p in SDK_TEXT_PREFIXES {
+        if let Some(rest) = text.strip_prefix(p) {
+            return match go_unquote(rest) {
+                Some(f) if gocompat::strconv::quote(&f) == rest => {
+                    format!("{p}{}", quote_clipped(&f))
+                }
+                _ => DECODER_TEXT_WITHHELD.to_string(),
+            };
+        }
     }
     if let Some(rest) = text.strip_prefix(SDK_NESTED_PREFIX) {
         return format!("{SDK_NESTED_PREFIX}{}", upstream_log_text(rest));
@@ -1458,18 +1532,15 @@ impl CallToolResult {
         self.result_type == "input_required"
     }
 
-    /// Ruling R12 (deny-side): the bridge screens a result as needing
-    /// input when `NeedsInput` or when it carries any input request,
-    /// whatever its `resultType` (Go relays the second kind unscreened and
-    /// go-sdk's client acts on it). Tasks 17 / 18 call this, not
-    /// [`Self::needs_input`].
-    pub fn wants_input(&self) -> bool {
-        self.needs_input()
-            || self
-                .input_requests
-                .0
-                .as_ref()
-                .is_some_and(|m| !m.is_empty())
+    /// Ruling R12 (deny-only, main session 2026-12-26): a result go-sdk's
+    /// server would label `input_required` (`annotateResultType`'s
+    /// `asksForInput`: an `inputRequests` map present, even empty, or a
+    /// `requestState`) whose own `resultType` isn't `input_required`. Go
+    /// relays it whole, unscreened, and go-sdk's client acts on it; the
+    /// gate refuses it outright (`deny:input`, Tasks 17 / 18). A correctly
+    /// labelled result is [`Self::needs_input`] and keeps Go's screen.
+    pub fn mislabelled_input(&self) -> bool {
+        !self.needs_input() && (self.input_requests.0.is_some() || !self.request_state.is_empty())
     }
 }
 
@@ -1825,5 +1896,21 @@ mod tests {
             upstream_log_text("tool_result nested content: json: RDSECRET4"),
             format!("{SDK_NESTED_PREFIX}{DECODER_TEXT_WITHHELD}")
         );
+        // The fragment must read back as Go's quoting of it, else withheld.
+        for s in ["a\u{7}\u{7f}\u{1}\u{2028}é\"\\\t", "\u{10ffff}x", ""] {
+            let q = gocompat::strconv::quote(s);
+            assert_eq!(go_unquote(&q).as_deref(), Some(s), "{q}");
+            let t = format!("invalid content type {q}");
+            assert_eq!(upstream_log_text(&t), t);
+        }
+        for bad in [
+            r#"invalid content type "a"b""#,
+            r#"invalid content type "a"#,
+            r#"invalid content type "\q""#,
+            r#"invalid content type "\x80""#,
+            "invalid content type RDSECRET12",
+        ] {
+            assert_eq!(upstream_log_text(bad), DECODER_TEXT_WITHHELD, "{bad}");
+        }
     }
 }

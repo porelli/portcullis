@@ -345,9 +345,9 @@ fn protocol_sampling_relays_pinned() {
         );
         if typ == "CallToolResult" {
             let r = protocol::CallToolResult::decode(input.as_bytes()).unwrap();
-            // Go's bridge relays these whole; R12 screens them.
+            // Go's bridge relays these whole; R12 refuses them.
             assert!(!r.needs_input(), "{id}");
-            assert!(r.wants_input(), "{id}");
+            assert!(r.mislabelled_input(), "{id}");
         }
     }
 }
@@ -355,9 +355,9 @@ fn protocol_sampling_relays_pinned() {
 /// The relay oracle (go-sdk's server and client in memory, the gate's
 /// tools/call answered with the case's result): what the client gets and
 /// does. Rust decodes the same result; on 2025-11-25 it re-encodes to the
-/// client's bytes; on both, R12's `wants_input` holds exactly where
-/// go-sdk's client acted on input requests, and where 2026-07-28 labels
-/// the result input_required.
+/// client's bytes; `needs_input || mislabelled_input` (R12) holds
+/// wherever go-sdk's client acted (a handler or a retry), and exactly
+/// where 2026-07-28 labels the result input_required.
 #[test]
 fn relay_input_requests_vectors() {
     let v = load_obj_gz("oracle/relay_input_requests.json.gz");
@@ -380,17 +380,42 @@ fn relay_input_requests_vectors() {
             .iter()
             .map(|k| c["handled"][k].as_u64().expect("handled"))
             .sum();
-        if (handled > 0) != r.wants_input() {
+        // Go's server labels input_required exactly these (asksForInput).
+        let asks = r.needs_input() || r.mislabelled_input();
+        // The client acted: ran a handler or called again (an empty map
+        // is retried as load shedding, a bare requestState on 2026-07-28
+        // as a multi round trip). An unlabelled one is R12's refusal.
+        let calls = c["calls"].as_u64().expect("calls");
+        if handled > 0 || calls > 1 {
+            acted += 1;
+            if !asks {
+                m.add(format!(
+                    "{name} {proto}: client acted ({handled} handled, {calls} calls), neither needs_input nor mislabelled"
+                ));
+            }
+        }
+        // R12: every mislabelled shape, and the controls (none, null, a
+        // correctly labelled result: Go's screen, not R12).
+        let want_mislabelled = match name {
+            "sampling_no_result_type"
+            | "sampling_complete"
+            | "sampling_with_content"
+            | "elicit_no_result_type"
+            | "roots_no_result_type"
+            | "nine_elicits_no_result_type"
+            | "empty_input_requests"
+            | "request_state_only" => true,
+            "no_input_requests" | "null_input_requests" | "elicit_input_required" => false,
+            n => panic!("unclassified relay case {n}"),
+        };
+        if want_mislabelled != r.mislabelled_input() {
             m.add(format!(
-                "{name} {proto}: client acted {handled}, wants_input {}",
-                r.wants_input()
+                "{name} {proto}: mislabelled_input {}",
+                r.mislabelled_input()
             ));
         }
-        if handled > 0 {
-            acted += 1;
-            if r.needs_input() {
-                m.add(format!("{name} {proto}: expected a result Go relays whole"));
-            }
+        if (name == "elicit_input_required") != r.needs_input() {
+            m.add(format!("{name} {proto}: needs_input {}", r.needs_input()));
         }
         let labelled = show(&first).contains(r#""resultType":"input_required""#);
         match proto {
@@ -403,23 +428,119 @@ fn relay_input_requests_vectors() {
                         show(&enc)
                     ));
                 }
-                if labelled {
-                    m.add(format!("{name} {proto}: labelled on the old protocol"));
+                // The old protocol keeps the upstream's own label.
+                if labelled != r.needs_input() {
+                    m.add(format!("{name} {proto}: label {labelled}"));
                 }
             }
             "2026-07-28" => {
-                if labelled != r.wants_input() {
-                    m.add(format!(
-                        "{name} {proto}: Go labels {labelled}, wants_input {}",
-                        r.wants_input()
-                    ));
+                if labelled != asks {
+                    m.add(format!("{name} {proto}: Go labels {labelled}, Rust {asks}"));
                 }
             }
             p => panic!("protocol {p}"),
         }
     }
-    assert!(acted >= 10, "acted {acted}");
+    assert!(acted >= 15, "acted {acted}");
+    assert_eq!(v["cases"].as_array().unwrap().len(), 22);
     m.finish("relay_input_requests");
+}
+
+/// E10 extended: a quoted upstream fragment inside go-sdk's or jsonrpc2's
+/// own text is clipped to 256 bytes in the log text (Go's quoting kept;
+/// cut at a character boundary); Go's full text stays `text()`.
+#[test]
+fn upstream_error_log_texts_clip_fragments() {
+    let max = protocol::LOG_FRAGMENT_MAX;
+    assert_eq!(max, 256);
+    let q = gocompat::strconv::quote;
+    let long = "RDSECRET11".repeat(40); // 400 bytes
+    let clipped = &long[..max];
+    // (result body, fragment, Go's text prefix)
+    let multi = format!("{}é{}", "a".repeat(max - 1), "z".repeat(50));
+    let escaped = format!("\n{}", "b".repeat(400));
+    let cases: Vec<(String, String, &str)> = vec![
+        (
+            format!(r#"{{"content":[{{"type":"{long}"}}]}}"#),
+            long.clone(),
+            "unrecognized content type ",
+        ),
+        (
+            format!(r#"{{"inputRequests":{{"s":{{"method":"{long}"}}}}}}"#),
+            long.clone(),
+            "unsupported InputRequest method: ",
+        ),
+        (
+            format!(r#"{{"content":[{{"type":"{multi}"}}]}}"#),
+            multi.clone(),
+            "unrecognized content type ",
+        ),
+        (
+            format!(r#"{{"content":[{{"type":"\n{}"}}]}}"#, "b".repeat(400)),
+            escaped.clone(),
+            "unrecognized content type ",
+        ),
+    ];
+    let want_clip = |f: &str| -> String {
+        let mut end = max.min(f.len());
+        while !f.is_char_boundary(end) {
+            end -= 1;
+        }
+        q(&f[..end])
+    };
+    for (body, frag, prefix) in &cases {
+        let e = protocol::CallToolResult::decode(body.as_bytes()).unwrap_err();
+        assert_eq!(e.text(), format!("{prefix}{}", q(frag)), "Go's text kept");
+        let log = protocol::upstream_log_text(&e.text());
+        assert_eq!(log, format!("{prefix}{}", want_clip(frag)));
+        assert!(log.len() <= prefix.len() + 2 + 2 * max, "{}", log.len());
+    }
+    assert_eq!(want_clip(&long), q(clipped));
+    assert_eq!(want_clip(&multi), q(&"a".repeat(max - 1)));
+    assert!(want_clip(&escaped).starts_with(r#""\nbbb"#));
+    // Inside tool_result's nested wrap.
+    let body = format!(
+        r#"{{"content":[{{"type":"tool_result","toolUseId":"t","content":[{{"type":"{long}"}}]}}]}}"#
+    );
+    let e = protocol::CallToolResult::decode(body.as_bytes()).unwrap_err();
+    assert_eq!(
+        protocol::upstream_log_text(&e.text()),
+        format!(
+            "tool_result nested content: invalid content type {}",
+            q(clipped)
+        )
+    );
+    // jsonrpc2: the version tag and a numeric id.
+    let body = format!(r#"{{"jsonrpc":"{long}","id":1,"result":{{}}}}"#);
+    let e = jsonrpc::decode_message(body.as_bytes()).unwrap_err();
+    assert_eq!(
+        e.text(),
+        format!(
+            r#"invalid message version tag {}; expected "2.0""#,
+            q(&long)
+        )
+    );
+    assert_eq!(
+        e.log_text(),
+        format!(
+            r#"invalid message version tag {}; expected "2.0""#,
+            q(clipped)
+        )
+    );
+    let digits = format!("1{}", "0".repeat(400));
+    let body = format!(r#"{{"jsonrpc":"2.0","id":{digits},"result":{{}}}}"#);
+    let e = jsonrpc::decode_message(body.as_bytes()).unwrap_err();
+    assert_eq!(
+        e.text(),
+        format!("parse error: invalid numeric ID {}", q(&digits))
+    );
+    assert_eq!(
+        e.log_text(),
+        format!("parse error: invalid numeric ID {}", q(&digits[..max]))
+    );
+    // Short fragments are untouched.
+    let e = protocol::CallToolResult::decode(br#"{"content":[{"type":"x"}]}"#).unwrap_err();
+    assert_eq!(protocol::upstream_log_text(&e.text()), e.text());
 }
 
 /// E10: a result's decode error logs go-sdk's own texts, never the

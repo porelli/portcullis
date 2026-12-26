@@ -334,12 +334,14 @@ type Logs = Arc<Mutex<Vec<String>>>;
 /// The fetch task wakes its waiters before it logs a failure (as Go's
 /// keyset.go:176-180 does), so on a multi-thread runtime a verify can
 /// return before the line is written: wait up to 5 s for `want` lines,
-/// then take them all.
+/// then a fixed 100 ms settle (so a late extra line, also when none is
+/// expected, is caught), then take them all.
 async fn take_logs(logs: &Logs, want: usize) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while logs.lock().unwrap().len() < want && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    tokio::time::sleep(Duration::from_millis(100)).await;
     std::mem::take(&mut *logs.lock().unwrap())
 }
 
@@ -392,7 +394,7 @@ async fn keyset_fetch_panic_is_a_failed_fetch() {
     *now.lock().unwrap() += keyset::REFRESH_EVERY;
     assert!(ks.verify(&tok).await.is_ok());
     assert_eq!(f.take().len(), 1, "the flight was cleared");
-    assert!(logs.lock().unwrap().is_empty());
+    assert!(take_logs(&logs, 0).await.is_empty());
 }
 
 #[tokio::test]

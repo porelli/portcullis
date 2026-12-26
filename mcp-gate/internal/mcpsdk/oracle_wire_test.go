@@ -1237,6 +1237,12 @@ func relayVectors(t *testing.T) []relayCase {
 		{"roots_no_result_type", `{"content":[],"inputRequests":` + roots + `}`},
 		{"nine_elicits_no_result_type", `{"content":[],"inputRequests":{` + strings.Join(nine, ",") + `}}`},
 		{"no_input_requests", `{"content":[{"type":"text","text":"c"}]}`},
+		// R12 widened: what annotateResultType's asksForInput also labels.
+		{"empty_input_requests", `{"content":[],"inputRequests":{}}`},
+		{"request_state_only", `{"content":[],"requestState":"st"}`},
+		{"null_input_requests", `{"content":[],"inputRequests":null}`},
+		// Correctly labelled: Go's bridge screens it (not R12's refusal).
+		{"elicit_input_required", `{"content":[],"resultType":"input_required","inputRequests":` + elicit + `}`},
 	}
 	var out []relayCase
 	for _, r := range results {
