@@ -77,6 +77,9 @@ fn method(m: &str) -> &'static str {
         "PUT" => "PUT",
         "DELETE" => "DELETE",
         "HEAD" => "HEAD",
+        "CONNECT" => "CONNECT",
+        "PROPFIND" => "PROPFIND",
+        "SEARCH" => "SEARCH",
         _ => panic!("method {m}"),
     }
 }

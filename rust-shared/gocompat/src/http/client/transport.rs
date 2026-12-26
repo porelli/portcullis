@@ -695,7 +695,9 @@ impl Client {
             }
         };
         c.limit = i64::MAX;
-        let alive = !(head.close || head.status <= 199);
+        // readLoop: never kept alive after a CONNECT (transport.go:2541),
+        // whatever its answer.
+        let alive = !(head.close || head.status <= 199 || method == "CONNECT");
         let has_body = method != "HEAD" && head.content_length != 0;
         let mut header = head.header;
         let mut content_length = head.content_length;
