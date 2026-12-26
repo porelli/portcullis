@@ -263,6 +263,13 @@ impl GoDecode for InputResponseMap {
             u.method_error(e.text());
         }
     }
+    /// The server's decode (Task 14: go-sdk's `internal/json` reaches the
+    /// same `UnmarshalJSON` with the value's bytes).
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        let mut raw = RawMessage::default();
+        raw.decode_segmentio(d)?;
+        input_response_map(raw.bytes())
+    }
 }
 
 fn input_response_map(data: &[u8]) -> Result<(), DecodeError> {

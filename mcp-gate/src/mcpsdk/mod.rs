@@ -6,12 +6,16 @@
 //! ([`protocol`]), SSE framing ([`sse`]) and list cursors with the gate's
 //! cursor envelope ([`cursor`], ruling R8).
 
+pub mod auth;
 pub mod cursor;
+pub mod features;
 pub mod jsonrpc;
 pub mod params;
 pub mod protocol;
 pub mod sdk;
+pub mod server;
 pub mod sse;
+pub mod streamable_server;
 
 pub use sdk::{
     call_params, decode, initialize_version, name, CallParamsError, DecodeFailed, Message,
