@@ -21,15 +21,7 @@ fn render(r: Result<Time, gotime::ParseError>) -> String {
         Ok(t) => {
             // accesslog.Read: a from with a fraction rounds up to the next
             // second (Truncate(time.Second).Add(time.Second)).
-            let rounded = if t.nsec != 0 {
-                Time {
-                    unix: t.unix.wrapping_add(1),
-                    nsec: 0,
-                    offset: t.offset,
-                }
-            } else {
-                t
-            };
+            let rounded = t.round_up_to_second();
             format!(
                 "ok:{}:{}:{}:{}:{}:{}:{}",
                 t.unix,
@@ -80,4 +72,20 @@ fn is_zero_is_go_zero_time() {
     assert!(z.is_zero());
     assert!(!Time::from_unix(0, 0).is_zero());
     assert!(!Time::from_unix(-62_135_596_800, 1).is_zero());
+    assert!(Time::ZERO.is_zero());
+    assert_eq!(Time::ZERO, Time::from_unix(-62_135_596_800, 0));
+}
+
+#[test]
+fn unix_nano_and_round_up() {
+    let t = Time::from_unix(1_790_000_000, 5);
+    assert_eq!(t.unix_nano(), 1_790_000_000_000_000_005);
+    let r = t.round_up_to_second();
+    assert_eq!((r.unix, r.nsec), (1_790_000_001, 0));
+    assert_eq!(r.round_up_to_second(), r);
+    // Go's UnixNano wraps outside the int64 range.
+    assert_eq!(
+        Time::ZERO.unix_nano(),
+        (-62_135_596_800i64).wrapping_mul(1_000_000_000)
+    );
 }
