@@ -413,7 +413,13 @@ impl W<'_> {
             self.io.out_write(b"\r\n");
         }
         self.io.flush_due().await;
-        !self.io.werr
+        if self.io.werr {
+            // A failed write now, or bufio's sticky error from an earlier
+            // one: `cw.res.conn.rwc.Close()`.
+            self.io.close_stream();
+            return false;
+        }
+        true
     }
 
     /// Go `chunkWriter.close` (server.go:409).
