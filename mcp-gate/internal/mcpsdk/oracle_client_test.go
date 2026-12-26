@@ -826,11 +826,9 @@ func scScripts() []*scCase {
 	add(scOps(scLegacy("call_content_type", scV1, caps, get405,
 		scResp{Status: 200, Headers: [][2]string{{"Content-Type", "text/html"}}, Parts: []scPart{{Data: "<p>"}}}, scStatus(200)),
 		opCall("t", ""), op("list_tools")))
-	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("session_id_mismatch", scV1, caps, get405,
 		scJSON(scRes(2, `{"tools":[]}`), [2]string{"Mcp-Session-Id", "other"}), scStatus(200)),
 		op("list_tools"), op("list_tools")))
-	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("notify_answered_200", scV1, caps, get405, scJSON(scRes(2, `{"tools":[]}`))), op("list_tools")))
 	cs[len(cs)-1].Post[1] = scJSON(`{}`)
 
@@ -971,6 +969,8 @@ func scScripts() []*scCase {
 	// then refuses what may need it). 101 cached pages, each with one
 	// tool and its x-mcp-header binding; go-sdk keeps them all, so the
 	// call to t0 carries Mcp-Param-A and a list of page "" is a cache hit.
+	// Each is done twice: the person's retry (refused again in Rust, with
+	// nothing sent).
 	for _, last := range []string{"call", "list"} {
 		var posts []scResp
 		var ops []*scOp
@@ -984,10 +984,10 @@ func scScripts() []*scCase {
 			ops = append(ops, &scOp{Op: "list_tools", Cursor: cur})
 		}
 		if last == "call" {
-			posts = append(posts, scJSON(scRes(103, scText)))
-			ops = append(ops, opCall("t0", `{"a":"v"}`))
+			posts = append(posts, scJSON(scRes(103, scText)), scJSON(scRes(104, scText)))
+			ops = append(ops, opCall("t0", `{"a":"v"}`), opCall("t0", `{"a":"v"}`))
 		} else {
-			ops = append(ops, op("list_tools"))
+			ops = append(ops, op("list_tools"), op("list_tools"))
 		}
 		add(scOps(v2("v2_tools_cache_over_cap_"+last, scDisc, posts...), ops...))
 	}
@@ -1036,9 +1036,13 @@ func scScripts() []*scCase {
 // scRaces adds the D3 race marks the outcome itself shows: a failed
 // write of a call fails the connection (streamable Write's c.fail), and
 // readIncoming may retire that call first with "connection closed: "
-// (conn.go:344, :578). That is a connect error from the initialize call
-// (`calling "initialize": sending …`), and an op's error when a later op
-// reads "connection closed: …".
+// (conn.go:344, :578). Only a cause that went through failConnection
+// races: checkResponse's non-2xx status (streamable.go:2582), not a
+// JSON-RPC body's ErrRejected, an unsupported content type or a session
+// id mismatch, which Write returns without failing the connection. That
+// is a connect error from the initialize call whose cause is an HTTP
+// status text, and an op's error when a later op reads "connection
+// closed: calling …: " + that op's own cause.
 func scRaces(c *scCase) {
 	has := map[string]bool{}
 	for _, r := range c.RaceClosed {
@@ -1050,15 +1054,42 @@ func scRaces(c *scCase) {
 			c.RaceClosed = append(c.RaceClosed, r)
 		}
 	}
-	if c.ConnectErr != nil && strings.HasPrefix(*c.ConnectErr, `calling "initialize": sending "initialize": `) {
-		mark("connect_err")
+	// cause drops the `calling "<method>": ` prefix.
+	cause := func(s string) (string, bool) {
+		rest, ok := strings.CutPrefix(s, `calling "`)
+		if !ok {
+			return "", false
+		}
+		_, after, ok := strings.Cut(rest, `": `)
+		return after, ok
+	}
+	const initSend = `calling "initialize": sending "initialize": `
+	if c.ConnectErr != nil && strings.HasPrefix(*c.ConnectErr, initSend) {
+		text := strings.TrimPrefix(*c.ConnectErr, initSend)
+		for code := 100; code < 600; code++ {
+			if st := http.StatusText(code); st != "" && st == text {
+				mark("connect_err")
+				break
+			}
+		}
 	}
 	for i, o := range c.Ops {
 		if o.Err == nil || strings.HasPrefix(*o.Err, "connection closed: ") {
 			continue
 		}
+		own, ok := cause(*o.Err)
+		if !ok {
+			continue
+		}
 		for _, later := range c.Ops[i+1:] {
-			if later.Err != nil && strings.HasPrefix(*later.Err, "connection closed: ") {
+			if later.Err == nil {
+				continue
+			}
+			rest, ok := strings.CutPrefix(*later.Err, "connection closed: ")
+			if !ok {
+				continue
+			}
+			if got, ok := cause(rest); ok && got == own {
 				mark(fmt.Sprintf("ops.%d", i))
 				break
 			}

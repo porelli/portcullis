@@ -539,6 +539,14 @@ fn expected(c: &Json) -> Json {
             if pin["name"] != name {
                 continue;
             }
+            // A Rust outcome with the same jsonrpc2 race (D3): either text.
+            if let Some(r) = pin.get("race_closed") {
+                if !want["race_closed"].is_array() {
+                    want["race_closed"] = Json::Array(Vec::new());
+                }
+                let races = want["race_closed"].as_array_mut().unwrap();
+                races.extend(r.as_array().unwrap().iter().cloned());
+            }
             let tail_of = ["posts", "gets", "ops"]
                 .into_iter()
                 .find_map(|k| pin.get(format!("{k}_from")).map(|i| (k, i)));
@@ -691,24 +699,26 @@ async fn tools_cache_over_cap() {
 
 /// R15's byte cap: one page past `MAX_TOOLS_CACHE_BYTES` isn't kept, so
 /// a call to its tool is refused (go-sdk would send it with its
-/// `Mcp-Param-*` headers) and nothing more is sent; the refusal empties
-/// the cache, so the retry lists afresh.
+/// `Mcp-Param-*` headers) and nothing more is sent. The lost state stays:
+/// the retried call and a list of the dropped page are refused too, with
+/// nothing sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tools_cache_byte_cap_refuses_call() {
+    use mcp_gate::mcpsdk::client::{MAX_TOOLS_CACHE_BYTES, TOOLS_CACHE_REFUSED};
     let mut c = case_named("v2_tools_cache_over_cap_call");
-    let big = "d".repeat(mcp_gate::mcpsdk::client::MAX_TOOLS_CACHE_BYTES);
+    let big = "d".repeat(MAX_TOOLS_CACHE_BYTES);
     c["post"][1]["parts"][0]["data"] = Json::from(format!(
         r#"{{"jsonrpc":"2.0","id":2,"result":{{"ttlMs":60000,"tools":[{{"name":"t0","description":"{big}","inputSchema":{{"type":"object","properties":{{"a":{{"type":"string","x-mcp-header":"A"}}}}}}}}]}}}}"#
     ));
     let call = c["ops"][101].clone();
-    c["ops"] = Json::from(vec![serde_json::json!({"op": "list_tools"}), call]);
+    let list = serde_json::json!({"op": "list_tools"});
+    c["ops"] = Json::from(vec![list.clone(), call.clone(), call, list]);
     let got = run_case(&c).await;
     assert!(got["ops"][0]["result"].is_string(), "{}", got["ops"][0]);
-    assert_eq!(
-        got["ops"][1]["err"],
-        "too many tools for Portcullis to keep track of; try again"
-    );
-    // The discover and the one list; no call went out.
+    for i in 1..=3 {
+        assert_eq!(got["ops"][i]["err"], TOOLS_CACHE_REFUSED, "op {i}");
+    }
+    // The discover and the one list; no call and no refetch went out.
     assert_eq!(got["posts"].as_array().unwrap().len(), 2);
 }
 

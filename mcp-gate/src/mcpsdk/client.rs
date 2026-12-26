@@ -90,6 +90,11 @@ pub const MAX_TOOLS_CACHE_PAGES: usize = 100;
 /// 32 bytes plus its own heap string), so a full cache holds about
 /// 85 MiB decoded, well under the 1 GiB container limit.
 pub const MAX_TOOLS_CACHE_BYTES: usize = 3 << 20;
+/// R15: the text of a [`Kind::ToolsCache`] refusal. Nothing inside the
+/// session recovers it (only the companion's `tools/list_changed` or a
+/// new session does, and a companion still over the cap loses a page
+/// again), so it asks for nothing to be retried.
+pub const TOOLS_CACHE_REFUSED: &str = "more tools than Portcullis can keep track of";
 
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -114,7 +119,9 @@ pub enum Kind {
     /// R15 (Rust only): a page of the tools cache was dropped at its cap,
     /// so the call or list is refused rather than sent without its
     /// `Mcp-Param-*` headers or refetched (the bridge logs
-    /// `deny:tools_cache`).
+    /// `deny:tools_cache`). It lasts until the cache is invalidated
+    /// (`notifications/tools/list_changed`, a -32020 refresh) or the
+    /// session ends; the bridge must not drop its session for it.
     ToolsCache,
 }
 
@@ -1634,14 +1641,14 @@ impl SessionInner {
         o.finish()
     }
 
-    /// R15's refusal once the tools cache lost a page: the cache is
-    /// emptied so that the person's retry lists afresh.
+    /// R15's refusal once the tools cache lost a page. The cache is left
+    /// as it is: the lost state lasts until an invalidation go-sdk makes
+    /// too (`notifications/tools/list_changed`, a -32020 refresh) or the
+    /// session ends, so a retry is refused the same way with nothing sent
+    /// (emptying it here would send the retried call without the
+    /// Mcp-Param-* headers go-sdk's cache still has).
     fn tools_cache_refused(&self) -> ClientError {
-        self.tools_cache.invalidate();
-        ClientError::kind(
-            Kind::ToolsCache,
-            "too many tools for Portcullis to keep track of; try again",
-        )
+        ClientError::kind(Kind::ToolsCache, TOOLS_CACHE_REFUSED)
     }
 
     /// `lookupTool`: the first cached tool of that name.

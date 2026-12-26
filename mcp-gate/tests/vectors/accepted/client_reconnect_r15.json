@@ -1,6 +1,6 @@
 {
   "class": "R15",
-  "what": "An SSE stream (a call's, or the standalone GET stream) that a companion keeps ending after a new event id: go-sdk reconnects with Last-Event-ID for ever (its max_retries counts only reconnects without progress), bounded only by the call's context or the session. The Rust client counts every reconnect of one stream and, past 100 (streamable_client::MAX_SSE_RECONNECTS), fails the connection with go-sdk's reconnect-exhausted text (`<summary>: exceeded 100 retries without progress (session ID: <sid>)`): reconnect_progress_over_cap's call fails where go-sdk's 101st reconnect delivers its result; standalone_progress_over_cap's next tools/list fails before it is sent where go-sdk answers it",
+  "what": "An SSE stream (a call's, or the standalone GET stream) that a companion keeps ending after a new event id: go-sdk reconnects with Last-Event-ID for ever (its max_retries counts only reconnects without progress), bounded only by the call's context or the session. The Rust client counts every reconnect of one stream and, past 100 (streamable_client::MAX_SSE_RECONNECTS), fails the connection with go-sdk's reconnect-exhausted format (`<summary>: exceeded 100 retries without progress (session ID: <sid>)`; the count and the condition are Rust's: go-sdk prints it only past its own max_retries, 5 for the gate, and never for a stream that made progress): reconnect_progress_over_cap's call fails where go-sdk's 101st reconnect delivers its result; standalone_progress_over_cap's next tools/list fails before it is sent where go-sdk answers it, with either text of jsonrpc2's readIncoming-against-the-writer race (D3, `race_closed`: the bare `calling \"tools/list\": …` when the writer sees the failure first, `connection closed: ` + it when the reader does)",
   "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name][field] / cases[name].<field>[<field>_from:]",
   "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors, reconnect_progress_over_cap, standalone_progress_over_cap",
   "cases": [
@@ -35,6 +35,7 @@
     {
       "name": "standalone_progress_over_cap",
       "ops_from": 2,
+      "race_closed": ["ops.2"],
       "go_allows": true,
       "go": [
         {
@@ -44,7 +45,7 @@
       ],
       "rust": [
         {
-          "err": "connection closed: calling \"tools/list\": standalone SSE stream: exceeded 100 retries without progress (session ID: s1)",
+          "err": "calling \"tools/list\": standalone SSE stream: exceeded 100 retries without progress (session ID: s1)",
           "op": "list_tools"
         }
       ]
