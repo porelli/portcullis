@@ -235,7 +235,7 @@ func TestOracleAccessLog(t *testing.T) {
 // committed file.
 func writeSharedWire(t *testing.T, r oracleRun, enc []encodeCase, parse []parseCase) {
 	data, err := json.MarshalIndent(map[string]any{
-		"about": "mcp-gate's access-log lines (contract §15.8; internal/accesslog): encode = a Line (time null = the log's clock now_ns; unix / nsec / offset otherwise) with the secrets redacted then each string clipped to 512 bytes, as the exact wire bytes (with the newline); parse = ParseLine over the input (ok false = refused), the line read back",
+		"about":  "mcp-gate's access-log lines (contract §15.8; internal/accesslog): encode = a Line (time null = the log's clock now_ns; unix / nsec / offset otherwise) with the secrets redacted then each string clipped to 512 bytes, as the exact wire bytes (with the newline); parse = ParseLine over the input (ok false = refused), the line read back",
 		"encode": enc, "parse": parse,
 	}, "", "  ")
 	if err != nil {
@@ -503,7 +503,7 @@ func readPages(t *testing.T, rng *rand.Rand) map[string]any {
 		enc("mg2|" + rpToken + "|1|5|"), enc("mg2||1|5"), enc("mg2|||"), enc("MG2|" + rpToken + "|1|5"), enc("mg2|" + rpToken + "|1 |5"),
 		enc("mg2|" + rpToken + "|0x1|5"), enc("mg2|" + rpToken + "|1|-0"), enc("mg2|\xff|1|5"),
 		base64.URLEncoding.EncodeToString([]byte("mg2|" + rpToken + "|1|5")), base64.StdEncoding.EncodeToString([]byte("mg2|" + rpToken + "|1|5")),
-		strings.Repeat("A", 128), strings.Repeat("A", 129), enc(strings.Repeat("x", 96)), enc("mg2|"+rpToken+"|1|5")[:20]+"\n"+enc("mg2|"+rpToken+"|1|5")[20:]}
+		strings.Repeat("A", 128), strings.Repeat("A", 129), enc(strings.Repeat("x", 96)), enc("mg2|" + rpToken + "|1|5")[:20] + "\n" + enc("mg2|" + rpToken + "|1|5")[20:]}
 	for i := 0; i < 300; i++ {
 		b := []byte(cur.String())
 		p := rng.IntN(len(b))
