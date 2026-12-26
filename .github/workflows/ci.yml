@@ -594,11 +594,11 @@ jobs:
           CGO_ENABLED=1 go test -race ./...
       # mcp-gate's shared vectors are byte copies of the Hub's: the gate
       # files (contract §15.4, internal/aigate/testdata/) and the sign-in
-      # rule vectors (internal/signin/testdata/vectors.json) — both the Go
-      # tree's copies and the Rust port's under mcp-gate/tests/vectors/
-      # while the Go tree exists —, on the
-      # same-named Hub branch when it exists, else main — like group-gate's
-      # vectors check above.
+      # rule vectors (internal/signin/testdata/vectors.json). Both the Go
+      # tree's copies and the Rust port's under mcp-gate/tests/vectors/ are
+      # compared while the Go tree exists, against the same-named Hub
+      # branch when it exists, else main, like group-gate's vectors check
+      # above.
       - name: mcp-gate shared vectors match the Hub
         env:
           REF: ${{ github.head_ref || github.ref_name }}
