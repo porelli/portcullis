@@ -547,6 +547,44 @@ fn vault_failed_gunzip_is_not_pooled() {
     });
 }
 
+/// An expired deadline sends nothing (Go's Transport.roundTrip checks
+/// ctx.Done() before writing), not even on a pooled connection, whose
+/// write used to go out before the timer was polled (gocompat fix,
+/// mcp-gate Task 11 fix round 1). The error is Go's deadline.
+#[test]
+fn vault_expired_deadline_sends_nothing() {
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+        .to_vec();
+    let next = Answer {
+        segs: vec![(0, ok)],
+        close: false,
+    };
+    rt().block_on(async {
+        let srv = FakeVault::start(vec![next.clone(), next.clone(), next]).await;
+        let v = Vault::new(&format!("http://{}", srv.hostport)).unwrap();
+        let tok = Token::new(b"s.enroll-fixture-token".to_vec());
+        assert!(v.read(&tok, b"a", None).await.is_ok());
+        let past = tokio::time::Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        let data = String::from("v");
+        let w = v.write(&tok, b"b", &data, Some(past)).await;
+        let e = w.expect_err("an expired write");
+        assert_eq!(
+            e.ctx_err(),
+            Some(enroll::vault::CtxErr::Deadline),
+            "{:?}",
+            e.text_bytes()
+        );
+        let d = v.delete(&tok, b"c", Some(past)).await;
+        assert!(d.is_err());
+        let (reqs, conns, problems, _) = srv.finish(Duration::from_millis(50)).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(reqs.len(), 1, "an expired request reached Vault");
+        assert_eq!(conns, 1);
+    });
+}
+
 // ---- vault_auth_test.go
 
 /// The Go tests' fakeVault: AppRole login issues numbered tokens; the
