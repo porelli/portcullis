@@ -5,9 +5,9 @@
 //! recording raw server that reads requests as the Go one does; the bytes
 //! the server saw, the connection each came on, and per request the error
 //! text or the status, Status, ContentLength, header and body (with the
-//! read's error) must be Go's. Each case runs twice: the body read chunk
-//! by chunk (`next_chunk`, Go's ReadAll keeps the bytes before an error)
-//! and whole (`read_all`).
+//! read's error) must be Go's. Each case runs three times: the body read
+//! chunk by chunk (`next_chunk`, Go's ReadAll keeps the bytes before an
+//! error), by 32 KiB reads (`read`, the same) and whole (`read_all`).
 //!
 //! Plus the behaviours a vector can't hold: every header byte refused as
 //! Go refuses it, no redirect followed, a body streamed chunk by chunk
@@ -306,7 +306,7 @@ fn build(c: &Value, port: u16) -> Result<Request, String> {
 }
 
 /// One request's result as the generator records it.
-async fn once(client: &Client, c: &Value, port: u16, chunks: bool) -> Value {
+async fn once(client: &Client, c: &Value, port: u16, how: &str) -> Value {
     let port_text = format!("127.0.0.1:{port}");
     let sub = |b: &[u8]| replace(b, port_text.as_bytes(), b"127.0.0.1:PORT");
     let subs = |b: &[u8]| String::from_utf8_lossy(&sub(b)).into_owned();
@@ -331,7 +331,7 @@ async fn once(client: &Client, c: &Value, port: u16, chunks: bool) -> Value {
     let mut body = resp.body;
     let mut got: Vec<u8> = Vec::new();
     let mut berr = String::new();
-    if chunks {
+    if how == "next_chunk" {
         loop {
             match body.next_chunk(Some(deadline)).await {
                 Ok(Some(b)) => {
@@ -342,6 +342,25 @@ async fn once(client: &Client, c: &Value, port: u16, chunks: bool) -> Value {
                 Err(e) => {
                     // The same error again on the next call.
                     assert_eq!(body.next_chunk(Some(deadline)).await.err(), Some(e.clone()));
+                    berr = subs(&e.text());
+                    break;
+                }
+            }
+        }
+    } else if how == "read" {
+        loop {
+            match body.read(32 << 10, Some(deadline)).await {
+                Ok(Some(b)) => {
+                    assert!(!b.is_empty(), "read returned no bytes");
+                    assert!(b.len() <= 32 << 10, "read past its max");
+                    got.extend_from_slice(&b);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    assert_eq!(
+                        body.read(32 << 10, Some(deadline)).await.err(),
+                        Some(e.clone())
+                    );
                     berr = subs(&e.text());
                     break;
                 }
@@ -366,7 +385,7 @@ async fn once(client: &Client, c: &Value, port: u16, chunks: bool) -> Value {
 }
 
 /// Replays one case; the mismatches.
-async fn replay(c: &Value, chunks: bool) -> Vec<String> {
+async fn replay(c: &Value, how: &str) -> Vec<String> {
     let name = c["name"].as_str().unwrap();
     let fill = vec![b'a'; c["fill"].as_u64().unwrap() as usize];
     let response = {
@@ -395,7 +414,7 @@ async fn replay(c: &Value, chunks: bool) -> Vec<String> {
     let client = Client::new(config(c["transport"].as_str().unwrap()));
     let mut results = Vec::new();
     for _ in 0..c["repeat"].as_u64().unwrap() {
-        let mut r = once(&client, c, port, chunks).await;
+        let mut r = once(&client, c, port, how).await;
         if dial_closed {
             // The errno text is the OS's (Go's darwin table vs gocompat's
             // Linux one): compare up to it; both must refuse.
@@ -435,7 +454,7 @@ async fn replay(c: &Value, chunks: bool) -> Vec<String> {
                 .collect()
         };
         bad.push(format!(
-            "{name} (chunks={chunks}): requests\n    got  {:?}\n    want {:?}",
+            "{name} ({how}): requests\n    got  {:?}\n    want {:?}",
             show(&seen),
             show(&want_reqs)
         ));
@@ -451,14 +470,12 @@ async fn replay(c: &Value, chunks: bool) -> Vec<String> {
             w["error"] = Value::from(e);
         }
         let mut g = g.clone();
-        if !chunks && w["body_error"].as_str().is_some_and(|e| !e.is_empty()) {
+        if how == "read_all" && w["body_error"].as_str().is_some_and(|e| !e.is_empty()) {
             w["body_hex"] = Value::from("");
             g["body_hex"] = Value::from("");
         }
         if g != w {
-            bad.push(format!(
-                "{name} (chunks={chunks}) #{i}:\n    got  {g}\n    want {w}"
-            ));
+            bad.push(format!("{name} ({how}) #{i}:\n    got  {g}\n    want {w}"));
         }
     }
     if results.len() != want.len() {
@@ -479,9 +496,9 @@ async fn replay_where(filter: impl Fn(&str) -> bool, what: &str) {
         if !filter(c["name"].as_str().unwrap()) {
             continue;
         }
-        for chunks in [true, false] {
+        for how in ["next_chunk", "read", "read_all"] {
             m.checked();
-            for b in replay(c, chunks).await {
+            for b in replay(c, how).await {
                 m.add(b);
             }
         }
@@ -791,6 +808,116 @@ async fn streaming_body_chunk_by_chunk() {
     assert_eq!(client.idle_count(), 1);
     client.close_idle();
     server.await.unwrap();
+}
+
+/// A chunked body of `n` chunks of 100 bytes (chunk i is 100 × the
+/// letter a + i).
+fn chunks_of(from: u8, n: u8) -> (Vec<u8>, Vec<u8>) {
+    let (mut framed, mut data) = (Vec::new(), Vec::new());
+    for i in from..from + n {
+        let c = vec![b'a' + i; 100];
+        framed.extend_from_slice(b"64\r\n");
+        framed.extend_from_slice(&c);
+        framed.extend_from_slice(b"\r\n");
+        data.extend_from_slice(&c);
+    }
+    (framed, data)
+}
+
+/// A server answering one GET with a chunked head and then `parts`, each
+/// written once the client signalled (the first at once); then held open.
+async fn chunked_server(
+    parts: Vec<Vec<u8>>,
+) -> (
+    u16,
+    tokio::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = ln.local_addr().unwrap().port();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(4);
+    let task = tokio::spawn(async move {
+        let (mut s, _) = ln.accept().await.unwrap();
+        read_head(&mut s).await;
+        let mut first = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 {
+                rx.recv().await.unwrap();
+            }
+            first.extend_from_slice(p);
+            s.write_all(&first).await.unwrap();
+            first.clear();
+        }
+        let mut b = [0u8; 1];
+        let _ = s.read(&mut b).await;
+    });
+    (port, tx, task)
+}
+
+async fn get_chunked(client: &Client, port: u16) -> gocompat::http::client::Response {
+    let req = Request {
+        method: "GET",
+        url: gocompat::url::parse(format!("http://127.0.0.1:{port}/").as_bytes()).unwrap(),
+        host: Vec::new(),
+        header: Header::new(),
+        secret_header: Vec::new(),
+        body: Body::None,
+    };
+    client
+        .send(req, Some(Instant::now() + Duration::from_secs(10)))
+        .await
+        .unwrap()
+}
+
+/// `read`: Go's chunkedReader.Read — every chunk already buffered in one
+/// read (where `next_chunk` gives one), at most `max` bytes, the last
+/// chunk and trailer read with the last bytes (the connection pooled).
+#[tokio::test]
+async fn read_takes_every_buffered_chunk() {
+    let (framed, data) = chunks_of(0, 11);
+    let (port, _tx, task) = chunked_server(vec![[framed, b"0\r\n\r\n".to_vec()].concat()]).await;
+    let client = Client::new(config("proxy"));
+    let mut r = get_chunked(&client, port).await;
+    let dl = Some(Instant::now() + Duration::from_secs(10));
+    assert_eq!(
+        &r.body.read(250, dl).await.unwrap().unwrap()[..],
+        &data[..250]
+    );
+    assert_eq!(
+        &r.body.read(32 << 10, dl).await.unwrap().unwrap()[..],
+        &data[250..]
+    );
+    assert!(r.body.read(32 << 10, dl).await.unwrap().is_none());
+    assert_eq!(client.idle_count(), 1);
+    client.close_idle();
+    task.await.unwrap();
+}
+
+/// `read` never waits for a chunk whose line isn't buffered yet once it
+/// has bytes; an error after bytes comes on the next call, and again.
+#[tokio::test]
+async fn read_stops_at_an_unbuffered_chunk_and_keeps_errors() {
+    let (a, da) = chunks_of(0, 2);
+    let (b, db) = chunks_of(2, 3);
+    let (port, tx, task) = chunked_server(vec![a, [b, b"zz\r\n".to_vec()].concat()]).await;
+    let client = Client::new(config("proxy"));
+    let mut r = get_chunked(&client, port).await;
+    let dl = Some(Instant::now() + Duration::from_secs(10));
+    assert_eq!(
+        &r.body.read(32 << 10, dl).await.unwrap().unwrap()[..],
+        &da[..]
+    );
+    tx.send(()).await.unwrap();
+    assert_eq!(
+        &r.body.read(32 << 10, dl).await.unwrap().unwrap()[..],
+        &db[..]
+    );
+    let e = r.body.read(32 << 10, dl).await.unwrap_err();
+    assert_eq!(e.text(), b"invalid byte in chunk length");
+    assert_eq!(r.body.read(32 << 10, dl).await.unwrap_err(), e);
+    assert_eq!(client.idle_count(), 0);
+    drop(r);
+    task.abort();
 }
 
 /// A raw keep-alive server.
