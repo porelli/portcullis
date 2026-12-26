@@ -554,6 +554,15 @@ impl Client {
             && req.method != "HEAD";
         let bytes = request_bytes(req, name, service, requested_gzip)?;
         loop {
+            // Transport.roundTrip (transport.go:694): `select { case
+            // <-ctx.Done(): return nil, ctx.Err() }` at the top of every
+            // pass, before a connection is taken or a byte written. A
+            // deadline already passed sends nothing (a write on a pooled
+            // connection would otherwise go out before the timer is
+            // polled).
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(ClientError::Deadline);
+            }
             let conn = match self.take_idle(&key) {
                 Some(c) => c,
                 None => self.dial(&host, &port, &key, deadline).await?,
