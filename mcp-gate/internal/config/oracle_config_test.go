@@ -333,11 +333,16 @@ func oracleJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
-// outcomes runs f twice (equal, or a failure), or 3000 times for a multi
-// case, and returns the distinct outcomes, sorted.
+// outcomes runs f 50 times (all equal, or a failure: a D3 case not
+// marked multi), or 1000 times for a multi case, and returns the distinct
+// outcomes, sorted.
 func outcomes(t *testing.T, name string, multi bool, f func() map[string]any) []map[string]any {
+	return outcomesN(t, name, multi, 50, f)
+}
+
+// outcomesN is outcomes with n runs for a case not marked multi.
+func outcomesN(t *testing.T, name string, multi bool, n int, f func() map[string]any) []map[string]any {
 	t.Helper()
-	n := 2
 	if multi {
 		n = 1000
 	}
@@ -947,9 +952,23 @@ type buildCase struct {
 	attrsDir            bool
 	noIdentity, other   bool
 	gateSegs, credsSegs []ageSeg // instead of gate / creds when set (the large files)
+	multi               bool     // Go's outcome depends on map order (D3)
 }
 
-func buildOutcome(t *testing.T, c buildCase, k ageKeys) map[string]any {
+// buildOutcomes lays the files out once and runs build on them 50 times
+// (2 for the 64 MiB files), 1000 for a multi case: the distinct outcomes,
+// sorted.
+func buildOutcomes(t *testing.T, c buildCase, k ageKeys) []map[string]any {
+	t.Helper()
+	n := 50
+	if c.gateSegs != nil || c.credsSegs != nil {
+		n = 2
+	}
+	run := buildRunner(t, c, k)
+	return outcomesN(t, c.name, c.multi, n, run)
+}
+
+func buildRunner(t *testing.T, c buildCase, k ageKeys) func() map[string]any {
 	t.Helper()
 	dir := t.TempDir()
 	p := [3]string{filepath.Join(dir, GateFile), filepath.Join(dir, CredsFile), filepath.Join(dir, AttrsFile)}
@@ -979,6 +998,11 @@ func buildOutcome(t *testing.T, c buildCase, k ageKeys) map[string]any {
 	} else if c.other {
 		id = k.other
 	}
+	return func() map[string]any { return buildOnce(t, p, id) }
+}
+
+func buildOnce(t *testing.T, p [3]string, id age.Identity) map[string]any {
+	t.Helper()
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	flags := log.Flags()
@@ -1097,7 +1121,7 @@ func buildCases(t *testing.T, rng *rand.Rand, k ageKeys, gate, creds []byte) []b
 		{name: "creds is a directory", gate: gate, credsDir: true},
 		{name: "creds corrupt", gate: gate, creds: []byte("{")},
 		{name: "creds vector", gate: gate, creds: creds},
-		{name: "creds empty object", gate: gate, creds: []byte("{}")},
+		{name: "creds empty object", gate: gate, creds: []byte("{}"), multi: true},
 		{name: "creds empty file", gate: gate, creds: []byte{}},
 		{name: "second entry other recipient", gate: gate, creds: file([]ce{{"gitea", "gitea", "alice", "7", "active", alice}, {"gitea", "gitea", "bob", "8", "active", enc(op, pt(40, "bob"))}}, nil)},
 		{name: "unknown resource ignored", gate: gate, creds: file([]ce{{"gitea", "gitea", "alice", "7", "active", alice}, {"nextcloud", "nextcloud", "alice", "9", "active", enc(op, pt(20, "nc"))}}, []se{{"wiki/wiki", enc(op, pt(20, "wiki"))}})},
@@ -1427,7 +1451,7 @@ func TestOracleConfig(t *testing.T) {
 				}
 			}
 		}
-		in["outcome"] = buildOutcome(t, b, k)
+		in["outcomes"] = buildOutcomes(t, b, k)
 		builds = append(builds, in)
 	}
 	writeVectors(t, "creds_file.json.gz", map[string]any{

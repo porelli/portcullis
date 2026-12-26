@@ -15,6 +15,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
+use gocompat::json::{DecodeOpts, Decoder, Token};
 use mcp_gate::signin::{self, Methods, Rule};
 use serde_json::Value;
 
@@ -29,6 +30,68 @@ fn set_of_sets<S: AsRef<str>>(a: &[Vec<S>]) -> BTreeSet<String> {
             c.into_iter().collect::<Vec<_>>().join(",")
         })
         .collect()
+}
+
+/// Each case's `compiled` member exactly as the file has it (Go's
+/// `json.RawMessage`), walked with Go's Decoder; None where a case has none.
+fn raw_compiled(file: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let mut d = Decoder::new(file, DecodeOpts::default());
+    let mut out = Vec::new();
+    assert_eq!(d.token().unwrap(), Token::Delim('{'));
+    while d.more() {
+        let Token::String(k) = d.token().unwrap() else {
+            panic!("a key")
+        };
+        if k != "cases" {
+            d.decode_raw().unwrap();
+            continue;
+        }
+        assert_eq!(d.token().unwrap(), Token::Delim('['));
+        while d.more() {
+            assert_eq!(d.token().unwrap(), Token::Delim('{'));
+            let mut compiled = None;
+            while d.more() {
+                let Token::String(k) = d.token().unwrap() else {
+                    panic!("a case key")
+                };
+                let v = d.decode_raw().unwrap();
+                if k == "compiled" {
+                    compiled = Some(v);
+                }
+            }
+            assert_eq!(d.token().unwrap(), Token::Delim('}'));
+            out.push(compiled);
+        }
+        assert_eq!(d.token().unwrap(), Token::Delim(']'));
+    }
+    assert_eq!(d.token().unwrap(), Token::Delim('}'));
+    out
+}
+
+/// Go's `json.Compact` on valid JSON: the whitespace outside strings dropped.
+fn compact(b: &[u8]) -> Vec<u8> {
+    assert!(
+        gocompat::json::valid(b),
+        "not JSON: {}",
+        String::from_utf8_lossy(b)
+    );
+    let (mut out, mut in_str, mut esc) = (Vec::with_capacity(b.len()), false, false);
+    for &c in b {
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if !matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+            out.push(c);
+            in_str = c == b'"';
+        }
+    }
+    out
 }
 
 /// TestRuleSharedVectors: every compiled rule of the Hub's vectors
@@ -58,18 +121,24 @@ fn signin_hub_vectors() {
     assert_eq!(f["version"], 1);
     let cases = f["cases"].as_array().expect("cases");
     assert!(cases.len() >= 25, "{} cases", cases.len());
+    let raws = raw_compiled(&std::fs::read(common::vectors().join("signin_vectors.json")).unwrap());
+    assert_eq!(raws.len(), cases.len(), "raw cases");
     let (mut rejects, mut evaluated) = (0, 0);
-    for c in cases {
+    for (c, raw) in cases.iter().zip(&raws) {
         let o = c.as_object().expect("case");
         for k in o.keys() {
             assert!(allowed.contains(k.as_str()), "unknown case key {k}");
         }
         let name = c["name"].as_str().expect("name");
-        let compiled = c.get("compiled").map(|v| {
-            let raw = serde_json::to_vec(v).unwrap();
+        assert_eq!(
+            c.get("compiled").is_some(),
+            raw.is_some(),
+            "{name}: raw walk"
+        );
+        let compiled = raw.as_ref().map(|raw| {
             (
-                Rule::parse(&raw).unwrap_or_else(|e| panic!("{name}: {e}")),
-                raw,
+                Rule::parse(raw).unwrap_or_else(|e| panic!("{name}: {e}")),
+                raw.clone(),
             )
         });
         if c.get("reject").and_then(Value::as_bool) == Some(true) {
@@ -84,16 +153,17 @@ fn signin_hub_vectors() {
         {
             continue;
         }
-        let (r, _) = compiled.unwrap_or_else(|| panic!("{name}: no compiled"));
+        let (r, raw) = compiled.unwrap_or_else(|| panic!("{name}: no compiled"));
         evaluated += 1;
         assert_eq!(r.validate(), Ok(()), "{name}");
-        // It re-encodes as the Hub wrote it: the same value (serde_json
-        // sorts keys, so compared as values), "op" before "items" (the
-        // oracle's marshal pins the bytes).
+        // It re-encodes as the Hub wrote it: the vector's own bytes,
+        // both compacted (Go's bytes.Equal(compact(got), compact(want))).
         let back = r.marshal();
-        let back_v: Value = serde_json::from_slice(&back).unwrap();
-        assert_eq!(&back_v, &c["compiled"], "{name}: re-encoded");
-        assert!(back.starts_with(br#"{"op":"#), "{name}: re-encoded order");
+        assert_eq!(
+            String::from_utf8(compact(&back)).unwrap(),
+            String::from_utf8(compact(&raw)).unwrap(),
+            "{name}: re-encoded"
+        );
         let have = signin::amr_methods(&common::str_list(&c["have"]));
         assert_eq!(
             r.satisfied(&have),

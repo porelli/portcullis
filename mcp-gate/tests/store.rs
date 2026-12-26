@@ -153,24 +153,33 @@ fn outcome(sn: &config::Snapshot, log: Vec<String>) -> Value {
     Value::Object(o)
 }
 
-/// The oracle's build cases: one store read of the three files each.
+/// The oracle's build cases: one store read of the three files each. Rust's
+/// outcome must be one of Go's (D3: several only where Go walks a map,
+/// e.g. "creds empty object" names any of the three missing fields).
 #[test]
 fn store_build_vectors() {
     let v = builds();
     let mut m = common::Mismatches::default();
+    let mut multi = 0;
     for c in v["build"].as_array().unwrap() {
         m.checked();
         let name = c["name"].as_str().unwrap();
+        let outs = c["outcomes"].as_array().expect("outcomes");
+        assert!(!outs.is_empty(), "{name}: no outcome");
+        if outs.len() > 1 {
+            multi += 1;
+        }
         let d = Scratch::new("build");
         lay_out(d.path(), c);
         let id = ident(&v, c["identity"].as_str().unwrap());
         let (lines, log) = Lines::new();
         let sn = store::build(&paths(d.path()), id.as_ref(), &log);
         let got = outcome(&sn, lines.get());
-        if got != c["outcome"] {
-            m.add(format!("{name}: got {got}, want {}", c["outcome"]));
+        if !outs.contains(&got) {
+            m.add(format!("{name}: got {got}, want one of {outs:?}"));
         }
     }
+    assert!(multi >= 1, "the D3 build case lost its outcome set");
     m.finish("store_build_vectors");
 }
 
@@ -180,6 +189,7 @@ fn store_build_vectors() {
 fn creds_errors_never_echo_plaintext() {
     let v = builds();
     let mut errs = 0;
+    let mut probes = 0;
     for c in v["build"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();
         let d = Scratch::new("leak");
@@ -203,21 +213,52 @@ fn creds_errors_never_echo_plaintext() {
         for sec in sn.secrets.values() {
             text.push(format!("{sec} {sec:?}"));
         }
-        // The ciphertexts in the case's credentials file.
+        // A probe of each armored file's body. The first base64 characters
+        // encode age's fixed "age-encryption.org/v1" header line, the same
+        // in every file, so the probe is the first 40 characters that
+        // encode body bytes only: past the header's `--- <mac>` line (the
+        // 16-byte nonce and the payload, at least 32 bytes). An armor with
+        // no body (the contract vector's placeholder) is skipped: it never
+        // decrypts. The armor sits in a JSON string: its line breaks are
+        // `\n` escapes, removed (with real newlines) on both sides.
         let creds = c.get("creds").map(common::input).unwrap_or_default();
-        let cts: Vec<String> = String::from_utf8_lossy(&creds)
-            .split("-----BEGIN AGE ENCRYPTED FILE-----\\n")
-            .skip(1)
-            .map(|p| p.chars().take(40).collect())
-            .collect();
+        let creds = String::from_utf8_lossy(&creds);
+        let mut cts: Vec<String> = Vec::new();
+        for part in creds.split("-----BEGIN AGE ENCRYPTED FILE-----\\n").skip(1) {
+            let Some((body, _)) = part.split_once("-----END AGE ENCRYPTED FILE-----") else {
+                continue;
+            };
+            let b64 = body.replace("\\n", "");
+            let Ok(bin) = gocompat::base64::std_decode(b64.as_bytes()) else {
+                continue;
+            };
+            let Some(mac) = bin.windows(5).position(|w| w == b"\n--- ") else {
+                continue;
+            };
+            let Some(nl) = bin[mac + 5..].iter().position(|&b| b == b'\n') else {
+                continue;
+            };
+            let body_at = mac + 5 + nl + 1;
+            if bin.len() < body_at + 32 {
+                continue;
+            }
+            // The first base64 group holding body bytes only.
+            let from = body_at.div_ceil(3) * 4;
+            let probe = b64
+                .get(from..from + 40)
+                .unwrap_or_else(|| panic!("{name}: body too short to probe"));
+            cts.push(probe.to_string());
+        }
         for t in &text {
             for leak in ["RDSECRET", "AGE ENCRYPTED", "AGE-SECRET-KEY"] {
                 assert!(!t.contains(leak), "{name}: {leak:?} in {t}");
             }
+            let flat = t.replace("\\n", "").replace('\n', "");
             for ct in &cts {
-                assert!(!t.contains(ct.as_str()), "{name}: ciphertext in {t}");
+                assert!(!flat.contains(ct.as_str()), "{name}: ciphertext in {t}");
             }
         }
+        probes += cts.len();
         if sn
             .err
             .as_deref()
@@ -226,8 +267,10 @@ fn creds_errors_never_echo_plaintext() {
             errs += 1;
         }
     }
-    assert!(errs >= 15, "{errs} credentials refusals checked");
-    println!("creds_errors_never_echo_plaintext: {errs} credentials refusals");
+    // Every credentials refusal of the oracle's build cases (creds_file.json.gz).
+    assert_eq!(errs, 36, "credentials refusals checked");
+    assert!(probes >= 36, "{probes} ciphertext probes");
+    println!("creds_errors_never_echo_plaintext: {errs} credentials refusals, {probes} ciphertext probes");
 }
 
 /// TestConfigMissingVsCorrupt (§4.2): missing = off; corrupt after good =

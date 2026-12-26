@@ -185,7 +185,23 @@ func TestOracleSignin(t *testing.T) {
 			return
 		}
 		seen[s] = true
-		rules = append(rules, map[string]any{"name": name, "in": ruleSegs([]byte(s)), "outcome": ruleOutcome(t, []byte(s))})
+		o := ruleOutcome(t, []byte(s))
+		// 50 runs, all equal: Go's outcome must not depend on map
+		// order here (the vector records one outcome per rule).
+		want, err := json.Marshal(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 49 {
+			got, err := json.Marshal(ruleOutcome(t, []byte(s)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("oracle: %s: Go's outcome varies: %s vs %s", name, want, got)
+			}
+		}
+		rules = append(rules, map[string]any{"name": name, "in": ruleSegs([]byte(s)), "outcome": o})
 	}
 	for i, s := range texts {
 		add("hand "+itoa(i), s)
