@@ -1,0 +1,15 @@
+{
+  "class": "R16",
+  "what": "A call queued in the session's handler queue when Close begins (a DELETE, the 17th-session eviction, a leaver or config cut, the idle timeout), with no write refused before it is dequeued: go-sdk's jsonrpc2 runs it (its answer is then refused and dropped), so a tools/call is still forwarded upstream after the close began; Rust never starts it and answers it with ErrConnClosing, which is refused unsent the same way. Nothing reaches the client in either; Rust only refuses (the queued call's handler, an upstream request, never runs)",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_server.json.gz cases[name].steps[step].data",
+  "test": "mcp-gate/tests/mcpsdk_server.rs streamable_server_vectors",
+  "cases": [
+    {
+      "name": "close with a call queued (R16)",
+      "step": 9,
+      "go_allows": true,
+      "go": "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"structuredContent\":{\"cancelled\":0,\"done\":1}}}\n\n",
+      "rust": "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"structuredContent\":{\"cancelled\":0,\"done\":0}}}\n\n"
+    }
+  ]
+}

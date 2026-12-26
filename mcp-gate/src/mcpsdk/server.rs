@@ -1154,6 +1154,7 @@ impl Server {
             busy: AtomicI64::new(0),
             idle: Notify::new(),
             closing: AtomicBool::new(false),
+            write_err: Mutex::new(None),
             closed: CancelCtx::new(),
             on_close: Mutex::new(on_close),
             listen_ids: Mutex::new(Vec::new()),
@@ -1545,10 +1546,38 @@ pub struct SessionState {
     pub log_level: String,
 }
 
+/// A transport write's failure: Go's error text and whether it wraps
+/// `jsonrpc2.ErrRejected` (one message not delivered, the connection
+/// still usable: a write to a closed or disconnected stream). Any other
+/// failure breaks the connection (jsonrpc2's `writeErr`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteError {
+    pub text: String,
+    pub rejected: bool,
+}
+
+impl WriteError {
+    /// `fmt.Errorf("%w: …", jsonrpc2.ErrRejected)`.
+    pub fn rejected(text: impl Into<String>) -> WriteError {
+        WriteError {
+            text: text.into(),
+            rejected: true,
+        }
+    }
+
+    /// Any other write error.
+    pub fn broken(text: impl Into<String>) -> WriteError {
+        WriteError {
+            text: text.into(),
+            rejected: false,
+        }
+    }
+}
+
 /// A session's transport (`mcp.Connection`, the streamable server conn).
 pub trait Connection: Send + Sync + 'static {
-    /// `Write(ctx, msg)`: Go's error text on failure.
-    fn write(&self, ctx: Ctx, msg: Message) -> BoxFuture<Result<(), String>>;
+    /// `Write(ctx, msg)`: Go's error, rejected or not.
+    fn write(&self, ctx: Ctx, msg: Message) -> BoxFuture<Result<(), WriteError>>;
     /// `SessionID()`.
     fn session_id(&self) -> String;
     /// `SupportsProtocolVersion`.
@@ -1559,8 +1588,9 @@ pub trait Connection: Send + Sync + 'static {
 
 struct InFlight {
     cancel: CancelCtx,
-    /// `context.Cause` once the peer cancelled it (peerCancelledError's
-    /// text).
+    /// `context.Cause` once cancelled with one: the peer's
+    /// (peerCancelledError's text) or a broken write's (`connection is
+    /// closing: <err>`); the first wins.
     cause: Option<String>,
 }
 
@@ -1592,6 +1622,9 @@ pub struct ServerSession {
     busy: AtomicI64,
     idle: Notify,
     closing: AtomicBool,
+    /// jsonrpc2's `writeErr`: the first write that failed with a live
+    /// context and not rejected (set once, under `in_flight`'s lock).
+    write_err: Mutex<Option<String>>,
     closed: CancelCtx,
     on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     listen_ids: Mutex<Vec<Id>>,
@@ -1667,12 +1700,69 @@ impl ServerSession {
         }
     }
 
-    /// `inFlightState.shuttingDown`: Close was called. (Go's readErr /
-    /// writeErr come after it here: the transport's read side ends only
-    /// when the session closes, and a write fails only once the
-    /// transport is closed.)
+    /// `inFlightState.shuttingDown(ErrConnClosing)`'s text: Close was
+    /// called, or a write broke the connection (`writeErr`). Go's
+    /// readErr comes only after Close here: the transport's read side
+    /// ends when the session closes.
+    fn shutting_down_err(&self) -> Option<String> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Some("connection is closing".to_string());
+        }
+        lock(&self.write_err)
+            .as_ref()
+            .map(|e| format!("connection is closing: {e}"))
+    }
+
     fn shutting_down(&self) -> bool {
-        self.closing.load(Ordering::SeqCst)
+        self.shutting_down_err().is_some()
+    }
+
+    /// jsonrpc2's `write`: a call or a response is refused at once while
+    /// shutting down (a notification from `notify` goes on); a failure
+    /// with a live context that isn't `ErrRejected` breaks the
+    /// connection ([`Self::break_writes`]). `ctx_live` is
+    /// `ctx.Err() == nil` (a response's `notDone` context is always
+    /// live).
+    async fn write(&self, ctx: Ctx, msg: Message, ctx_live: bool) -> Result<(), String> {
+        let notification = matches!(&msg, Message::Request { id, .. } if !id.is_valid());
+        let refused = if notification {
+            None
+        } else {
+            self.shutting_down_err()
+        };
+        let res = match refused {
+            Some(e) => Err(WriteError::broken(e)),
+            None => self.conn.write(ctx, msg).await,
+        };
+        res.map_err(|e| {
+            if ctx_live && !e.rejected {
+                self.break_writes(&e.text);
+            }
+            e.text
+        })
+    }
+
+    /// The write side broke (`writeErr`, set once): every call in flight
+    /// or queued is cancelled with the cause `connection is closing:
+    /// <err>` (a running handler sees its context end; a queued one is
+    /// answered with the cause and never run), and from now on
+    /// [`Self::shutting_down`] holds.
+    fn break_writes(&self, err: &str) {
+        let mut fl = lock(&self.in_flight);
+        {
+            let mut we = lock(&self.write_err);
+            if we.is_some() {
+                return;
+            }
+            *we = Some(err.to_string());
+        }
+        let cause = format!("connection is closing: {err}");
+        for f in fl.values_mut() {
+            if f.cause.is_none() && !f.cancel.is_done() {
+                f.cause = Some(cause.clone());
+            }
+            f.cancel.cancel();
+        }
     }
 
     fn busy_add(&self, n: i64) {
@@ -1824,6 +1914,14 @@ impl ServerSession {
                     .await;
                 continue;
             }
+            // R16: once the session is closing no queued call starts,
+            // whatever the write timing (Go runs one that was queued
+            // before Close until a refused write cancels it). Its answer
+            // is refused like any other during shutdown.
+            if id.is_valid() && self.shutting_down() {
+                self.finish(hctx, id, method, Err(conn_closing())).await;
+                continue;
+            }
             self.clone()
                 .run_handler(hctx, id, method, params, extra)
                 .await;
@@ -1927,11 +2025,11 @@ impl ServerSession {
                 },
             };
             lock(&self.in_flight).remove(&id);
-            // jsonrpc2's write fails at once during shutdown: an answer
-            // finished after Close began is never sent.
-            if !self.shutting_down() {
-                let _ = self.conn.write(ctx.with_request_id(id), msg).await;
-            }
+            // jsonrpc2's write: refused at once during shutdown (an
+            // answer finished after Close began is never sent), and that
+            // refusal — like a transport failure that isn't ErrRejected —
+            // breaks the connection: the other calls are cancelled.
+            let _ = self.write(ctx.with_request_id(id), msg, true).await;
         }
         self.busy_add(-1);
     }
@@ -2087,18 +2185,17 @@ impl ServerSession {
 
     /// `handleNotify` from the server: a notification to the client.
     pub async fn notify(&self, ctx: &Ctx, method: &str, params: Vec<u8>) -> Result<(), String> {
-        if self.shutting_down()
-            && lock(&self.outgoing).is_empty()
-            && lock(&self.in_flight).is_empty()
-        {
-            return Err("connection is closing".to_string());
+        if let Some(e) = self.shutting_down_err() {
+            if lock(&self.outgoing).is_empty() && lock(&self.in_flight).is_empty() {
+                return Err(e);
+            }
         }
         let msg = Message::Request {
             id: Id::None,
             method: method.to_string(),
             params: Some(params),
         };
-        self.conn.write(ctx.clone(), msg).await
+        self.write(ctx.clone(), msg, !ctx.cancel.is_done()).await
     }
 
     /// `assertServerInitiatedRequestAllowed`.
@@ -2157,9 +2254,9 @@ impl ServerSession {
         let body = elicit_params_bytes(params, &mode);
         let n = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         let (tx, rx) = oneshot::channel();
-        if self.closing.load(Ordering::SeqCst) {
+        if let Some(e) = self.shutting_down_err() {
             return Err(ElicitError(format!(
-                "connection closed: calling {}: connection is closing",
+                "connection closed: calling {}: {e}",
                 strconv::quote(M)
             )));
         }
@@ -2194,7 +2291,7 @@ impl ServerSession {
         timeout: Duration,
     ) -> Result<ElicitResult, ElicitError> {
         const M: &str = "elicitation/create";
-        if let Err(e) = self.conn.write(ctx.clone(), call).await {
+        if let Err(e) = self.write(ctx.clone(), call, !ctx.cancel.is_done()).await {
             lock(&self.outgoing).remove(&n);
             return Err(ElicitError(format!("calling {}: {e}", strconv::quote(M))));
         }
@@ -2244,11 +2341,14 @@ impl ServerSession {
     /// `Close()`: cancel the listens, wait until nothing is in flight,
     /// close the transport, leave the server, `onClose` once. The wait is
     /// jsonrpc2's `Close`: new calls are refused (`connection is
-    /// closing`), the active ones are NOT cancelled and run to their
-    /// answer; with the detached handler context (no cancel on a client
-    /// gone) and the canceller's decode (`preempt_cancelled`) a handler
-    /// ends only on its own or on the peer's `notifications/cancelled`,
-    /// as in Go.
+    /// closing`) and Close itself cancels nothing, but the first answer
+    /// written after it began is refused, and that refused write cancels
+    /// every call in flight or queued (`break_writes`, cause
+    /// `connection is closing: connection is closing`), as in Go; a call
+    /// still queued never starts (R16). Until then a running handler
+    /// ends only on its own or on the peer's `notifications/cancelled`
+    /// (the handler context is detached: a client gone mid-call is a
+    /// rejected write, which breaks nothing).
     pub async fn close(&self) {
         let ids: Vec<Id> = std::mem::take(&mut *lock(&self.listen_ids));
         for id in ids {

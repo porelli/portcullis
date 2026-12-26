@@ -30,7 +30,7 @@ use super::jsonrpc::{self, Id, Message, WireError};
 use super::params::CallToolParams;
 use super::server::{
     add_instant, check_request, extract_request_meta, unsupported_version_data, BoxFuture,
-    Connection, Ctx, InitInfo, RequestExtra, Server, ServerSession, SessionState,
+    Connection, Ctx, InitInfo, RequestExtra, Server, ServerSession, SessionState, WriteError,
     CODE_HEADER_MISMATCH, CODE_INVALID_PARAMS, CODE_INVALID_REQUEST, CODE_METHOD_NOT_FOUND,
     CODE_MISSING_CLIENT_CAPABILITIES, CODE_UNSUPPORTED_PROTOCOL_VERSION, META_KEY_PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS, V20250326, V20250618, V20260728,
@@ -244,12 +244,14 @@ fn error_status(header_version: &str, msg: &Message) -> u16 {
 }
 
 impl Connection for StreamConn {
-    fn write(&self, ctx: Ctx, msg: Message) -> BoxFuture<Result<(), String>> {
+    fn write(&self, ctx: Ctx, msg: Message) -> BoxFuture<Result<(), WriteError>> {
         let data = jsonrpc::encode(&msg);
         let is_call = matches!(&msg, Message::Request { id, .. } if id.is_valid());
         if is_call && (self.stateless || self.session_id.is_empty()) {
             return Box::pin(async {
-                Err("rejected by transport: stateless servers cannot make requests".to_string())
+                Err(WriteError::rejected(
+                    "rejected by transport: stateless servers cannot make requests",
+                ))
             });
         }
         let (related, response_to) = match &msg {
@@ -279,10 +281,13 @@ impl Connection for StreamConn {
         let state = self.state.clone();
         Box::pin(async move {
             let Some(s) = stream else {
-                return Err("rejected by transport: write to closed stream".to_string());
+                return Err(WriteError::rejected(
+                    "rejected by transport: write to closed stream",
+                ));
             };
             if closed {
-                return Err("session is closed".to_string());
+                // Not ErrRejected: it breaks the connection (writeErr).
+                return Err(WriteError::broken("session is closed"));
             }
             let mut g = s.st.lock().await;
             if response_to.is_valid() {
@@ -299,10 +304,9 @@ impl Connection for StreamConn {
                     }
                     lock(&state).streams.remove(&s.id);
                 }
-                return Err(
-                    "rejected by transport: undelivered message: stream not connected or already closed"
-                        .to_string(),
-                );
+                return Err(WriteError::rejected(
+                    "rejected by transport: undelivered message: stream not connected or already closed",
+                ));
             };
             let cmd = if override_status != 0 && !g.written {
                 Cmd::Override(override_status, data)
@@ -321,7 +325,9 @@ impl Connection for StreamConn {
             if sent {
                 Ok(())
             } else {
-                Err("rejected by transport: undelivered message: write failed".to_string())
+                Err(WriteError::rejected(
+                    "rejected by transport: undelivered message: write failed",
+                ))
             }
         })
     }

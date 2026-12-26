@@ -83,6 +83,28 @@ func (sl *ssSlow) add(s *mcp.Server) {
 		}()
 		return &mcp.CallToolResult{StructuredContent: map[string]any{"closing": true}}, nil
 	})
+	// closelater closes the session 150 ms after it answers.
+	s.AddTool(&mcp.Tool{Name: "closelater", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = req.Session.Close()
+		}()
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"closing": true}}, nil
+	})
+	// hold is slow for 2 s: counted with slow's.
+	s.AddTool(&mcp.Tool{Name: "hold", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+		sl.mu.Lock()
+		sl.done++
+		if ctx.Err() != nil {
+			sl.cancelled++
+		}
+		sl.mu.Unlock()
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"slow": true}}, nil
+	})
 	s.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		select {
 		case <-time.After(200 * time.Millisecond):
@@ -553,6 +575,44 @@ func ssScripts() []*ssCase {
 		state(5, "2025-11-25", sid()),
 	)
 	add("close while a call runs", "stateful", steps...)
+	// jsonrpc2's writeErr (polish 2): Close begins (closelater) with
+	// hold running and another hold queued behind the 300 ms
+	// notification; the call that arrives during the close is refused,
+	// and that refused write cancels both (cause `connection is closing:
+	// connection is closing`): the running hold returns cancelled, the
+	// queued one never runs. A second session reads the counts.
+	hold := func(id int, h string) *ssStep {
+		s := ssPost(h, call(id, "tools/call", `{"name":"hold","arguments":{}}`), "tok-alice", "2025-11-25", sid())
+		s.Op = "send"
+		return s
+	}
+	steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps,
+		hold(2, "a"),
+		ssPost("", call(3, "tools/call", `{"name":"closelater","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		ssPost("", `{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`, "tok-alice", "2025-11-25", sid()),
+		hold(4, "b"),
+		&ssStep{Op: "sleep", N: 150},
+		ssPost("", call(5, "tools/call", `{"name":"t0","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		&ssStep{Op: "recv", H: "a"},
+		&ssStep{Op: "recv", H: "b"},
+	)
+	steps = append(steps, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps, state(2, "2025-11-25", sid()))
+	add("close cancels the running and the queued calls", "stateful", steps...)
+	// Close begins with a call queued and nothing written until it
+	// runs: Go runs it (its answer is dropped); Rust never starts it
+	// (R16, accepted/server_r16_queued_call.json).
+	steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps,
+		ssPost("", call(2, "tools/call", `{"name":"closelater","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		ssPost("", `{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`, "tok-alice", "2025-11-25", sid()),
+		slow(3, "b", "2025-11-25", sid()),
+		&ssStep{Op: "recv", H: "b"},
+	)
+	steps = append(steps, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps, state(2, "2025-11-25", sid()))
+	add("close with a call queued (R16)", "stateful", steps...)
 	return cases
 }
 

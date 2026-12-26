@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use common::{load_obj_gz, Mismatches};
+use common::{load_obj, load_obj_gz, Mismatches};
 use serde_json::Value as Json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -37,7 +37,7 @@ use mcp_gate::mcpsdk::jsonrpc::{Id, Message};
 use mcp_gate::mcpsdk::protocol::{self, CallToolResult, ElicitParams, GoAny, Implementation, Tool};
 use mcp_gate::mcpsdk::server::{
     BoxFuture, Capabilities, Connection, Ctx, InitInfo, Middleware, RpcError, Server,
-    ServerOptions, SessionState, ToolHandler,
+    ServerOptions, SessionState, ToolHandler, WriteError,
 };
 use mcp_gate::mcpsdk::streamable_server::{Handler, HandlerOptions};
 
@@ -142,24 +142,38 @@ fn add_slow(s: &Server) {
         Box::pin(async { Ok(result_of(r#"{"closing":true}"#)) })
     });
     s.add_tool(tool("closeme", ""), Some(closeme)).expect("add");
-    let counts = Arc::new(std::sync::Mutex::new((0u32, 0u32)));
-    let c1 = counts.clone();
-    let slow: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
-        let counts = c1.clone();
-        Box::pin(async move {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-                _ = ctx.cancel.done() => {}
-            }
-            let mut g = counts.lock().unwrap();
-            g.0 += 1;
-            if ctx.cancel.is_done() {
-                g.1 += 1;
-            }
-            Ok(result_of(r#"{"slow":true}"#))
-        })
+    // closelater closes the session 150 ms after it answers.
+    let closelater: ToolHandler = Arc::new(|_ctx, req| -> BoxFuture<_> {
+        let session = req.session.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            session.close().await;
+        });
+        Box::pin(async { Ok(result_of(r#"{"closing":true}"#)) })
     });
-    s.add_tool(tool("slow", ""), Some(slow)).expect("add");
+    s.add_tool(tool("closelater", ""), Some(closelater))
+        .expect("add");
+    let counts = Arc::new(std::sync::Mutex::new((0u32, 0u32)));
+    // slow (200 ms) and hold (2 s), each until its context ends.
+    for (name, ms) in [("slow", 200), ("hold", 2000)] {
+        let c1 = counts.clone();
+        let h: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+            let counts = c1.clone();
+            Box::pin(async move {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(ms)) => {}
+                    _ = ctx.cancel.done() => {}
+                }
+                let mut g = counts.lock().unwrap();
+                g.0 += 1;
+                if ctx.cancel.is_done() {
+                    g.1 += 1;
+                }
+                Ok(result_of(r#"{"slow":true}"#))
+            })
+        });
+        s.add_tool(tool(name, ""), Some(h)).expect("add");
+    }
     let state: ToolHandler = Arc::new(move |_ctx, _req| -> BoxFuture<_> {
         let (done, cancelled) = *counts.lock().unwrap();
         let r = result_of(&format!(r#"{{"done":{done},"cancelled":{cancelled}}}"#));
@@ -531,6 +545,15 @@ async fn settle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamable_server_vectors() {
     let v = load_obj_gz("oracle/streamable_server.json.gz");
+    // R16's pins: a step's Go data and Rust's in its place.
+    let mut pins: BTreeMap<(String, usize), Json> = BTreeMap::new();
+    for pin in load_obj(R16_PINS)["cases"].as_array().unwrap() {
+        let key = (
+            pin["name"].as_str().unwrap().to_string(),
+            pin["step"].as_u64().unwrap() as usize,
+        );
+        pins.insert(key, pin.clone());
+    }
     let mut m = Mismatches::default();
     for c in v["cases"].as_array().expect("cases") {
         let name = c["name"].as_str().unwrap();
@@ -640,7 +663,15 @@ async fn streamable_server_vectors() {
                 }
                 other => panic!("{what}: op {other}"),
             }
-            let want_data = step["data"].as_str().unwrap_or("");
+            let mut want_data = step["data"].as_str().unwrap_or("").to_string();
+            if let Some(pin) = pins.remove(&(name.to_string(), i)) {
+                assert_eq!(
+                    pin["go"].as_str().unwrap(),
+                    want_data,
+                    "{what}: the pin's Go value is not the vector's"
+                );
+                want_data = pin["rust"].as_str().unwrap().to_string();
+            }
             if got_data != want_data {
                 m.add(format!(
                     "{what} ({op}): data\n  rust {got_data:?}\n  go   {want_data:?}"
@@ -652,8 +683,12 @@ async fn streamable_server_vectors() {
         drop(sent);
         run.handler.close_all().await;
     }
+    assert!(pins.is_empty(), "{R16_PINS}: pins on no step: {pins:?}");
     m.finish("streamable_server");
 }
+
+/// PORTING.md R16.
+const R16_PINS: &str = "accepted/server_r16_queued_call.json";
 
 #[test]
 fn add_tool_refusals_match_go() {
@@ -935,16 +970,22 @@ async fn seventeen_initializes_keep_16() {
     assert_eq!(order.lock().unwrap().len(), 16);
 }
 
-/// A transport that records what the session writes.
+/// A transport that records what the session writes; the answer to the
+/// call `fail`'s id fails with its error instead.
 #[derive(Default)]
 struct Recorder {
     sent: Mutex<Vec<Message>>,
+    fail: Mutex<Option<(Id, WriteError)>>,
 }
 
 impl Connection for Recorder {
-    fn write(&self, _ctx: Ctx, msg: Message) -> BoxFuture<Result<(), String>> {
+    fn write(&self, _ctx: Ctx, msg: Message) -> BoxFuture<Result<(), WriteError>> {
+        let failed = match (&msg, &*self.fail.lock().unwrap()) {
+            (Message::Response { id, .. }, Some((f, e))) if id == f => Some(e.clone()),
+            _ => None,
+        };
         self.sent.lock().unwrap().push(msg);
-        Box::pin(async { Ok(()) })
+        Box::pin(async move { failed.map_or(Ok(()), Err) })
     }
     fn session_id(&self) -> String {
         "rec".to_string()
@@ -1213,7 +1254,7 @@ impl Drop for DropCount {
 }
 
 impl Connection for Stalled {
-    fn write(&self, _ctx: Ctx, _msg: Message) -> BoxFuture<Result<(), String>> {
+    fn write(&self, _ctx: Ctx, _msg: Message) -> BoxFuture<Result<(), WriteError>> {
         self.started
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let guard = DropCount(self.dropped.clone());
@@ -1326,6 +1367,73 @@ async fn cancelled_as_a_call_answers_the_canceller_error() {
                 }
             }
             other => panic!("{params}: {other:?}"),
+        }
+    }
+}
+
+/// I1 against C1 (polish 2): an answer the transport rejects
+/// (`ErrRejected`: the client's stream is gone, as on a disconnect)
+/// breaks nothing, so the call still running goes on to its end
+/// uncancelled and a later call runs; an answer whose write fails
+/// otherwise (`session is closed`) is jsonrpc2's writeErr: the running
+/// call is cancelled at once and a later call is refused unrun, its
+/// answer never written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_write_is_not_a_broken_connection() {
+    let call = |id: i64, name: &str| Message::Request {
+        id: Id::Int(id),
+        method: "tools/call".to_string(),
+        params: Some(format!(r#"{{"name":"{name}","arguments":{{}}}}"#).into_bytes()),
+    };
+    for (fail, broken) in [
+        (
+            WriteError::rejected("rejected by transport: write to closed stream"),
+            false,
+        ),
+        (WriteError::broken("session is closed"), true),
+    ] {
+        let server = ss_server();
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let s2 = seen.clone();
+        let watch: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+            let seen = s2.clone();
+            Box::pin(async move {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+                    _ = ctx.cancel.done() => {}
+                }
+                seen.lock().unwrap().push(ctx.cancel.is_done());
+                Ok(CallToolResult::default())
+            })
+        });
+        server.add_tool(tool("watch", ""), Some(watch)).unwrap();
+        let (rec, ss) = recorded_session(&server);
+        *rec.fail.lock().unwrap() = Some((Id::Int(3), fail.clone()));
+        assert!(ss.deliver(call(2, "watch"), None, Ctx::default()).await);
+        assert!(ss.deliver(call(3, "t0"), None, Ctx::default()).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(ss.deliver(call(4, "watch"), None, Ctx::default()).await);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let answered: Vec<Id> = rec
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                Message::Response { id, .. } => Some(id.clone()),
+                Message::Request { .. } => None,
+            })
+            .collect();
+        if broken {
+            assert_eq!(*seen.lock().unwrap(), vec![true], "{fail:?}");
+            assert_eq!(answered, vec![Id::Int(3)], "{fail:?}");
+        } else {
+            assert_eq!(*seen.lock().unwrap(), vec![false, false], "{fail:?}");
+            assert_eq!(
+                answered,
+                vec![Id::Int(3), Id::Int(2), Id::Int(4)],
+                "{fail:?}"
+            );
         }
     }
 }
