@@ -548,6 +548,44 @@ func hcCases() []hcCase {
 		redir("redirect_302_nopcloser_bad_location", "POST", "{}", "nopcloser", "302 Found"),
 		redir("redirect_307_sized_empty_bad_location", "GET", "", "sized", "307 Temporary Redirect"),
 	)
+	// proxy.go forwards any method: CONNECT is never framed chunked
+	// (shouldSendChunkedRequestBody), its unknown-length body goes as it is,
+	// an empty path sends the host as the target, and its connection is
+	// never kept (readLoop's isConnect: two requests, two connections);
+	// PROPFIND and SEARCH are probed like GET (requestMethodUsuallyLacksBody).
+	conn := func(name, method, path, body, mode string, repeat int) hcCase {
+		return hcCase{name: name, transport: "proxy", method: method, path: path, body: body, bodyMode: mode, response: hcOK, repeat: repeat}
+	}
+	cs = append(cs,
+		conn("connect_none", "CONNECT", "/mcp", "", "", 2),
+		conn("connect_nopcloser_empty", "CONNECT", "/mcp", "", "nopcloser", 2),
+		conn("connect_nopcloser", "CONNECT", "/mcp", `{"jsonrpc":"2.0"}`, "nopcloser", 2),
+		conn("connect_sized", "CONNECT", "/mcp", "abc", "sized", 2),
+		conn("connect_chunked_body", "CONNECT", "/mcp", "abc", "chunked", 1),
+		conn("connect_empty_path", "CONNECT", "", "", "", 1),
+		conn("propfind_nopcloser_empty", "PROPFIND", "/mcp", "", "nopcloser", 2),
+		conn("propfind_nopcloser", "PROPFIND", "/mcp", "abc", "nopcloser", 2),
+		conn("propfind_chunked", "PROPFIND", "/mcp", "abc", "chunked", 1),
+		conn("search_nopcloser_empty", "SEARCH", "/mcp", "", "nopcloser", 2),
+		conn("search_nopcloser", "SEARCH", "/mcp", "abc", "nopcloser", 2),
+	)
+	// fixPragmaCacheControl (response.go:201): Cache-Control: no-cache added
+	// only for a first Pragma value of exactly no-cache and no
+	// Cache-Control key at all.
+	pragma := func(name, fields string) hcCase {
+		return get(name, "HTTP/1.1 200 OK\r\n"+fields+"Content-Length: 2\r\n\r\nok")
+	}
+	cs = append(cs,
+		pragma("resp_pragma_no_cache", "Pragma: no-cache\r\n"),
+		pragma("resp_pragma_no_cache_lower_key", "pragma: no-cache\r\n"),
+		pragma("resp_pragma_no_cache_second", "Pragma: x\r\nPragma: no-cache\r\n"),
+		pragma("resp_pragma_no_cache_first_of_two", "Pragma: no-cache\r\nPragma: x\r\n"),
+		pragma("resp_pragma_No_Cache", "Pragma: No-Cache\r\n"),
+		pragma("resp_pragma_no_cache_list", "Pragma: no-cache, x\r\n"),
+		pragma("resp_pragma_no_cache_empty_cc", "Pragma: no-cache\r\nCache-Control: \r\n"),
+		pragma("resp_pragma_no_cache_cc", "Cache-Control: no-store\r\nPragma: no-cache\r\n"),
+		pragma("resp_pragma_empty", "Pragma: \r\n"),
+	)
 	// The response header limit (10 MiB, 1xx heads included: no trace, so
 	// no reset), chunk sizes past 16 hex digits, chunk extensions past the
 	// non-data budget, a lone unsupported Transfer-Encoding, and a dial to

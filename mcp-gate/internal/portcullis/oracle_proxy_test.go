@@ -901,7 +901,7 @@ func ppCases() []*ppCase {
 	// body (HEAD, 204, 304) carries no body bytes: bytes after it would be
 	// Go's racy "Unsolicited response received on idle HTTP channel" log
 	// line (persistConn.readLoop), which nothing compares.
-	for _, m := range []string{"GET", "DELETE", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "TRACE", "FOO", "get", "M-SEARCH"} {
+	for _, m := range []string{"GET", "DELETE", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "TRACE", "FOO", "get", "M-SEARCH", "CONNECT", "PROPFIND", "SEARCH"} {
 		ans := ppCL(200, ppJSON, ppResult)
 		if m == "HEAD" {
 			ans = ppStatusLine(200) + "Content-Type: application/json\r\nContent-Length: 46\r\n\r\n"
@@ -909,7 +909,7 @@ func ppCases() []*ppCase {
 		serve("method "+m+" empty", admin, ppIn(m, "/mcp", ppHdr{{"Accept", "text/event-stream"}, {"Mcp-Protocol-Version", "2026-07-28"}}, ""),
 			ppHex(ans), "")
 	}
-	for _, m := range []string{"GET", "DELETE", "PUT", "PATCH", "FOO", "OPTIONS"} {
+	for _, m := range []string{"GET", "DELETE", "PUT", "PATCH", "FOO", "OPTIONS", "CONNECT", "PROPFIND", "SEARCH"} {
 		serve("method "+m+" body", admin, ppIn(m, "/mcp", ppMCP, ppBody), ok, "")
 	}
 	serve("method HEAD answer", admin, ppIn("HEAD", "/mcp", nil, ""), ppHex("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n"), "hang")
@@ -942,6 +942,16 @@ func ppCases() []*ppCase {
 		{"Cache-Control", ""},
 		{"Mcp-Protocol-Version", " "},
 	}, ppResult)), "")
+	// fixPragmaCacheControl (response.go): a first Pragma value of exactly
+	// no-cache and no Cache-Control key gives the answer one.
+	serve("answer pragma no-cache", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"Content-Type", "application/json"}, {"Pragma", "no-cache"}}, ppResult)), "")
+	serve("answer pragma no-cache lower-case key", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"pragma", "no-cache"}}, ppResult)), "")
+	serve("answer pragma no-cache second value", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"Pragma", "x"}, {"Pragma", "no-cache"}}, ppResult)), "")
+	serve("answer pragma No-Cache", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"Pragma", "No-Cache"}}, ppResult)), "")
+	serve("answer pragma no-cache padded", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"Pragma", "  no-cache  "}}, ppResult)), "")
+	serve("answer pragma no-cache empty cache-control", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"Pragma", "no-cache"}, {"Cache-Control", ""}}, ppResult)), "")
+	serve("answer pragma no-cache with cache-control", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{{"Pragma", "no-cache"}, {"Cache-Control", "no-store"}}, ppResult)), "")
+	serve("answer pragma no-cache chunked", people, post(ppMCP), ppHex(ppChunked(200, ppHdr{{"Content-Type", "text/event-stream"}, {"Pragma", "no-cache"}}, "event: message\ndata: {}\n\n", 8)), "")
 	serve("answer header odd bytes", admin, post(ppMCP), ppHex(ppCL(200, ppHdr{
 		{"Content-Type", "application/json; x=\x80\xff"},
 		{"Mcp-Session-Id", "a\tb"},
@@ -1039,15 +1049,15 @@ func ppCases() []*ppCase {
 	c = serve("slow stream cut by the bound", people, post(ppMCP), []ppPart{
 		head(ppStatusLine(200) + "Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n6\r\ndata:1\r\n"),
 	}, "hang")
-	c.TimeoutMS = 300
+	c.TimeoutMS = 1500
 	c = serve("slow eof cut by the bound", admin, post(ppMCP), []ppPart{
 		head(ppEOF(200, ppJSON, `{"partial":`)),
 	}, "hang")
-	c.TimeoutMS = 300
+	c.TimeoutMS = 1500
 	c = serve("head never comes", admin, post(ppMCP), nil, "hang")
-	c.TimeoutMS = 300
+	c.TimeoutMS = 1500
 	c = serve("half a head then hang", admin, post(ppMCP), ppHex("HTTP/1.1 200 OK\r\nContent-Type: appl"), "hang")
-	c.TimeoutMS = 300
+	c.TimeoutMS = 1500
 	c = serve("deadline already past", admin, post(ppMCP), ok, "")
 	c.TimeoutMS = -1
 	c = serve("deadline already past get", people, ppIn("GET", "/mcp", nil, ""), ok, "")

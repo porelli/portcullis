@@ -914,6 +914,38 @@ async fn answer_headers_allowlist() {
     );
 }
 
+/// fixPragmaCacheControl (net/http response.go): the Hub's first Pragma
+/// value exactly `no-cache` with no Cache-Control reaches the client as
+/// `Cache-Control: no-cache` (Pragma itself never passes); anything else
+/// adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pragma_no_cache_becomes_cache_control() {
+    for (hub, want) in [
+        (&[("Pragma", "no-cache")][..], Some("no-cache")),
+        (&[("Pragma", "x"), ("Pragma", "no-cache")][..], None),
+        (&[("Pragma", "No-Cache")][..], None),
+        (
+            &[("Pragma", "no-cache"), ("Cache-Control", "")][..],
+            Some(""),
+        ),
+    ] {
+        let r = run(&Spec::new(
+            KIND_ADMIN,
+            inbound("POST", "/mcp", HOSTILE, BODY),
+            vec![cl_answer(200, hub, RESULT)],
+        ))
+        .await;
+        let f = fields(&r.raw_answer);
+        let cc: Vec<&str> = f
+            .iter()
+            .filter(|(k, _)| k == "Cache-Control")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(cc, want.into_iter().collect::<Vec<_>>(), "{hub:?}");
+        assert!(!f.iter().any(|(k, _)| k == "Pragma"), "{hub:?}");
+    }
+}
+
 /// copyBounded: an answer of unknown length past the bound is cut at the
 /// bound after its 2xx went out, and the line stays `allow` (Go logs it
 /// so); one with a Content-Length past it is a 502 before anything.
