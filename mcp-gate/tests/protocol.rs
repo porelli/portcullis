@@ -1,0 +1,422 @@
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::string_slice
+)]
+
+//! The protocol checks and sdk.go's decode helpers (Task 9): the oracle's
+//! `call_params` (internal/mcpsdk/oracle_sdk_test.go) and `protocol`
+//! (internal/authz/oracle_authz_test.go) vectors, protocol_test.go's
+//! tests, and the R5 decoy-key refusals (tests/vectors/accepted/).
+
+mod common;
+
+use common::{load_obj_gz, Mismatches};
+use gocompat::http::Header;
+use serde_json::Value;
+
+use mcp_gate::authz::{self, ProtoRefusal};
+use mcp_gate::mcpsdk;
+
+/// A generator byte string (`{"text"}` / `{"hex"}`); JSON null = absent.
+fn bytes_of(v: &Value) -> Option<Vec<u8>> {
+    if v.is_null() {
+        return None;
+    }
+    match (v.get("text"), v.get("hex")) {
+        (Some(t), None) => Some(t.as_str().expect("text").as_bytes().to_vec()),
+        (None, Some(h)) => Some(hex::decode(h.as_str().expect("hex")).expect("hex")),
+        _ => panic!("bad byte string {v}"),
+    }
+}
+
+fn show(b: &Option<Vec<u8>>) -> String {
+    match b {
+        None => "<nil>".to_string(),
+        Some(b) => format!("{:?}", String::from_utf8_lossy(b)),
+    }
+}
+
+#[test]
+fn call_params_fold_vectors() {
+    let v = load_obj_gz("oracle/call_params.json.gz");
+    let mut m = Mismatches::default();
+
+    for c in v["decode"].as_array().expect("decode") {
+        m.checked();
+        let body = bytes_of(&c["body"]).unwrap_or_default();
+        let got = mcpsdk::decode(&body);
+        let want_err = c["err"].as_bool().expect("err");
+        match (&got, want_err) {
+            (Err(_), true) => {}
+            (Ok(msg), false) => {
+                let req = c.get("request").and_then(Value::as_bool).unwrap_or(false);
+                let method = c.get("method").map(bytes_of).unwrap_or_default();
+                let params = c.get("params").map(bytes_of).unwrap_or_default();
+                let got_method = msg.is_request.then(|| msg.method.as_bytes().to_vec());
+                let got_params = if msg.is_request {
+                    msg.params.clone()
+                } else {
+                    None
+                };
+                if msg.is_request != req
+                    || (req && got_method != method)
+                    || (req && got_params != params)
+                {
+                    m.add(format!(
+                        "decode {}: got {msg:?}, want request={req} method={} params={}",
+                        show(&Some(body.clone())),
+                        show(&method),
+                        show(&params)
+                    ));
+                }
+            }
+            _ => m.add(format!(
+                "decode {}: got {got:?}, want err={want_err}",
+                show(&Some(body.clone()))
+            )),
+        }
+    }
+
+    for c in v["name"].as_array().expect("name") {
+        m.checked();
+        let method = c["method"].as_str().expect("method");
+        let params = bytes_of(&c["params"]);
+        let got = mcpsdk::name(method, params.as_deref());
+        let want_err = c["err"].as_bool().expect("err");
+        let want_ok = c["ok"].as_bool().expect("ok");
+        let want_name = bytes_of(&c["name"]).unwrap_or_default();
+        let fine = match &got {
+            Err(_) => want_err,
+            Ok(None) => !want_err && !want_ok,
+            Ok(Some(n)) => !want_err && want_ok && n.as_bytes() == want_name.as_slice(),
+        };
+        // Go returns the name it decoded so far with an error; only the
+        // error decides there.
+        if !fine {
+            m.add(format!(
+                "name {method} {}: got {:?}, want err={want_err} ok={want_ok} name={}",
+                show(&params),
+                got.map_err(|e| e.text()),
+                show(&Some(want_name))
+            ));
+        }
+    }
+
+    for c in v["initialize_version"]
+        .as_array()
+        .expect("initialize_version")
+    {
+        m.checked();
+        let params = bytes_of(&c["params"]);
+        let got = mcpsdk::initialize_version(params.as_deref());
+        let want_err = c["err"].as_bool().expect("err");
+        let want = bytes_of(&c["version"]).unwrap_or_default();
+        let fine = match &got {
+            Err(_) => want_err,
+            Ok(s) => !want_err && s.as_bytes() == want.as_slice(),
+        };
+        if !fine {
+            m.add(format!(
+                "initialize_version {}: got {:?}, want err={want_err} {}",
+                show(&params),
+                got.map_err(|e| e.text()),
+                show(&Some(want))
+            ));
+        }
+    }
+
+    for c in v["call_params"].as_array().expect("call_params") {
+        m.checked();
+        let params = bytes_of(&c["params"]);
+        let got = mcpsdk::call_params(params.as_deref());
+        let want_err = c["err"].as_bool().expect("err");
+        let fine = match &got {
+            Err(_) => want_err,
+            Ok((name, args)) => {
+                !want_err
+                    && Some(name.as_bytes().to_vec()) == bytes_of(&c["name"])
+                    && *args == c.get("args").map(bytes_of).unwrap_or_default()
+            }
+        };
+        if !fine {
+            m.add(format!(
+                "call_params {}: got {got:?}, want err={want_err} name={} args={}",
+                show(&params),
+                show(&c.get("name").map(bytes_of).unwrap_or_default()),
+                show(&c.get("args").map(bytes_of).unwrap_or_default())
+            ));
+        }
+    }
+    m.finish("call_params");
+}
+
+// ---- CheckProtocol ----
+
+fn headers(v: &Value) -> Header {
+    let mut h = Header::new();
+    for kv in v.as_array().map(Vec::as_slice).unwrap_or_default() {
+        h.add(
+            kv[0].as_str().unwrap().as_bytes(),
+            kv[1].as_str().unwrap().as_bytes(),
+        );
+    }
+    h
+}
+
+fn hdr(kv: &[&str]) -> Header {
+    let mut h = Header::new();
+    for p in kv.chunks(2) {
+        h.set(p[0].as_bytes(), p[1].as_bytes());
+    }
+    h
+}
+
+/// Every CheckProtocol vector: Go's refusals exactly (status, code,
+/// message and main.go's answer body), Go's version where Go accepts, and
+/// R5's refusal exactly where the case holds a decoy key.
+#[test]
+fn protocol_vectors() {
+    let v = load_obj_gz("oracle/protocol.json.gz");
+    let mut m = Mismatches::default();
+    let mut decoys = 0;
+    for c in v["cases"].as_array().unwrap() {
+        m.checked();
+        let h = headers(&c["headers"]);
+        let body = common::input(&c["body"]);
+        let got = authz::check_protocol(&h, &body);
+        let show = format!("{} {:?}", c["headers"], String::from_utf8_lossy(&body));
+        match (c["version"].as_str(), &got) {
+            (Some(_), Err(ProtoRefusal::DecoyKey))
+                if c.get("decoy") == Some(&Value::Bool(true)) =>
+            {
+                decoys += 1
+            }
+            (Some(want), Ok(info)) if c.get("decoy").is_none() && info.version == want => {}
+            (None, Err(r)) => {
+                let fine = u64::from(r.status()) == c["status"].as_u64().unwrap()
+                    && r.code() == c["code"].as_i64().unwrap()
+                    && r.message() == c["msg"].as_str().unwrap()
+                    && r.body() == c["answer"].as_str().unwrap().as_bytes();
+                if !fine {
+                    m.add(format!(
+                        "{show}: got {r:?}, want {} {} {}",
+                        c["status"], c["code"], c["msg"]
+                    ));
+                }
+            }
+            _ => m.add(format!(
+                "{show}: got {got:?}, want {} decoy={:?}",
+                c["version"],
+                c.get("decoy")
+            )),
+        }
+    }
+    assert!(decoys > 100, "{decoys} decoy cases");
+    m.finish("protocol");
+}
+
+/// R5 (user ruling Q6): the pins under tests/vectors/accepted/
+/// (protocol_r5_*.json): Go accepts each, Rust refuses it 400 with
+/// CodeInvalidRequest and [`authz::DECOY_MESSAGE`]; and the same request
+/// without the decoy key passes in both.
+#[test]
+fn r5_decoy_keys_refused() {
+    let dir = common::vectors().join("accepted");
+    let mut n = 0;
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("protocol_r5_") {
+            continue;
+        }
+        n += 1;
+        let pin: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(pin["class"], "R5", "{name}");
+        let h = headers(&pin["request"]["headers"]);
+        let body = pin["request"]["body"].as_str().unwrap().as_bytes();
+        let got = authz::check_protocol(&h, body).expect_err(&name);
+        assert_eq!(got, ProtoRefusal::DecoyKey, "{name}");
+        assert_eq!(got.status(), 400);
+        assert_eq!(got.code(), pin["rust"]["code"].as_i64().unwrap(), "{name}");
+        assert_eq!(
+            got.message(),
+            pin["rust"]["message"].as_str().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            got.body(),
+            pin["rust"]["answer"].as_str().unwrap().as_bytes(),
+            "{name}"
+        );
+        // Go's outcome, as the protocol vectors hold it.
+        assert_eq!(pin["go"]["outcome"], "accepted", "{name}");
+        let clean = pin["request"]["without_decoy"].as_str().unwrap().as_bytes();
+        let ok =
+            authz::check_protocol(&h, clean).unwrap_or_else(|e| panic!("{name}: clean body {e:?}"));
+        assert_eq!(ok.version, pin["go"]["version"].as_str().unwrap(), "{name}");
+    }
+    assert_eq!(n, 3, "the three R5 pins");
+}
+
+const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+
+/// protocol_test.go TestProtocolVersions.
+#[test]
+fn protocol_versions() {
+    for v in ["2025-06-18", "2025-11-25", "2026-07-28"] {
+        let got = authz::check_protocol(
+            &hdr(&["MCP-Protocol-Version", v, "Mcp-Method", "tools/list"]),
+            TOOLS_LIST.as_bytes(),
+        );
+        assert_eq!(got.map(|i| i.version), Ok(v.to_string()), "{v}");
+    }
+    for v in ["2025-03-26", "2024-11-05", "", "2026-07-28x"] {
+        let got = authz::check_protocol(&hdr(&["MCP-Protocol-Version", v]), TOOLS_LIST.as_bytes());
+        let e = got.expect_err(v);
+        assert_eq!(
+            (e.status(), e.message()),
+            (400, "unsupported protocol version"),
+            "{v:?}"
+        );
+    }
+    let init = |v: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{v}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
+        )
+    };
+    let none = Header::new();
+    assert_eq!(
+        authz::check_protocol(&none, init("2025-11-25").as_bytes())
+            .unwrap()
+            .version,
+        "2025-11-25"
+    );
+    let e = authz::check_protocol(&none, init("2024-11-05").as_bytes()).unwrap_err();
+    assert_eq!(
+        (e.status(), e.message()),
+        (400, "unsupported protocol version")
+    );
+    assert!(authz::check_protocol(
+        &hdr(&["MCP-Protocol-Version", "2025-03-26"]),
+        init("2025-11-25").as_bytes()
+    )
+    .is_err());
+    let ok = authz::check_protocol(
+        &hdr(&["MCP-Protocol-Version", "2025-11-25"]),
+        init("2025-11-25").as_bytes(),
+    );
+    assert_eq!(ok.unwrap().version, "2025-11-25");
+    let e = authz::check_protocol(
+        &hdr(&["MCP-Protocol-Version", "2025-06-18"]),
+        init("2025-11-25").as_bytes(),
+    )
+    .unwrap_err();
+    assert_eq!((e.status(), e.code()), (400, -32020));
+    let init_meta = |v: &str, meta: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{v}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}},"_meta":{{"io.modelcontextprotocol/protocolVersion":"{meta}"}}}}}}"#
+        )
+    };
+    assert!(authz::check_protocol(&none, init_meta("2025-11-25", "2025-11-25").as_bytes()).is_ok());
+    let e =
+        authz::check_protocol(&none, init_meta("2025-11-25", "2025-06-18").as_bytes()).unwrap_err();
+    assert_eq!(e.code(), -32020);
+    let ok = authz::check_protocol(&hdr(&["MCP-Protocol-Version", "2025-06-18"]), b"");
+    assert_eq!(ok.unwrap().version, "2025-06-18");
+    for b in [
+        "{".to_string(),
+        format!("[{TOOLS_LIST}]"),
+        r#"{"jsonrpc":"1.0","id":1,"method":"x"}"#.to_string(),
+    ] {
+        let e = authz::check_protocol(&hdr(&["MCP-Protocol-Version", "2025-11-25"]), b.as_bytes())
+            .unwrap_err();
+        assert_eq!(e.status(), 400, "{b}");
+    }
+}
+
+/// protocol_test.go TestHeaderBodyMismatch.
+#[test]
+fn header_body_mismatch() {
+    let call = |name: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#
+        )
+    };
+    let ok = hdr(&[
+        "MCP-Protocol-Version",
+        "2026-07-28",
+        "Mcp-Method",
+        "tools/call",
+        "Mcp-Name",
+        "a",
+    ]);
+    authz::check_protocol(&ok, call("a").as_bytes()).expect("matching headers");
+    let meta = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}"#;
+    for (name, h, body) in [
+        (
+            "method mismatch",
+            hdr(&[
+                "MCP-Protocol-Version",
+                "2026-07-28",
+                "Mcp-Method",
+                "tools/list",
+            ]),
+            call("a"),
+        ),
+        (
+            "name mismatch",
+            hdr(&[
+                "MCP-Protocol-Version",
+                "2026-07-28",
+                "Mcp-Method",
+                "tools/call",
+                "Mcp-Name",
+                "a",
+            ]),
+            call("b"),
+        ),
+        (
+            "no method",
+            hdr(&["MCP-Protocol-Version", "2026-07-28"]),
+            call("a"),
+        ),
+        (
+            "no name",
+            hdr(&[
+                "MCP-Protocol-Version",
+                "2026-07-28",
+                "Mcp-Method",
+                "tools/call",
+            ]),
+            call("a"),
+        ),
+        (
+            "meta version",
+            hdr(&[
+                "MCP-Protocol-Version",
+                "2026-07-28",
+                "Mcp-Method",
+                "tools/list",
+            ]),
+            meta.to_string(),
+        ),
+    ] {
+        let e = authz::check_protocol(&h, body.as_bytes()).unwrap_err();
+        assert_eq!((e.status(), e.code()), (400, -32020), "{name}");
+    }
+    let old = hdr(&[
+        "MCP-Protocol-Version",
+        "2025-11-25",
+        "Mcp-Method",
+        "tools/list",
+    ]);
+    assert!(
+        authz::check_protocol(&old, call("a").as_bytes()).is_ok(),
+        "2025-11-25"
+    );
+}

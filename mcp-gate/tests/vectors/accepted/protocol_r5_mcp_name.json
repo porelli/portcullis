@@ -1,0 +1,23 @@
+{
+  "class": "R5",
+  "what": "a 2026-07-28 prompts/get whose params hold name and a case-folded NAME after it, with Mcp-Name: b: encoding/json (the gate's Name) keeps the last, b; go-sdk's segmentio decode reads the exact key, a",
+  "vector": "mcp-gate/tests/vectors/oracle/protocol.json.gz cases[headers=request.headers, body=request.body]",
+  "request": {
+    "headers": [["MCP-Protocol-Version", "2026-07-28"], ["Mcp-Method", "prompts/get"], ["Mcp-Name", "b"]],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{\"name\":\"a\",\"NAME\":\"b\"}}",
+    "without_decoy": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{\"name\":\"b\"}}"
+  },
+  "go": {
+    "outcome": "accepted",
+    "version": "2026-07-28",
+    "effect": "Mcp-Name b passes while the SDK serves prompt a"
+  },
+  "rust": {
+    "kind": "DecoyKey",
+    "status": 400,
+    "code": -32600,
+    "message": "request params hold a key that differs from a checked field only in letter case",
+    "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params hold a key that differs from a checked field only in letter case\"}}"
+  },
+  "test": "mcp-gate/tests/protocol.rs r5_decoy_keys_refused, protocol_vectors"
+}

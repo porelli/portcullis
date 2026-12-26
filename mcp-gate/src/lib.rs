@@ -17,15 +17,12 @@ pub mod cli;
 pub mod server {}
 pub mod age;
 pub mod authz;
+pub mod canon;
 pub mod config;
+pub mod confirm;
 pub mod jose;
+pub mod meta;
 pub mod signin;
-/// internal/meta: RFC 9728 resource metadata.
-pub mod meta {}
-/// internal/canon: canonical tool arguments.
-pub mod canon {}
-/// internal/confirm: confirmations.
-pub mod confirm {}
 /// internal/limits: per-person rate limits, in-flight and body budgets.
 pub mod limits {}
 /// internal/accesslog: the access log.
@@ -40,8 +37,7 @@ pub mod portcullis {}
 pub mod bridge {}
 /// internal/aggregate: "All my apps".
 pub mod aggregate {}
-/// internal/mcpsdk and go-sdk v1.9.1: the MCP server side.
-pub mod mcpsdk {}
+pub mod mcpsdk;
 /// x/sync/singleflight.
 pub mod singleflight {}
 /// Supervised long-lived tasks (design E1).

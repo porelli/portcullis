@@ -13,3 +13,6 @@ Each file pins one case where Rust refuses what Go does differently (PORTING.md 
 | `jose_akp_private_seed_mismatch.json` | R7 | JWKS refused (`not a JWK set`): the old set kept | the empty set: nothing verifies until the next refresh | mcp-gate/tests/jose.rs `jose_accepted_pins`, `jwks_vectors` |
 | `jose_akp_private_ok_beside_rsa.json` | R7 | accepted: r1 kept, the private ML-DSA key dropped | the empty set: r1's tokens refused until the next refresh | `jose_accepted_pins`, `jwks_vectors` |
 | `jose_akp_private_mismatch_beside_rsa.json` | R7 | JWKS refused (`not a JWK set`): the old set kept | the empty set: nothing verifies until the next refresh | `jose_accepted_pins`, `jwks_vectors` |
+| `protocol_r5_initialize_protocolversion.json` | R5 | accepted: checks `PROTOCOLVERSION` 2025-06-18, the SDK reads `protocolVersion` 2026-07-28x | 400, -32600, the decoy-key text | mcp-gate/tests/protocol.rs `r5_decoy_keys_refused`, `protocol_vectors` |
+| `protocol_r5_meta.json` | R5 | accepted: the `_meta` check reads `_META`'s 2025-11-25 (maps merged), the SDK `_meta`'s 2026-07-28 | 400, -32600, the decoy-key text | `r5_decoy_keys_refused`, `protocol_vectors` |
+| `protocol_r5_mcp_name.json` | R5 | accepted: `Mcp-Name: b` checked against `NAME`, the SDK serves `name` a | 400, -32600, the decoy-key text | `r5_decoy_keys_refused`, `protocol_vectors` |
