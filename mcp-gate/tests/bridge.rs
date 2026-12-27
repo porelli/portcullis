@@ -15,7 +15,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -440,6 +440,18 @@ async fn sixteen_sessions_per_key_evicts_oldest() {
 /// (2026-12-26): "reconcile took 3.0s", "err=<nil> text=HELD", "event
 /// allow status 200", then one DELETE and no other upstream request.
 /// The elicitation-wait case is `leaver_mid_elicitation_cut`.
+/// Fix round 6 (CI 52052626826): after the links, Reconcile closes her
+/// downstream session, which ends her standalone GET right after the
+/// gate wrote the answer. Her client (go-sdk's, `MaxRetries: -1` as in
+/// bridge_test.go) fails its connection on that EOF ("exceeded 0
+/// retries"), and an answer it hasn't dispatched yet is lost: `Read`
+/// checks the failure first. Go's client loses it the same way (a
+/// throwaway probe of this case on Go's harness, 2026-12-27: 19 of 1200
+/// runs, the same error); Rust 1 of 50, 3 of 100 on part 1 (39b59e1c).
+/// The gate's side (the answer written, logged allow 200) is the same
+/// either way, so her client sees the end of the GET only after the
+/// answer (`ClientRt::hold_get_end`): the order Go's probe shows almost
+/// always.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaver_mid_stream_cut() {
     let started = Arc::new(AtomicUsize::new(0));
@@ -461,7 +473,11 @@ async fn leaver_mid_stream_cut() {
     })
     .await;
     let h = Harness::new(snapshot(|_| {}, true), &[(GITEA_UP, up.port)], |_| {}).await;
-    let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+    let (cs, alice_rt) = h.connect("alice", v("2025-11-25")).await;
+    // Fix round 6: her client gets the end of her standalone GET only
+    // after the in-flight answer (see the doc above).
+    let get_end = Arc::new(AtomicBool::new(false));
+    *alice_rt.hold_get_end.lock().unwrap() = Some(get_end.clone());
     call(&cs, "list_issues", None).await.unwrap();
     let res = {
         let sn = h.sn.lock().unwrap().clone().unwrap();
@@ -506,8 +522,10 @@ async fn leaver_mid_stream_cut() {
         .await
         .expect("the in-flight call never ended")
         .unwrap()
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{}", e.text()));
     assert_eq!(result_text(&r), "HELD");
+    // Only now may her client see the gate end her standalone stream.
+    get_end.store(true, Ordering::SeqCst);
     let hold: Vec<_> = h
         .event_list()
         .into_iter()

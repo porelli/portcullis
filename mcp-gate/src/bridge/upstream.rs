@@ -727,9 +727,13 @@ impl Link {
             // The pages are still recorded above: the destructive set is
             // additive and sticky (fail closed), and this call judges by
             // them as Go's does (skipping them could forward a call Go
-            // asks for).
+            // asks for). Fix round 6 (m14): and only while `cs` is still
+            // the link's current session. Checked before the epoch:
+            // drop_session resets (the epoch) before it takes the session,
+            // so a drop racing these two checks is seen by one of them.
+            let current = lock(&self.0.st).cs.as_ref().is_some_and(|c| c.same(cs));
             let mut a = lock(&self.0.ann);
-            if a.epoch == epoch {
+            if current && a.epoch == epoch {
                 a.loaded = true;
             }
         }

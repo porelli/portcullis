@@ -18,7 +18,12 @@
 //!   reviewed `#[allow(clippy::disallowed_methods)]`s are exactly: the one
 //!   close in `drop_session`, the SDK's own Connect error paths
 //!   (`Client::connect`), and the SDK's own tests (tests/mcpsdk_client.rs).
-//!   This test holds that list and the clippy.toml entry.
+//!   This test holds that list and the clippy.toml entry. Fix round 6
+//!   (m10-r5): every other lint attribute that could silence the rule
+//!   fails too — an allow or expect (plain, inner or in a `cfg_attr`) of
+//!   the lint, its old name, `clippy::style`, `clippy::all` or
+//!   `warnings`, alone or in a combined list — and a reviewed place takes
+//!   only the plain one-lint allow.
 //! - **The session field, by text.** `State` is private to upstream.rs,
 //!   so only that file can touch `st.cs`. Every take / replace / insert /
 //!   `take_if` / `clone_from` / `mem::` swap, a destructuring of `State`
@@ -284,28 +289,98 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
     bad
 }
 
-/// Every `allow(clippy::disallowed_methods)` outside the reviewed places
-/// (`files`: name, source; src and tests).
+/// The lints whose allow / expect would silence clippy.toml's rule:
+/// the lint itself (and its old name), its group, `clippy::all`, and
+/// `warnings`.
+const SILENCERS: &[&str] = &[
+    "clippy::disallowed_methods",
+    "clippy::disallowed_method",
+    "clippy::style",
+    "clippy::all",
+    "warnings",
+];
+
+/// The one reviewed attribute shape.
+const REVIEWED_ALLOW: &str = "#[allow(clippy::disallowed_methods)]";
+
+/// Every attribute (`#[..]`, `#![..]`, `cfg_attr` forms included) in the
+/// stripped code: its offset there and its text.
+fn attributes(code: &(String, Vec<usize>)) -> Vec<(usize, String)> {
+    let s = code.0.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let open = if s.get(i..i + 2) == Some(b"#[") {
+            Some(i + 1)
+        } else if s.get(i..i + 3) == Some(b"#![") {
+            Some(i + 2)
+        } else {
+            None
+        };
+        let Some(o) = open else {
+            i += 1;
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut end = s.len();
+        for (j, c) in s.iter().enumerate().skip(o) {
+            match c {
+                b'[' => depth += 1,
+                b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = j + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push((i, code.0.get(i..end).unwrap_or("").to_string()));
+        i = end.max(i + 1);
+    }
+    out
+}
+
+/// Whether an attribute's lint list (allow / expect, plain or in a
+/// `cfg_attr`) names a lint in `SILENCERS`.
+fn silences(attr: &str) -> bool {
+    if !attr.contains("allow(") && !attr.contains("expect(") {
+        return false;
+    }
+    attr.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .any(|t| SILENCERS.contains(&t))
+}
+
+/// Every attribute that can silence the close rule outside the reviewed
+/// places, or in any other shape than `REVIEWED_ALLOW` (`files`: name,
+/// source; src and tests).
 fn allow_violations(files: &[(String, String)]) -> Vec<String> {
     let mut bad = Vec::new();
     for (name, src) in files {
         let code = strip(src);
-        for at in find_all(&code, "allow(clippy::disallowed_methods)") {
-            let ok = if name.ends_with("bridge/upstream.rs") {
-                let d = body(src, "fn drop_session(");
-                d.is_some_and(|(a, b)| at > a && at < b)
-            } else if name.ends_with("mcpsdk/client.rs") {
-                // Directly on `Client::connect`.
-                strip(src.get(at..).unwrap_or(""))
-                    .0
-                    .starts_with("allow(clippy::disallowed_methods)]pubasyncfnconnect(")
-            } else {
-                name.ends_with("mcpsdk_client.rs")
-            };
+        for (i, attr) in attributes(&code) {
+            if !silences(&attr) {
+                continue;
+            }
+            let at = code.1[i];
+            let ok = attr == REVIEWED_ALLOW
+                && if name.ends_with("bridge/upstream.rs") {
+                    let d = body(src, "fn drop_session(");
+                    d.is_some_and(|(a, b)| at > a && at < b)
+                } else if name.ends_with("mcpsdk/client.rs") {
+                    // Directly on `Client::connect`.
+                    code.0
+                        .get(i..)
+                        .unwrap_or("")
+                        .starts_with("#[allow(clippy::disallowed_methods)]pubasyncfnconnect(")
+                } else {
+                    name.ends_with("mcpsdk_client.rs")
+                };
             if !ok {
                 let line = src.get(..at).map_or(0, |s| s.matches('\n').count()) + 1;
                 bad.push(format!(
-                    "{name}:{line}: an unreviewed disallowed_methods allow"
+                    "{name}:{line}: an unreviewed lint attribute that silences disallowed_methods: {attr}"
                 ));
             }
         }
@@ -394,11 +469,46 @@ fn the_source_check_catches_a_bypass() {
     assert_ne!(no_reset, up);
     let files = vec![("src/bridge/upstream.rs".to_string(), no_reset)];
     assert!(!violations(&files).is_empty());
-    // A close allowed anywhere else.
+    // A close allowed anywhere else, in every silencing shape (fix round
+    // 6, m10-r5): the lint, its group, all, warnings, a combined list, an
+    // expect, an inner attribute, a cfg_attr, spaced out.
+    for attr in [
+        "#[allow(clippy::disallowed_methods)]",
+        "#[allow(clippy::style)]",
+        "#[allow(clippy::all)]",
+        "#[allow(warnings)]",
+        "#[allow(unused, clippy::disallowed_methods)]",
+        "#[allow(clippy::needless_return, clippy::style)]",
+        "#[expect(clippy::disallowed_methods)]",
+        "#[expect(clippy::disallowed_methods, reason = \"x\")]",
+        "#[expect(warnings)]",
+        "#![allow(clippy::all)]",
+        "#[cfg_attr(test, allow(clippy::disallowed_methods))]",
+        "# [ allow ( clippy :: disallowed_methods ) ]",
+        "#[allow(clippy::disallowed_method)]",
+    ] {
+        let files = vec![(
+            "src/bridge/call.rs".to_string(),
+            format!("{attr}\nasync fn sneak(c: ClientSession) {{ c.close().await; }}\n"),
+        )];
+        assert!(!allow_violations(&files).is_empty(), "missed {attr}");
+    }
+    // In a reviewed place, only the one reviewed shape: drop_session's
+    // allow widened to a group or turned into an expect.
+    for wider in [
+        "#[allow(clippy::style)]",
+        "#[allow(warnings, clippy::disallowed_methods)]",
+        "#[expect(clippy::disallowed_methods)]",
+    ] {
+        let w = up.replacen(REVIEWED_ALLOW, wider, 1);
+        assert_ne!(w, up);
+        let files = vec![("src/bridge/upstream.rs".to_string(), w)];
+        assert!(!allow_violations(&files).is_empty(), "missed {wider}");
+    }
+    // Lints that can't silence the rule pass anywhere.
     let files = vec![(
         "src/bridge/call.rs".to_string(),
-        "#[allow(clippy::disallowed_methods)]\nasync fn sneak(c: ClientSession) { c.close().await; }\n"
-            .to_string(),
+        "#[allow(clippy::needless_return, dead_code)]\nfn f() {}\n".to_string(),
     )];
-    assert!(!allow_violations(&files).is_empty());
+    assert!(allow_violations(&files).is_empty());
 }

@@ -20,7 +20,7 @@ pub mod fake_hub;
 pub mod jwks;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -298,6 +298,7 @@ impl Harness {
             session_ids: Arc::default(),
             statuses: Arc::default(),
             exchanges: Arc::default(),
+            hold_get_end: Arc::default(),
         });
         let tr = Transport::with_round_trip(&format!("http://{}/mcp", self.addr), rt.clone(), 0)
             .max_retries(-1);
@@ -346,6 +347,9 @@ pub struct ClientRt {
     /// Every exchange: the request body and the answer's bytes the client
     /// read (oracle_transcript_test.go's `otTee`).
     pub exchanges: Arc<Mutex<Vec<Arc<Exchange>>>>,
+    /// Fix round 6: while `Some(released)` and `released` is false, the
+    /// end of a GET stream (EOF or error) is held from the client.
+    pub hold_get_end: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 pub struct Exchange {
@@ -368,6 +372,8 @@ impl mcp_gate::mcpsdk::streamable_client::RtBody for NoBody {
 struct TeeBody {
     inner: Box<dyn mcp_gate::mcpsdk::streamable_client::RtBody>,
     x: Arc<Exchange>,
+    /// A GET's: `ClientRt::hold_get_end`.
+    hold_end: Option<Arc<Mutex<Option<Arc<AtomicBool>>>>>,
 }
 
 impl mcp_gate::mcpsdk::streamable_client::RtBody for TeeBody {
@@ -379,6 +385,16 @@ impl mcp_gate::mcpsdk::streamable_client::RtBody for TeeBody {
             let r = self.inner.next_chunk(deadline).await;
             if let Ok(Some(b)) = &r {
                 self.x.resp.lock().unwrap().extend_from_slice(b);
+            } else if let Some(h) = &self.hold_end {
+                loop {
+                    let held = h.lock().unwrap().clone();
+                    match held {
+                        Some(released) if !released.load(Ordering::SeqCst) => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        _ => break,
+                    }
+                }
             }
             r
         })
@@ -448,6 +464,7 @@ impl RoundTrip for ClientRt {
         let (c2, s2) = (self.set_cookies.clone(), self.session_ids.clone());
         let st2 = self.statuses.clone();
         let ex2 = self.exchanges.clone();
+        let hold_end = (method == "GET").then(|| self.hold_get_end.clone());
         Box::pin(async move {
             let mut r = fut.await;
             if let Ok(resp) = &mut r {
@@ -458,7 +475,7 @@ impl RoundTrip for ClientRt {
                 });
                 ex2.lock().unwrap().push(x.clone());
                 let inner = std::mem::replace(&mut resp.body, Box::new(NoBody));
-                resp.body = Box::new(TeeBody { inner, x });
+                resp.body = Box::new(TeeBody { inner, x, hold_end });
                 st2.lock().unwrap().push((method.to_string(), resp.status));
                 for v in resp.header.values(b"Set-Cookie") {
                     c2.lock()
