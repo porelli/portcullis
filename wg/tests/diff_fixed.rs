@@ -77,6 +77,8 @@ const EXPECTED_SHA256: Option<&str> =
 /// over UDP, 16 over TCP, 7 :80 requests, 2 edge connections, start,
 /// status, stop); these 4 (76 steps) are not.
 #[cfg_attr(not(unix), allow(dead_code))]
+const REPLAYED: (usize, usize) = (17, 382);
+#[cfg_attr(not(unix), allow(dead_code))]
 const NOT_REPLAYED: [&str; 4] = [
     "link (link: tunnel peers)",
     "link_agents (link: tunnel peers)",
@@ -1667,6 +1669,35 @@ mod linux {
             super::NOT_REPLAYED,
             "diff_fixed: the scenarios not replayed"
         );
+        // What the replay drives (final review 2 B-M4), checked on the
+        // export itself so it holds where the replay is skipped too: the
+        // totals, and a stop only as its scenario's last step (the loop
+        // ends at it: a step after it would count uncompared).
+        let (mut planned, mut planned_steps) = (0, 0);
+        for meta in export["scenarios"].as_array().unwrap() {
+            if !REPLAYED_PROFILES.contains(&meta["profile"].as_str().unwrap()) {
+                continue;
+            }
+            let name = meta["name"].as_str().unwrap();
+            let mine: Vec<&Value> = steps.iter().filter(|s| s["scenario"] == name).collect();
+            for (i, s) in mine.iter().enumerate() {
+                if s["action"]["do"] == "stop" {
+                    assert_eq!(
+                        i + 1,
+                        mine.len(),
+                        "diff_fixed: {name}: a stop at step {i} of {}, not the last",
+                        mine.len()
+                    );
+                }
+            }
+            planned += 1;
+            planned_steps += mine.len();
+        }
+        assert_eq!(
+            (planned, planned_steps),
+            super::REPLAYED,
+            "diff_fixed: the scenarios / steps replayed"
+        );
         let missing: Vec<String> = ALL
             .iter()
             .filter(|a| std::net::TcpListener::bind((addr(a), 0)).is_err())
@@ -1702,6 +1733,11 @@ mod linux {
         assert!(
             replayed > 0,
             "diff_fixed: the export has no edge / pod / people scenario to replay"
+        );
+        assert_eq!(
+            (replayed, nsteps),
+            super::REPLAYED,
+            "diff_fixed: the scenarios / steps driven"
         );
         for f in &fails {
             println!("diff_fixed: FAIL {f}");
