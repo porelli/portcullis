@@ -58,9 +58,9 @@
 //! - **The Rust test client** (`tests/support/client.rs`): each people
 //!   case's leading handshake steps, Go's recorded answer per key.
 //!
-//! The export: `WG_REPLAY_TUNNEL` (CI wg-replay: this run's, set only by
-//! .github/ci/wg-replay.sh; the pins aren't checked then), else the
-//! committed one. `WG_REPLAY_REQUIRE=1` (wg-rust's replay stage) makes a
+//! The export: always the committed one, a fixed expectation never
+//! regenerated; it needs neither the Go wg nor the deleted
+//! `tests/wg_replay/` / `tests/wg_diff/`. `WG_REPLAY_REQUIRE=1` (wg-rust's replay stage) makes a
 //! missing address or `WG_VPN_CLIENT` a failure; without it the replay
 //! says so and only the export is checked.
 
@@ -124,13 +124,7 @@ const STRUCTURAL: usize = 58;
 
 #[test]
 fn replay_tunnel() {
-    let (path, committed) = match std::env::var("WG_REPLAY_TUNNEL") {
-        Ok(p) if !p.is_empty() => (std::path::PathBuf::from(p), false),
-        _ => (
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT),
-            true,
-        ),
-    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| {
         panic!(
             "replay_tunnel: {}: {e} (the committed export is a fixed expectation)",
@@ -138,9 +132,7 @@ fn replay_tunnel() {
         )
     });
     let export: Value = serde_json::from_slice(&bytes).unwrap();
-    if committed {
-        check_pins(&export, &bytes);
-    }
+    check_pins(&export, &bytes);
     check_export(&export);
     let (replayed, structural) = split(&export);
     let nstructural: usize = structural.values().sum();
@@ -148,13 +140,11 @@ fn replay_tunnel() {
         "replay_tunnel: the split: {replayed} steps driven, {nstructural} structural only ({})",
         labels(&structural)
     );
-    if committed {
-        assert_eq!(
-            (replayed, nstructural),
-            (REPLAYED, STRUCTURAL),
-            "replay_tunnel: the committed export's split (driven, structural)"
-        );
-    }
+    assert_eq!(
+        (replayed, nstructural),
+        (REPLAYED, STRUCTURAL),
+        "replay_tunnel: the committed export's split (driven, structural)"
+    );
     // Every driven step's fields parse and its preconditions hold, before
     // anything starts (on every platform, so not first found on Linux).
     let errors = driven_field_errors(&export);
@@ -163,7 +153,7 @@ fn replay_tunnel() {
         "replay_tunnel: driven steps the replay can't drive: {errors:#?}"
     );
     #[cfg(unix)]
-    unix::replay(&export, committed);
+    unix::replay(&export);
     #[cfg(not(unix))]
     println!("replay_tunnel: export checked; the in-process replay needs Unix");
 }
@@ -904,7 +894,7 @@ mod unix {
     use std::time::{Duration, Instant, SystemTime};
     use wg::serve::{self, Hooks, Listeners};
 
-    // --- tests/wg_diff/net.py and run.py's constants -------------------
+    // --- the deleted tests/wg_diff/net.py and run.py's constants -------
 
     const EGRESS: &str = "172.30.99.2:51820";
     const TRAEFIK: &str = "172.31.254.66:8443";
@@ -1993,7 +1983,7 @@ mod unix {
         w.stop(name);
     }
 
-    pub fn replay(export: &Value, committed: bool) {
+    pub fn replay(export: &Value) {
         if !addrs_ready() {
             assert!(
                 !required(),
@@ -2026,9 +2016,8 @@ mod unix {
                 let (planned, structural) = super::split(export);
                 assert_eq!(t.replayed, planned, "replay_tunnel: the steps driven");
                 assert!(t.replayed > 0, "replay_tunnel: no step driven");
-                let committed_run = if committed { " (pinned)" } else { "" };
                 println!(
-                    "replay_tunnel: PASS, {} steps replayed with vpn-client and the raw devices (run {}{committed_run}); structural only: {} ({})",
+                    "replay_tunnel: PASS, {} steps replayed with vpn-client and the raw devices (run {} (pinned)); structural only: {} ({})",
                     t.replayed,
                     export["run_id"].as_str().unwrap_or("?"),
                     structural.values().sum::<usize>(),

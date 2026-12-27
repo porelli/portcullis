@@ -5,7 +5,9 @@ classes": inputs where Rust refuses although Go accepts (or refuses with
 another text). The Rust tests compare every oracle case with Go's answer
 and allow a difference only for the cases pinned here, with exactly the
 answers pinned here. These files are written by hand, never by the oracle
-(`oracleNonVectors` in `wg/oracle_test.go`).
+(`oracleNonVectors` in `wg/oracle_test.go`). The Go wg, its oracle and both
+harnesses are gone (PORTING.md, Task 24): every pin here is frozen, and the
+harnesses' mentions below are history.
 
 | File | Class | Tests |
 |------|-------|-------|
@@ -39,8 +41,8 @@ answers pinned here. These files are written by hand, never by the oracle
 | `agent_scrape_memory.json` | `agent-scrape-memory`: an agent scrape whose governor charge (4 MiB body before the dial, 48 MiB parse before the parse; role link) is refused → that agent's scrape_ok 0, refused before the dial: no body read (Go scrapes uncharged) | `tests/agent.rs` (`deny_side_agent_scrape_memory_pinned`, `scrape_charges_held_and_refunded_on_every_path`) |
 | `resolver_inflight_cap.json` | `resolver-inflight-cap`: a people-resolver UDP query past 256 in flight or 32 from its source → dropped, no answer (Go answers); an upstream UDP answer over 4096 bytes → asked again over TCP (SERVFAIL without TCP; Go reads it) | `tests/resolver.rs` (`deny_side_resolver_inflight_cap_pinned`, `inflight_places_back_on_every_path`, `upstream_udp_answer_over_4096_retried_over_tcp`) |
 | `people_per_source_cap.json` | `people-per-source-cap`: a SYN to an open people-netstack port from a tunnel source that holds 256 accepted TCP sockets (with its half-open ones; all ports, until freed) → RST+ACK at once ("connection refused"), counted in `wg_netstack_refused_total{reason="per_source"}` (Go: SYN-ACK, no per-source bound); `not_refused`: at 256, a second source, one freed admits exactly one, the link role uncapped | `tests/netstack.rs` (`deny_side_people_per_source_cap_pinned`, `per_source_cap_refuses_a_tunnel_dial_at_once`) |
-| `harness.json` | the differential harness's pins (`tests/wg_diff/run.py`): per scenario and step, the deny-side class (one of the rows above, bold in PORTING.md's Deny-side classes), the components that may differ and the pinned Rust (and Go) answer; plus `go_normalisations` (recorded differences that are no allow or deny: `device-log-lines`, `agent-content-encoding`'s request header) | CI `wg-diff` (`run.py`; `tests/wg_diff/test_harness.py` checks the file loads) |
-| `replay.json` | the protocol replay's pins (`tests/wg_replay/run.py`): per case and step, a transport class (bold in PORTING.md's "Transport class": `netstack-tcp-timestamps`), the components and the fields that may differ; Rust allowing what Go denies is CRITICAL and never pinned | CI `wg-replay` (`run.py`; `tests/wg_replay/test_replay.py` checks the file loads) |
+| `harness.json` | the differential harness's pins (`tests/wg_diff/run.py`): per scenario and step, the deny-side class (one of the rows above, bold in PORTING.md's Deny-side classes), the components that may differ and the pinned Rust (and Go) answer; plus `go_normalisations` (recorded differences that are no allow or deny: `device-log-lines`, `agent-content-encoding`'s request header) | the deleted CI `wg-diff` (`run.py`; `tests/wg_diff/test_harness.py` checked the file loads); its run's export is `tests/diff_fixed.rs`'s |
+| `replay.json` | the protocol replay's pins (`tests/wg_replay/run.py`): per case and step, a transport class (bold in PORTING.md's "Transport class": `netstack-tcp-timestamps`), the components and the fields that may differ; Rust allowing what Go denies is CRITICAL and never pinned | the deleted CI `wg-replay` (`run.py`; `tests/wg_replay/test_replay.py` checked the file loads); `tests/replay_tunnel.rs` checks its export's classes against it |
 
 ## The differential harness's pins (`harness.json`)
 

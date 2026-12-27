@@ -1,6 +1,7 @@
 //! The one loader of `tests/vectors` (spec D21): a vector `<name>` is
 //! `<name>.json`, or `<name>.json.gz` (every vector over 1 MiB, gzipped
-//! deterministically by the Go oracle frame, wg/internal/oracle) read back
+//! deterministically by the Go oracle frame, wg/internal/oracle, deleted
+//! with the Go wg: the vectors are fixed expectations now) read back
 //! decompressed. Never both: that fails. `tests/vectors_manifest.rs` proves
 //! each `.gz` decompresses to the bytes committed before compression.
 

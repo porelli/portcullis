@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 #
 # wg-rust.sh <stage> — CI wg-rust's steps (the Rust wg, plan
-# 2026-12-23-rust-wg; the Go one stays for the harness until Task 24):
-# forwarder-rust's shape plus
-# gate-rust's hardening steps for wg. Kept out of ci.yml for its size cap
+# 2026-12-23-rust-wg; the Go wg is gone, wg/PORTING.md): forwarder-rust's
+# shape plus gate-rust's hardening steps for wg. Kept out of ci.yml for its size cap
 # (tests/lint_ci_size.sh); every step stays pinned by tests/lint_rust_ci.sh
 # (the job's call of each stage and the commands below). Run from the
 # repository root.
@@ -30,31 +29,43 @@
 #              tests/e2e/vpn-client, built here: go mod verify, go vet,
 #              gofmt -l first, and the kernel / wireguard-go clients' steps
 #              on raw packets, tests/support/rawip.rs). The
-#              harness addresses (tests/wg_diff/net.py's: /32 addresses on
-#              lo, sudo) and ip_unprivileged_port_start ≤ 53 (the fake DNS
-#              upstream's port) for the stage only, put back by the EXIT
-#              trap; WG_REPLAY_REQUIRE=1 makes a skip a failure, and each
-#              test's PASS line must be in the log. Everything stays on the
-#              runner (loopback addresses, local fakes).
-#   scripts    rust-toolchains-match.sh, gocompat-copies.sh,
-#              porting-go-tests.sh --strict wg (every Go test mapped, no
-#              TODO / PARTIAL row).
-#   image      wg/Dockerfile with BuildKit (wg/.dockerignore; the
-#              harness-only Go wg/Go.Dockerfile has its own
-#              Go.Dockerfile.dockerignore), then wg-image.sh
-#              (User 10006:10006, Entrypoint ["/wg"], Cmd ["run"], only /wg
-#              and /data drwxr-s--- 10006/10001) and rust-image-check.sh
-#              (group-gate/SECURITY.md "Container"; /data=2750: the one
-#              setgid entry allowed).
+#              harness addresses (the deleted harness's net.py ones: /32
+#              addresses on lo, sudo) and ip_unprivileged_port_start ≤ 53
+#              (the fake DNS upstream's port) for the stage only, put back
+#              by the EXIT trap; WG_REPLAY_REQUIRE=1 makes a skip a
+#              failure, and each test's PASS line must be in the log.
+#              Everything stays on the runner (loopback addresses, local
+#              fakes).
+#   scripts    rust-toolchains-match.sh, gocompat-copies.sh.
+#   image      wg/Dockerfile with BuildKit (wg/.dockerignore), then
+#              wg-image.sh (User 10006:10006, Entrypoint ["/wg"], Cmd
+#              ["run"], only /wg and /data drwxr-s--- 10006/10001) and
+#              rust-image-check.sh (group-gate/SECURITY.md "Container";
+#              /data=2750: the one setgid entry allowed).
 #   buildah    the setgid bit of /data must survive buildah too (Podman
 #              builds wg with it): the same Dockerfile through buildah bud,
 #              loaded into Docker and checked by wg-image.sh.
+#   saturation (final review C-I5) tests/saturation.rs with SAT_MODE=all,
+#              the three roles at once past their bounds (PORTING "Memory
+#              governor (Task M)"). The test binary is built (release +
+#              debug assertions, static musl) in the pinned builder image
+#              of wg/Dockerfile, into a throwaway volume; the server runs
+#              alone in `--network none --memory 128m --memory-swap 128m`,
+#              the load in a second container on its network namespace
+#              (its memory is its own cgroup's). Passes only when the
+#              server's test passed (it asserts memory.events oom_kill 0
+#              itself: an OOM kill is exit 137 or that assertion), its
+#              printed memory.events says oom_kill 0 and the load passed.
+#              Both containers --rm; the server's log is followed into a
+#              file. CARGO_NET_OFFLINE passes through (a local run without
+#              the network). Its own step, run even after an earlier
+#              failure.
 set -euo pipefail
-stage="${1:?usage: wg-rust.sh gocompat|hardening|crate|replay|scripts|image|buildah}"
+stage="${1:?usage: wg-rust.sh gocompat|hardening|crate|replay|scripts|image|buildah|saturation}"
 ci="$(dirname "$0")"
 
-# The replay stage's addresses: net.py's NETS (wg's six networks with
-# compose's addresses; the tests bind them).
+# The replay stage's addresses: the deleted harness net.py's NETS (wg's six
+# networks with compose's addresses; the tests bind them).
 REPLAY_ADDRS="172.31.254.3 172.31.254.16 172.31.254.17 172.31.254.18 172.31.254.40
   172.31.254.66 172.31.254.67 172.31.254.82 172.31.254.83 172.31.254.130 172.31.254.161
   172.30.99.2 172.30.99.53 172.30.98.2"
@@ -81,6 +92,66 @@ replay_up() {
     REPLAY_UNPRIV="$cur"
     sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=53
   fi
+}
+
+# The saturation stage (header). The EXIT trap reads only globals.
+SAT_TAG="wg-sat-$$"
+SAT_LOGS=""
+sat_down() {
+  docker rm -f "$SAT_TAG" >/dev/null 2>&1 || true
+  if [ -n "$SAT_LOGS" ]; then kill "$SAT_LOGS" 2>/dev/null || true; fi
+  docker volume rm "$SAT_TAG-target" "$SAT_TAG-x" >/dev/null 2>&1 || true
+}
+
+saturation() {
+  local tmp root image bin code waiter
+  tmp="${RUNNER_TEMP:?}"
+  root="$(pwd -P)"
+  image="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \([^ ]*\) AS builder$/\1/p' wg/Dockerfile)"
+  [ -n "$image" ] || { echo "::error::no builder image in wg/Dockerfile"; exit 1; }
+  trap sat_down EXIT
+  docker volume create "$SAT_TAG-target" >/dev/null
+  docker volume create "$SAT_TAG-x" >/dev/null
+  if ! docker run --rm -v "$root/wg:/src:ro" -v "$SAT_TAG-target:/target" \
+    -v "${CARGO_HOME:-$HOME/.cargo}/registry:/usr/local/cargo/registry" -e CARGO_NET_OFFLINE \
+    -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true -w /src "$image" \
+    cargo test --locked --release --test saturation --no-run > "$tmp/sat-build.log" 2>&1; then
+    tail -40 "$tmp/sat-build.log"; echo "::error::the saturation test binary didn't build"; exit 1
+  fi
+  # cargo names the binary on its "Executable" line (deps/ or, with the
+  # newer build-dir layout, build/wg/<hash>/out/).
+  bin="$(sed -n 's|^ *Executable tests/saturation\.rs (\(/target/release/[^ )]*/saturation-[0-9a-f]*\))$|\1|p' \
+    "$tmp/sat-build.log" | tail -1)"
+  [ -n "$bin" ] || { echo "::error::the saturation test binary wasn't built"; exit 1; }
+  docker run -d --rm --name "$SAT_TAG" --network none --memory 128m --memory-swap 128m \
+    --ulimit nofile=65536 --cap-drop ALL --security-opt no-new-privileges \
+    -v "$SAT_TAG-target:/target:ro" -v "$SAT_TAG-x:/x" "$image" \
+    "$bin" saturation_server --ignored --nocapture --test-threads 1 >/dev/null
+  # Both before the load: a --rm container is gone once it exits.
+  docker logs -f "$SAT_TAG" > "$tmp/sat-server.log" 2>&1 &
+  SAT_LOGS=$!
+  docker wait "$SAT_TAG" > "$tmp/sat-code" 2>&1 &
+  waiter=$!
+  if ! docker run --rm --network "container:$SAT_TAG" --ulimit nofile=65536 --cap-drop ALL \
+    --security-opt no-new-privileges -v "$SAT_TAG-target:/target:ro" -v "$SAT_TAG-x:/x" \
+    -e SAT_MODE=all "$image" "$bin" saturation_load --ignored --nocapture --test-threads 1 \
+    > "$tmp/sat-load.log" 2>&1; then
+    grep '^SAT' "$tmp/sat-load.log" | tail -40; tail -40 "$tmp/sat-server.log"
+    echo "::error::the saturation load failed"; exit 1
+  fi
+  grep '^SAT load' "$tmp/sat-load.log" | tail -20 || true
+  wait "$waiter" || true
+  code="$(cat "$tmp/sat-code")"
+  wait "$SAT_LOGS" || true
+  SAT_LOGS=""
+  grep '^SAT server' "$tmp/sat-server.log" || true
+  [ "$code" = 0 ] || { echo "::error::the saturation server exited $code (137: killed, OOM)"; tail -40 "$tmp/sat-server.log"; exit 1; }
+  grep -Eq '^SAT server memory.events: .*\boom_kill 0\b' "$tmp/sat-server.log" \
+    || { echo "::error::memory.events doesn't say oom_kill 0"; exit 1; }
+  grep -q '^SAT server PASS' "$tmp/sat-server.log" || { echo "::error::no SAT server PASS"; exit 1; }
+  { echo "### wg saturation (SAT_MODE=all, --memory 128m)"; echo '```'
+    grep '^SAT server \(memory.events\|peak\|governor\)' "$tmp/sat-server.log"; echo '```'; } \
+    >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
 case "$stage" in
@@ -132,7 +203,6 @@ case "$stage" in
   scripts)
     bash "$ci/rust-toolchains-match.sh"
     bash "$ci/gocompat-copies.sh"
-    bash "$ci/porting-go-tests.sh" --strict wg
     ;;
   image)
     docker build -f wg/Dockerfile -t portcullis-wg:test wg
@@ -148,8 +218,11 @@ case "$stage" in
     docker load -i "$tar"
     bash "$ci/wg-image.sh" portcullis-wg:buildah
     ;;
+  saturation)
+    saturation
+    ;;
   *)
-    echo "wg-rust.sh: unknown stage $stage (gocompat|hardening|crate|replay|scripts|image|buildah)" >&2
+    echo "wg-rust.sh: unknown stage $stage (gocompat|hardening|crate|replay|scripts|image|buildah|saturation)" >&2
     exit 2
     ;;
 esac

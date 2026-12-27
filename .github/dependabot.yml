@@ -38,9 +38,7 @@ updates:
 
   # Every Dockerfile's base images (golang, alpine, python, rust). One PR for
   # all of them: CI's "one golang builder" / "one rust builder" checks refuse
-  # a golang or rust bump in one Dockerfile alone (unit-tests). /wg holds the
-  # Rust Dockerfile and, until Task 24 of the wg port, the harness-only
-  # Go.Dockerfile.
+  # a golang or rust bump in one Dockerfile alone (unit-tests).
   # A digest-only bump (same tag, new digest) is none of semver's update
   # types, so a group with `update-types` never takes it: it arrived as one
   # PR per directory (#195 / #196, library/rust in /forwarder and
@@ -90,11 +88,10 @@ updates:
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
 
   # Every Go module. mcp-gate and the e2e-ai job's MCP client
-  # (tests/e2e/mcpclient) pin the same go-sdk; wg and the e2e-vpn job's
-  # client (tests/e2e/vpn-client) and the wg-diff harness's peer
-  # (tests/wg_diff/peer) the same wireguard-go /
-  # gVisor netstack (pseudo-versions that can break on a new Go release: the
-  # wg unit tests and e2e-vpn gate the merge): one group moves them together.
+  # (tests/e2e/mcpclient) pin the same go-sdk; one group moves them together.
+  # The e2e jobs' WireGuard client (tests/e2e/vpn-client) pins wireguard-go /
+  # gVisor netstack pseudo-versions that can break on a new Go release: its
+  # unit tests, wg-rust's replay stage and e2e-vpn gate the merge.
   # /mcp-gate is left out on purpose: the Go gate is frozen while it is ported
   # to Rust (docs/superpowers/plans/2026-12-25-mcp-gate-rust.md, Task 0) and is
   # deleted at the cut-over; its Go dependencies get no updates until then.
@@ -102,9 +99,7 @@ updates:
     directories:
       - /domains
       - /tests/e2e/mcpclient
-      - /wg
       - /tests/e2e/vpn-client
-      - /tests/wg_diff/peer
       - /mailctl
       - /nodeadm
       - /tests/e2e/mail-fake

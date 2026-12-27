@@ -6,7 +6,8 @@
 //! starts the Rust wg in-process per scenario (`serve::start_state` +
 //! `serve::serve_with`, Hooks = the recorded clock for `clockNow` and for
 //! vpn.json's parser, production intervals) on the harness's real
-//! addresses (`tests/wg_diff/net.py up`: /32 addresses on lo), drives the
+//! addresses (the deleted `tests/wg_diff/net.py up`'s: /32 addresses on
+//! lo; CI wg-rust's `wg-rust.sh replay` adds them), drives the
 //! recorded steps with its own fake Traefik and clients (run.py's step
 //! language, ported here) and requires every recorded component back:
 //! the outcome (bytes, how each connection ended, the close classes, HTTP
@@ -31,12 +32,12 @@
 //! (`NOT_REPLAYED`), not replayed here; the tunnel's own replay is
 //! tests/replay_tunnel.rs.
 //!
-//! The export: `WG_DIFF_FIXED` (CI wg-diff: this run's, set only by
-//! .github/ci/wg-diff.sh; the pins aren't checked then), else the
-//! committed `tests/vectors/diff_fixed.json` (Task 23: CI run
-//! 52069943079's, pinned here by run id, counts, sha256 and the scenarios
-//! not replayed; it must exist). The addresses (net.py's, on lo) are
-//! added by CI wg-rust's `wg-rust.sh replay`, which sets
+//! The export: always the committed `tests/vectors/diff_fixed.json`
+//! (Task 23: CI run 52069943079's, pinned here by run id, counts, sha256
+//! and the scenarios not replayed; it must exist), a fixed expectation
+//! never regenerated. It needs neither the Go wg nor the deleted harness.
+//! The addresses (net.py's, on lo) are added by CI wg-rust's
+//! `wg-rust.sh replay`, which sets
 //! `WG_REPLAY_REQUIRE=1`: then a missing address fails; without it the
 //! replay says so and only the export is checked.
 
@@ -54,8 +55,7 @@
 /// The committed export (Task 23).
 const EXPORT: &str = "tests/vectors/diff_fixed.json";
 
-/// The committed export's pins (Task 23; checked on the committed export
-/// only): CI run 52069943079 (head 78b7004d, wg-diff / wg-replay / wg-rust
+/// The committed export's pins (Task 23): CI run 52069943079 (head 78b7004d, wg-diff / wg-replay / wg-rust
 /// green), the counts `{scenarios, steps, allow, deny, pinned}`, the
 /// sha256 of the file's bytes and the scenarios it holds but doesn't
 /// replay (the link profile). Whatever the export, it must be a run with
@@ -86,21 +86,15 @@ const NOT_REPLAYED: [&str; 4] = [
 
 #[test]
 fn replay_diff_fixed() {
-    let path = match std::env::var("WG_DIFF_FIXED") {
-        Ok(p) if !p.is_empty() => (std::path::PathBuf::from(p), "WG_DIFF_FIXED"),
-        _ => {
-            let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT);
-            assert!(
-                p.exists(),
-                "diff_fixed: {EXPORT} is missing (the committed export is a fixed expectation)"
-            );
-            (p, EXPORT)
-        }
-    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT);
+    assert!(
+        path.exists(),
+        "diff_fixed: {EXPORT} is missing (the committed export is a fixed expectation)"
+    );
     #[cfg(unix)]
-    linux::replay(&path.0, path.1);
+    linux::replay(&path, EXPORT);
     #[cfg(not(unix))]
-    println!("diff_fixed: SKIP, the replay needs Unix ({})", path.1);
+    println!("diff_fixed: SKIP, the replay needs Unix ({EXPORT})");
 }
 
 #[cfg(unix)]
@@ -1419,7 +1413,7 @@ mod linux {
 
     /// A failed run's export is no expectation (run.py writes none then;
     /// this refuses one anyway), and the committed one is the pinned run.
-    fn check_export(export: &Value, raw: &[u8], committed: bool) {
+    fn check_export(export: &Value, raw: &[u8]) {
         let counts = &export["counts"];
         assert_eq!(
             counts["failures"].as_u64(),
@@ -1433,9 +1427,6 @@ mod linux {
             "diff_fixed: the export is from a run with a CRITICAL ({})",
             counts
         );
-        if !committed {
-            return;
-        }
         if let Some(id) = super::EXPECTED_RUN_ID {
             assert_eq!(
                 export["run_id"].as_str(),
@@ -1659,10 +1650,9 @@ mod linux {
     const REPLAYED_PROFILES: [&str; 3] = ["edge", "pod", "people"];
 
     pub fn replay(path: &Path, from: &str) {
-        let committed = from == super::EXPORT;
         let export = load(path);
         assert_eq!(export["version"], 1, "export version");
-        check_export(&export, &std::fs::read(path).unwrap(), committed);
+        check_export(&export, &std::fs::read(path).unwrap());
         let steps = export["steps"].as_array().unwrap();
         let mut skipped = Vec::new();
         for meta in export["scenarios"].as_array().unwrap() {
@@ -1672,13 +1662,11 @@ mod linux {
                 skipped.push(format!("{name} ({p}: tunnel peers)"));
             }
         }
-        if committed {
-            assert_eq!(
-                skipped,
-                super::NOT_REPLAYED,
-                "diff_fixed: the scenarios not replayed"
-            );
-        }
+        assert_eq!(
+            skipped,
+            super::NOT_REPLAYED,
+            "diff_fixed: the scenarios not replayed"
+        );
         let missing: Vec<String> = ALL
             .iter()
             .filter(|a| std::net::TcpListener::bind((addr(a), 0)).is_err())

@@ -1,17 +1,64 @@
 # wg — Go to Rust port
 
 This document tracks the port of the Go `wg/` service to Rust (plan
-`docs/superpowers/plans/2026-12-23-rust-wg.md`; the Go code is the spec, D16).
-The Rust crate lives beside the Go code until the cut-over; the tables below
-are filled in task by task.
+`docs/superpowers/plans/2026-12-23-rust-wg.md`; the Go code was the spec,
+D16). The Rust crate lived beside the Go code until the cut-over (Task 21)
+and the deletion (Task 24).
+
+**The Go wg is gone (plan Task 24).** The last commit of the port deleted the
+Go wg kept as the oracle (`*.go`, `internal/`, `go.mod`, `go.sum`: the
+service, its `*_test.go`, the vector generators `oracle_test.go` / `TestOracle`
+and the in-package oracles, `internal/oracle`, `diffharness.go` /
+`diffharness_test.go` and W3's clock variables) and everything that only ran or
+checked it: the harness-only Go image `Go.Dockerfile` with its
+`Go.Dockerfile.dockerignore`, the differential harness `tests/wg_diff/`
+(`run.py`, `net.py`, `scenarios.py`, `generators.py`, the fakes, the
+wireguard-go + gVisor peer `peer/`, `go_expected.json`, its self-test
+`test_harness.py`) and the protocol replay `tests/wg_replay/` (`run.py`,
+`kernel_wg.py`, `scenarios.py`, `perf.py`, its self-test `test_replay.py`) —
+deleted rather than kept with a replay-only mode, since `tests/diff_fixed.rs`
+and `tests/replay_tunnel.rs` replay the committed exports themselves —, CI's
+`wg-diff` and `wg-replay` jobs with `.github/ci/wg-diff.sh` and
+`.github/ci/wg-replay.sh`, unit-tests' wg Go step (`go mod verify`, `go vet`
+with and without `-tags diffharness`, the `WG_ORACLE_CHECK` oracle check, the
+diffharness clock test, gofmt, the CGO-free build, `go test -race`), wg's
+entries in the Go cache key, the Dependabot gomod list (`/wg`,
+`/tests/wg_diff/peer`), `GO_DFS` and the base-image pin list, the Go patterns
+of `wg/.dockerignore`, and the `porting-go-tests.sh --strict wg` call — with
+it `.github/ci/porting-go-tests.sh` itself, whose last port this was. The
+saturation run (`tests/saturation.rs`, SAT_MODE=all under `--memory 128m`)
+moved, not deleted: it is wg-rust's last step (`wg-rust.sh saturation`, run
+even after an earlier failure). The perf comparison (`perf.py`) needed the Go
+wg and went with it; its last numbers stay below. Every mention of them below
+is history; the tables are frozen. What they proved stays pinned in Rust:
+- the oracle vectors, `tests/vectors/*.json` / `*.json.gz` (MANIFEST.json) and
+  wg's files in `rust-shared/gocompat/tests/vectors/` (byte-copied into
+  `rust-vendor/gocompat/`), are fixed expectations now: nothing regenerates
+  or re-checks them against Go, a change to one is a reviewed behaviour
+  change;
+- `tests/vectors/diff_fixed.json` and `tests/vectors/replay_tunnel.json`, the
+  exports of the harnesses' last green CI run (52069943079, below), are fixed
+  expectations too: `tests/diff_fixed.rs` and `tests/replay_tunnel.rs` always
+  replay exactly those files (the local-export overrides `WG_DIFF_FIXED` and
+  `WG_REPLAY_TUNNEL` went with the harness jobs) and pin their run id, counts
+  and sha256. They need neither `tests/wg_diff/` nor `tests/wg_replay/`: the
+  exports carry every set-up, step and recorded answer, the fakes
+  (`tests/support/fake_dns.rs`, the fake Traefik) and the raw clients
+  (`tests/support/rawip.rs`) are the tests' own, and the only outside client
+  is `tests/e2e/vpn-client` (Go, kept: the e2e jobs' WireGuard client), which
+  CI wg-rust's `wg-rust.sh replay` builds with setup-go;
+- the ported Go tests stay as the Rust tests the table below names.
 
 ## gocompat base (G0)
 
 `rust-shared/gocompat/`, `forwarder/rust-vendor/gocompat/` and
-`wg/rust-vendor/gocompat/` are enroll's tree at **G0 = `d0b9f85a`** ("enroll:
+`wg/rust-vendor/gocompat/` were enroll's tree at **G0 = `d0b9f85a`** ("enroll:
 Task 17 review fixes"), imported byte for byte (`git show
 d0b9f85a:rust-shared/gocompat`; commit `gocompat: import enroll's tree at
-d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
+d0b9f85a`). After the main merge (`fcb4c4ec`) the vendored copies are main's
+`rust-shared/gocompat` tree plus wg's `Send` bound on `proxyproto_read`'s
+sink (`84b38984`: the edge reads headers in spawned tasks).
+`.github/ci/gocompat-copies.sh` keeps the copies identical.
 
 `rust-shared/gocompat/tests/http_server_wg.rs` (`http_server_wg_vectors`,
 the vector from `gocompat_http_oracle_test.go`, not regenerated) compares
@@ -106,8 +153,11 @@ regenerated.
 
 ## Go test → Rust test mapping
 
-Every Go test of `wg/` (recursively: `.github/ci/porting-go-tests.sh wg`), the
-Rust column `TODO` until its task ports it.
+While Go existed, CI checked this table: `.github/ci/porting-go-tests.sh
+--strict wg` (job `wg-rust`) listed every Go test of `wg/` (recursively)
+but `TestOracle` and failed on one without a row with a non-empty Rust cell
+or with a TODO / PARTIAL one. Frozen with the Go code's deletion (Task 24);
+the script went with it.
 
 | Go test | Rust test |
 |---------|-----------|
@@ -1027,7 +1077,10 @@ made it fit are in "Edge memory", *Task M trims*.
   - *Saturation* (local, Docker Desktop arm64, `wg-replay.sh
     saturation`, `SAT_MODE=all` under `--memory 128m`; CI x86 is the
     authority): every run `oom_kill 0`, PASS, every role still serving
-    and every charge back.
+    and every charge back. Since Task 24 the same run is CI wg-rust's
+    last step, `wg-rust.sh saturation` (Rust only, unchanged: the pinned
+    builder image, server alone under `--memory 128m --memory-swap 128m`,
+    `oom_kill 0` and `SAT server PASS` required).
 
     | code | memory.peak (MiB) | people sessions admitted (443 + 80) | link streams | people governor refusals |
     |---|---|---|---|---|
@@ -3389,6 +3442,9 @@ harness needs is refused in an optimised build without them).
 
 ## Differential harness (Task 19)
 
+History: the harness, its job and script were deleted with the Go wg (Task
+24); only `tests/diff_fixed.rs` and its committed export remain.
+
 `tests/wg_diff/` (CI job `wg-diff`, `.github/ci/wg-diff.sh`): proof bar B
 while the Go wg exists. The Go wg (`-tags diffharness`) and the Rust wg
 (`--features diffharness`, debug) run one after the other on the same
@@ -3482,8 +3538,9 @@ scripted scenarios, each in its own work dir with the file clock
   fake DNS upstream (`tests/support/fake_dns.rs`, recorded as
   `dns_bytes`); the `link` profile needs the worker peers and fake
   agents and is named, not replayed (Task 20's tunnel replay).
-  Without `WG_DIFF_FIXED` it replays the committed
-  `tests/vectors/diff_fixed.json`, which must exist.
+  It always replays the committed `tests/vectors/diff_fixed.json`,
+  which must exist (the CI-only override `WG_DIFF_FIXED` went with the
+  harness, Task 24).
   It refuses an export whose counts aren't `failures` 0 and `critical` 0,
   and one replaying no scenario; on the committed export (Task 23: CI run
   52069943079, head 78b7004d, plain JSON, 763098 bytes) `EXPECTED_RUN_ID`,
@@ -3508,6 +3565,10 @@ scripted scenarios, each in its own work dir with the file clock
   (`SystemTime::now`).
 
 ## Protocol replay (Task 20)
+
+History: the replay, its job and script were deleted with the Go wg (Task
+24); only `tests/replay_tunnel.rs` and its committed export remain, and the
+saturation run moved to wg-rust ("Memory governor (Task M)").
 
 `tests/wg_replay/` (CI job `wg-replay`, `.github/ci/wg-replay.sh`): the
 tunnel layer, which can't be byte-replayed (ephemeral keys, TAI64N), is
@@ -3573,8 +3634,9 @@ per case and side.
   outcome, Traefik records and upstream queries (Rust's where the step
   has a pinned transport class) with **`tests/e2e/vpn-client`**
   (`WG_VPN_CLIENT`), then cross-checks each people case's leading
-  handshakes with the Rust test client (`WG_REPLAY_TUNNEL`, else the
-  committed `tests/vectors/replay_tunnel.json`, which must exist).
+  handshakes with the Rust test client (always the committed
+  `tests/vectors/replay_tunnel.json`, which must exist; the CI-only
+  override `WG_REPLAY_TUNNEL` went with the replay job, Task 24).
   The committed export (Task 23: CI run 52069943079, plain JSON, 153189
   bytes) is pinned by `EXPECTED_RUN_ID`, `EXPECTED_SHA256`,
   `EXPECTED_COUNTS` (12 cases, 159 steps, 149 equal, 10 transport) and
@@ -3620,6 +3682,9 @@ per case and side.
   the same path (`--work-volume`).
 
 ## Performance: Go vs Rust
+
+History: `perf.py` needed the Go wg and was deleted with it (Task 24); the
+numbers below are the last ones.
 
 `tests/wg_replay/perf.py` (CI `wg-replay`, after the replay): both images
 on the same runner, both `--memory 128m` (never raised: a miss is a STOP

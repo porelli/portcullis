@@ -526,9 +526,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mcp-gate/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
         working-directory: mcp-gate
         run: |
@@ -538,26 +538,6 @@ jobs:
           # The shared test vector (contract §15.4, preflight G47) is
           # decoded strictly and re-encoded byte for byte by the tests.
           test -s internal/config/testdata/mcp-gate.json && test -s internal/config/testdata/mcp-credentials.json
-          CGO_ENABLED=1 go test -race ./...
-      - name: wg unit tests (vpn.json reader, userspace WireGuard tunnel, edge, people role, resolver; contract §16)
-        working-directory: wg
-        run: |
-          go mod verify
-          go vet ./...
-          go vet -tags diffharness ./...
-          # The oracle's vectors regenerated and compared byte for byte
-          # (a generator's host-precondition skip fails here).
-          WG_ORACLE_CHECK=1 WG_ORACLE_REQUIRE=1 go test -run TestOracle ./...
-          # The diffharness clock reaches every now hook (Ruling W3).
-          clk="$(mktemp)"
-          trap 'rm -f "$clk"' EXIT
-          date -u +%Y-%m-%dT%H:%M:%SZ >"$clk"
-          WG_DIFF_CLOCK_FILE="$clk" go test -tags diffharness -run TestDiffharnessClock ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          # The image is CGO-free (netstack, no TUN): the binary must build so.
-          CGO_ENABLED=0 go build -o /dev/null .
-          # Reads ../tests/vpn_json_vectors.json (the Hub's byte copy).
-          test -s ../tests/vpn_json_vectors.json
           CGO_ENABLED=1 go test -race ./...
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
@@ -991,14 +971,14 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # The Rust wg until the cut-over: .github/ci/wg-rust.sh.
+  # The Rust wg (wg/PORTING.md): .github/ci/wg-rust.sh.
   wg-rust:
     needs: jobs-input
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # tests/e2e/vpn-client for the replay stage.
@@ -1042,105 +1022,13 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-
-  # The wg differential harness (proof bar B, tests/wg_diff/): the Go and
-  # the Rust wg on the same scenarios, then diff_fixed.rs replays the
-  # export. Logic in .github/ci/wg-diff.sh; the artifact has no secret.
-  wg-diff:
-    needs: jobs-input
-    if: >-
-      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',wg-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-diff ')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Rust toolchain
-        run: bash .github/ci/rust-toolchain.sh wg
-      - name: Restore Cargo cache
-        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: cargo-${{ runner.os }}-${{ hashFiles('wg/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      - name: Build the Go wg, the Rust wg and the harness peer
-        timeout-minutes: 15
-        run: bash .github/ci/wg-diff.sh build
-      - name: Differential harness + replay
-        timeout-minutes: 30
-        env:
-          WG_DIFF_SEED: ${{ github.run_id }}
-        run: bash .github/ci/wg-diff.sh run
-      - name: Upload the report and export
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wg-diff
-          path: |
-            wg-diff-report.json
-            wg-diff-export.json.gz
-          if-no-files-found: warn
-
-  # Protocol replay + performance floor (plan 2026-12-23-rust-wg Task 20,
-  # tests/wg_replay/): both wg images under --memory 128m, kernel WireGuard
-  # clients in network namespaces; logic in .github/ci/wg-replay.sh. Then the
-  # SAT_MODE=all saturation run (tests/saturation.rs) under --memory 128m.
-  wg-replay:
-    needs: jobs-input
-    if: >-
-      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',wg-replay,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-replay ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-replay,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-replay ')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Rust toolchain
-        run: bash .github/ci/rust-toolchain.sh wg
-      - name: Restore Cargo cache
-        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: cargo-${{ runner.os }}-${{ hashFiles('wg/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      - name: Kernel WireGuard tools
-        timeout-minutes: 5
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends wireguard-tools=1.0.20210914-1ubuntu4
-      - name: Build both wg images and the replay's clients
-        timeout-minutes: 25
-        run: bash .github/ci/wg-replay.sh build
-      - name: Protocol replay, performance floor + replay
-        timeout-minutes: 40
-        run: bash .github/ci/wg-replay.sh run
+      # Last, after the cache save (its builder container writes into
+      # ~/.cargo/registry as root), and even when an earlier step failed:
+      # another miss must not hide a memory result.
       - name: Saturation, all three roles at once under --memory 128m (oom_kill 0)
-        # Runs even when the replay / perf floor step failed: a perf miss
-        # must not hide a memory result.
         if: ${{ !cancelled() }}
         timeout-minutes: 25
-        run: bash .github/ci/wg-replay.sh saturation
-      - name: Upload the report, perf and export
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wg-replay
-          path: |
-            wg-replay-report.json
-            wg-replay-perf.json
-            wg-replay-export.json.gz
-          if-no-files-found: warn
+        run: bash .github/ci/wg-rust.sh saturation
 
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
@@ -6241,8 +6129,8 @@ jobs:
           sbom: false
           cache-from: type=gha,scope=mcp-gate
           cache-to: ""
-      # The Rust wg (wg/Dockerfile, wg/.dockerignore); never the harness-only
-      # wg/Go.Dockerfile. Cache scope wg, saved by push runs on main only.
+      # The Rust wg (wg/Dockerfile, wg/.dockerignore). Cache scope wg, saved
+      # by push runs on main only.
       - name: Build the VPN service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

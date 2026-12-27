@@ -20,12 +20,11 @@ while IFS=$'\t' read -r svc img; do
   [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
   [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
 done < /tmp/images
-for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Go.Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
   if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
 done
-# One Go builder (tag and digest) for every locally built Go service
-# (wg/Go.Dockerfile: the harness-only Go wg until Task 24).
-GO_DFS="domains/Dockerfile mcp-gate/Dockerfile wg/Go.Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+# One Go builder (tag and digest) for every locally built Go service.
+GO_DFS="domains/Dockerfile mcp-gate/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086

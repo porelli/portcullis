@@ -1,5 +1,6 @@
-{{- /* wg (compose: wg, profile wg → wg.enabled), K7: one Deployment,
-WG_ADDR_MODE=pod (every role on the pod's one address, isolated by
+{{- /* wg (compose: wg, profile wg → wg.enabled), K7: one Deployment of
+the Rust wg (the static /wg alone in a scratch image: gotatun + a smoltcp
+netstack, userspace WireGuard), WG_ADDR_MODE=pod (every role on the pod's one address, isolated by
 netpol-wg-edge.yaml instead of networks), uid 10006 (no supplemental
 group: vpn.json is projected 0444, review M6), no capability,
 the people key as a Secret file, /vpn-doc its published document (projected,
