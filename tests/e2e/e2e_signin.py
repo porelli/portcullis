@@ -2187,7 +2187,7 @@ def main() -> int:
                     assert r.status == 200, f"{path}: HTTP {r.status}"
                 assert people_req(page, "GET", "/api/me/signin").json()["user"] == "pat"
                 # The new UI's page loads whole for this session (contract §4
-                # "Sign-in paths of the new UI"): /signin 308 → /signin/, every
+                # "Sign-in paths of the pages"): /signin 308 → /signin/, every
                 # script and stylesheet it asks for, and its own files.
                 resp = goto(page, PEOPLE + "/signin")
                 first = resp.request.redirected_from
