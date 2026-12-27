@@ -1645,12 +1645,14 @@ pub fn serve_with(state: State, listeners: Listeners) -> JoinHandle<()> {
 
 /// SIGTERM / SIGINT: no new request on any connection (C1), nothing new
 /// upstream (C2, [`crate::drain`]), stop accepting, give the calls
-/// already forwarded [`SHUTDOWN_GRACE`], then close the gate (its log
-/// written).
+/// already forwarded [`SHUTDOWN_GRACE`], then close the gate (Go's
+/// deferred `g.Close()`: the live upstream sessions' DELETEs, I-A; its
+/// log written).
 pub async fn shutdown(gate: &Gate, server: JoinHandle<()>) {
     gate.drain.stop();
     server.abort();
     let _ = gate.handler.drain(SHUTDOWN_GRACE).await;
+    gate.drain.close_begins();
     gate.close().await;
 }
 

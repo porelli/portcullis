@@ -391,6 +391,8 @@ pub struct MintGate {
     wait: Duration,
     poll: Duration,
     g: Group<String, Result<(), IdentityError>>,
+    /// C2 / I-C: no Hub mint starts once the gate stops.
+    drain: Option<Arc<crate::drain::Drain>>,
 }
 
 impl fmt::Debug for MintGate {
@@ -418,6 +420,33 @@ impl MintGate {
                 poll
             },
             g: Group::new(),
+            drain: None,
+        }
+    }
+
+    /// The gate's drain: every mint is an upstream request (to the Hub),
+    /// decided at [`crate::drain::Phase::Begin`] (I-C).
+    pub fn with_drain(mut self, d: Option<Arc<crate::drain::Drain>>) -> MintGate {
+        self.drain = d;
+        self
+    }
+
+    /// The send invariant at [`crate::drain::Phase::Begin`] (C2 / I-C):
+    /// before the identity, and so before any mint.
+    pub(crate) fn begin(&self) -> crate::drain::At {
+        crate::drain::at(crate::drain::Phase::Begin, self.drain.as_deref(), "")
+    }
+
+    /// The same decision for one upstream round trip, before its identity:
+    /// Hold never returns (the claim's context is cancelled: the caller's
+    /// cancel path ends it, as [`crate::drain::DrainRt`]); Refuse is the
+    /// transport's [`crate::drain::refused`], which the client never
+    /// retries.
+    async fn begin_rt(&self, method: &str) -> Result<(), RtError> {
+        match crate::drain::at(crate::drain::Phase::Begin, self.drain.as_deref(), method) {
+            crate::drain::At::Send => Ok(()),
+            crate::drain::At::Hold => std::future::pending().await,
+            crate::drain::At::Refuse => Err(crate::drain::refused()),
         }
     }
 
@@ -440,6 +469,21 @@ impl MintGate {
             return Err(preparing(&t.label));
         };
         let give_up = preparing(&t.label);
+        // I-C: the send invariant before a mint (a Hub request): after
+        // SIGTERM no mint starts, for a claim sent or not and for a
+        // claimless request. Every upstream request has been decided at
+        // the same point already (the transport's round trip); this one
+        // covers a connect's Ready. Hold = the claim's context is
+        // cancelled: Go's cancel path (`give_up` once `ctx` ends).
+        match self.begin() {
+            crate::drain::At::Send => {}
+            crate::drain::At::Hold => {
+                ctx.done().await;
+                return Err(give_up);
+            }
+            crate::drain::At::Refuse => return Err(give_up),
+        }
+        let stopped = self.drain.clone();
         let flight_key = format!("{}\0{}", t.resource, t.user);
         let MintTarget {
             resource,
@@ -452,7 +496,12 @@ impl MintGate {
         let rx = self.g.do_chan(flight_key, move || async move {
             let deadline = crate::mcpsdk::server::add_instant(Instant::now(), wait);
             let pending = || preparing(&label);
-            let r = tokio::time::timeout_at(deadline, m.mint(&resource, &user, deadline)).await;
+            // A flight starts on its own task: a SIGTERM landing after the
+            // decision above still starts no mint.
+            if stopped.as_ref().is_some_and(|d| d.stopping()) {
+                return Err(pending());
+            }
+            let r =tokio::time::timeout_at(deadline, m.mint(&resource, &user, deadline)).await;
             match r {
                 Err(_) => return Err(pending()),
                 Ok(Err(e)) => {
@@ -688,6 +737,8 @@ impl Inner {
                 "refused: not this resource's upstream".to_string(),
             )));
         }
+        // C2 / I-C: decided before the identity, so before any mint.
+        self.gate.begin_rt(req.method).await?;
         let ctx = match deadline {
             Some(d) => Ctx::background().with_deadline(d),
             None => Ctx::background(),

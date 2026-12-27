@@ -102,6 +102,12 @@ pub fn os_env(k: &str) -> Option<OsString> {
 /// main.go `main`: the exit code of `mcp-gate <args>`. `env` reads the
 /// environment (only [`crate::server::ENV_VARS`] are ever asked for).
 pub fn run(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> i32 {
+    // A release build with the test hooks (only CI's release stack test
+    // compiles one, lib.rs) never runs.
+    if cfg!(all(feature = "test-hooks", not(debug_assertions))) {
+        let _ = io::stderr().write_all(b"mcp-gate: a release build with test-hooks (refused)\n");
+        return 1;
+    }
     match command(args) {
         Command::Usage => {
             // A failed stderr write changes nothing: exit 2 either way.

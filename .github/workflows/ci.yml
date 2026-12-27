@@ -1059,12 +1059,15 @@ jobs:
       # cli::THREAD_STACK_SIZE. First in the release profile exactly as
       # the image builds it (Cargo.toml's [profile.release]: overflow
       # checks, no debug assertions; the host triple, not the image's
-      # musl one), then with debug assertions on too (M5).
+      # musl one), then with debug assertions on too (M5). `cargo test`
+      # always takes the dev dependency's test-hooks, which lib.rs refuses
+      # in a build without debug assertions unless this step names itself
+      # (MCP_GATE_RELEASE_STACK_TEST=1; such a binary refuses to start).
       - name: Stack depth on the worker's stack (mcp-gate, release)
         timeout-minutes: 30
         working-directory: mcp-gate
         run: |
-          cargo test --locked --release --test stack -- --ignored
+          MCP_GATE_RELEASE_STACK_TEST=1 cargo test --locked --release --test stack -- --ignored
           CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --locked --release --test stack -- --ignored
       # Every Go test (and literal subtest) has a PORTING.md row, none
       # TODO or PARTIAL (strict since Task 19).

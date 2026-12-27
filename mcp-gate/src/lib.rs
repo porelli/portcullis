@@ -3,8 +3,20 @@
 
 #![forbid(unsafe_code)]
 
+// No test-hooks in a shipped build. The image's `cargo build --release` never
+// has them (dev-dependency features aren't unified into a normal build), and a
+// release build with them is refused at compile time. The one exception is
+// CI's release stack step, which names itself (MCP_GATE_RELEASE_STACK_TEST=1)
+// because `cargo test --release` always takes the dev dependency's feature.
+// Its binary still refuses to start (`cli::run`).
 #[cfg(all(feature = "test-hooks", not(debug_assertions)))]
-compile_error!("test-hooks is only allowed in debug builds");
+const _: () = assert!(
+    match option_env!("MCP_GATE_RELEASE_STACK_TEST") {
+        Some(v) => matches!(v.as_bytes(), [b'1']),
+        None => false,
+    },
+    "test-hooks is only allowed in debug builds (and in CI's release stack test: MCP_GATE_RELEASE_STACK_TEST=1)"
+);
 
 /// Go's semantics (the vendored copy of rust-shared/gocompat).
 pub use gocompat;

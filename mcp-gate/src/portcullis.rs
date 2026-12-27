@@ -862,8 +862,9 @@ impl RoundTrip for PeopleRt {
             if !ok {
                 return Err(rt_text("portcullis: unexpected Hub URL"));
             }
-            // C2: the send point (nothing new after SIGTERM).
-            match crate::drain::at_send(drain.as_deref()) {
+            // C2: the send point (nothing new after SIGTERM but a session's
+            // closing DELETE, as Go's Close).
+            match crate::drain::at_send(drain.as_deref(), out.method) {
                 crate::drain::At::Send => {}
                 crate::drain::At::Hold => return std::future::pending().await,
                 crate::drain::At::Refuse => return Err(crate::drain::refused()),

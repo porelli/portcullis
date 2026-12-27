@@ -6,15 +6,24 @@
 //!
 //! - no connection starts another request ([`Drain::shutdown_ctx`], the
 //!   gocompat server's `inShutdown`);
-//! - nothing new goes upstream: every upstream request of a downstream
-//!   one is sent under its [`Claim`]; a claim not yet sent when
+//! - nothing new goes upstream, to a companion or to the Hub: every
+//!   upstream request is decided by [`at`] (one rule, before the identity
+//!   and any Hub mint, and again right before the write) under its
+//!   downstream request's [`Claim`]. A claim not yet sent when
 //!   [`Drain::stop`] runs is cancelled (its context: Go's cancel path, the
 //!   decision Go logs for a cancelled call, e.g. `deny:mint_pending` for a
-//!   call waiting on a mint), and a later send of any claim is held until
-//!   that cancel ends it; an upstream request without a claim is refused;
-//! - the standalone streams ([`Drain::stream`]) end;
+//!   call waiting on a mint). A later send of any claim is held until that
+//!   cancel ends it. An upstream request without a claim is refused;
+//! - the one exception is Go's own: the DELETEs of `g.Close()`, which end
+//!   every session still live once the drain is over (I-A);
+//! - the downstream GET streams ([`Drain::stream`]) end;
 //! - a call already forwarded keeps its answer and its line, within the
 //!   drain.
+//!
+//! An aggregate fan-out (a refresh's legs, M-2) shares its downstream
+//! request's claim context: one unsent leg cancelled at the stop ends the
+//! whole request, the legs already sent included. That is Go's shape: its
+//! process ends the whole request at exit.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +43,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug, Default)]
 pub struct Drain {
     stopping: AtomicBool,
+    closing: AtomicBool,
     shutdown: Ctx,
     claims: Mutex<Vec<Weak<ClaimInner>>>,
     streams: Mutex<Vec<Ctx>>,
@@ -66,6 +76,16 @@ impl Drain {
     /// SIGTERM was handled.
     pub fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// The drain is over and the gate closes (Go's deferred `g.Close()`):
+    /// from here on its sessions' closing DELETEs go out ([`at`], I-A).
+    pub fn close_begins(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
     }
 
     /// The gocompat server's shutdown context (`ServerOptions::shutdown`).
@@ -142,6 +162,20 @@ impl Claim {
     /// (the claim's context is cancelled: the caller's cancel path ends
     /// it).
     pub fn send(&self) -> bool {
+        self.check(Phase::Commit)
+    }
+
+    /// The one rule ([`at`]): a cancelled claim never sends; once the gate
+    /// is stopping no claim sends again, sent or not (its context is
+    /// cancelled: Go's cancel path); otherwise it may, and at
+    /// [`Phase::Commit`] it is sent from then on.
+    ///
+    /// M-4: a claim is marked sent here, and its request is written right
+    /// after, outside the lock. A SIGTERM landing between the two lets
+    /// that one request out. It counts as forwarded before the signal, the
+    /// same as Go's request already on the wire; every later send of the
+    /// claim is refused.
+    fn check(&self, phase: Phase) -> bool {
         let mut claim = lock(&self.0.st);
         if *claim == St::Cancelled {
             return false;
@@ -152,7 +186,9 @@ impl Claim {
             self.0.cancel.cancel();
             return false;
         }
-        *claim = St::Sent;
+        if phase == Phase::Commit {
+            *claim = St::Sent;
+        }
         true
     }
 }
@@ -178,17 +214,62 @@ pub enum At {
     Refuse,
 }
 
-/// The send point of an upstream request: the round trip's claim, else
-/// `drain` (None = nothing to stop).
-pub fn at_send(drain: Option<&Drain>) -> At {
-    let claim = CLAIM.try_with(Clone::clone).ok().flatten();
-    if let Some(c) = claim {
-        return if c.send() { At::Send } else { At::Hold };
+/// Where an upstream request is decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Before anything is prepared for it: the identity, and so any Hub
+    /// mint ([`crate::bridge::identity::MintGate`]; I-C). Nothing is marked
+    /// sent: a mint wait at SIGTERM is cancelled with its claim.
+    Begin,
+    /// Right before the request is written (DrainRt, the people
+    /// transport, the Hub proxy, the confirmations).
+    Commit,
+}
+
+/// The single send invariant (C2): every upstream request of the gate,
+/// to a companion or to the Hub, is decided here, at [`Phase::Begin`] and
+/// at [`Phase::Commit`], under the round trip's claim (the task-local one
+/// set by [`scope`]), else as a claimless request of `drain` (None =
+/// nothing to stop). `method` is the request's HTTP method.
+///
+/// - A claim decides by [`Claim`]'s rule: Send, or Hold (never sent: its
+///   context is cancelled, and the caller's cancel path ends it).
+/// - Claimless requests (a standalone stream's reconnect,
+///   `notifications/cancelled`, a connect's Ready) are refused once the
+///   gate is stopping.
+/// - Except the DELETE that ends an upstream session (at either phase)
+///   once the gate closes ([`Drain::close_begins`]; I-A, Go-equal): Go's
+///   deferred `g.Close()` sends one for every session still live (go-sdk's
+///   `streamableClientConn.Close`), and only a session close sends DELETE.
+///   During the drain itself a DELETE is refused like any claimless
+///   request. It never starts a mint either: the mint's own decision
+///   ([`crate::bridge::identity::MintGate`], method "") is refused once
+///   stopping, so a missing credential falls back to the identity last
+///   used on the session (identity.rs), or the DELETE isn't sent.
+pub fn at(phase: Phase, drain: Option<&Drain>, method: &str) -> At {
+    if method == "DELETE" {
+        // Exactly Go's Close DELETEs: those of `server::shutdown`'s
+        // `Gate::close`, the sessions still live then. A session dropped
+        // during the drain sends none (Go's process ends with it live and
+        // DELETEs it at Close; Rust's drop has forgotten it: one DELETE
+        // fewer, never one more).
+        return match drain {
+            Some(d) if d.stopping() && !d.is_closing() => At::Refuse,
+            _ => At::Send,
+        };
+    }
+    if let Some(c) = CLAIM.try_with(Clone::clone).ok().flatten() {
+        return if c.check(phase) { At::Send } else { At::Hold };
     }
     match drain {
         Some(d) if d.stopping() => At::Refuse,
         _ => At::Send,
     }
+}
+
+/// [`at`] at [`Phase::Commit`].
+pub fn at_send(drain: Option<&Drain>, method: &str) -> At {
+    at(Phase::Commit, drain, method)
 }
 
 /// The text of [`At::Refuse`].
@@ -211,7 +292,7 @@ impl RoundTrip for DrainRt {
     ) -> BoxFuture<'static, Result<RtResponse, RtError>> {
         let (drain, inner) = (Arc::clone(&self.drain), Arc::clone(&self.inner));
         Box::pin(async move {
-            match at_send(Some(&drain)) {
+            match at_send(Some(&drain), req.method) {
                 At::Send => inner.round_trip(method, req, deadline).await,
                 At::Hold => std::future::pending().await,
                 At::Refuse => Err(refused()),
@@ -220,7 +301,16 @@ impl RoundTrip for DrainRt {
     }
 }
 
+/// The cause of [`refused`]: a request the stopping gate never sends.
+/// The client gives up on it at once instead of retrying (a standalone
+/// stream's connect or reconnect, `streamable_client::connect_sse`).
+#[derive(Debug)]
+pub struct Stopping;
+
 /// The transport error of [`At::Refuse`].
 pub fn refused() -> RtError {
-    RtError::Http(goclient::ClientError::Text(REFUSED.as_bytes().to_vec()))
+    RtError::Refused {
+        text: REFUSED.to_string(),
+        cause: Arc::new(Stopping),
+    }
 }

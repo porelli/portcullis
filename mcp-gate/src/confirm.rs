@@ -135,9 +135,19 @@ async fn under<T>(
     ctx: &server::Ctx,
     f: BoxFuture<'_, Result<T, HubError>>,
 ) -> Result<Result<T, HubError>, ConfirmError> {
+    let cancelled = || ConfirmError("context canceled".to_string());
+    // C2: a Hub request of the call, decided by the send invariant under
+    // the call's claim (call.rs scopes it). Held = the claim's context is
+    // cancelled: Go's cancel path.
+    if crate::drain::at_send(None, "POST") != crate::drain::At::Send {
+        ctx.cancel.done().await;
+        return Err(cancelled());
+    }
+    // Biased: a context already done sends nothing.
     tokio::select! {
+        biased;
+        () = ctx.cancel.done() => Err(cancelled()),
         r = f => Ok(r),
-        () = ctx.cancel.done() => Err(ConfirmError("context canceled".to_string())),
     }
 }
 

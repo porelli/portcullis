@@ -258,8 +258,11 @@ impl Bridge {
                     "This needs your confirmation in your browser, which this Portcullis can't ask for yet; nothing was done.",
                 )));
             };
-            let out = c
-                .before(
+            // C2: the confirmation's Hub requests are this call's, under its
+            // claim (confirm.rs `under`).
+            let out = crate::drain::scope(
+                cctx.claim().cloned(),
+                c.before(
                     ctx,
                     Call {
                         user: ev.user.clone(),
@@ -270,8 +273,9 @@ impl Bridge {
                         reason,
                         elicited,
                     },
-                )
-                .await;
+                ),
+            )
+            .await;
             let Ok(out) = out else {
                 ev.decision = "deny:hub_unavailable".to_string();
                 ev.upstream_status = 0;

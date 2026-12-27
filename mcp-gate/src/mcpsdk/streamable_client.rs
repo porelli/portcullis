@@ -1351,6 +1351,11 @@ impl StreamConn {
             match self.send(ctx, "GET", h, Body::None).await {
                 Ok(r) => return Ok(r),
                 Err(SendError::NewRequest(e)) => return Err(e),
+                // C2: the stopping gate sends nothing new; retrying would
+                // only hold the connect (or the stream) for the backoff.
+                Err(SendError::Do(e)) if e.find_cause::<crate::drain::Stopping>().is_some() => {
+                    return Err(e)
+                }
                 Err(SendError::Do(e)) => {
                     final_err = Some(e);
                     delay = reconnect_delay(attempt.saturating_add(1));

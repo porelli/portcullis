@@ -20,9 +20,12 @@
 //! cursor decoder directly. A stack overflow aborts the process: the
 //! test passing is the proof.
 //!
-//! Release profile, with debug assertions (CI):
-//! `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --locked
-//! --release --test stack -- --ignored`.
+//! Release profile, plain and with debug assertions (CI). `cargo test`
+//! builds the crate with `test-hooks`, which a release build refuses
+//! unless `MCP_GATE_RELEASE_STACK_TEST=1` (src/lib.rs):
+//! `MCP_GATE_RELEASE_STACK_TEST=1 cargo test --locked --release --test
+//! stack -- --ignored`, then the same with
+//! `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`.
 
 mod common;
 mod gate_env;

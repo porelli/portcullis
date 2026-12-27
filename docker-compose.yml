@@ -1596,8 +1596,8 @@ services:
       MCP_GATE_HUB_URL: http://hub:8890
       # Final review I3: the request bodies (every request with one,
       # whatever its method) and the decoded upstream results in flight
-      # share one 896 MiB pool gate-wide, at most 6 POSTs in flight per
-      # person. The request headers (up to 64 KiB per connection, as Go)
+      # share one 896 MiB pool gate-wide, at most 6 requests with a body
+      # in flight per person. The request headers (up to 64 KiB per connection, as Go)
       # are not charged to it.
       GOMEMLIMIT: 900MiB
     volumes:

@@ -282,11 +282,10 @@ impl Bridge {
                 inner: base,
             });
         }
-        let gate = Arc::new(MintGate::new(
-            cfg.minter.clone(),
-            cfg.mint_wait,
-            cfg.mint_poll,
-        ));
+        let gate = Arc::new(
+            MintGate::new(cfg.minter.clone(), cfg.mint_wait, cfg.mint_poll)
+                .with_drain(cfg.drain.clone()),
+        );
         let pool = cfg.pool.clone();
         let cursor_key = if cfg.no_cursor_key {
             None

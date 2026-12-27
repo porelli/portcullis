@@ -125,6 +125,12 @@ pub struct HubSt {
     /// (`held` counts them).
     pub hold_calls: bool,
     pub held: usize,
+    /// Every /mcp/admin and /mcp/people request: (HTTP method, path,
+    /// JSON-RPC method or "").
+    pub mcp_reqs: Vec<(String, String, String)>,
+    /// The answer to a /mcp/people request of this JSON-RPC method is held
+    /// while it is set (`held` counts them).
+    pub hold_people_rpc: Option<String>,
 }
 
 pub struct FakeHub {
@@ -244,6 +250,33 @@ impl HttpHandler for HubServe {
                 } else {
                     &self.people
                 };
+                let (b, _) = read_all(&mut *body).await;
+                let rpc = serde_json::from_slice::<Value>(&b)
+                    .ok()
+                    .and_then(|v| v["method"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                body.set_body(Zeroizing::new(b.to_vec()));
+                let hold = {
+                    let mut s = self.st.lock().unwrap();
+                    s.mcp_reqs.push((
+                        String::from_utf8_lossy(&req.method).into_owned(),
+                        path.clone(),
+                        rpc.clone(),
+                    ));
+                    let hold =
+                        path == "/mcp/people" && s.hold_people_rpc.as_deref() == Some(rpc.as_str());
+                    if hold {
+                        s.held += 1;
+                    }
+                    hold
+                };
+                if hold {
+                    let r = h.serve(req, body, None).await;
+                    while self.st.lock().unwrap().hold_people_rpc.is_some() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    return r;
+                }
                 if self.st.lock().unwrap().hold_calls {
                     // A tools/call is held until hold_calls is cleared.
                     let (b, _) = read_all(&mut *body).await;
@@ -335,27 +368,27 @@ async fn start_hub(publish: Publish) -> FakeHub {
 struct Busy {
     h: Arc<GateHandler>,
     n: Arc<AtomicI64>,
+    gets: Arc<AtomicI64>,
 }
 
-struct Dec(Option<Arc<AtomicI64>>);
+struct Dec(Arc<AtomicI64>);
 
 impl Drop for Dec {
     fn drop(&mut self) {
-        if let Some(n) = &self.0 {
-            n.fetch_sub(1, Ordering::SeqCst);
-        }
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 impl HttpHandler for Busy {
     fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
         Box::pin(async move {
-            let _d = if req.method.as_slice() != b"GET" {
-                self.n.fetch_add(1, Ordering::SeqCst);
-                Dec(Some(self.n.clone()))
+            let n = if req.method.as_slice() != b"GET" {
+                &self.n
             } else {
-                Dec(None)
+                &self.gets
             };
+            n.fetch_add(1, Ordering::SeqCst);
+            let _d = Dec(n.clone());
             HttpHandler::serve(&*self.h, req, body).await
         })
     }
@@ -371,6 +404,8 @@ pub struct Env {
     pub addr: SocketAddr,
     pub log_path: PathBuf,
     pub busy: Arc<AtomicI64>,
+    /// GET requests in the gate's handler (the streams).
+    pub gets: Arc<AtomicI64>,
     /// The gate's server (its accept loop): [`Env::sigterm`] takes it.
     pub server: Option<tokio::task::JoinHandle<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -460,9 +495,11 @@ impl Env {
         let gate = Arc::new(gate);
         let tasks = gate.run();
         let busy = Arc::new(AtomicI64::new(0));
+        let gets = Arc::new(AtomicI64::new(0));
         let h = Arc::new(Busy {
             h: gate.handler.clone(),
             n: busy.clone(),
+            gets: gets.clone(),
         });
         let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = ln.local_addr().unwrap();
@@ -482,6 +519,7 @@ impl Env {
             addr,
             log_path,
             busy,
+            gets,
             server,
             tasks,
             _dir: dir,
