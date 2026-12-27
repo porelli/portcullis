@@ -22,7 +22,8 @@
 //! the first channel (the first session's) ends; later ones are held, and
 //! their close is recorded as `(standalone closed by the gate)` /
 //! `(listen closed by the gate)`. `danger` adds a tool `danger` whose
-//! tools/list entry is annotated destructive while `dangerous` is set.
+//! tools/list entry is annotated destructive while `dangerous` is set,
+//! and a tool `rm` that is always destructive (fix round 5).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -75,6 +76,12 @@ pub enum Chan {
     /// Fix round 4 (I2): 2026-07-28, the listen never acknowledged; it is
     /// answered with a JSON-RPC error (Go's "never had a channel").
     ErrorNoAck,
+    /// Fix round 5 (m11): 2026-07-28, the listen POST answered at once
+    /// with HTTP 400 and a JSON-RPC error body (no stream, no message).
+    HttpErrorNoAck,
+    /// Fix round 5 (I1-r4): one `notifications/tools/list_changed` event,
+    /// then held.
+    ListChanged,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -83,6 +90,13 @@ pub struct Opts {
     pub cache: bool,
     pub channel: Chan,
     pub danger: bool,
+    /// Fix round 5 (m13): `push` fires when alice's request with this
+    /// record line arrives (once), not on the test's timer.
+    pub push_on: Option<&'static str>,
+    /// Fix round 5 (I1-r4): alice's first `tools/list` is held until the
+    /// channel's `push` event was written, plus 300 ms for the gate to
+    /// handle it, then answered.
+    pub hold_list: bool,
 }
 
 /// One request as the companion got it.
@@ -133,6 +147,8 @@ struct Front {
     first_sid: Mutex<Option<String>>,
     first_listen: AtomicBool,
     ended: AtomicBool,
+    pushed_on: AtomicBool,
+    held_list: AtomicBool,
 }
 
 /// Hop-by-hop and framing headers: each side's transport writes its own.
@@ -201,12 +217,31 @@ impl HttpHandler for Front {
             }
             headers.sort();
             self.rec.lock().unwrap().push(desc.clone());
+            let fire = alice
+                && self.opts.push_on == Some(desc.as_str())
+                && !self.pushed_on.swap(true, Ordering::SeqCst);
             self.full.lock().unwrap().push(Seen {
                 line: desc,
                 headers,
                 body: String::from_utf8_lossy(&b).into_owned(),
             });
+            if fire {
+                self.push.notify_one();
+            }
             let jm = v["method"].as_str().unwrap_or_default();
+            if alice
+                && self.opts.hold_list
+                && jm == "tools/list"
+                && !self.held_list.swap(true, Ordering::SeqCst)
+            {
+                for _ in 0..500 {
+                    if self.ended.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
             let connect = matches!(jm, "initialize" | "server/discover")
                 && self.opts.cut_connect
                 && !self.connect_cut.swap(true, Ordering::SeqCst);
@@ -249,7 +284,22 @@ impl HttpHandler for Front {
             }
             let chan = self.opts.channel;
             let listen = jm == "subscriptions/listen";
-            if alice && chan != Chan::Proxy && (method == "GET" || listen) {
+            if alice && chan == Chan::HttpErrorNoAck && listen {
+                let mut w = body.writer();
+                w.header().set(b"Content-Type", b"application/json");
+                w.write_header(400).await;
+                let out = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32601,\"message\":\"no listen here\"}}}}",
+                    v["id"]
+                );
+                let _ = w.write(out.as_bytes()).await;
+                return streamed();
+            }
+            if alice
+                && chan != Chan::Proxy
+                && chan != Chan::HttpErrorNoAck
+                && (method == "GET" || listen)
+            {
                 let what = if listen { "listen" } else { "standalone" };
                 let first = if listen {
                     !self.first_listen.swap(true, Ordering::SeqCst)
@@ -310,6 +360,7 @@ impl HttpHandler for Front {
                         "s".repeat(300 << 10)
                     ),
                     Chan::Decode => "data: {bad\n\n".to_string(),
+                    Chan::ListChanged => "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n".to_string(),
                     Chan::EofCap | Chan::Refuse => "retry: 20\n\n".to_string(),
                     Chan::Result => format!(
                         "data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}\n\n",
@@ -319,11 +370,11 @@ impl HttpHandler for Front {
                         "data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32601,\"message\":\"no listen here\"}}}}\n\n",
                         v["id"]
                     ),
-                    Chan::Eof | Chan::EofNoAck | Chan::Proxy => String::new(),
+                    Chan::Eof | Chan::EofNoAck | Chan::HttpErrorNoAck | Chan::Proxy => String::new(),
                 };
                 let _ = w.write(out.as_bytes()).await;
                 let _ = w.flush().await;
-                if matches!(chan, Chan::Big | Chan::Decode) {
+                if matches!(chan, Chan::Big | Chan::Decode | Chan::ListChanged) {
                     self.hold(req, what, 30).await;
                 }
                 return streamed();
@@ -416,7 +467,7 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
                         ""
                     };
                     let list = format!(
-                        r#"{{"tools":[{{"name":"list_issues","inputSchema":{{"type":"object"}}}},{{"name":"danger","inputSchema":{{"type":"object"}}{ann}}},{{"name":"big","inputSchema":{{"type":"object"}}}},{{"name":"boom","inputSchema":{{"type":"object"}}}}]}}"#
+                        r#"{{"tools":[{{"name":"list_issues","inputSchema":{{"type":"object"}}}},{{"name":"danger","inputSchema":{{"type":"object"}}{ann}}},{{"name":"big","inputSchema":{{"type":"object"}}}},{{"name":"boom","inputSchema":{{"type":"object"}}}},{{"name":"rm","inputSchema":{{"type":"object"}},"annotations":{{"destructiveHint":true}}}}]}}"#
                     );
                     return Box::pin(async move { Ok(Some(ServerResult::Raw(list.into_bytes()))) });
                 }
@@ -477,6 +528,8 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
         first_sid: Mutex::new(None),
         first_listen: AtomicBool::new(false),
         ended: AtomicBool::new(false),
+        pushed_on: AtomicBool::new(false),
+        held_list: AtomicBool::new(false),
     };
     let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = ln.local_addr().unwrap().port();

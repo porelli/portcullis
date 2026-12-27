@@ -11,4 +11,10 @@ disallowed-methods = [
   { path = "slice::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
   { path = "u8::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
   { path = "char::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
+  # Task 17 fix round 5 (main's one-drop-function rule): a link's upstream
+  # session is closed only by bridge::upstream::Link::drop_session, which
+  # resets the annotations first. The SDK's own Connect error paths and the
+  # SDK's tests are the reviewed `#[allow]`s (tests/bridge_drop_source.rs
+  # holds the list).
+  { path = "mcp_gate::mcpsdk::client::ClientSession::close", reason = "a link's session closes only in Link::drop_session (Task 17 fix round 5)" },
 ]

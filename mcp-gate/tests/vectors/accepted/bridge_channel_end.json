@@ -140,6 +140,32 @@
         "equal": true,
         "decisions": ["allow 200", "allow 200"]
       }
+    },
+    {
+      "name": "2026-07-28 http error answer to the listen",
+      "go_allows": true,
+      "go_state": true,
+      "go": {
+        "what": "fix round 5, m11: the listen POST answered at once with HTTP 400 and a JSON-RPC error body (no stream, no message on it). go-sdk's checkResponse makes it the wire error plus ErrRejected (the session kept), the listen call returns it, awaitSubscriptionsListen returns (client.go:1449-1463): Go never had a channel and serves on, forwarding danger. Rust counts it as the listen's error answer (the first wire error of the tree is the companion's), so the channel goes back to None and it serves on too: Go-equal, not a deny-side case",
+        "decisions": ["allow 200", "allow 200"]
+      },
+      "rust": {
+        "equal": true,
+        "decisions": ["allow 200", "allow 200"]
+      }
+    },
+    {
+      "name": "2025-11-25 annotation load in flight at the reset",
+      "go_allows": true,
+      "go": {
+        "what": "fix round 5, I1-r4 (re-review 4, from the code; Go's frozen bridge): the companion answers rm's annotation tools/list only after it sent notifications/tools/list_changed on the standalone stream; Go's ToolListChangedHandler (upstream.go:100) runs resetAnnotations (284-286), then the load (314-340) that was reading the old page sets annLoaded = true with no check, so the list stays loaded with danger not destructive and both danger calls are forwarded.",
+        "decisions": ["rm deny:confirm_unavailable 0", "danger allow 200", "danger allow 200"]
+      },
+      "rust": {
+        "what": "the epoch: the list_changed reset bumps it (so does drop_session's), the held load's pages are recorded (rm destructive, as Go records them) but the list isn't marked loaded, so the next call lists again (same session) and danger asks",
+        "decisions": ["rm deny:confirm_unavailable 0", "danger deny:confirm_unavailable 0", "danger deny:confirm_unavailable 0"],
+        "test": "mcp-gate/tests/bridge_pool.rs annotation_load_beside_a_reset_lists_again"
+      }
     }
   ]
 }

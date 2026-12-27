@@ -815,6 +815,9 @@ async fn channel_end_case(
         cut_companion::Opts {
             channel: chan,
             danger: true,
+            // m13 (fix round 5): beside a running call, the channel ends
+            // when the companion has the call, not on a timer.
+            push_on: beside.then_some("POST tools/call slow"),
             ..cut_companion::Opts::default()
         },
     )
@@ -844,13 +847,9 @@ async fn channel_end_case(
     }
     if beside {
         // I1 (fix round 4): `slow` (800 ms) in flight when the channel
-        // ends; it fails with the connection and its failure drops the
-        // session.
-        let push = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            up.push.notify_one();
-        };
-        let (_, ()) = tokio::join!(call(&cs, "slow", None), push);
+        // ends (the companion pushes on receiving it); it fails with the
+        // connection and its failure drops the session.
+        let _ = call(&cs, "slow", None).await;
     } else {
         up.push.notify_one();
     }
@@ -917,6 +916,12 @@ async fn channel_end_lists_again() {
             Chan::ErrorNoAck,
             false,
             "error answer before the acknowledgement",
+        ),
+        (
+            "2026-07-28",
+            Chan::HttpErrorNoAck,
+            false,
+            "http error answer to the listen",
         ),
     ];
     let mut set = tokio::task::JoinSet::new();
@@ -1004,6 +1009,69 @@ async fn channel_end_lists_again() {
         seen += 1;
     }
     assert_eq!(seen, cases.len());
+}
+
+/// I1-r4 (fix round 5, re-review 4): an annotation load still reading its
+/// pages when the annotations are reset (a `list_changed`, or a drop)
+/// never marks the list loaded (the epoch), so the next call lists again.
+/// Made deterministic: the first call is `rm` (always destructive); its
+/// annotation `tools/list` is held by the companion, which meanwhile sends
+/// `notifications/tools/list_changed` on the standalone stream (the reset)
+/// and only then answers the held list (`danger` not yet destructive).
+/// `rm` asks. Then `danger` turns destructive: the next call lists again
+/// and asks. Without the epoch the stale load had set `loaded` and
+/// `danger` was forwarded (Go does: its annotation load sets `annLoaded`
+/// unchecked; pinned in accepted/bridge_channel_end.json). A drop can't
+/// be pinned the same way: a drop that ends the channel also fails the
+/// held load (the transport goes with it), so nothing is marked loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn annotation_load_beside_a_reset_lists_again() {
+    let ver = "2025-11-25";
+    let c = pin_in(
+        "bridge_channel_end.json",
+        "2025-11-25 annotation load in flight at the reset",
+    );
+    let up = cut_companion::start_with(
+        ver,
+        cut_companion::Shape::Sse,
+        cut_companion::Opts {
+            channel: cut_companion::Chan::ListChanged,
+            danger: true,
+            push_on: Some("POST tools/list"),
+            hold_list: true,
+            ..cut_companion::Opts::default()
+        },
+    )
+    .await;
+    let sn = snapshot(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |_| {}).await;
+    let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+    let _ = call(&cs, "rm", None).await;
+    up.dangerous
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..2 {
+        let _ = call(&cs, "danger", None).await;
+    }
+    let seen = up.seen();
+    let ev: Vec<String> = h
+        .event_list()
+        .iter()
+        .filter(|e| e.method == "tools/call")
+        .map(|e| format!("{} {} {}", e.tool, e.decision, e.upstream_status))
+        .collect();
+    assert_eq!(ev, strs(&c["rust"]["decisions"]), "{seen:?}");
+    assert!(
+        !seen.iter().any(|m| m == "POST tools/call danger"),
+        "{seen:?}"
+    );
+    // The held load, then the one after the reset; one session.
+    let lists = seen.iter().filter(|m| *m == "POST tools/list").count();
+    assert_eq!(lists, 2, "{seen:?}");
+    let inits = seen.iter().filter(|m| *m == "POST initialize").count();
+    assert_eq!(inits, 1, "{seen:?}");
 }
 
 /// m4 (fix round 2): a refused `initialize` / `server/discover` answer is
@@ -1181,8 +1249,9 @@ async fn after_drop(ver: &str, cause: &str) -> (Vec<cut_companion::Seen>, Vec<St
 /// refusal the next call is judged exactly as on a fresh session — the
 /// one Go's cancel path leaves (failure() → `l.broken`), the same as a
 /// session dropped for a 200 `text/plain` answer (deny:upstream): a new
-/// handshake, no `Mcp-Param-*` header from the old session's tools cache
-/// (asserted on 2026-07-28, m5), the tools list fetched upstream.
+/// handshake, no `Mcp-Param-*` header from the OLD session's tools cache
+/// and the fresh list before the call (asserted on 2026-07-28, m5), the
+/// tools list fetched upstream.
 /// Compared byte for byte (headers and bodies, the session id's value
 /// aside) with the `text/plain` case, on both versions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1210,10 +1279,13 @@ async fn next_call_after_refusal_is_a_fresh_sessions() {
         );
         if ver == "2026-07-28" {
             assert!(warm, "the warm call carried no Mcp-Param-A");
-            // m5: no header from the old session's tools cache. Fix round
-            // 4 (R2): the drop reset the annotations, so the fresh session
-            // lists the tools before the call; its Mcp-Param-A is that
-            // fresh list's (go-sdk's own cache), never the old one's.
+            // m5: no Mcp-Param header from the OLD session's tools cache;
+            // the fresh list comes before the call. Fix round 4 (R2): the
+            // drop reset the annotations, so the fresh session lists the
+            // tools first and its Mcp-Param-A is that fresh list's
+            // (go-sdk's own cache). Fix round 5, ruling (c): that is Go's
+            // normal post-load shape (upstream.go:324 cs.ListTools fills
+            // client.go:1224 toolsCache.put), not a deny-side class.
             let list = lines.iter().position(|l| l == "POST tools/list");
             let hdr = lines.iter().position(|l| l == "POST tools/call hdr");
             assert!(

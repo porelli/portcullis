@@ -677,6 +677,9 @@ impl Client {
 
     /// `Client.Connect(ctx, transport, &ClientSessionOptions{ProtocolVersion:
     /// version})` ("" = the latest).
+    // Task 17 fix round 5: Connect's own error paths close the session it
+    // never handed out (clippy.toml's ClientSession::close rule).
+    #[allow(clippy::disallowed_methods)]
     pub async fn connect(
         &self,
         ctx: &Ctx,

@@ -207,9 +207,21 @@ struct State {
     last_use: Option<Time>,
 }
 
+impl Ann {
+    /// `resetAnnotations` (`annLoaded = false`), plus fix round 5's epoch.
+    fn reset(&mut self) {
+        self.loaded = false;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+}
+
 #[derive(Default)]
 struct Ann {
     loaded: bool,
+    /// Fix round 5 (re-review 4's I1-r4): bumped by every reset (a
+    /// session drop, a list_changed, `reset_annotations`); a load that
+    /// started under an older epoch never marks the list loaded.
+    epoch: u64,
     /// Folded name → ever annotated destructive (sticky).
     destructive: std::collections::HashSet<Vec<u8>>,
     /// The cap was hit: every call through this link is refused.
@@ -435,7 +447,7 @@ impl Link {
                 elicitation_handler: Some(handler),
                 on_tool_list_changed: Some(Arc::new(move || {
                     if let Some(l) = w2.upgrade() {
-                        lock(&l.ann).loaded = false;
+                        lock(&l.ann).reset();
                     }
                 })),
                 middleware: Some(Arc::new(move |method: &str| match w3.upgrade() {
@@ -508,7 +520,7 @@ impl Link {
         which: Option<&ClientSession>,
         close_link: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        lock(&self.0.ann).loaded = false;
+        lock(&self.0.ann).reset();
         let old = {
             let mut st = lock(&self.0.st);
             if close_link {
@@ -524,6 +536,8 @@ impl Link {
         };
         let cs = old.or_else(|| which.cloned())?;
         Some(tokio::spawn(async move {
+            // The one reviewed close of a link's session (clippy.toml).
+            #[allow(clippy::disallowed_methods)]
             let _ = cs.close().await;
         }))
     }
@@ -676,7 +690,10 @@ impl Link {
         cs: &ClientSession,
         tool: &str,
     ) -> Result<Option<ToolAnnotations>, AnnotationError> {
-        let loaded = lock(&self.0.ann).loaded;
+        let (loaded, epoch) = {
+            let a = lock(&self.0.ann);
+            (a.loaded, a.epoch)
+        };
         if !loaded {
             let mut cursor = String::new();
             let mut i = 0usize;
@@ -704,7 +721,17 @@ impl Link {
                 }
                 cursor = r.next_cursor.clone();
             }
-            lock(&self.0.ann).loaded = true;
+            // Fix round 5 (I1-r4): a reset while these pages were read (a
+            // drop of this session, a list_changed) leaves the list
+            // unloaded, so the next call lists again on its own session.
+            // The pages are still recorded above: the destructive set is
+            // additive and sticky (fail closed), and this call judges by
+            // them as Go's does (skipping them could forward a call Go
+            // asks for).
+            let mut a = lock(&self.0.ann);
+            if a.epoch == epoch {
+                a.loaded = true;
+            }
         }
         let a = lock(&self.0.ann);
         if a.full {
@@ -725,7 +752,7 @@ impl Link {
 
     /// `resetAnnotations`.
     pub fn reset_annotations(&self) {
-        lock(&self.0.ann).loaded = false;
+        lock(&self.0.ann).reset();
     }
 
     /// The destructive names remembered (tests).

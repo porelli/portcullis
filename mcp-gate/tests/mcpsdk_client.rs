@@ -284,6 +284,9 @@ fn op_outcome<T: json::GoEncode + ?Sized>(
 }
 
 /// Runs one case; the observed case in the vector's shape.
+// The SDK's own test of Close (clippy.toml's ClientSession::close rule
+// guards the bridge, not the SDK).
+#[allow(clippy::disallowed_methods)]
 async fn run_case(c: &Json) -> Json {
     let (srv, accept) = Srv::start(c).await;
     let run = Arc::new(Mutex::new(Run::default()));
@@ -1852,6 +1855,8 @@ async fn run_seq(
     for (k, n) in &seq.model.cov {
         *cov.entry(k).or_default() += n;
     }
+    // The SDK's own test session (clippy.toml's ClientSession::close rule).
+    #[allow(clippy::disallowed_methods)]
     let _ = seq.cs.close().await;
     seq.srv.stop.notify_waiters();
     let _ = h.await;
