@@ -3561,6 +3561,60 @@
    "now": "2026-12-27T10:01:00Z",
    "valid": false,
    "why": "bad_version"
+  },
+  {
+   "name": "utf8: an invalid byte (0xff) in key (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWH/Iiwic3RhcnRlZF9hdCI6IjIwMjYtMTItMjdUMDk6NTg6MDBaIn1dfQ=="
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: a lone surrogate escape \\udbff in key (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWFcdWRiZmYiLCJzdGFydGVkX2F0IjoiMjAyNi0xMi0yN1QwOTo1ODowMFoifV19"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "time: written_at with a lowercase z (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMHoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWEiLCJzdGFydGVkX2F0IjoiMjAyNi0xMi0yN1QwOTo1ODowMFoifV19"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at second 60 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDo2MFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWEiLCJzdGFydGVkX2F0IjoiMjAyNi0xMi0yN1QwOTo1ODowMFoifV19"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: started_at with a fraction (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWEiLCJzdGFydGVkX2F0IjoiMjAyNi0xMi0yN1QwOTo1ODowMC4wMDBaIn1dfQ=="
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: started_at on Feb 30 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWEiLCJzdGFydGVkX2F0IjoiMjAyNy0wMi0zMFQwOTo1ODowMFoifV19"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_time"
   }
  ]
 }

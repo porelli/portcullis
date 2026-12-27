@@ -898,6 +898,173 @@
    },
    "valid": false,
    "why": "bad_version"
+  },
+  {
+   "name": "utf8: an invalid byte (0xff) in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cP8ifQ=="
+   },
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: an overlong encoding (0xc0 0xaf) in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cMCvIn0="
+   },
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: a UTF-8-encoded surrogate (0xed 0xa0 0x80) in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cO2ggCJ9"
+   },
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: a lone high surrogate escape \\ud800 in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGNcdWQ4MDAifQ=="
+   },
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: a lone low surrogate escape \\udc00 in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGNcdWRjMDAifQ=="
+   },
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: a high surrogate escape followed by \\u0041 in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGNcdWQ4MDBcdTAwNDEifQ=="
+   },
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "time: written_at with a lowercase t (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjd0MTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at with a lowercase z (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDB6IiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at with a fraction (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDAuNVoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at with an offset +00:00 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDArMDA6MDAiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at second 60 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMzFUMjM6NTk6NjBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at hour 24 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMjQ6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at without seconds (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at on Feb 30 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjctMDItMzBUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at on Feb 29 of 2027, not a leap year (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjctMDItMjlUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: written_at on Feb 29 of 2028, a leap year (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjgtMDItMjlUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": true
+  },
+  {
+   "name": "integer: seq written 1.0 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEuMCwibW9kZSI6IkMiLCJ3aW5kb3ciOnsiZGF5cyI6WyJzdW4iXSwic3RhcnQiOiIwMzowMCIsIm1pbnV0ZXMiOjEyMH0sImdyYWNlX2RheXMiOjE0LCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_seq"
+  },
+  {
+   "name": "integer: seq written 1e3 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjFlMywibW9kZSI6IkMiLCJ3aW5kb3ciOnsiZGF5cyI6WyJzdW4iXSwic3RhcnQiOiIwMzowMCIsIm1pbnV0ZXMiOjEyMH0sImdyYWNlX2RheXMiOjE0LCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_seq"
+  },
+  {
+   "name": "integer: minutes written 120.0 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjAuMH0sImdyYWNlX2RheXMiOjE0LCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_minutes"
+  },
+  {
+   "name": "integer: minutes written 1.2e2 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxLjJlMn0sImdyYWNlX2RheXMiOjE0LCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_minutes"
+  },
+  {
+   "name": "integer: grace_days written 14.0 (the settings id bad_grace) (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNC4wLCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "bad_grace"
   }
  ]
 }

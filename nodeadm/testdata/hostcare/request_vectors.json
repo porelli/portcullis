@@ -243,6 +243,51 @@
    "now": "2026-12-27T10:05:30Z",
    "valid": false,
    "why": "bad_version"
+  },
+  {
+   "name": "utf8: an invalid byte (0xff) in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNl/yJ9"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "utf8: a lone surrogate escape \\ud800 in actor (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlXHVkODAwIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_utf8"
+  },
+  {
+   "name": "time: at with a lowercase t (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN3QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: at second 60 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTo2MFoiLCJhY3RvciI6ImFsaWNlIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "time: at on Feb 30 (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNy0wMi0zMFQxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_time"
   }
  ]
 }

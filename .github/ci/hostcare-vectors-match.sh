@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Host-care contract vectors (contract §21): hostcare/testdata/contract/ is
 # the source. nodeadm/testdata/hostcare/ holds byte copies of five vector
-# files and the metrics golden; the Hub's internal/hostcare/testdata/contract/
-# holds byte copies of all seven (fetched from the same-named Hub branch when
+# files and the two metrics goldens; the Hub's internal/hostcare/testdata/contract/
+# holds byte copies of all eight (fetched from the same-named Hub branch when
 # it exists, else main — like the vpn.json vectors step).
 #
 # Usage: hostcare-vectors-match.sh   (REF = the branch, default: the checkout's)
@@ -13,8 +13,8 @@ cd "$(dirname "$0")/../.."
 src=hostcare/testdata/contract
 hub_dir=internal/hostcare/testdata/contract
 url="https://github.com/porelli/portcullis-hub"
-all="settings_vectors.json request_vectors.json running_ops_vectors.json status_vectors.json window_vectors.json nodeadm_vectors.json metrics_golden.prom"
-nodeadm="settings_vectors.json request_vectors.json running_ops_vectors.json status_vectors.json nodeadm_vectors.json metrics_golden.prom"
+all="settings_vectors.json request_vectors.json running_ops_vectors.json status_vectors.json window_vectors.json nodeadm_vectors.json metrics_golden.prom metrics_golden_none.prom"
+nodeadm="settings_vectors.json request_vectors.json running_ops_vectors.json status_vectors.json nodeadm_vectors.json metrics_golden.prom metrics_golden_none.prom"
 
 # fail <text>: on GitHub Actions an ::error:: annotation (stdout, like the
 # vpn.json step), else plain text on stderr; exit 1.
