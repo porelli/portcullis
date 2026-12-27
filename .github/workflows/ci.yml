@@ -424,7 +424,11 @@ jobs:
       - name: Shared host-care vectors match the Hub and nodeadm
         env:
           REF: ${{ github.head_ref || github.ref_name }}
-        run: bash .github/ci/hostcare-vectors-match.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        # pipefail: without `shell:` the step runs as `bash -e {0}`, and the
+        # pipe would take tee's status (a mismatch would pass).
+        run: |
+          set -o pipefail
+          bash .github/ci/hostcare-vectors-match.sh | tee -a "$GITHUB_STEP_SUMMARY"
       # enroll/testdata/ssh_vectors.json drives enroll's SSH checks
       # (contract §18): a byte copy of the Hub's internal/cliapi/testdata/
       # vectors.json, same-named Hub branch when it exists, else main.
