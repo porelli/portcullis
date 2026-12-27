@@ -25,9 +25,11 @@
 #   replay     the committed exports of the last green harness runs (Task
 #              23, CI run 52069943079) replayed in-process against the
 #              Rust wg: tests/diff_fixed.rs (the differential harness's
-#              edge / pod scenarios) and tests/replay_tunnel.rs (the
-#              protocol replay's people cases through tests/e2e/vpn-client,
-#              built here: go mod verify, go vet, gofmt -l first). The
+#              edge / pod / people scenarios) and tests/replay_tunnel.rs
+#              (the protocol replay's people cases through
+#              tests/e2e/vpn-client, built here: go mod verify, go vet,
+#              gofmt -l first, and the kernel / wireguard-go clients' steps
+#              on raw packets, tests/support/rawip.rs). The
 #              harness addresses (tests/wg_diff/net.py's: /32 addresses on
 #              lo, sudo) and ip_unprivileged_port_start ≤ 53 (the fake DNS
 #              upstream's port) for the stage only, put back by the EXIT
@@ -122,8 +124,8 @@ case "$stage" in
     )
     grep -q '^diff_fixed: PASS, .* replayed from tests/vectors/diff_fixed.json' "$tmp/wg-replays.log" \
       || { echo "::error::tests/diff_fixed.rs didn't replay the committed export"; exit 1; }
-    grep -q '^replay_tunnel: PASS, .* steps replayed with vpn-client' "$tmp/wg-replays.log" \
-      || { echo "::error::tests/replay_tunnel.rs didn't replay the committed export with vpn-client"; exit 1; }
+    grep -q '^replay_tunnel: PASS, .* steps replayed with vpn-client and the raw devices' "$tmp/wg-replays.log" \
+      || { echo "::error::tests/replay_tunnel.rs didn't replay the committed export"; exit 1; }
     grep -q '^replay_tunnel: .* cases replayed with the Rust test client' "$tmp/wg-replays.log" \
       || { echo "::error::tests/replay_tunnel.rs didn't run the Rust test client's cross-check"; exit 1; }
     ;;

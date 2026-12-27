@@ -59,7 +59,9 @@ wg_need replay "go build -o \"\$tmp/vpn-client\" ."
 wg_need replay "WG_REPLAY_REQUIRE=1 WG_VPN_CLIENT=\"\$tmp/vpn-client\""
 wg_need replay "cargo test --locked --test diff_fixed --test replay_tunnel"
 wg_need replay "^diff_fixed: PASS, .* replayed from tests/vectors/diff_fixed.json"
-wg_need replay "^replay_tunnel: PASS, .* steps replayed with vpn-client"
+wg_need replay "^replay_tunnel: PASS, .* steps replayed with vpn-client and the raw devices"
+wg_need replay "^replay_tunnel: .* cases replayed with the Rust test client"
+wg_need replay "trap replay_down EXIT"
 wg_need replay "replay_up"
 wg_need gocompat 'rust-crate-check.sh" rust-shared/gocompat --all-features'
 wg_need hardening 'rust-hardening.sh" clippy wg'

@@ -3473,8 +3473,15 @@ scripted scenarios, each in its own work dir with the file clock
   in-process (`serve::start_state` + `serve_with`, the recorded clock as
   `Hooks::now` and `Hooks::watch_now`, production intervals) on the same
   addresses with its own Traefik fake and clients, and requires every
-  recorded component back; the `people` / `link` profiles need the
-  WireGuard peers and are named, not replayed (Task 20's tunnel replay).
+  recorded component back. The `people` profile's peers (the wg_diff
+  peer: wireguard-go + gVisor) are emulated on raw packets through the
+  Rust test client's tunnel (`tests/support/rawip.rs` over
+  `tests/support/client.rs`, the peers' keys; the start step's
+  handshakes, the UDP / TCP DNS queries, :80, the edge on :443 with
+  gVisor's end words: its read deadline is "rst") with the harness's
+  fake DNS upstream (`tests/support/fake_dns.rs`, recorded as
+  `dns_bytes`); the `link` profile needs the worker peers and fake
+  agents and is named, not replayed (Task 20's tunnel replay).
   Without `WG_DIFF_FIXED` it replays the committed
   `tests/vectors/diff_fixed.json`, which must exist.
   It refuses an export whose counts aren't `failures` 0 and `critical` 0,
@@ -3482,10 +3489,13 @@ scripted scenarios, each in its own work dir with the file clock
   52069943079, head 78b7004d, plain JSON, 763098 bytes) `EXPECTED_RUN_ID`,
   `EXPECTED_COUNTS` (21 scenarios, 458 steps, 133 allow, 325 deny, 8
   pinned), `EXPECTED_SHA256` and `NOT_REPLAYED` are checked. It replays
-  16 scenarios / 318 steps (every edge and pod one); **structural only**
-  (counted and named, never driven: they need the deleted wireguard-go
-  peer and fake agents): `people`, `link`, `link_agents`,
-  `link_agents_gzip`, `link_agents_help_not_utf8` (140 steps). It runs in
+  17 scenarios / 382 steps (every edge, pod and people one; people's 64:
+  36 DNS queries over UDP, 16 over TCP, 7 :80 requests, 2 edge
+  connections, start, status, stop); **structural only** (counted and
+  named, never driven: they need the deleted worker peers and fake
+  agents, TLS listeners behind each worker's tunnel): `link`,
+  `link_agents`, `link_agents_gzip`, `link_agents_help_not_utf8` (76
+  steps). It runs in
   CI wg-rust (`wg-rust.sh replay`: net.py's addresses on lo with sudo,
   `WG_REPLAY_REQUIRE=1`, so missing addresses fail instead of skipping;
   elsewhere, macOS included, it checks the export and says it skipped). Its secret scan looks for every form run.py's does
@@ -3568,18 +3578,31 @@ per case and side.
   The committed export (Task 23: CI run 52069943079, plain JSON, 153189
   bytes) is pinned by `EXPECTED_RUN_ID`, `EXPECTED_SHA256`,
   `EXPECTED_COUNTS` (12 cases, 159 steps, 149 equal, 10 transport) and
-  the split **`REPLAYED` 44 / `STRUCTURAL` 115**. Replayed with
-  vpn-client: the people cases' 27 `handshake` steps (the kernel and
-  wireguard-go clients' by their key: the outcome is only whether wg
-  answers that key), the vpn-client's 6 `probe` and 8 `dns` steps, 2
-  `doc` reloads (built at the replay's clock) and 1 `sleep`. **Structural
-  only** (records checked by `check_export`, never driven: they need the
-  kernel client's network namespace or the long-lived wireguard-go peer,
-  deleted with the Go wg): the people cases' kernel `tcp` 34, `probe` 12,
-  `udp` 10, `hs_time` 5, `bulk` 2, `hold` 2, `reset` 2, `roam` 2,
-  `route_src` 2, `readdr` 1, the peer's `tcp` 7 and `bulk` 2, `held` 2,
-  `flood` 1, and both link cases (`reachability_link`, `link`: 31 steps,
-  the worker listeners and link.json's TLS identities). The replay needs
+  the split **`REPLAYED` 101 / `STRUCTURAL` 58** (`plan`, checked on
+  every run, macOS included). Driven by vpn-client: the people cases'
+  27 `handshake` steps (the kernel and wireguard-go clients' by their
+  key: the outcome is only whether wg answers that key; a recorded
+  `false` must be vpn-client's own "no handshake within", exit 3, a
+  `true` exit 0, so a client failure never passes as wg's silence), the
+  vpn-client's 6 `probe` and 8 `dns` steps. Driven on raw packets
+  (`tests/support/rawip.rs` through the Rust test client's tunnel, the
+  client's key: kernel_wg.py's sockets and the wg_diff peer's gVisor
+  reads emulated; after a positive handshake step the client's raw
+  device handshakes too): the kernel client's `udp` 10 (the IPv6 one
+  included), `tcp` 27, `probe` 11 (TCP connects, UDP datagrams, ICMP
+  echo), `route_src` 2 — all of `allowed_ip_spoofing` (spoofed sources
+  10.213.0.6, 10.213.0.200, 10.99.0.7: no reply, ICMP silent, nothing
+  upstream or at Traefik) — and the peer's `tcp` 7. Also 2 `doc`
+  reloads (built at the replay's clock) and 1 `sleep`. **Structural
+  only** (records checked by `check_export`, never driven: the deleted
+  kernel client's own device state and network namespace, the
+  wireguard-go peer's bulk stream, the flood's load): the people
+  cases' kernel `hs_time` 5, `tcp` 7 (the 3 MSS reads, 4 after a
+  readdr / roam / flood: the state those left isn't replayed), `reset`
+  2, `roam` 2, `hold` 2, `bulk` 2, `readdr` 1, `probe` 1 (after a
+  roam), the peer's `bulk` 2, `held` 2, `flood` 1, and both link cases
+  (`reachability_link`, `link`: 31 steps, the worker listeners and
+  link.json's TLS identities). The replay needs
   neither `tests/wg_diff/` nor `tests/wg_replay/`: CI wg-rust's
   `wg-rust.sh replay` builds vpn-client, adds net.py's addresses to lo
   (sudo) and `ip_unprivileged_port_start` 53 for the stage, and sets

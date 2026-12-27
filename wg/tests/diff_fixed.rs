@@ -18,10 +18,18 @@
 //! refused.
 //!
 //! Replayed: the profiles `edge` and `pod` (the edge, documents, caps,
-//! pressure, rechecks, the status port). The `people` and `link` profiles
-//! need the harness's WireGuard peers (tests/wg_diff/peer: wireguard-go,
-//! deleted with the Go wg): they are counted and named (`NOT_REPLAYED`),
-//! not replayed here; the tunnel's own replay is tests/replay_tunnel.rs.
+//! pressure, rechecks, the status port) and `people` (the built-in VPN's
+//! DNS over UDP and TCP, :80, the edge on :443, an expired and an unknown
+//! peer): the harness's people peers (tests/wg_diff/peer, wireguard-go +
+//! gVisor, deleted with the Go wg) are emulated on raw packets through
+//! the Rust test client's tunnel (`tests/support/rawip.rs` over
+//! `tests/support/client.rs`, their keys; the peer's gVisor reads: a read
+//! deadline is "rst" there), its upstream is the harness's fake DNS
+//! (`tests/support/fake_dns.rs`, every query recorded in `dns_bytes`).
+//! The `link` profile needs the harness's worker peers and fake agents
+//! (TLS listeners behind each worker's tunnel): counted and named
+//! (`NOT_REPLAYED`), not replayed here; the tunnel's own replay is
+//! tests/replay_tunnel.rs.
 //!
 //! The export: `WG_DIFF_FIXED` (CI wg-diff: this run's, set only by
 //! .github/ci/wg-diff.sh; the pins aren't checked then), else the
@@ -50,8 +58,8 @@ const EXPORT: &str = "tests/vectors/diff_fixed.json";
 /// only): CI run 52069943079 (head 78b7004d, wg-diff / wg-replay / wg-rust
 /// green), the counts `{scenarios, steps, allow, deny, pinned}`, the
 /// sha256 of the file's bytes and the scenarios it holds but doesn't
-/// replay (the people / link profiles). Whatever the export, it must be a
-/// run with no failure and no CRITICAL, and replay at least one scenario.
+/// replay (the link profile). Whatever the export, it must be a run with
+/// no failure and no CRITICAL, and replay at least one scenario.
 #[cfg_attr(not(unix), allow(dead_code))]
 const EXPECTED_RUN_ID: Option<&str> = Some("52069943079");
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -65,10 +73,11 @@ const EXPECTED_COUNTS: Option<[(&str, u64); 5]> = Some([
 #[cfg_attr(not(unix), allow(dead_code))]
 const EXPECTED_SHA256: Option<&str> =
     Some("a02e48b9e479e202c3fae2c2a6127d76356c97e670d3b49f41a5fe3abdef9176");
-/// 16 scenarios / 318 steps are replayed; these 5 (140 steps) are not.
+/// 17 scenarios / 382 steps are replayed (people's 64: 36 DNS queries
+/// over UDP, 16 over TCP, 7 :80 requests, 2 edge connections, start,
+/// status, stop); these 4 (76 steps) are not.
 #[cfg_attr(not(unix), allow(dead_code))]
-const NOT_REPLAYED: [&str; 5] = [
-    "people (people: tunnel peers)",
+const NOT_REPLAYED: [&str; 4] = [
     "link (link: tunnel peers)",
     "link_agents (link: tunnel peers)",
     "link_agents_gzip (link: tunnel peers)",
@@ -94,6 +103,16 @@ fn replay_diff_fixed() {
     println!("diff_fixed: SKIP, the replay needs Unix ({})", path.1);
 }
 
+#[cfg(unix)]
+#[path = "support/fake_dns.rs"]
+mod fake_dns;
+#[cfg(unix)]
+#[path = "support/rawip.rs"]
+mod rawip;
+#[cfg(unix)]
+#[path = "support/client.rs"]
+mod support;
+
 /// The replay (Linux in CI; it compiles and checks the export on any
 /// Unix, and replays where the harness addresses are local).
 #[cfg(unix)]
@@ -109,6 +128,10 @@ mod linux {
     use serde_json::{json, Map, Value};
     use socket2::{Domain, Socket, Type};
     use wg::serve::{self, Hooks, Listeners};
+
+    use super::fake_dns::Dns;
+    use super::rawip::{RawIp, TcpStep};
+    use super::support::Client;
 
     // --- net.py -------------------------------------------------------
 
@@ -690,10 +713,95 @@ mod linux {
         ticked_base: BTreeMap<String, String>,
         log_seen: usize,
         traefik: Arc<Traefik>,
+        dns: Dns,
         raw_scan: Vec<u8>,
+        /// The people peers (run.py start_peer: the wg_diff peer, here on
+        /// raw packets) and the runtime their sockets live on.
+        peers: BTreeMap<String, RawIp>,
+        rt: tokio::runtime::Handle,
     }
 
+    /// generators.Keys' order: the private key secret(n) of a name.
+    fn key_no(name: &str) -> usize {
+        match name {
+            "people" => 1,
+            "link" => 2,
+            "client1" => 3,
+            "client2" => 4,
+            "client3" => 5,
+            "worker1" => 6,
+            "worker2" => 7,
+            _ => panic!("diff_fixed: no key for {name}"),
+        }
+    }
+
+    fn key32(n: usize) -> [u8; 32] {
+        secret(n, 32).try_into().unwrap()
+    }
+
+    /// The built-in VPN's address (run.py's 10.213.0.1 targets).
+    const PEOPLE_IP: Ipv4Addr = Ipv4Addr::new(10, 213, 0, 1);
+
     impl Side {
+        /// run.py start_peer for a client: its device (the peer's key,
+        /// address, wg's people endpoint) and, unless `no_handshake`, a
+        /// handshake within 10 s (the peer's waitHandshake): true / false,
+        /// null when not tried.
+        fn start_peer(&mut self, p: &Value) -> Value {
+            let name = p["name"].as_str().unwrap().to_string();
+            assert_eq!(p["kind"], "client", "diff_fixed: a people peer's kind");
+            let server = SocketAddr::V4(SocketAddrV4::new(addr("wg_egress"), 51820));
+            let server_pub = gotatun::x25519::PublicKey::from(
+                &gotatun::x25519::StaticSecret::from(key32(key_no("people"))),
+            )
+            .to_bytes();
+            let key = key32(key_no(&name));
+            let cl = self
+                .rt
+                .block_on(async { Client::with_key(key, server_pub, server).await });
+            let ip = p["ip"].as_str().unwrap().parse().unwrap();
+            let mut raw = RawIp::new(cl, ip, None);
+            let hs = if p["no_handshake"] == true {
+                Value::Null
+            } else {
+                json!(self.rt.block_on(raw.handshake(Duration::from_secs(10))))
+            };
+            self.peers.insert(name, raw);
+            hs
+        }
+
+        /// The wg_diff peer's doTCP to 10.213.0.1:<port> (one chunk, no
+        /// pause): `{"connected", "recv", "end"}` with gVisor's end words.
+        fn peer_tcp(
+            &mut self,
+            st: &Value,
+            port: u16,
+            close_write: bool,
+            wait_ms: u64,
+            idle_ms: u64,
+            data: &[u8],
+        ) -> (bool, Vec<u8>, &'static str) {
+            let r = self.peers.get_mut(st["peer"].as_str().unwrap()).unwrap();
+            let o = TcpStep {
+                src: r.ip,
+                sport: None,
+                dst: PEOPLE_IP,
+                dport: port,
+                send: data,
+                close_write,
+                wait: Duration::from_millis(wait_ms),
+                idle: Duration::from_millis(idle_ms),
+                idle_from_last: true,
+                connect_timeout: Duration::from_secs(3),
+            };
+            let t = self.rt.block_on(r.tcp(&o));
+            if t.connect == "connected" {
+                (true, t.recv, t.end.gvisor())
+            } else {
+                (false, Vec::new(), t.connect)
+            }
+        }
+
         fn new_lines(&mut self) -> Value {
             let all = log().0.lock().unwrap().clone();
             let text = String::from_utf8_lossy(&all[self.log_seen..]).into_owned();
@@ -916,16 +1024,59 @@ mod linux {
                     thread::sleep(Duration::from_millis(50));
                     json!({})
                 }
+                // run.py do_dns / do_people_http / do_people_edge.
+                "dns" if st["proto"] == "udp" => {
+                    let r = self.peers.get_mut(st["peer"].as_str().unwrap()).unwrap();
+                    let q = bytes_of(st, "hex").unwrap();
+                    let (replies, _) = self.rt.block_on(r.udp(
+                        std::net::IpAddr::V4(r.ip),
+                        SocketAddr::V4(SocketAddrV4::new(PEOPLE_IP, 53)),
+                        &q,
+                        Duration::from_millis(1500),
+                    ));
+                    let replies: Vec<String> = replies.iter().map(hex::encode).collect();
+                    json!({"replies": replies, "error": null})
+                }
+                "dns" => {
+                    let q = bytes_of(st, "hex").unwrap();
+                    let mut data = (q.len() as u16).to_be_bytes().to_vec();
+                    data.extend_from_slice(&q);
+                    let (connected, got, end) = self.peer_tcp(st, 53, false, 1500, 250, &data);
+                    json!({"connected": connected, "recv": hex::encode(got), "end": end})
+                }
+                "people_http" => {
+                    let data = bytes_of(st, "hex").unwrap();
+                    let (connected, got, end) = self.peer_tcp(st, 80, false, 1500, 300, &data);
+                    json!({"connected": connected, "recv": hex::encode(norm_http(&got)), "end": end,
+                           "status": http_status(&got)})
+                }
+                "people_edge" => {
+                    let data = bytes_of(st, "hex").unwrap();
+                    let (connected, got, end) = self.peer_tcp(st, 443, true, 2000, 0, &data);
+                    json!({"connected": connected, "recv": hex::encode(got), "end": end})
+                }
                 other => panic!("diff_fixed: action {other} isn't replayed"),
             }
         }
 
         fn collect(&mut self, st: &Value, outcome: Value, families: bool) -> Value {
             let settle = match st["do"].as_str().unwrap() {
-                "edge" | "held_send" => Duration::from_millis(300),
+                "edge" | "people_edge" | "held_send" => Duration::from_millis(300),
                 _ => Duration::from_millis(50),
             };
-            let traefik = self.traefik.take(settle);
+            let mut traefik = self.traefik.take(settle);
+            if st["do"] == "people_edge" {
+                // D3: the tunnel client's source port (its stack's
+                // ephemeral one) by shape in the PROXY header.
+                const SIG_HEX: &str = "0d0a0d0a000d0a515549540a";
+                for t in traefik.as_array_mut().unwrap() {
+                    let h = t["header"].as_str().unwrap().to_string();
+                    if h.len() >= 56 && h.starts_with(SIG_HEX) {
+                        t["header"] = json!(format!("{}xxxx{}", &h[..48], &h[52..]));
+                    }
+                }
+            }
+            let dns = self.dns.take();
             let raw = metrics_get();
             if let Some(r) = &raw {
                 self.raw_scan.extend_from_slice(r);
@@ -974,7 +1125,7 @@ mod linux {
             } else {
                 Value::Null
             };
-            json!({"outcome": outcome, "traefik_bytes": traefik, "preamble": [], "agent": [], "dns_bytes": [],
+            json!({"outcome": outcome, "traefik_bytes": traefik, "preamble": [], "agent": [], "dns_bytes": dns,
                    "metrics_delta": delta, "status_json": status, "logs": logs})
         }
     }
@@ -1007,6 +1158,9 @@ mod linux {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        if profile == "people" {
+            e.insert("WG_PEOPLE".into(), "on".into());
+        }
         if profile == "pod" {
             e.insert("WG_ADDR_MODE".into(), "pod".into());
             e.insert("WG_EDGE_ADDR".into(), addr("wg_vpn").to_string());
@@ -1047,6 +1201,7 @@ mod linux {
         meta: &Value,
         steps: &[&Value],
         traefik: &Arc<Traefik>,
+        dns: &Dns,
         fails: &mut Vec<String>,
     ) {
         let name = meta["name"].as_str().unwrap();
@@ -1094,7 +1249,10 @@ mod linux {
             ticked_base: BTreeMap::new(),
             log_seen: log().0.lock().unwrap().len(),
             traefik: traefik.clone(),
+            dns: dns.clone(),
             raw_scan: Vec::new(),
+            peers: BTreeMap::new(),
+            rt: rt.handle().clone(),
         };
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         // cli.rs serve_until_signal's shape: both inside the runtime.
@@ -1123,13 +1281,19 @@ mod linux {
         if metrics_get().is_none() {
             thread::sleep(Duration::from_secs(2));
         }
+        // run.py Side.start: the peers, then the metrics base.
+        let mut started = Map::new();
+        for p in meta["peers"].as_array().into_iter().flatten() {
+            let hs = side.start_peer(p);
+            started.insert(p["name"].as_str().unwrap().to_string(), hs);
+        }
         side.prev = parse_metrics(metrics_get().as_deref());
         for rec in steps {
             let step = rec["step"].as_str().unwrap();
             let act = &rec["action"];
             *side.clock.lock().unwrap() = at(rec["clock"].as_str().unwrap());
             let got = match act["do"].as_str().unwrap() {
-                "start" => side.collect(act, json!({"peers": {}}), true),
+                "start" => side.collect(act, json!({"peers": started}), true),
                 "stop" => break,
                 _ => {
                     let mut a = act.clone();
@@ -1140,6 +1304,7 @@ mod linux {
             };
             compare(name, step, &rec["rust"], &got, fails);
         }
+        side.peers.clear();
         let _ = tx.send(());
         rt.block_on(async {
             tokio::time::timeout(Duration::from_secs(20), handle)
@@ -1152,7 +1317,8 @@ mod linux {
         if last["action"]["do"] == "stop" {
             let traefik_rest = side.traefik.take(Duration::from_millis(100));
             let got = json!({"outcome": {"exit": 0}, "traefik_bytes": traefik_rest, "preamble": [], "agent": [],
-                             "dns_bytes": [], "metrics_delta": {}, "status_json": null, "logs": side.new_lines()});
+                             "dns_bytes": side.dns.take(), "metrics_delta": {}, "status_json": null,
+                             "logs": side.new_lines()});
             compare(name, "stop", &last["rust"], &got, fails);
         }
         if let Ok(b) = std::fs::read(side.status_file()) {
@@ -1433,6 +1599,9 @@ mod linux {
         assert!(hit(&d, &tls), "the raw scalar");
     }
 
+    /// The profiles replayed here (the module doc).
+    const REPLAYED_PROFILES: [&str; 3] = ["edge", "pod", "people"];
+
     pub fn replay(path: &Path, from: &str) {
         let committed = from == super::EXPORT;
         let export = load(path);
@@ -1443,7 +1612,7 @@ mod linux {
         for meta in export["scenarios"].as_array().unwrap() {
             let name = meta["name"].as_str().unwrap();
             let p = meta["profile"].as_str().unwrap();
-            if p != "edge" && p != "pod" {
+            if !REPLAYED_PROFILES.contains(&p) {
                 skipped.push(format!("{name} ({p}: tunnel peers)"));
             }
         }
@@ -1472,20 +1641,23 @@ mod linux {
             return;
         }
         let traefik = Arc::new(Traefik::start());
+        let dns = Dns::start(&format!("{}:53", addr("dns"))).expect(
+            "diff_fixed: the fake DNS upstream's 172.30.99.53:53 (port 53: ip_unprivileged_port_start, wg-rust.sh replay lowers it)",
+        );
         let mut fails = Vec::new();
         let (mut replayed, mut nsteps) = (0, 0);
         for meta in export["scenarios"].as_array().unwrap() {
             let name = meta["name"].as_str().unwrap();
             let mine: Vec<&Value> = steps.iter().filter(|s| s["scenario"] == name).collect();
-            if let "edge" | "pod" = meta["profile"].as_str().unwrap() {
-                replay_scenario(meta, &mine, &traefik, &mut fails);
+            if REPLAYED_PROFILES.contains(&meta["profile"].as_str().unwrap()) {
+                replay_scenario(meta, &mine, &traefik, &dns, &mut fails);
                 replayed += 1;
                 nsteps += mine.len();
             }
         }
         assert!(
             replayed > 0,
-            "diff_fixed: the export has no edge / pod scenario to replay"
+            "diff_fixed: the export has no edge / pod / people scenario to replay"
         );
         for f in &fails {
             println!("diff_fixed: FAIL {f}");
