@@ -16,10 +16,17 @@ url="https://github.com/porelli/portcullis-hub"
 all="settings_vectors.json request_vectors.json running_ops_vectors.json status_vectors.json window_vectors.json nodeadm_vectors.json metrics_golden.prom"
 nodeadm="settings_vectors.json request_vectors.json running_ops_vectors.json status_vectors.json nodeadm_vectors.json metrics_golden.prom"
 
-differ() {
-  echo "hostcare vectors differ: $1 ($2)" >&2
+# fail <text>: on GitHub Actions an ::error:: annotation (stdout, like the
+# vpn.json step), else plain text on stderr; exit 1.
+fail() {
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error::$*"
+  else
+    echo "$*" >&2
+  fi
   exit 1
 }
+differ() { fail "hostcare vectors differ: $1 ($2)"; }
 
 for f in $all; do
   [ -s "$src/$f" ] || differ "$src/$f" "core: missing or empty"
@@ -30,20 +37,20 @@ for f in $nodeadm; do
 done
 
 REF=${REF:-$(git rev-parse --abbrev-ref HEAD)}
-heads=$(git ls-remote --heads "$url") || { echo "hostcare vectors: git ls-remote $url failed" >&2; exit 1; }
+heads=$(git ls-remote --heads "$url") || fail "hostcare vectors: git ls-remote $url failed"
 ref=main
 if [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] && [ "$REF" != main ] \
   && awk -v r="refs/heads/$REF" '$2 == r { f = 1 } END { exit !f }' <<<"$heads"; then
   ref="$REF"
 fi
 sha=$(awk -v r="refs/heads/$ref" '$2 == r { print $1 }' <<<"$heads")
-[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "hostcare vectors: portcullis-hub has no single commit for refs/heads/$ref" >&2; exit 1; }
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "hostcare vectors: portcullis-hub has no single commit for refs/heads/$ref"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 for f in $all; do
-  code=$(curl -sS -o "$tmp/$f" -w '%{http_code}' "https://raw.githubusercontent.com/porelli/portcullis-hub/$sha/$hub_dir/$f") \
-    || { echo "hostcare vectors: fetching the Hub's $hub_dir/$f from $ref ($sha) failed" >&2; exit 1; }
+  code=$(curl -sS --max-time 30 -o "$tmp/$f" -w '%{http_code}' "https://raw.githubusercontent.com/porelli/portcullis-hub/$sha/$hub_dir/$f") \
+    || fail "hostcare vectors: fetching the Hub's $hub_dir/$f from $ref ($sha) failed"
   [ "$code" = 200 ] || differ "$hub_dir/$f" "hub $ref ($sha): HTTP $code"
   cmp -s "$src/$f" "$tmp/$f" || differ "$hub_dir/$f" "hub $ref ($sha)"
 done

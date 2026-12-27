@@ -51,6 +51,31 @@
    "why": "future"
   },
   {
+   "name": "at now + 5 m 00 s (accepted)",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:10:30Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "at now + 5 m 01 s (future)",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:10:31Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "future"
+  },
+  {
    "name": "id uppercase",
    "doc": {
     "v": 1,
@@ -159,6 +184,30 @@
    "now": "2026-12-27T10:05:30Z",
    "valid": false,
    "why": "trailing_data"
+  },
+  {
+   "name": "parse: a trailing \\n (insignificant whitespace)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0K"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "parse: a trailing \\r\\n (insignificant whitespace)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0NCg=="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "parse: a trailing space (insignificant whitespace)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0g"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
   },
   {
    "name": "parse: 1024 bytes (at the cap)",
