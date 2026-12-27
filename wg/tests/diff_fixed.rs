@@ -130,7 +130,7 @@ mod linux {
     use wg::serve::{self, Hooks, Listeners};
 
     use super::fake_dns::Dns;
-    use super::rawip::{RawIp, TcpStep};
+    use super::rawip::{RawFail, RawIp, TcpStep};
     use super::support::Client;
 
     // --- net.py -------------------------------------------------------
@@ -718,6 +718,10 @@ mod linux {
         /// The people peers (run.py start_peer: the wg_diff peer, here on
         /// raw packets) and the runtime their sockets live on.
         peers: BTreeMap<String, RawIp>,
+        /// The peers whose start handshake was answered: a later step of
+        /// theirs without a session is the replay's failure, never wg's
+        /// silence.
+        shook: std::collections::BTreeSet<String>,
         rt: tokio::runtime::Handle,
     }
 
@@ -766,8 +770,27 @@ mod linux {
             } else {
                 json!(self.rt.block_on(raw.handshake(Duration::from_secs(10))))
             };
+            if hs == true {
+                self.shook.insert(name.clone());
+            }
             self.peers.insert(name, raw);
             hs
+        }
+
+        /// A raw step's own failure. A peer whose start handshake was
+        /// answered must have a session for every later step (else the
+        /// replay fails: its packet was never sent); one refused at start
+        /// (expired) or never started (unknown) has its step's handshake
+        /// refused again, which is what the wg_diff peer met too — its
+        /// wireguard-go sent nothing past the initiation — so that is the
+        /// step's deny, driven by the initiation the step sent.
+        fn raw_refused(&self, st: &Value, e: &RawFail) {
+            let peer = st["peer"].as_str().unwrap();
+            assert!(
+                *e == RawFail::NoSession && !self.shook.contains(peer),
+                "diff_fixed: people/{}: {e} (peer {peer}, which handshook at start)",
+                st["name"].as_str().unwrap_or("?")
+            );
         }
 
         /// The wg_diff peer's doTCP to 10.213.0.1:<port> (one chunk, no
@@ -783,9 +806,9 @@ mod linux {
         ) -> (bool, Vec<u8>, &'static str) {
             let r = self.peers.get_mut(st["peer"].as_str().unwrap()).unwrap();
             let o = TcpStep {
-                src: r.ip,
+                src: std::net::IpAddr::V4(r.ip),
                 sport: None,
-                dst: PEOPLE_IP,
+                dst: std::net::IpAddr::V4(PEOPLE_IP),
                 dport: port,
                 send: data,
                 close_write,
@@ -794,11 +817,14 @@ mod linux {
                 idle_from_last: true,
                 connect_timeout: Duration::from_secs(3),
             };
-            let t = self.rt.block_on(r.tcp(&o));
-            if t.connect == "connected" {
-                (true, t.recv, t.end.gvisor())
-            } else {
-                (false, Vec::new(), t.connect)
+            match self.rt.block_on(r.tcp(&o)) {
+                Ok(t) if t.connect == "connected" => (true, t.recv, t.end.gvisor()),
+                Ok(t) => (false, Vec::new(), t.connect),
+                Err(e) => {
+                    self.raw_refused(st, &e);
+                    // doTCP: the dial times out with no handshake.
+                    (false, Vec::new(), "no_answer")
+                }
             }
         }
 
@@ -1028,12 +1054,19 @@ mod linux {
                 "dns" if st["proto"] == "udp" => {
                     let r = self.peers.get_mut(st["peer"].as_str().unwrap()).unwrap();
                     let q = bytes_of(st, "hex").unwrap();
-                    let (replies, _) = self.rt.block_on(r.udp(
+                    let got = self.rt.block_on(r.udp(
                         std::net::IpAddr::V4(r.ip),
                         SocketAddr::V4(SocketAddrV4::new(PEOPLE_IP, 53)),
                         &q,
                         Duration::from_millis(1500),
                     ));
+                    let replies = match got {
+                        Ok((replies, _)) => replies,
+                        Err(e) => {
+                            self.raw_refused(st, &e);
+                            Vec::new()
+                        }
+                    };
                     let replies: Vec<String> = replies.iter().map(hex::encode).collect();
                     json!({"replies": replies, "error": null})
                 }
@@ -1252,6 +1285,7 @@ mod linux {
             dns: dns.clone(),
             raw_scan: Vec::new(),
             peers: BTreeMap::new(),
+            shook: std::collections::BTreeSet::new(),
             rt: rt.handle().clone(),
         };
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();

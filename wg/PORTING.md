@@ -3588,8 +3588,13 @@ per case and side.
   (`tests/support/rawip.rs` through the Rust test client's tunnel, the
   client's key: kernel_wg.py's sockets and the wg_diff peer's gVisor
   reads emulated; after a positive handshake step the client's raw
-  device handshakes too): the kernel client's `udp` 10 (the IPv6 one
-  included), `tcp` 27, `probe` 11 (TCP connects, UDP datagrams, ICMP
+  device handshakes too; a raw step without a session is the replay's
+  `RawFail::NoSession`, never an empty result, and `driven_field_errors`
+  — run on every platform before anything starts — parses every driven
+  step's fields with the replay's own parsers and requires each raw
+  step's client to have a recorded positive handshake before it): the
+  kernel client's `udp` 10 and `tcp` 27 (one of each over IPv6, from
+  the client's fd00:213:: address), `probe` 11 (TCP connects, UDP datagrams, ICMP
   echo), `route_src` 2 — all of `allowed_ip_spoofing` (spoofed sources
   10.213.0.6, 10.213.0.200, 10.99.0.7: no reply, ICMP silent, nothing
   upstream or at Traefik) — and the peer's `tcp` 7. Also 2 `doc`

@@ -7,13 +7,16 @@
 //! reachability probes (TCP connects, UDP datagrams, an ICMP echo), from
 //! the client's address or a spoofed one.
 //!
-//! The packets are built and parsed here (IPv4 / IPv6 UDP and IPv4 TCP
-//! with their checksums, ICMP echo, ICMP / ICMPv6 port unreachable). The
+//! The packets are built and parsed here (IPv4 / IPv6 UDP and TCP with
+//! their checksums, ICMP echo, ICMP / ICMPv6 port unreachable). The
 //! TCP is minimal: one connection at a time besides the probes,
 //! in-order segments only, each acknowledged at once, nothing
 //! retransmitted but the SYN (exchanges of a few KiB on loopback). A
 //! session older than `FRESH` is renewed before the next step (the
-//! server stops taking a session's data after 180 s).
+//! server stops taking a session's data after 180 s). A step without a
+//! session (the client's handshake not answered) is `RawFail::NoSession`,
+//! never an empty result: its packet was never sent, so it says nothing
+//! about the server's silence.
 
 #![allow(
     dead_code,
@@ -103,6 +106,14 @@ pub fn tcp4(
     mss: Option<u16>,
     payload: &[u8],
 ) -> Vec<u8> {
+    let mut t = tcp_header(sp, dp, flags, seq, ack, mss);
+    t.extend_from_slice(payload);
+    let c = fold(sum(&t, pseudo4(src, dst, 6, t.len())));
+    t[16..18].copy_from_slice(&c.to_be_bytes());
+    ipv4(src, dst, 6, &t)
+}
+
+fn tcp_header(sp: u16, dp: u16, flags: u8, seq: u32, ack: u32, mss: Option<u16>) -> Vec<u8> {
     let hl = if mss.is_some() { 24 } else { 20 };
     let mut t = vec![0u8; hl];
     t[0..2].copy_from_slice(&sp.to_be_bytes());
@@ -116,10 +127,79 @@ pub fn tcp4(
         t[20..22].copy_from_slice(&[2, 4]);
         t[22..24].copy_from_slice(&m.to_be_bytes());
     }
+    t
+}
+
+fn ipv6(src: Ipv6Addr, dst: Ipv6Addr, proto: u8, payload: &[u8]) -> Vec<u8> {
+    let mut p = vec![0u8; 40];
+    p[0] = 0x60;
+    p[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
+    p[6] = proto;
+    p[7] = 64;
+    p[8..24].copy_from_slice(&src.octets());
+    p[24..40].copy_from_slice(&dst.octets());
+    p.extend_from_slice(payload);
+    p
+}
+
+/// An IPv6 / TCP segment (window 65535, the MSS option when given).
+pub fn tcp6(
+    src: Ipv6Addr,
+    dst: Ipv6Addr,
+    sp: u16,
+    dp: u16,
+    flags: u8,
+    seq: u32,
+    ack: u32,
+    mss: Option<u16>,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut t = tcp_header(sp, dp, flags, seq, ack, mss);
     t.extend_from_slice(payload);
-    let c = fold(sum(&t, pseudo4(src, dst, 6, t.len())));
+    let c = fold(sum(&t, pseudo6(src, dst, 6, t.len())));
     t[16..18].copy_from_slice(&c.to_be_bytes());
-    ipv4(src, dst, 6, &t)
+    ipv6(src, dst, 6, &t)
+}
+
+/// A TCP segment of either family (`same_family` checked by the caller:
+/// mixed addresses are no packet). The MSS option is given per family
+/// (IPv6's header is 20 bytes longer).
+fn tcp_seg(
+    src: IpAddr,
+    dst: IpAddr,
+    sp: u16,
+    dp: u16,
+    flags: u8,
+    seq: u32,
+    ack: u32,
+    syn: bool,
+    payload: &[u8],
+) -> Option<Vec<u8>> {
+    match (src, dst) {
+        (IpAddr::V4(s), IpAddr::V4(d)) => Some(tcp4(
+            s,
+            d,
+            sp,
+            dp,
+            flags,
+            seq,
+            ack,
+            syn.then_some(MSS),
+            payload,
+        )),
+        (IpAddr::V6(s), IpAddr::V6(d)) => Some(tcp6(
+            s,
+            d,
+            sp,
+            dp,
+            flags,
+            seq,
+            ack,
+            syn.then_some(MSS - 20),
+            payload,
+        )),
+        _ => None,
+    }
 }
 
 fn udp_header(sp: u16, dp: u16, payload: &[u8]) -> Vec<u8> {
@@ -150,15 +230,7 @@ pub fn udp6(src: Ipv6Addr, dst: Ipv6Addr, sp: u16, dp: u16, payload: &[u8]) -> V
         c = 0xffff;
     }
     u[6..8].copy_from_slice(&c.to_be_bytes());
-    let mut p = vec![0u8; 40];
-    p[0] = 0x60;
-    p[4..6].copy_from_slice(&(u.len() as u16).to_be_bytes());
-    p[6] = 17;
-    p[7] = 64;
-    p[8..24].copy_from_slice(&src.octets());
-    p[24..40].copy_from_slice(&dst.octets());
-    p.extend_from_slice(&u);
-    p
+    ipv6(src, dst, 17, &u)
 }
 
 /// An ICMP echo request.
@@ -329,11 +401,34 @@ impl End {
     }
 }
 
-/// One TCP step's parameters.
+/// The raw client's own failure, never read as the server's silence
+/// (review r1 Minor 1): a deny step passes only on packets that were
+/// sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RawFail {
+    /// No session: the raw client's handshake wasn't answered within the
+    /// wait, so the step's packet was never sent.
+    NoSession,
+    /// A source and a destination of different families.
+    Family(IpAddr, IpAddr),
+}
+
+impl std::fmt::Display for RawFail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RawFail::NoSession => f.write_str(
+                "the raw client's handshake wasn't answered: the step's packet was never sent",
+            ),
+            RawFail::Family(s, d) => write!(f, "the raw client can't send from {s} to {d}"),
+        }
+    }
+}
+
+/// One TCP step's parameters (`src` and `dst` of one family).
 pub struct TcpStep<'a> {
-    pub src: Ipv4Addr,
+    pub src: IpAddr,
     pub sport: Option<u16>,
-    pub dst: Ipv4Addr,
+    pub dst: IpAddr,
     pub dport: u16,
     pub send: &'a [u8],
     pub close_write: bool,
@@ -435,6 +530,15 @@ impl RawIp {
         self.handshake(wait).await
     }
 
+    /// `ensure`, its failure the raw client's own (`RawFail::NoSession`).
+    async fn session(&mut self, wait: Duration) -> Result<(), RawFail> {
+        if self.ensure(wait).await {
+            Ok(())
+        } else {
+            Err(RawFail::NoSession)
+        }
+    }
+
     /// kernel_wg.py route_src: `dst`'s packets from `src` from now on.
     pub fn route_src(&mut self, dst: Ipv4Addr, src: Ipv4Addr) {
         self.routes.insert(dst, src);
@@ -484,21 +588,38 @@ impl RawIp {
     /// acknowledged and a SYN-ACK nobody asked for reset (what a host
     /// stack does), anything else dropped.
     async fn other(&mut self, ip: &Ip) {
-        let (IpAddr::V4(from), IpAddr::V4(to)) = (ip.src, ip.dst) else {
-            return;
-        };
+        let (from, to) = (ip.src, ip.dst);
         let Some(t) = tcp_of(ip) else { return };
         if t.flags & RST != 0 {
             return;
         }
-        if t.flags & (SYN | ACK) == SYN | ACK {
-            let p = tcp4(to, from, t.dp, t.sp, RST, t.ack, 0, None, &[]);
-            self.send(&p).await;
+        let p = if t.flags & (SYN | ACK) == SYN | ACK {
+            tcp_seg(to, from, t.dp, t.sp, RST, t.ack, 0, false, &[])
         } else if t.flags & FIN != 0 {
             let ack = t.seq.wrapping_add(t.payload.len() as u32).wrapping_add(1);
-            let p = tcp4(to, from, t.dp, t.sp, ACK, t.ack, ack, None, &[]);
+            tcp_seg(to, from, t.dp, t.sp, ACK, t.ack, ack, false, &[])
+        } else {
+            None
+        };
+        if let Some(p) = p {
             self.send(&p).await;
         }
+    }
+
+    /// A segment of the connection `o` (its families checked by `tcp`).
+    fn seg(o: &TcpStep<'_>, sp: u16, flags: u8, seq: u32, ack: u32, payload: &[u8]) -> Vec<u8> {
+        tcp_seg(
+            o.src,
+            o.dst,
+            sp,
+            o.dport,
+            flags,
+            seq,
+            ack,
+            flags & SYN != 0,
+            payload,
+        )
+        .expect("tcp checked the families")
     }
 
     /// A UDP exchange (kernel_wg.py op_udp, the peer's doUDP): the
@@ -510,15 +631,16 @@ impl RawIp {
         dst: SocketAddr,
         payload: &[u8],
         wait: Duration,
-    ) -> (Vec<Vec<u8>>, bool) {
-        if !self.ensure(wait).await {
-            return (Vec::new(), false);
+    ) -> Result<(Vec<Vec<u8>>, bool), RawFail> {
+        if src.is_ipv4() != dst.is_ipv4() {
+            return Err(RawFail::Family(src, dst.ip()));
         }
+        self.session(wait).await?;
         let sp = self.next_port();
         let p = match (src, dst.ip()) {
             (IpAddr::V4(s), IpAddr::V4(d)) => udp4(s, d, sp, dst.port(), payload),
             (IpAddr::V6(s), IpAddr::V6(d)) => udp6(s, d, sp, dst.port(), payload),
-            _ => panic!("rawip: {src} to {dst}"),
+            _ => return Err(RawFail::Family(src, dst.ip())),
         };
         self.send(&p).await;
         let mut deadline = Instant::now() + wait;
@@ -539,25 +661,32 @@ impl RawIp {
             }
             self.other(&ip).await;
         }
-        (replies, icmp)
+        Ok((replies, icmp))
     }
 
     /// One TCP connection: connect (the SYN again at 1 s and 3 s, as
     /// Linux; a reset = refused, nothing within the timeout = no_answer),
     /// the bytes, the half-close when asked, the read until the peer's
-    /// FIN, a reset or the wait; then closed (FIN) unless reset.
-    pub async fn tcp(&mut self, o: &TcpStep<'_>) -> TcpOut {
-        let none = |how| TcpOut {
-            connect: how,
-            recv: Vec::new(),
-            end: End::Deadline,
+    /// FIN, a reset or the wait; then closed (FIN) unless reset. IPv4 or
+    /// IPv6 (`o.src` and `o.dst` of one family).
+    pub async fn tcp(&mut self, o: &TcpStep<'_>) -> Result<TcpOut, RawFail> {
+        let none = |how| {
+            Ok(TcpOut {
+                connect: how,
+                recv: Vec::new(),
+                end: End::Deadline,
+            })
         };
-        if !self.ensure(o.connect_timeout).await {
-            return none("no_answer");
+        if o.src.is_ipv4() != o.dst.is_ipv4() {
+            return Err(RawFail::Family(o.src, o.dst));
         }
+        self.session(o.connect_timeout).await?;
+        let mss = if o.dst.is_ipv4() { MSS } else { MSS - 20 };
         let sp = o.sport.unwrap_or_else(|| self.next_port());
+        let ours =
+            |ip: &Ip, t: &Tcp| ip.src == o.dst && ip.dst == o.src && t.sp == o.dport && t.dp == sp;
         let iss = self.next_iss();
-        let syn = tcp4(o.src, o.dst, sp, o.dport, SYN, iss, 0, Some(MSS), &[]);
+        let syn = Self::seg(o, sp, SYN, iss, 0, &[]);
         let t0 = Instant::now();
         let give_up = t0 + o.connect_timeout;
         let mut resends = vec![t0 + Duration::from_secs(3), t0 + Duration::from_secs(1)];
@@ -570,36 +699,28 @@ impl RawIp {
                     resends.pop();
                     self.send(&syn).await;
                 }
-                Some(ip) => {
-                    match tcp_of(&ip).filter(|t| {
-                        ip.src == IpAddr::V4(o.dst)
-                            && ip.dst == IpAddr::V4(o.src)
-                            && t.sp == o.dport
-                            && t.dp == sp
-                    }) {
-                        Some(t) if t.flags & RST != 0 => return none("refused"),
-                        Some(t)
-                            if t.flags & (SYN | ACK) == SYN | ACK
-                                && t.ack == iss.wrapping_add(1) =>
-                        {
-                            break t.seq.wrapping_add(1);
-                        }
-                        _ => self.other(&ip).await,
+                Some(ip) => match tcp_of(&ip).filter(|t| ours(&ip, t)) {
+                    Some(t) if t.flags & RST != 0 => return none("refused"),
+                    Some(t)
+                        if t.flags & (SYN | ACK) == SYN | ACK && t.ack == iss.wrapping_add(1) =>
+                    {
+                        break t.seq.wrapping_add(1);
                     }
-                }
+                    _ => self.other(&ip).await,
+                },
             }
         };
         let mut snd = iss.wrapping_add(1);
-        let p = tcp4(o.src, o.dst, sp, o.dport, ACK, snd, rcv, None, &[]);
+        let p = Self::seg(o, sp, ACK, snd, rcv, &[]);
         self.send(&p).await;
-        for chunk in o.send.chunks(usize::from(MSS)) {
-            let p = tcp4(o.src, o.dst, sp, o.dport, PSH | ACK, snd, rcv, None, chunk);
+        for chunk in o.send.chunks(usize::from(mss)) {
+            let p = Self::seg(o, sp, PSH | ACK, snd, rcv, chunk);
             self.send(&p).await;
             snd = snd.wrapping_add(chunk.len() as u32);
         }
         let mut fin_sent = false;
         if o.close_write {
-            let p = tcp4(o.src, o.dst, sp, o.dport, FIN | ACK, snd, rcv, None, &[]);
+            let p = Self::seg(o, sp, FIN | ACK, snd, rcv, &[]);
             self.send(&p).await;
             snd = snd.wrapping_add(1);
             fin_sent = true;
@@ -611,12 +732,7 @@ impl RawIp {
             let Some(ip) = self.next(deadline).await else {
                 break End::Deadline;
             };
-            let Some(t) = tcp_of(&ip).filter(|t| {
-                ip.src == IpAddr::V4(o.dst)
-                    && ip.dst == IpAddr::V4(o.src)
-                    && t.sp == o.dport
-                    && t.dp == sp
-            }) else {
+            let Some(t) = tcp_of(&ip).filter(|t| ours(&ip, t)) else {
                 self.other(&ip).await;
                 continue;
             };
@@ -626,7 +742,7 @@ impl RawIp {
             if t.seq != rcv {
                 // A retransmission (or out of order): the cumulative ACK
                 // again, the bytes not taken.
-                let p = tcp4(o.src, o.dst, sp, o.dport, ACK, snd, rcv, None, &[]);
+                let p = Self::seg(o, sp, ACK, snd, rcv, &[]);
                 self.send(&p).await;
                 continue;
             }
@@ -644,24 +760,24 @@ impl RawIp {
             }
             if t.flags & FIN != 0 {
                 rcv = rcv.wrapping_add(1);
-                let p = tcp4(o.src, o.dst, sp, o.dport, ACK, snd, rcv, None, &[]);
+                let p = Self::seg(o, sp, ACK, snd, rcv, &[]);
                 self.send(&p).await;
                 break End::Fin;
             }
             if !t.payload.is_empty() {
-                let p = tcp4(o.src, o.dst, sp, o.dport, ACK, snd, rcv, None, &[]);
+                let p = Self::seg(o, sp, ACK, snd, rcv, &[]);
                 self.send(&p).await;
             }
         };
         if end != End::Rst && !fin_sent {
-            let p = tcp4(o.src, o.dst, sp, o.dport, FIN | ACK, snd, rcv, None, &[]);
+            let p = Self::seg(o, sp, FIN | ACK, snd, rcv, &[]);
             self.send(&p).await;
         }
-        TcpOut {
+        Ok(TcpOut {
             connect: "connected",
             recv: got,
             end,
-        }
+        })
     }
 
     /// kernel_wg.py probe_tcp: every port open (connected; then closed),
@@ -672,10 +788,8 @@ impl RawIp {
         src: Ipv4Addr,
         dst: Ipv4Addr,
         ports: &[u16],
-    ) -> (Vec<u16>, u64, u64) {
-        if !self.ensure(Duration::from_secs(5)).await {
-            return (Vec::new(), 0, ports.len() as u64);
-        }
+    ) -> Result<(Vec<u16>, u64, u64), RawFail> {
+        self.session(Duration::from_secs(5)).await?;
         let sp = self.next_port();
         let iss = self.next_iss();
         let wanted: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
@@ -734,18 +848,20 @@ impl RawIp {
         let open: Vec<u16> = state.iter().filter(|(_, o)| **o).map(|(p, _)| *p).collect();
         let refused = state.values().filter(|o| !**o).count() as u64;
         let silent = ports.len() as u64 - open.len() as u64 - refused;
-        (open, refused, silent)
+        Ok((open, refused, silent))
     }
 
     /// kernel_wg.py probe_udp: per port unreachable (a port unreachable),
     /// reply or silent, a zero byte to four ports at a time, 1 s for the
     /// answers, 0.25 s between the fours.
-    pub async fn probe_udp(&mut self, src: Ipv4Addr, dst: Ipv4Addr, ports: &[u16]) -> UdpProbe {
+    pub async fn probe_udp(
+        &mut self,
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        ports: &[u16],
+    ) -> Result<UdpProbe, RawFail> {
         let mut out = UdpProbe::default();
-        if !self.ensure(Duration::from_secs(5)).await {
-            out.silent = ports.to_vec();
-            return out;
-        }
+        self.session(Duration::from_secs(5)).await?;
         for chunk in ports.chunks(4) {
             let mut socks = Vec::new();
             for &p in chunk {
@@ -784,15 +900,18 @@ impl RawIp {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        out
+        Ok(out)
     }
 
     /// kernel_wg.py probe_icmp: whether an echo request is answered
     /// within `wait`.
-    pub async fn echo(&mut self, src: Ipv4Addr, dst: Ipv4Addr, wait: Duration) -> bool {
-        if !self.ensure(Duration::from_secs(5)).await {
-            return false;
-        }
+    pub async fn echo(
+        &mut self,
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        wait: Duration,
+    ) -> Result<bool, RawFail> {
+        self.session(Duration::from_secs(5)).await?;
         self.echo_id = self.echo_id.wrapping_add(1);
         let id = self.echo_id;
         let p = icmp4_echo(src, dst, id, 1, b"wg-replay-echo");
@@ -800,11 +919,11 @@ impl RawIp {
         let until = Instant::now() + wait;
         while let Some(ip) = self.next(until).await {
             if ip.src == IpAddr::V4(dst) && echo_reply_of(&ip) == Some(id) {
-                return true;
+                return Ok(true);
             }
             self.other(&ip).await;
         }
-        false
+        Ok(false)
     }
 }
 
@@ -820,7 +939,9 @@ pub fn checksums_ok(p: &[u8]) -> bool {
         (IpAddr::V4(s), IpAddr::V4(d), 6 | 17) => {
             fold(sum(l4, pseudo4(s, d, ip.proto, l4.len()))) == 0
         }
-        (IpAddr::V6(s), IpAddr::V6(d), 17) => fold(sum(l4, pseudo6(s, d, 17, l4.len()))) == 0,
+        (IpAddr::V6(s), IpAddr::V6(d), 6 | 17) => {
+            fold(sum(l4, pseudo6(s, d, ip.proto, l4.len()))) == 0
+        }
         (_, _, 1) => fold(sum(l4, 0)) == 0,
         _ => false,
     };

@@ -89,6 +89,9 @@ mod rawip;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::str::FromStr;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -152,6 +155,13 @@ fn replay_tunnel() {
             "replay_tunnel: the committed export's split (driven, structural)"
         );
     }
+    // Every driven step's fields parse and its preconditions hold, before
+    // anything starts (on every platform, so not first found on Linux).
+    let errors = driven_field_errors(&export);
+    assert!(
+        errors.is_empty(),
+        "replay_tunnel: driven steps the replay can't drive: {errors:#?}"
+    );
     #[cfg(unix)]
     unix::replay(&export, committed);
     #[cfg(not(unix))]
@@ -329,6 +339,429 @@ fn labels(structural: &BTreeMap<String, usize>) -> String {
         .join(", ")
 }
 
+// --- the driven steps' fields, parsed before anything runs -------------
+
+/// Python truthiness of a JSON value.
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// scenarios.client_allowed_ips for a people client.
+fn allowed_ips(c: &Value) -> Vec<String> {
+    if let Some(a) = c["allowed_ips"].as_array() {
+        return a
+            .iter()
+            .map(|x| x.as_str().unwrap_or("").to_string())
+            .collect();
+    }
+    let mut out = vec!["10.213.0.0/22".to_string()];
+    if c.get("ipv6").is_some_and(|v| !v.is_null()) {
+        out.push("fd00:213::/64".into());
+    }
+    out
+}
+
+/// An AllowedIPs prefix.
+fn prefix(p: &str) -> Result<(IpAddr, u32), String> {
+    let bad = || format!("allowed_ips {p:?} doesn't parse");
+    let (net, bits) = p.split_once('/').ok_or_else(bad)?;
+    let net: IpAddr = net.parse().map_err(|_| bad())?;
+    let bits: u32 = bits.parse().map_err(|_| bad())?;
+    let max = if net.is_ipv4() { 32 } else { 128 };
+    if bits > max {
+        return Err(bad());
+    }
+    Ok((net, bits))
+}
+
+/// Whether `ip` is in one of the client's AllowedIPs (its kernel's
+/// routes: outside them nothing is sent). A prefix that doesn't parse
+/// routes nothing (`driven_field_errors` refuses it first).
+fn routed(c: &Value, ip: IpAddr) -> bool {
+    allowed_ips(c).iter().any(|p| match (ip, prefix(p)) {
+        (IpAddr::V4(a), Ok((IpAddr::V4(n), bits))) => {
+            let m = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+            u32::from(a) & m == u32::from(n) & m
+        }
+        (IpAddr::V6(a), Ok((IpAddr::V6(n), bits))) => {
+            let m = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+            u128::from(a) & m == u128::from(n) & m
+        }
+        _ => false,
+    })
+}
+
+/// kernel_wg.py parse_ports.
+fn parse_ports(spec: &str) -> Result<Vec<u16>, String> {
+    let mut out = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (lo, hi) = part.split_once('-').unwrap_or((part, part));
+        let bad = || format!("ports {spec:?}: {part:?} doesn't parse");
+        let lo: u16 = lo.parse().map_err(|_| bad())?;
+        let hi: u16 = hi.parse().map_err(|_| bad())?;
+        if lo > hi {
+            return Err(bad());
+        }
+        out.extend(lo..=hi);
+    }
+    Ok(out)
+}
+
+fn text<'a>(st: &'a Value, k: &str) -> Result<&'a str, String> {
+    st[k]
+        .as_str()
+        .ok_or_else(|| format!("{k}: missing or not a string ({})", st[k]))
+}
+
+fn parsed<T: FromStr>(st: &Value, k: &str) -> Result<T, String> {
+    let s = text(st, k)?;
+    s.parse()
+        .map_err(|_| format!("{k}: {s:?} doesn't parse as {}", std::any::type_name::<T>()))
+}
+
+fn parsed_opt<T: FromStr>(st: &Value, k: &str) -> Result<Option<T>, String> {
+    match st.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => parsed(st, k).map(Some),
+    }
+}
+
+fn hex_of(st: &Value, k: &str, required: bool) -> Result<Vec<u8>, String> {
+    match st.get(k) {
+        None | Some(Value::Null) if !required => Ok(Vec::new()),
+        _ => hex::decode(text(st, k)?).map_err(|e| format!("{k}: not hex ({e})")),
+    }
+}
+
+fn ms(st: &Value, k: &str, default: u64) -> Result<Duration, String> {
+    match st.get(k) {
+        None | Some(Value::Null) => Ok(Duration::from_millis(default)),
+        Some(v) => v
+            .as_u64()
+            .map(Duration::from_millis)
+            .ok_or_else(|| format!("{k}: {v} isn't a whole number of milliseconds")),
+    }
+}
+
+/// A bound source must be of the destination's family.
+fn same_family(dst: IpAddr, bound: Option<IpAddr>) -> Result<(), String> {
+    match bound {
+        Some(b) if b.is_ipv4() != dst.is_ipv4() => {
+            Err(format!("src {b} and dst {dst} are of different families"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A raw-packet step's fields (the kernel client's / wireguard-go peer's
+/// udp, tcp, probe and route_src), parsed: whatever doesn't parse is an
+/// error naming it before the replay starts, never a panic in the middle
+/// of it (review r1 Critical 1: an IPv6 tcp target read as IPv4).
+#[derive(Debug)]
+enum RawArgs {
+    RouteSrc {
+        dst: Ipv4Addr,
+        src: Ipv4Addr,
+    },
+    Udp {
+        dst: SocketAddr,
+        bound: Option<IpAddr>,
+        payload: Vec<u8>,
+        wait: Duration,
+    },
+    Tcp {
+        dst: SocketAddr,
+        bound: Option<IpAddr>,
+        sport: Option<u16>,
+        send: Vec<u8>,
+        close_write: bool,
+        wait: Duration,
+        idle: Duration,
+        http: bool,
+    },
+    /// kernel_wg.py's probes are IPv4 (an IPv6 target is refused here).
+    Probe {
+        dst: Ipv4Addr,
+        bound: Option<Ipv4Addr>,
+        tcp: Option<Vec<u16>>,
+        udp: Option<Vec<u16>>,
+        icmp: bool,
+    },
+}
+
+fn raw_args(st: &Value) -> Result<RawArgs, String> {
+    Ok(match text(st, "do")? {
+        "route_src" => RawArgs::RouteSrc {
+            dst: parsed(st, "dst")?,
+            src: parsed(st, "src")?,
+        },
+        "udp" => {
+            let dst: SocketAddr = parsed(st, "dst")?;
+            let bound = parsed_opt(st, "src")?;
+            same_family(dst.ip(), bound)?;
+            RawArgs::Udp {
+                dst,
+                bound,
+                payload: hex_of(st, "hex", true)?,
+                wait: ms(st, "wait_ms", 1500)?,
+            }
+        }
+        "tcp" => {
+            let dst: SocketAddr = parsed(st, "dst")?;
+            let bound = parsed_opt(st, "src")?;
+            same_family(dst.ip(), bound)?;
+            let sport = match st.get("sport") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .and_then(|p| u16::try_from(p).ok())
+                        .ok_or_else(|| format!("sport: {v} isn't a port"))?,
+                ),
+            };
+            RawArgs::Tcp {
+                dst,
+                bound,
+                sport,
+                send: hex_of(st, "send", false)?,
+                close_write: truthy(st.get("close_write")),
+                wait: ms(st, "wait_ms", 2000)?,
+                idle: ms(st, "idle_ms", 0)?,
+                http: truthy(st.get("http")),
+            }
+        }
+        "probe" => {
+            let dst: Ipv4Addr = parsed(st, "dst")
+                .map_err(|e| format!("{e} (the raw probes are IPv4, as kernel_wg.py's)"))?;
+            let tcp = match st.get("tcp") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(text(st, "tcp")?).filter(|s| !s.is_empty()),
+            };
+            let udp = match st.get("udp") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let a = v
+                        .as_array()
+                        .ok_or_else(|| format!("udp: {v} isn't a list"))?;
+                    let ports = a
+                        .iter()
+                        .map(|p| {
+                            p.as_u64()
+                                .and_then(|p| u16::try_from(p).ok())
+                                .ok_or_else(|| format!("udp: {p} isn't a port"))
+                        })
+                        .collect::<Result<Vec<u16>, String>>()?;
+                    Some(ports).filter(|p| !p.is_empty())
+                }
+            };
+            RawArgs::Probe {
+                dst,
+                bound: parsed_opt(st, "src")?,
+                tcp: tcp.map(parse_ports).transpose()?,
+                udp,
+                icmp: truthy(st.get("icmp")),
+            }
+        }
+        d => return Err(format!("{d} isn't a raw-packet step")),
+    })
+}
+
+/// A people client's fields the replay reads (key, address, AllowedIPs).
+fn client_errors(c: &Value) -> Result<(), String> {
+    c["key"].as_u64().ok_or("key: not a number")?;
+    parsed::<Ipv4Addr>(c, "ip")?;
+    parsed_opt::<Ipv6Addr>(c, "ipv6")?;
+    if c.get("allowed_ips").is_some_and(|v| !v.is_null()) {
+        c["allowed_ips"]
+            .as_array()
+            .ok_or("allowed_ips: not a list")?
+            .iter()
+            .try_for_each(|p| prefix(p.as_str().unwrap_or("")).map(|_| ()))?;
+    }
+    Ok(())
+}
+
+/// Every driven step's fields through the replay's own parsers (on every
+/// platform, `every_driven_step_parses`; and before a replay starts):
+/// "<case>/<step>: <why>" for each that wouldn't parse or couldn't be
+/// driven as planned. A raw step also needs its client's last handshake
+/// before it recorded true by Go: its packet is then always sent (a raw
+/// handshake failure is the replay's failure, never read as silence).
+fn driven_field_errors(export: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in export["cases"].as_array().map_or(&[][..], Vec::as_slice) {
+        let case = &c["case"];
+        if case["profile"].as_str() != Some("people") {
+            continue;
+        }
+        let name = case["name"].as_str().unwrap_or("?");
+        let clients: BTreeMap<&str, &Value> = case["clients"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|x| Some((x["name"].as_str()?, x)))
+            .collect();
+        for (n, cl) in &clients {
+            if let Err(e) = client_errors(cl) {
+                out.push(format!("{name}: client {n}: {e}"));
+            }
+        }
+        let defs = case["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        let recs = c["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut shook: BTreeMap<&str, bool> = BTreeMap::new();
+        for ((st, rec), driven) in defs.iter().zip(recs).zip(plan(c)) {
+            let step = st["name"].as_str().unwrap_or("?");
+            let client = st["client"].as_str();
+            let cl = client.and_then(|n| clients.get(n).copied());
+            let kind = cl.and_then(|c| c["kind"].as_str()).unwrap_or("-");
+            let what = st["do"].as_str().unwrap_or("");
+            if what == "handshake" {
+                if let Some(n) = client {
+                    shook.insert(n, rec["go"]["outcome"]["handshake"] == true);
+                }
+            }
+            if !driven {
+                continue;
+            }
+            let mut err = |e: String| out.push(format!("{name}/{step}: {e}"));
+            if client.is_some() && cl.is_none() {
+                err(format!("client {client:?} isn't one of the case's"));
+                continue;
+            }
+            let check = match what {
+                "doc" => st.get("vpn").map(|_| ()).ok_or_else(|| s("no vpn")),
+                "sleep" => st["s"]
+                    .as_f64()
+                    .map(|_| ())
+                    .ok_or_else(|| s("s: not a number")),
+                "handshake" => ms(st, "wait_ms", 10000).map(|_| ()),
+                "probe" | "dns" if kind == "vpnclient" => vpn_args(st),
+                "udp" | "tcp" | "probe" | "route_src" => {
+                    raw_check(st, cl, client.is_some_and(|n| shook.get(n) == Some(&true)))
+                }
+                d => Err(format!("{d} ({kind}) is planned but has no driver")),
+            };
+            if let Err(e) = check {
+                err(e);
+            }
+        }
+    }
+    out
+}
+
+fn s(x: &str) -> String {
+    x.to_string()
+}
+
+/// A vpn-client probe's / dns query's fields (its argv).
+fn vpn_args(st: &Value) -> Result<(), String> {
+    match text(st, "do")? {
+        "probe" => {
+            parsed::<IpAddr>(st, "dst")?;
+            parse_ports(text(st, "tcp")?).map(|_| ())
+        }
+        _ => text(st, "qname").and(text(st, "type")).map(|_| ()),
+    }
+}
+
+/// A raw step's fields, its client's device and address family, routing
+/// (a udp step outside the routes has no recorded meaning) and the
+/// session it needs.
+fn raw_check(st: &Value, cl: Option<&Value>, shook: bool) -> Result<(), String> {
+    let cl = cl.ok_or("a raw step without a client")?;
+    if !matches!(cl["kind"].as_str(), Some("kernel" | "wgpeer")) {
+        return Err(format!("a raw step for a {} client", cl["kind"]));
+    }
+    let args = raw_args(st)?;
+    let v6_src = |dst: SocketAddr, bound: Option<IpAddr>| match dst {
+        SocketAddr::V6(_) if bound.is_none() && cl["ipv6"].as_str().is_none() => {
+            Err(format!("an IPv6 target {dst} from a client without IPv6"))
+        }
+        _ => Ok(()),
+    };
+    match &args {
+        RawArgs::Udp { dst, bound, .. } => {
+            v6_src(*dst, *bound)?;
+            if !routed(cl, dst.ip()) {
+                return Err(format!("udp to {dst} outside the client's routes"));
+            }
+        }
+        RawArgs::Tcp { dst, bound, .. } => v6_src(*dst, *bound)?,
+        RawArgs::RouteSrc { .. } | RawArgs::Probe { .. } => {}
+    }
+    let sends = !matches!(args, RawArgs::RouteSrc { .. });
+    if sends && !shook {
+        return Err(s(
+            "no recorded handshake of its client before it: a raw handshake failure \
+             couldn't be told from the server's silence",
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_driven_step_parses() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT);
+    let export: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let errors = driven_field_errors(&export);
+    assert!(errors.is_empty(), "{errors:#?}");
+    // The IPv6 target the review found (reachability_people/k1_ipv6_tcp)
+    // parses as one.
+    let st = serde_json::json!({"do": "tcp", "dst": "[fd00:213::1]:443", "send": "70696e670a"});
+    match raw_args(&st) {
+        Ok(RawArgs::Tcp {
+            dst: SocketAddr::V6(d),
+            ..
+        }) => assert_eq!(d.port(), 443),
+        other => panic!("{other:?}"),
+    }
+    // And the checker isn't vacuous: what would have panicked is named.
+    for (bad, why) in [
+        (
+            serde_json::json!({"do": "probe", "dst": "fd00:213::1"}),
+            "IPv4",
+        ),
+        (serde_json::json!({"do": "tcp", "dst": "10.213.0.1"}), "dst"),
+        (
+            serde_json::json!({"do": "udp", "dst": "[fd00:213::1]:53", "src": "10.213.0.6", "hex": ""}),
+            "families",
+        ),
+        (
+            serde_json::json!({"do": "udp", "dst": "10.213.0.1:53", "hex": "zz"}),
+            "hex",
+        ),
+        (
+            serde_json::json!({"do": "tcp", "dst": "10.213.0.1:1", "sport": 70000}),
+            "sport",
+        ),
+        (
+            serde_json::json!({"do": "probe", "dst": "10.213.0.1", "tcp": "9-1"}),
+            "ports",
+        ),
+    ] {
+        let e = raw_args(&bad).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+    let kernel = serde_json::json!({"kind": "kernel", "ip": "10.213.0.6", "key": 41});
+    let tcp6 = serde_json::json!({"do": "tcp", "dst": "[fd00:213::1]:443"});
+    assert!(
+        raw_check(&tcp6, Some(&kernel), true).is_err(),
+        "no IPv6 address"
+    );
+    let tcp4 = serde_json::json!({"do": "tcp", "dst": "10.213.0.1:443"});
+    assert!(raw_check(&tcp4, Some(&kernel), true).is_ok());
+    assert!(
+        raw_check(&tcp4, Some(&kernel), false).is_err(),
+        "no handshake before"
+    );
+}
+
 #[test]
 fn check_export_refuses_failures() {
     let ok = serde_json::json!({"version": 1, "counts": {"failures": 0, "critical": 0, "steps": 1},
@@ -359,8 +792,9 @@ fn check_export_refuses_failures() {
 #[cfg(unix)]
 mod unix {
     use super::fake_dns::{answer, dns_encode, Dns};
-    use super::rawip::{RawIp, TcpStep};
+    use super::rawip::{RawFail, RawIp, TcpStep};
     use super::support::Client;
+    use super::{allowed_ips, routed, truthy, RawArgs};
     use serde_json::{json, Map, Value};
     use std::collections::BTreeMap;
     use std::io::{Read, Write};
@@ -727,7 +1161,25 @@ mod unix {
 
     #[test]
     fn the_raw_packets_checksum() {
-        use super::rawip::{checksums_ok, icmp4_echo, tcp4, udp4, udp6, PSH, SYN};
+        use super::rawip::{checksums_ok, icmp4_echo, tcp4, tcp6, udp4, udp6, PSH, SYN};
+        let (a6, b6) = (
+            "fd00:213::6".parse().unwrap(),
+            "fd00:213::1".parse().unwrap(),
+        );
+        assert!(checksums_ok(&tcp6(
+            a6,
+            b6,
+            41000,
+            443,
+            SYN,
+            7,
+            0,
+            Some(1220),
+            &[]
+        )));
+        assert!(checksums_ok(&tcp6(
+            a6, b6, 41000, 443, PSH, 7, 9, None, b"odd"
+        )));
         let (a, b) = (Ipv4Addr::new(10, 213, 0, 5), Ipv4Addr::new(10, 213, 0, 1));
         assert!(checksums_ok(&tcp4(
             a,
@@ -777,7 +1229,7 @@ mod unix {
         // The listeners come up with the serve task.
         let mut probed = (Vec::new(), 0, 0);
         for _ in 0..50 {
-            probed = raw.probe_tcp(me, wg_ip, &[9, 53, 80, 443]).await;
+            probed = raw.probe_tcp(me, wg_ip, &[9, 53, 80, 443]).await.unwrap();
             if probed.0.len() == 3 {
                 break;
             }
@@ -785,9 +1237,9 @@ mod unix {
         }
         assert_eq!(probed, (vec![53, 80, 443], 1, 0), "the TCP probe");
         let step = |src: Ipv4Addr, dport: u16, send: &'static [u8], wait_s: u64| TcpStep {
-            src,
+            src: IpAddr::V4(src),
             sport: None,
-            dst: wg_ip,
+            dst: IpAddr::V4(wg_ip),
             dport,
             send,
             close_write: false,
@@ -797,17 +1249,23 @@ mod unix {
             connect_timeout: Duration::from_secs(wait_s),
         };
         let get = b"GET /x?y=1 HTTP/1.1\r\nHost: people.portcullis.test\r\n\r\n";
-        let out = raw.tcp(&step(me, 80, get, 2)).await;
+        let out = raw.tcp(&step(me, 80, get, 2)).await.unwrap();
         assert_eq!(out.connect, "connected");
         assert!(
             out.recv.starts_with(b"HTTP/1.1 308 "),
             "{}",
             String::from_utf8_lossy(&out.recv)
         );
-        let bad = raw.tcp(&step(me, 80, b"\x00\x01\x02\r\n\r\n", 2)).await;
+        let bad = raw
+            .tcp(&step(me, 80, b"\x00\x01\x02\r\n\r\n", 2))
+            .await
+            .unwrap();
         assert!(bad.recv.starts_with(b"HTTP/1.1 400 "), "a 400");
         assert_eq!(bad.end.kernel(), "fin", "the 400 closes");
-        assert_eq!(raw.tcp(&step(me, 9, b"", 2)).await.connect, "refused");
+        assert_eq!(
+            raw.tcp(&step(me, 9, b"", 2)).await.unwrap().connect,
+            "refused"
+        );
         let (rep, icmp) = raw
             .udp(
                 IpAddr::V4(me),
@@ -815,7 +1273,8 @@ mod unix {
                 &[0],
                 Duration::from_millis(1500),
             )
-            .await;
+            .await
+            .unwrap();
         assert!(rep.is_empty() && icmp, "udp :9 is a port unreachable");
         let q = hex::decode("1234010000010000000000000a706f727463756c6c697304746573740000010001")
             .unwrap();
@@ -826,21 +1285,28 @@ mod unix {
                 &q,
                 Duration::from_millis(1500),
             )
-            .await;
+            .await
+            .unwrap();
         assert_eq!((rep.len(), icmp), (1, false), "a DNS query is answered");
-        let u = raw.probe_udp(me, wg_ip, &[9, 53]).await;
+        let u = raw.probe_udp(me, wg_ip, &[9, 53]).await.unwrap();
         assert_eq!(
             (u.unreachable, u.reply, u.silent),
             (vec![9], vec![], vec![53]),
             "the UDP probe"
         );
         assert!(
-            raw.echo(me, wg_ip, Duration::from_millis(1500)).await,
+            raw.echo(me, wg_ip, Duration::from_millis(1500))
+                .await
+                .unwrap(),
             "echo"
         );
-        // A spoofed source is dropped (cryptokey routing), whatever it is.
+        // A spoofed source is dropped (cryptokey routing), whatever it is:
+        // the packets were sent (a session), nothing came back.
         let spoof = Ipv4Addr::new(10, 213, 0, 200);
-        assert_eq!(raw.tcp(&step(spoof, 80, get, 1)).await.connect, "no_answer");
+        assert_eq!(
+            raw.tcp(&step(spoof, 80, get, 1)).await.unwrap().connect,
+            "no_answer"
+        );
         let (rep, icmp) = raw
             .udp(
                 IpAddr::V4(spoof),
@@ -848,15 +1314,48 @@ mod unix {
                 &[0],
                 Duration::from_millis(500),
             )
-            .await;
+            .await
+            .unwrap();
         assert!(rep.is_empty() && !icmp, "a spoofed datagram");
         assert!(
-            !raw.echo(spoof, wg_ip, Duration::from_millis(500)).await,
+            !raw.echo(spoof, wg_ip, Duration::from_millis(500))
+                .await
+                .unwrap(),
             "a spoofed echo"
         );
+        // IPv6 TCP (reachability_people/k1_ipv6_tcp's shape): the doc's
+        // peer has no IPv6 address, so its IPv6 source is dropped too.
+        let me6: std::net::Ipv6Addr = "fd00:213::5".parse().unwrap();
+        let wg6: std::net::Ipv6Addr = "fd00:213::1".parse().unwrap();
+        let mut s6 = step(me, 443, b"ping\n", 1);
+        (s6.src, s6.dst) = (IpAddr::V6(me6), IpAddr::V6(wg6));
+        assert_eq!(raw.tcp(&s6).await.unwrap().connect, "no_answer");
+        // Mixed families are the client's error, not a packet.
+        let mut mixed = step(me, 443, b"", 1);
+        mixed.dst = IpAddr::V6(wg6);
+        assert!(matches!(raw.tcp(&mixed).await, Err(RawFail::Family(..))));
         raw.route_src(wg_ip, spoof);
         assert_eq!(raw.src_for(wg_ip, None), spoof);
         assert_eq!(raw.src_for(wg_ip, Some(me)), me);
+        // A key the doc doesn't hold: its handshake isn't answered, and
+        // that is the raw client's NoSession, never an empty result.
+        let stranger = Client::new(srv_pub, server).await;
+        let mut other = RawIp::new(stranger, Ipv4Addr::new(10, 213, 0, 9), None);
+        let mut s = step(me, 80, get, 1);
+        s.src = IpAddr::V4(Ipv4Addr::new(10, 213, 0, 9));
+        assert_eq!(other.tcp(&s).await.err(), Some(RawFail::NoSession));
+        assert_eq!(
+            other
+                .udp(
+                    IpAddr::V4(Ipv4Addr::new(10, 213, 0, 9)),
+                    SocketAddr::from((wg_ip, 53)),
+                    &q,
+                    Duration::from_millis(500),
+                )
+                .await
+                .err(),
+            Some(RawFail::NoSession)
+        );
         serve.abort();
     }
 
@@ -938,30 +1437,6 @@ mod unix {
         ));
         std::fs::write(&tmp, data).unwrap();
         std::fs::rename(&tmp, path).unwrap();
-    }
-
-    /// scenarios.client_allowed_ips for a people client.
-    fn allowed_ips(c: &Value) -> Vec<String> {
-        if let Some(a) = c["allowed_ips"].as_array() {
-            return a.iter().map(|x| x.as_str().unwrap().to_string()).collect();
-        }
-        let mut out = vec!["10.213.0.0/22".to_string()];
-        if c.get("ipv6").is_some_and(|v| !v.is_null()) {
-            out.push("fd00:213::/64".into());
-        }
-        out
-    }
-
-    /// Python truthiness of a JSON value.
-    fn truthy(v: Option<&Value>) -> bool {
-        match v {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-            Some(Value::String(s)) => !s.is_empty(),
-            Some(Value::Array(a)) => !a.is_empty(),
-            Some(Value::Object(o)) => !o.is_empty(),
-        }
     }
 
     /// run.py VpnClient.run: one vpn-client process (a fresh device), the
@@ -1103,30 +1578,6 @@ mod unix {
 
     // --- the kernel client and the wireguard-go peer on raw packets -------
 
-    fn ms(st: &Value, key: &str, default: u64) -> Duration {
-        Duration::from_millis(st.get(key).and_then(Value::as_u64).unwrap_or(default))
-    }
-
-    /// Whether `ip` is in one of the client's AllowedIPs (its kernel's
-    /// routes: outside them nothing is sent).
-    fn routed(c: &Value, ip: IpAddr) -> bool {
-        allowed_ips(c).iter().any(|p| {
-            let (net, bits) = p.split_once('/').unwrap();
-            let bits: u32 = bits.parse().unwrap();
-            match (ip, net.parse::<IpAddr>().unwrap()) {
-                (IpAddr::V4(a), IpAddr::V4(n)) => {
-                    let m = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
-                    u32::from(a) & m == u32::from(n) & m
-                }
-                (IpAddr::V6(a), IpAddr::V6(n)) => {
-                    let m = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
-                    u128::from(a) & m == u128::from(n) & m
-                }
-                _ => false,
-            }
-        })
-    }
-
     /// kernel_wg.py summarize.
     fn summarize(out: &mut Map<String, Value>, b: &[u8]) {
         use sha2::Digest;
@@ -1161,54 +1612,69 @@ mod unix {
     }
 
     /// run.py Kernel / WgPeer udp, tcp, probe and route_src (do_tcp's
-    /// http normalisation included), on the client's raw device.
-    async fn raw_step(r: &mut RawIp, c: &Value, st: &Value) -> Value {
+    /// http normalisation included), on the client's raw device. An
+    /// `Err` is the replay's own failure (fields that don't parse — the
+    /// export was checked by `driven_field_errors` first —, or the raw
+    /// client's handshake not answered: its packet never sent, which is
+    /// never read as the server's silence).
+    async fn raw_step(r: &mut RawIp, c: &Value, st: &Value) -> Result<Value, String> {
         let kernel = c["kind"] == "kernel";
-        let bound = st
-            .get("src")
-            .and_then(Value::as_str)
-            .map(|s| s.parse::<Ipv4Addr>().unwrap());
-        match st["do"].as_str().unwrap() {
-            "route_src" => {
-                let ip = |k: &str| st[k].as_str().unwrap().parse::<Ipv4Addr>().unwrap();
-                r.route_src(ip("dst"), ip("src"));
+        // The source a socket to `dst` takes: the bound one, the route's
+        // (IPv4), the client's address of that family.
+        let src_of = |r: &RawIp, dst: IpAddr, bound: Option<IpAddr>| match (dst, bound) {
+            (_, Some(b)) => Ok(b),
+            (IpAddr::V4(d), None) => Ok(IpAddr::V4(r.src_for(d, None))),
+            (IpAddr::V6(_), None) => r
+                .ip6
+                .map(IpAddr::V6)
+                .ok_or_else(|| format!("an IPv6 target {dst} from a client without IPv6")),
+        };
+        let fail = |e: RawFail| e.to_string();
+        Ok(match super::raw_args(st)? {
+            RawArgs::RouteSrc { dst, src } => {
+                r.route_src(dst, src);
                 json!({})
             }
-            "udp" => {
-                let dst: SocketAddr = st["dst"].as_str().unwrap().parse().unwrap();
-                assert!(
-                    routed(c, dst.ip()),
-                    "a udp step outside the client's routes"
-                );
-                let src = match dst {
-                    SocketAddr::V4(a) => IpAddr::V4(r.src_for(*a.ip(), bound)),
-                    SocketAddr::V6(_) => IpAddr::V6(r.ip6.expect("an IPv6 step's client address")),
-                };
-                let payload = hex::decode(st["hex"].as_str().unwrap()).unwrap();
-                let (replies, icmp) = r.udp(src, dst, &payload, ms(st, "wait_ms", 1500)).await;
+            RawArgs::Udp {
+                dst,
+                bound,
+                payload,
+                wait,
+            } => {
+                if !routed(c, dst.ip()) {
+                    return Err(format!("udp to {dst} outside the client's routes"));
+                }
+                let src = src_of(r, dst.ip(), bound)?;
+                let (replies, icmp) = r.udp(src, dst, &payload, wait).await.map_err(fail)?;
                 let replies: Vec<String> = replies.iter().map(hex::encode).collect();
                 // WgPeer.udp: never an ICMP error.
                 json!({"replies": replies, "icmp_unreachable": kernel && icmp})
             }
-            "tcp" => {
-                let dst: std::net::SocketAddrV4 = st["dst"].as_str().unwrap().parse().unwrap();
-                let send =
-                    hex::decode(st.get("send").and_then(Value::as_str).unwrap_or("")).unwrap();
+            RawArgs::Tcp {
+                dst,
+                bound,
+                sport,
+                send,
+                close_write,
+                wait,
+                idle,
+                http,
+            } => {
                 let o = TcpStep {
-                    src: r.src_for(*dst.ip(), bound),
-                    sport: st.get("sport").and_then(Value::as_u64).map(|p| p as u16),
-                    dst: *dst.ip(),
+                    src: src_of(r, dst.ip(), bound)?,
+                    sport,
+                    dst: dst.ip(),
                     dport: dst.port(),
                     send: &send,
-                    close_write: truthy(st.get("close_write")),
-                    wait: ms(st, "wait_ms", 2000),
-                    idle: ms(st, "idle_ms", 0),
+                    close_write,
+                    wait,
+                    idle,
                     idle_from_last: !kernel,
                     connect_timeout: Duration::from_secs(3),
                 };
                 let mut out = Map::new();
-                if routed(c, IpAddr::V4(*dst.ip())) {
-                    let t = r.tcp(&o).await;
+                if routed(c, dst.ip()) {
+                    let t = r.tcp(&o).await.map_err(fail)?;
                     out.insert("connect".into(), json!(t.connect));
                     if t.connect == "connected" {
                         let end = if kernel {
@@ -1228,7 +1694,7 @@ mod unix {
                     out.insert("end".into(), json!("no_answer"));
                     summarize(&mut out, b"");
                 }
-                if truthy(st.get("http")) {
+                if http {
                     if let Some(h) = out.get("recv").and_then(Value::as_str) {
                         let b = norm_http(&hex::decode(h).unwrap());
                         let status = std::str::from_utf8(b.get(9..12).unwrap_or(b""))
@@ -1241,30 +1707,33 @@ mod unix {
                 }
                 Value::Object(out)
             }
-            "probe" => {
-                let dst: Ipv4Addr = st["dst"].as_str().unwrap().parse().unwrap();
+            RawArgs::Probe {
+                dst,
+                bound,
+                tcp,
+                udp,
+                icmp,
+            } => {
                 let src = r.src_for(dst, bound);
                 let on_route = routed(c, IpAddr::V4(dst));
                 let mut out = Map::new();
-                if let Some(spec) = st["tcp"].as_str().filter(|s| !s.is_empty()) {
-                    let ports = parse_ports(spec);
+                if let Some(ports) = tcp {
                     out.insert(
                         "tcp".into(),
                         if on_route {
-                            let (open, refused, silent) = r.probe_tcp(src, dst, &ports).await;
+                            let (open, refused, silent) =
+                                r.probe_tcp(src, dst, &ports).await.map_err(fail)?;
                             json!({"open": open, "refused": refused, "silent": silent})
                         } else {
                             json!({"open": [], "refused": 0, "silent": 0, "no_route": ports.len()})
                         },
                     );
                 }
-                if let Some(ports) = st["udp"].as_array().filter(|a| !a.is_empty()) {
-                    let ports: Vec<u16> =
-                        ports.iter().map(|p| p.as_u64().unwrap() as u16).collect();
+                if let Some(ports) = udp {
                     out.insert(
                         "udp".into(),
                         if on_route {
-                            let u = r.probe_udp(src, dst, &ports).await;
+                            let u = r.probe_udp(src, dst, &ports).await.map_err(fail)?;
                             json!({"no_route": [], "reply": u.reply, "silent": u.silent,
                                    "unreachable": u.unreachable})
                         } else {
@@ -1272,10 +1741,14 @@ mod unix {
                         },
                     );
                 }
-                if truthy(st.get("icmp")) {
+                if icmp {
                     let icmp = if !on_route {
                         "no_route"
-                    } else if r.echo(src, dst, Duration::from_millis(1500)).await {
+                    } else if r
+                        .echo(src, dst, Duration::from_millis(1500))
+                        .await
+                        .map_err(fail)?
+                    {
                         "echo"
                     } else {
                         "silent"
@@ -1284,19 +1757,7 @@ mod unix {
                 }
                 Value::Object(out)
             }
-            d => panic!("raw_step: {d}"),
-        }
-    }
-
-    /// kernel_wg.py parse_ports.
-    fn parse_ports(spec: &str) -> Vec<u16> {
-        let mut out = Vec::new();
-        for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let (lo, hi) = part.split_once('-').unwrap_or((part, part));
-            let (lo, hi): (u16, u16) = (lo.parse().unwrap(), hi.parse().unwrap());
-            out.extend(lo..=hi);
-        }
-        out
+        })
     }
 
     #[derive(Default)]
@@ -1390,7 +1851,14 @@ mod unix {
                 _ => {
                     let n = client.unwrap();
                     let r = raws.get_mut(n).unwrap();
-                    w.rt.block_on(raw_step(r, clients[n], st))
+                    match w.rt.block_on(raw_step(r, clients[n], st)) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            t.fails.push(format!("{name}/{step}: {e}"));
+                            t.replayed += 1;
+                            continue;
+                        }
+                    }
                 }
             };
             // run.py's settle before the Traefik records.
