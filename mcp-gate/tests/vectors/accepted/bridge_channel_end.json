@@ -1,0 +1,105 @@
+{
+  "class": "C1",
+  "what": "Fix round 3 (main's ruling, the review's C1 / I1): a session serves tools/call only while its list_changed channel is live (2025-11-25: the standalone GET open or reconnecting within go-sdk's bounds; 2026-07-28: the subscriptions/listen acknowledged and not ended). Each case ends the first session's channel one way, then the companion marks the tool danger destructiveHint (no list_changed can arrive: the channel is gone) and the person calls danger twice. Go keeps its annotations across l.broken (upstream.go:141-150) and serves a 2026-07-28 session whose listen ended (client.go:1449-1463), so it forwards danger without a confirmation (go_allows: true; a throwaway go-sdk probe, run twice, deleted). Rust drops a session whose channel ended (on a healthy connection at once; a failed one fails its next call as Go's does) and resets the link's annotations, so the next call lists again and danger asks for its confirmation (deny:confirm_unavailable here: no confirmer). go.after: what the companion received after the end, both calls included ('(… closed by the gate)': the companion seeing the gate close that stream). go.decisions / rust.decisions: the two danger calls. rust.channel_end: the start of Rust's list, which equals Go's up to the first call. The budget cases are Rust's own end (Go has no budget: its stream lives on and its list_changed would arrive).",
+  "test": "mcp-gate/tests/bridge_pool.rs channel_end_lists_again",
+  "cases": [
+    {
+      "name": "2025-11-25 budget",
+      "go_allows": false,
+      "go": "no budget: the standalone stream lives on, the companion's list_changed is handled",
+      "rust": {
+        "channel_end": ["(standalone closed by the gate)", "DELETE"],
+        "channel_end_unordered": true,
+        "decisions": ["deny:confirm_unavailable 0", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2025-11-25 decode",
+      "go_allows": true,
+      "go": {
+        "after": ["DELETE", "(standalone closed by the gate)", "POST initialize", "GET", "POST notifications/initialized", "POST tools/call danger"],
+        "decisions": ["deny:upstream 502", "allow 200"]
+      },
+      "rust": {
+        "channel_end": ["DELETE", "(standalone closed by the gate)"],
+        "channel_end_unordered": true,
+        "decisions": ["deny:upstream 502", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2025-11-25 eof past the cap",
+      "go_allows": true,
+      "go": {
+        "after": ["GET", "GET", "GET", "GET", "GET", "DELETE", "POST initialize", "GET", "POST notifications/initialized", "POST tools/call danger"],
+        "decisions": ["deny:upstream 502", "allow 200"]
+      },
+      "rust": {
+        "channel_end": ["GET", "GET", "GET", "GET", "GET", "DELETE"],
+        "channel_end_unordered": false,
+        "decisions": ["deny:upstream 502", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2025-11-25 refused reconnect",
+      "go_allows": true,
+      "go": {
+        "after": ["GET", "POST initialize", "GET", "POST notifications/initialized", "POST tools/call danger"],
+        "decisions": ["deny:upstream 502", "allow 200"]
+      },
+      "rust": {
+        "channel_end": ["GET"],
+        "channel_end_unordered": false,
+        "decisions": ["deny:upstream 502", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2026-07-28 budget",
+      "go_allows": false,
+      "go": "no budget: the listen lives on, the companion's list_changed is handled",
+      "rust": {
+        "channel_end": ["(listen closed by the gate)"],
+        "channel_end_unordered": true,
+        "decisions": ["deny:confirm_unavailable 0", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2026-07-28 decode",
+      "go_allows": true,
+      "go": {
+        "after": ["POST tools/call danger", "POST tools/call danger"],
+        "decisions": ["allow 200", "allow 200"]
+      },
+      "rust": {
+        "channel_end": ["(listen closed by the gate)"],
+        "channel_end_unordered": true,
+        "decisions": ["deny:confirm_unavailable 0", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2026-07-28 eof",
+      "go_allows": true,
+      "go": {
+        "after": ["POST tools/call danger", "POST tools/call danger"],
+        "decisions": ["allow 200", "allow 200"]
+      },
+      "rust": {
+        "channel_end": [],
+        "channel_end_unordered": true,
+        "decisions": ["deny:confirm_unavailable 0", "deny:confirm_unavailable 0"]
+      }
+    },
+    {
+      "name": "2026-07-28 result",
+      "go_allows": true,
+      "go": {
+        "after": ["POST tools/call danger", "POST tools/call danger"],
+        "decisions": ["allow 200", "allow 200"]
+      },
+      "rust": {
+        "channel_end": [],
+        "channel_end_unordered": true,
+        "decisions": ["deny:confirm_unavailable 0", "deny:confirm_unavailable 0"]
+      }
+    }
+  ]
+}

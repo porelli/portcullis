@@ -566,6 +566,69 @@ async fn budget_refusal_is_per_call() {
     }
 }
 
+/// m6 (fix round 3): beside a 2025-11-25 JSON cut the running call fails
+/// too, as in Go: go-sdk's handleJSON ends a JSON call it can't fail on
+/// its own with failConnection, and the reader retires every outgoing
+/// call (the probe: slow deny:upstream 502). Neither side lets the
+/// running call through; the lists equal Go's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn json_cut_fails_the_running_call() {
+    let ver = "2025-11-25";
+    let c = pin_in(
+        "bridge_i3_budget_cancel.json",
+        "2025-11-25 json beside a running call",
+    );
+    let up = cut_companion::start(ver, cut_companion::Shape::Json).await;
+    let pool = Pool::new(2 << 20);
+    let p2 = pool.clone();
+    let sn = snapshot(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |c| c.pool = p2).await;
+    let (cs, _) = h.connect("alice", v(ver)).await;
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let n0 = up.seen().len();
+    let slow = call(&cs, "slow", None);
+    let big = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        call(&cs, "big", None).await
+    };
+    let (slow, big) = tokio::join!(slow, big);
+    let e = slow.expect_err("the running call failed with the connection");
+    assert!(e.text().contains("Gitea is unavailable right now"), "{e:?}");
+    let big = big.unwrap();
+    assert!(big.is_error);
+    assert_eq!(
+        result_text(&big),
+        mcp_gate::bridge::identity::ERR_RESULT_BUDGET
+    );
+    let mut ev: Vec<String> = h
+        .event_list()
+        .iter()
+        .filter(|e| e.tool == "slow" || e.tool == "big")
+        .map(|e| format!("{} {} {}", e.tool, e.decision, e.upstream_status))
+        .collect();
+    ev.sort();
+    assert_eq!(
+        ev,
+        ["big deny:result_budget 200", "slow deny:upstream 502"],
+        "{:?}",
+        c["rust"]["decision"]
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let n = up.seen().len();
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let max = c["go"]["racy_max"].as_u64().unwrap();
+    let all = up.seen();
+    go_equal(ver, &all[n0..n], &strs(&c["go"]["after_cut"]), max, true);
+    go_equal(ver, &all[n..], &strs(&c["go"]["next_call"]), max, false);
+}
+
 /// The standalone stream's events wait for room up to `BUDGET_WAIT`: with
 /// the pool full for 1.5 s its event waits, nothing is sent upstream, and
 /// it is handled once room frees (pinned in
@@ -574,7 +637,7 @@ async fn budget_refusal_is_per_call() {
 async fn standalone_stream_waits_never_cut() {
     let c = pin_in(
         "bridge_i3_budget_cancel.json",
-        "standalone stream with the pool full",
+        "2025-11-25 standalone stream refused",
     );
     assert!(c["rust"]["test"]
         .as_str()
@@ -630,16 +693,17 @@ async fn standalone_stream_waits_never_cut() {
 /// Fix round 2 (main's addition, the review's m2): a person's standalone
 /// stream can't hold everyone up. Its charges are that person's (her
 /// share), and its event waits for room at most `BUDGET_WAIT`: then that
-/// stream alone is closed as a cancelled read (no reconnect, no DELETE,
-/// her session kept). Meanwhile another person's call gets a prompt
-/// answer (a lease or a prompt refusal), and after the wait his lease.
+/// stream is closed as a cancelled read (no reconnect; fix round 3: its
+/// channel ended, so her session is dropped and her next call lists
+/// again). Meanwhile another person's call gets a prompt answer (a lease
+/// or a prompt refusal), and after the wait his lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn standalone_stream_never_blocks_others() {
     let up = cut_companion::start_with(
         "2025-11-25",
         cut_companion::Shape::Sse,
         cut_companion::Opts {
-            big_standalone: true,
+            channel: cut_companion::Chan::Big,
             ..cut_companion::Opts::default()
         },
     )
@@ -691,17 +755,176 @@ async fn standalone_stream_never_blocks_others() {
         up.seen()
     );
     assert_eq!(pool.share_of("alice"), 0);
-    // Nothing else of hers: no new GET, no DELETE; her session is kept.
+    // Fix round 3: her channel ended, so her session was dropped as Go
+    // drops one (its DELETE); her next call is a fresh session's, listing
+    // the tools again.
+    assert!(
+        eventually(5, || up.seen().iter().any(|m| m == "DELETE")).await,
+        "{:?}",
+        up.seen()
+    );
     let n = up.seen().len();
     let r = call(&alice, "list_issues", None).await.unwrap();
     assert_eq!(result_text(&r), "ok list_issues");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(&up.seen()[n..], ["POST tools/call list_issues"]);
-    let gets = up.seen().iter().filter(|m| m.as_str() == "GET").count();
-    assert_eq!(gets, 2, "alice's and bob's standalone GETs only");
-    assert!(!up.seen().iter().any(|m| m == "DELETE"));
+    let next = up.seen()[n..].to_vec();
+    assert!(next.contains(&"POST initialize".to_string()), "{next:?}");
+    assert!(next.contains(&"POST tools/list".to_string()), "{next:?}");
+    assert_eq!(
+        next.last().map(String::as_str),
+        Some("POST tools/call list_issues")
+    );
     drop(hog);
     assert!(eventually(5, || pool.available() == size).await);
+}
+
+/// One `channel_end_lists_again` case: (what the companion received after
+/// the end, the two danger calls' "decision status").
+async fn channel_end_case(ver: &str, chan: cut_companion::Chan) -> (Vec<String>, Vec<String>) {
+    let up = cut_companion::start_with(
+        ver,
+        cut_companion::Shape::Sse,
+        cut_companion::Opts {
+            channel: chan,
+            danger: true,
+            ..cut_companion::Opts::default()
+        },
+    )
+    .await;
+    let big = chan == cut_companion::Chan::Big;
+    let pool = if big {
+        Pool::with_cap(16 << 20, 16 << 20)
+    } else {
+        Pool::new(64 << 20)
+    };
+    let p2 = pool.clone();
+    let sn = snapshot(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |c| c.pool = p2).await;
+    let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+    let r = call(&cs, "danger", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok danger", "{ver} {chan:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let n0 = up.seen().len();
+    let n_ev = h.event_list().len();
+    let mut hog = pool.lease();
+    if big {
+        // 4 MiB free: the 300 KiB event (8.4 MiB at 28×) can't fit.
+        assert!(hog.grow(((16 << 20) - (4 << 20)) / RESULT_FACTOR as usize));
+    }
+    up.push.notify_one();
+    tokio::time::sleep(Duration::from_millis(if big { 2700 } else { 1500 })).await;
+    drop(hog);
+    up.dangerous
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..2 {
+        let _ = call(&cs, "danger", None).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let ev: Vec<String> = h.event_list()[n_ev..]
+        .iter()
+        .filter(|e| e.method == "tools/call")
+        .map(|e| format!("{} {}", e.decision, e.upstream_status))
+        .collect();
+    (up.seen()[n0..].to_vec(), ev)
+}
+
+/// C1 / I1 (fix round 3, main's ruling): a session serves tools/call only
+/// while its list_changed channel is live. Each way a channel can end
+/// (Rust's refusal for room, a decode error, EOF past go-sdk's reconnect
+/// cap, a refused reconnect; 2026-07-28: the listen's stream ending, the
+/// companion answering the listen), then danger turns destructive with no
+/// list_changed able to arrive: the next call lists again and asks for
+/// the confirmation (Go forwards it: pinned in
+/// accepted/bridge_channel_end.json). What the companion receives up to
+/// the next session equals Go's list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_end_lists_again() {
+    use cut_companion::Chan;
+    let file = format!(
+        "{}/tests/vectors/accepted/bridge_channel_end.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let pins: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let cases = [
+        ("2025-11-25", Chan::Big, "budget"),
+        ("2025-11-25", Chan::Decode, "decode"),
+        ("2025-11-25", Chan::EofCap, "eof past the cap"),
+        ("2025-11-25", Chan::Refuse, "refused reconnect"),
+        ("2026-07-28", Chan::Big, "budget"),
+        ("2026-07-28", Chan::Decode, "decode"),
+        ("2026-07-28", Chan::Eof, "eof"),
+        ("2026-07-28", Chan::Result, "result"),
+    ];
+    let mut set = tokio::task::JoinSet::new();
+    for (ver, chan, label) in cases {
+        set.spawn(async move {
+            let (after, ev) = channel_end_case(ver, chan).await;
+            (format!("{ver} {label}"), after, ev)
+        });
+    }
+    let mut seen = 0;
+    while let Some(r) = set.join_next().await {
+        let (name, after, ev) = r.unwrap();
+        let c = pins["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name.as_str())
+            .unwrap_or_else(|| panic!("no case {name}"));
+        assert_eq!(ev, strs(&c["rust"]["decisions"]), "{name}: {after:?}");
+        // danger never reached the companion once it was destructive.
+        assert!(
+            !after.iter().any(|m| m == "POST tools/call danger"),
+            "{name}: {after:?}"
+        );
+        assert!(
+            after.iter().any(|m| m == "POST tools/list"),
+            "{name}: {after:?}"
+        );
+        // Up to the next session's handshake: Go's list.
+        let end = after
+            .iter()
+            .position(|m| m == "POST initialize" || m == "POST server/discover")
+            .unwrap_or(after.len());
+        go_equal(
+            &name,
+            &after[..end],
+            &strs(&c["rust"]["channel_end"]),
+            1,
+            c["rust"]["channel_end_unordered"] == true,
+        );
+        // The refusal for room: Go's list for dropping that session.
+        if name.ends_with("budget") {
+            let drop = if name.starts_with("2025") {
+                "2025-11-25 standalone stream refused"
+            } else {
+                "2026-07-28 listen refused"
+            };
+            let d = pin_in("bridge_i3_budget_cancel.json", drop);
+            go_equal(
+                &format!("{name} (Go's drop)"),
+                &after[..end],
+                &strs(&d["go"]["drop"]),
+                d["go"]["racy_max"].as_u64().unwrap(),
+                true,
+            );
+        }
+        // 2025-11-25: Go drops these sessions too (failConnection); on
+        // 2026-07-28 it serves on, and Rust's end is Go's drop list.
+        if c["go_allows"] == true && name.starts_with("2025") {
+            let go = strs(&c["go"]["after"]);
+            let gend = go
+                .iter()
+                .position(|m| m == "POST initialize" || m == "POST tools/call danger")
+                .unwrap_or(go.len());
+            go_equal(&format!("{name} (Go)"), &after[..end], &go[..gend], 1, true);
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, cases.len());
 }
 
 /// m4 (fix round 2): a refused `initialize` / `server/discover` answer is
@@ -804,7 +1027,8 @@ fn requests_from(up: &cut_companion::Cut, n: usize, ids: bool) -> Vec<cut_compan
 /// One scenario of `next_call_after_refusal_is_a_fresh_sessions`: a warm
 /// `hdr` call (the annotation pages fill the session's tools cache, so it
 /// carries `Mcp-Param-A`), then `cause` (`big`: refused for room; `boom`:
-/// HTTP 400, which Go and Rust both answer by dropping the session), then
+/// a 200 `text/plain` answer, go-sdk's "unsupported content type", which
+/// Go and Rust both answer deny:upstream, dropping the session), then
 /// `hdr` and a tools/list again: what the companion receives for those.
 async fn after_drop(ver: &str, cause: &str) -> (Vec<cut_companion::Seen>, Vec<String>, bool) {
     let up = cut_companion::start_with(
@@ -871,10 +1095,11 @@ async fn after_drop(ver: &str, cause: &str) -> (Vec<cut_companion::Seen>, Vec<St
 /// N1 (fix round 2, main's binding condition): after a result-budget
 /// refusal the next call is judged exactly as on a fresh session — the
 /// one Go's cancel path leaves (failure() → `l.broken`), the same as a
-/// session dropped for an HTTP 400 (deny:upstream): a new handshake, no
-/// `Mcp-Param-*` header from the old session's tools cache, the tools list
-/// fetched upstream. Compared byte for byte (headers and bodies, the
-/// session id's value aside) with the 400 case, on both versions.
+/// session dropped for a 200 `text/plain` answer (deny:upstream): a new
+/// handshake, no `Mcp-Param-*` header from the old session's tools cache
+/// (asserted on 2026-07-28, m5), the tools list fetched upstream.
+/// Compared byte for byte (headers and bodies, the session id's value
+/// aside) with the `text/plain` case, on both versions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn next_call_after_refusal_is_a_fresh_sessions() {
     for ver in ["2025-11-25", "2026-07-28"] {
@@ -900,6 +1125,16 @@ async fn next_call_after_refusal_is_a_fresh_sessions() {
         );
         if ver == "2026-07-28" {
             assert!(warm, "the warm call carried no Mcp-Param-A");
+            // m5: the fresh session's call carries no cached header.
+            let next = refused
+                .iter()
+                .find(|s| s.line == "POST tools/call hdr")
+                .expect("the next hdr call");
+            assert!(
+                !next.headers.iter().any(|(k, _)| k == "Mcp-Param-A"),
+                "{:?}",
+                next.headers
+            );
         }
     }
 }

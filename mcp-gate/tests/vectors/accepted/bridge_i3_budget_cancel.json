@@ -1,7 +1,7 @@
 {
   "class": "I3",
   "what": "What the companion receives after a deny:result_budget refusal (fix round 2, main's ruled fallback: the refusal is the caller cancelling that call on Go's own cancel path, and the session is dropped as Go's failure() drops it, l.broken, so the next call judges as a fresh session). Go has no result budget; the go lists are a person cancelling the same call mid-answer, recorded by throwaway go-sdk probes (a 2025-11-25 person session; each run twice, deleted). The Rust lists equal Go's: this is a match of the upstream footprint, not a difference; only the decision differs (deny:result_budget 200 where Go's cancel logs deny:upstream 502, or deny:upstream 0 for a cut connect). Each list is the companion's record, 'METHOD [jsonrpc method [tool]]'; '(big stream closed by the gate)' / '(cut stream closed by the gate)' is the companion seeing the gate drop the unfinished answer. 'POST notifications/cancelled' is racy in Go (go-sdk's asynchronous notify racing the Close; the listen call's own on 2026-07-28): compared with it left out of both lists, at most racy_max of them. next_call_unordered: the 2026-07-28 handshake's subscriptions/listen races the call",
-  "test": "mcp-gate/tests/bridge_pool.rs budget_refusal_is_the_calls_cancel, budget_refusal_is_per_call, refused_connect_is_the_cancelled_connect, next_call_after_refusal_is_a_fresh_sessions",
+  "test": "mcp-gate/tests/bridge_pool.rs budget_refusal_is_the_calls_cancel, budget_refusal_is_per_call, refused_connect_is_the_cancelled_connect, next_call_after_refusal_is_a_fresh_sessions, json_cut_fails_the_running_call, standalone_stream_waits_never_cut, standalone_stream_never_blocks_others, channel_end_lists_again",
   "cases": [
     {
       "name": "2025-11-25 json",
@@ -123,12 +123,46 @@
       "rust": {"equal": true, "decision": "deny:result_budget 0"}
     },
     {
-      "name": "standalone stream with the pool full",
+      "name": "2025-11-25 json beside a running call",
       "go_allows": true,
-      "go": "the standalone stream's event decoded and handled at once (no budget)",
+      "go": {
+        "slow": "fails with the connection, deny:upstream 502 (handleJSON's endCall: failConnection, the reader retires every outgoing call)",
+        "after_cut": ["POST tools/call slow", "POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled", "DELETE"],
+        "racy_max": 1,
+        "unordered": true,
+        "next_call": ["POST initialize", "GET", "POST notifications/initialized", "POST tools/call list_issues"],
+        "decision": "big deny:upstream 502, slow deny:upstream 502"
+      },
+      "rust": {"equal": true, "decision": "big deny:result_budget 200, slow deny:upstream 502"}
+    },
+    {
+      "name": "2025-11-25 standalone stream refused",
+      "go_allows": true,
+      "go": {
+        "what": "Go has no budget (its stream lives on); its list for the same drop: the bridge's l.broken of a session whose standalone stream is open (a deny:upstream call; probe, run twice)",
+        "drop": ["DELETE", "(standalone closed by the gate)"],
+        "racy_max": 0,
+        "unordered": true
+      },
       "rust": {
-        "upstream": "within BUDGET_WAIT (2 s) of room: the event waits and is handled, nothing sent; past it, or past the person's share at once: that stream alone is closed as a cancelled read (no reconnect, no DELETE, the session kept); every standalone charge is the link's person's",
-        "test": "mcp-gate/tests/bridge_pool.rs standalone_stream_waits_never_cut, standalone_stream_never_blocks_others"
+        "equal": true,
+        "upstream": "fix round 3: within BUDGET_WAIT (2 s) of room the event waits and is handled, nothing sent; past it (or past the person's share at once) the stream is closed as a cancelled read, its channel ended, and the session dropped as l.broken drops it (go-sdk's Close: the DELETE, after the stream's close where Go's Close closes it after the DELETE); the next call connects and lists again (bridge_channel_end.json); every standalone charge is the link's person's",
+        "test": "mcp-gate/tests/bridge_pool.rs channel_end_lists_again, standalone_stream_waits_never_cut, standalone_stream_never_blocks_others"
+      }
+    },
+    {
+      "name": "2026-07-28 listen refused",
+      "go_allows": true,
+      "go": {
+        "what": "Go has no budget (its listen lives on); its list for the same drop: the bridge's l.broken of a session whose listen is open (probe, run twice): the listen's stream closed; go-sdk's Close cancels the listen, whose notifications/cancelled races the close (seen in the fix round 2 probe, not in this one)",
+        "drop": ["(listen closed by the gate)"],
+        "racy_max": 1,
+        "unordered": true
+      },
+      "rust": {
+        "equal": true,
+        "upstream": "fix round 3: the refused event cancels the listen call (its notifications/cancelled is the one Go's Close sends for the drop, racy as there), its channel ended, the session dropped as l.broken drops it; nothing else; the next call connects and lists again",
+        "test": "mcp-gate/tests/bridge_pool.rs channel_end_lists_again"
       }
     }
   ]

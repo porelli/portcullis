@@ -358,6 +358,7 @@ async fn run_case(c: &Json) -> Json {
                     r3.lock().unwrap().events.push(ev.into());
                     Some(RpcError::wire(-32601, "declined by Portcullis"))
                 })),
+                on_channel_end: None,
             },
         )
     };

@@ -355,6 +355,15 @@ impl Link {
             st.last_use = Some(now);
             st.cs.clone()
         };
+        // Fix round 3: a session whose channel ended is never handed out
+        // (the hook drops it as it ends; this covers the moment between).
+        let cs = match cs {
+            Some(c) if c.deaf() => {
+                self.broken(&c);
+                None
+            }
+            c => c,
+        };
         l.idt.ready(ctx).await.map_err(LinkError::Identity)?;
         if let Some(cs) = cs {
             return Ok(cs);
@@ -396,7 +405,7 @@ impl Link {
 
     fn client(&self) -> Client {
         let weak = Arc::downgrade(&self.0);
-        let (w1, w2, w3) = (weak.clone(), weak.clone(), weak);
+        let (w1, w2, w3, w4) = (weak.clone(), weak.clone(), weak.clone(), weak);
         let handler: client::ElicitationHandler = Arc::new(move |_ctx, params| {
             let w = w1.clone();
             Box::pin(async move {
@@ -431,6 +440,11 @@ impl Link {
                     Some(l) => Link(l).decline_method(method),
                     None => decline_rpc(method),
                 })),
+                on_channel_end: Some(Arc::new(move || {
+                    if let Some(l) = w4.upgrade() {
+                        Link(l).channel_ended();
+                    }
+                })),
             },
         )
     }
@@ -460,9 +474,30 @@ impl Link {
         }
     }
 
+    /// Fix round 3 (main's ruling, the review's C1 / I1): a session serves
+    /// tools/call only while its list_changed channel is live. Once the
+    /// current session's channel ends on a healthy connection, it is
+    /// dropped as a call refusal drops it ([`Link::broken`], which resets
+    /// the annotations); the next call connects and lists again. A failed
+    /// connection is left to fail its next call as Go's does (`failure()`
+    /// → `broken`, the annotations reset there).
+    fn channel_ended(&self) {
+        let cs = lock(&self.0.st).cs.clone();
+        if let Some(cs) = cs.filter(ClientSession::deaf) {
+            self.broken(&cs);
+        }
+    }
+
     /// `broken`: drops a failed upstream session so the next call
-    /// reconnects; the old one is closed in the background.
+    /// reconnects; the old one is closed in the background. Fix round 3:
+    /// when its list_changed channel had ended (on its own: not by this
+    /// Close), the link's annotations are reset too (Go's `broken` keeps
+    /// them, upstream.go:141-150; the ruling resets them), so the next
+    /// call lists again.
     pub fn broken(&self, cs: &ClientSession) {
+        if cs.channel_ended() {
+            lock(&self.0.ann).loaded = false;
+        }
         let old = {
             let mut st = lock(&self.0.st);
             match &st.cs {

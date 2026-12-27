@@ -66,7 +66,9 @@ use super::server::{
     META_KEY_CLIENT_INFO, META_KEY_PROTOCOL_VERSION, META_KEY_SERVER_INFO, MISSING_PARAMS_OK,
     NOTIFICATION, V20241105, V20250326, V20250618, V20251125, V20260728,
 };
-use super::streamable_client::{self, Budget, Incoming, Keep, Lease, StreamConn, Transport};
+use super::streamable_client::{
+    self, Budget, Channel, ChannelHook, Incoming, Keep, Lease, StreamConn, Transport,
+};
 
 /// `supportedProtocolVersions`, newest first.
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] =
@@ -97,6 +99,10 @@ pub const MAX_TOOLS_CACHE_BYTES: usize = 3 << 20;
 /// over the cap loses a page again), so it asks for nothing to be
 /// retried.
 pub const TOOLS_CACHE_REFUSED: &str = "more tools than Portcullis can keep track of";
+
+/// Fix round 3: a tools/call refused on a session whose list_changed
+/// channel ended (Rust only; never sent upstream).
+pub const CHANNEL_ENDED: &str = "the session's list_changed channel ended";
 
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -630,6 +636,9 @@ pub struct ClientOptions {
     pub elicitation_handler: Option<ElicitationHandler>,
     pub on_tool_list_changed: Option<Arc<dyn Fn() + Send + Sync>>,
     pub middleware: Option<Middleware>,
+    /// Fix round 3 (Rust only): run when the session's list_changed
+    /// channel ends without reconnecting ([`ClientSession::channel_ended`]).
+    pub on_channel_end: Option<ChannelHook>,
 }
 
 /// `mcp.Client`.
@@ -1324,6 +1333,7 @@ struct SessionInner {
 
 impl ClientSession {
     fn start(client: Client, t: Arc<StreamConn>) -> ClientSession {
+        t.set_channel_hook(client.inner.opts.on_channel_end.clone());
         let inner = Arc::new(SessionInner {
             client,
             conn: Conn {
@@ -1361,6 +1371,30 @@ impl ClientSession {
     /// `ID()`: the session id.
     pub fn id(&self) -> String {
         self.inner.conn.t.session_id()
+    }
+
+    /// Fix round 3: the list_changed channel's state.
+    pub fn channel(&self) -> Channel {
+        self.inner.conn.t.channel()
+    }
+
+    /// The list_changed channel ended without reconnecting.
+    pub fn channel_ended(&self) -> bool {
+        self.channel() == Channel::Ended
+    }
+
+    /// go-sdk failed the connection (`failConnection`): every call on it
+    /// fails as Go's does.
+    pub fn failed(&self) -> bool {
+        self.inner.conn.t.failure().is_some()
+    }
+
+    /// Fix round 3 (main's ruling): a session that must not serve
+    /// tools/call any more and still could (its channel ended, its
+    /// connection healthy). A failed connection is left to fail its calls
+    /// as Go's does (nothing is sent on it).
+    pub fn deaf(&self) -> bool {
+        self.channel_ended() && !self.failed()
     }
 
     /// `Close`: the listen call cancelled, then the connection (DELETE).
@@ -1432,10 +1466,11 @@ impl ClientSession {
     fn start_listen(&self) {
         let c = CancelCtx::new();
         *lock(&self.inner.listen_cancel) = Some(c.clone());
+        self.inner.conn.t.channel_open(Channel::Opening);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             // I3 fix round 2: a refused event ends this call alone.
-            let ctx = Ctx::from_cancel(c).with_stream_budget();
+            let ctx = Ctx::from_cancel(c.clone()).with_stream_budget();
             let mut o = Obj::new();
             if let Some(m) = meta_bytes(&Meta::default(), inner.inject().as_deref()) {
                 o.raw("_meta", &m);
@@ -1444,6 +1479,13 @@ impl ClientSession {
             let _: Result<Ignored, ClientError> = inner
                 .call(&ctx, "subscriptions/listen", o.finish(), plain_decode)
                 .await;
+            // Fix round 3: go-sdk never listens again (client.go:1449-1463)
+            // and serves on; here an end that isn't Close's ends the
+            // channel (a refusal for room, or a listen that was live).
+            let refused = ctx.budget().is_some_and(Budget::is_refused);
+            if refused || !c.is_done() {
+                inner.conn.t.listen_ended(refused);
+            }
         });
     }
 
@@ -1637,6 +1679,7 @@ impl ClientSession {
         o.raw("arguments", &args);
         add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
         let params = o.finish();
+        s.channel_send_gate()?;
         let tool = s.tools_send_gate(&p.name, None)?;
         let res = s
             .call(
@@ -1653,6 +1696,7 @@ impl ClientSession {
             {
                 if let Some(fresh) = self.refresh_tool(ctx, &p.name).await {
                     if param_header_paths(tool.as_deref()) != param_header_paths(Some(&fresh)) {
+                        s.channel_send_gate()?;
                         let fresh = s.tools_send_gate(&p.name, Some(fresh))?;
                         return s
                             .call(
@@ -1806,6 +1850,22 @@ impl SessionInner {
     /// refused the same way with nothing sent.
     fn tools_cache_refused(&self) -> ClientError {
         ClientError::kind(Kind::ToolsCache, TOOLS_CACHE_REFUSED)
+    }
+
+    /// Fix round 3's one send invariant for the list_changed channel
+    /// (main's ruling, the review's C1): a tools/call goes out only while
+    /// the session's channel is live, or never was as in Go
+    /// ([`Channel::None`]). Every tools/call send path calls it before
+    /// [`Self::tools_send_gate`]. A channel that ended on a healthy
+    /// connection refuses with nothing sent (the bridge then drops the
+    /// session, `deny:upstream`); on a failed connection go-sdk's own
+    /// failure answers, as in Go (nothing is sent either).
+    fn channel_send_gate(&self) -> Result<(), ClientError> {
+        let t = &self.conn.t;
+        if t.channel() == Channel::Ended && t.failure().is_none() {
+            return Err(ClientError::leaf(CHANNEL_ENDED));
+        }
+        Ok(())
     }
 
     /// R15's one send invariant for the tools cache (fix round 6). On
@@ -2117,6 +2177,11 @@ impl SessionInner {
         let err = loop {
             match self.conn.t.read().await {
                 Ok(Incoming::Msg(Message::Request { id, method, params }, lease)) => {
+                    // Fix round 3: read in order, before the listen's own
+                    // answer: the listen is live from its acknowledgement.
+                    if method == "notifications/subscriptions/acknowledged" {
+                        self.conn.t.channel_acked();
+                    }
                     self.accept_request(id, method, params).await;
                     // I3 n1: a request (an elicitation, a notification)
                     // never becomes a result: its charge ends once it is

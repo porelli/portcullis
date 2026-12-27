@@ -359,6 +359,9 @@ impl Transport {
         };
         let (tx, rx) = mpsc::channel(INCOMING_CAP);
         Arc::new(StreamConn {
+            channel: Mutex::new(Channel::None),
+            channel_hook: Mutex::new(None),
+            own_end: std::sync::atomic::AtomicBool::new(false),
             url: self.endpoint.clone(),
             rt: self.rt.clone(),
             max_retries,
@@ -403,8 +406,34 @@ struct ForCall {
     meta_version: Option<String>,
 }
 
+/// The session's list_changed channel (fix round 3, main's ruling: a
+/// session serves tools/call only while it is live). 2025-11-25: the
+/// standalone GET; 2026-07-28: Connect's `subscriptions/listen`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Channel {
+    /// None yet, or none at all as in Go (a 405, non-SSE or 4xx answer to
+    /// the first GET, streamable.go:2386-2405; no listen; a listen that
+    /// ended before its acknowledgement): Go is as blind, so the session
+    /// serves on (dropping it would loop).
+    #[default]
+    None,
+    /// The listen sent, its acknowledgement not yet read.
+    Opening,
+    /// Open, or reconnecting within go-sdk's bounds.
+    Live,
+    /// Ended without reconnecting while the session lives.
+    Ended,
+}
+
+/// Called once the channel is [`Channel::Ended`].
+pub type ChannelHook = Arc<dyn Fn() + Send + Sync>;
+
 /// `streamableClientConn`.
 pub(crate) struct StreamConn {
+    channel: Mutex<Channel>,
+    channel_hook: Mutex<Option<ChannelHook>>,
+    /// The standalone stream failed the connection itself.
+    own_end: std::sync::atomic::AtomicBool,
     url: String,
     rt: Arc<dyn RoundTrip>,
     max_retries: u64,
@@ -532,6 +561,69 @@ impl StreamConn {
         self.session()
     }
 
+    /// The list_changed channel's state.
+    pub(crate) fn channel(&self) -> Channel {
+        *lock(&self.channel)
+    }
+
+    /// The hook run when the channel ends (the session's client options).
+    pub(crate) fn set_channel_hook(&self, hook: Option<ChannelHook>) {
+        *lock(&self.channel_hook) = hook;
+    }
+
+    /// The channel opened (`Live`) or its listen sent (`Opening`).
+    pub(crate) fn channel_open(&self, c: Channel) {
+        *lock(&self.channel) = c;
+    }
+
+    /// The listen's acknowledgement read: an `Opening` channel is live.
+    pub(crate) fn channel_acked(&self) {
+        let mut c = lock(&self.channel);
+        if *c == Channel::Opening {
+            *c = Channel::Live;
+        }
+    }
+
+    /// The standalone stream fails the connection itself (call `None`):
+    /// recorded before the failure, since go-sdk then closes the
+    /// connection at once and the stream's end can't tell its own failure
+    /// from a Close.
+    fn standalone_fails(&self, call: Option<&ForCall>) {
+        if call.is_none() {
+            self.own_end
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The channel ended without reconnecting: `Ended` and the hook, once.
+    pub(crate) fn channel_ended(&self) {
+        {
+            let mut c = lock(&self.channel);
+            if *c == Channel::Ended {
+                return;
+            }
+            *c = Channel::Ended;
+        }
+        let hook = lock(&self.channel_hook).clone();
+        if let Some(h) = hook {
+            h();
+        }
+    }
+
+    /// A listen that ended: `Ended` when it was live (or refused for room,
+    /// Rust's own end), else back to `None` (Go is as blind: never live).
+    pub(crate) fn listen_ended(&self, refused: bool) {
+        let live = matches!(self.channel(), Channel::Live);
+        if live || refused {
+            self.channel_ended();
+        } else {
+            let mut c = lock(&self.channel);
+            if *c == Channel::Opening {
+                *c = Channel::None;
+            }
+        }
+    }
+
     /// `failConnection`.
     fn fail_connection(&self, err: ClientError) {
         let mut f = lock(&self.failure);
@@ -608,10 +700,13 @@ impl StreamConn {
                         e.log_text()
                     );
                     self.fail_connection(ClientError::leaf_log(text, log));
+                    self.channel_ended();
                 }
                 return;
             }
         };
+        // Fix round 3: these three are Go's "no standalone stream at all"
+        // (streamable.go:2386-2405): the channel stays `None`.
         if resp.status == 405 {
             return;
         }
@@ -628,12 +723,25 @@ impl StreamConn {
             Ok(r) => r,
             Err(e) => {
                 self.fail_connection(e);
+                self.channel_ended();
                 return;
             }
         };
+        self.channel_open(Channel::Live);
         let me = self.clone();
         tokio::spawn(async move {
+            let me2 = me.clone();
+            let refused = ctx.budget().cloned();
             me.handle_sse(ctx, summary, resp, None).await;
+            // Fix round 3: the stream ends with Close (the connection's
+            // context: not an end of its own), with its own
+            // failConnection (streamable.go:2765-2806 and the decode /
+            // malformed arms of processStream, 2890-2903: every other
+            // exit), or with Rust's own refusal for room.
+            let own = me2.own_end.load(std::sync::atomic::Ordering::SeqCst);
+            if own || refused.is_some_and(|b| b.is_refused()) {
+                me2.channel_ended();
+            }
         });
     }
 
@@ -927,6 +1035,7 @@ impl StreamConn {
                 exceeded.or((reconnects > MAX_SSE_RECONNECTS).then_some(MAX_SSE_RECONNECTS));
             if let Some(n) = exceeded {
                 if ctx.err().is_none() {
+                    self.standalone_fails(call.as_ref());
                     let sid = self.session();
                     self.fail_connection(ClientError::leaf_log(
                         format!(
@@ -946,6 +1055,7 @@ impl StreamConn {
                 Ok(r) => r,
                 Err(e) => {
                     if ctx.err().is_none() {
+                        self.standalone_fails(call.as_ref());
                         let sid = self.session();
                         self.fail_connection(ClientError::leaf_log(
                             format!(
@@ -967,6 +1077,7 @@ impl StreamConn {
             resp = match self.check_response(&ctx, &summary, new_resp).await {
                 Ok(r) => r,
                 Err(e) => {
+                    self.standalone_fails(call.as_ref());
                     self.fail_connection(e);
                     return;
                 }
@@ -1097,6 +1208,7 @@ impl StreamConn {
                             format!("{}: {}", summary.text, e.text()),
                             format!("{}: {}", summary.log, e.text()),
                         );
+                        self.standalone_fails(call);
                         self.end_call(call, err).await;
                         return (Vec::new(), 0, true);
                     }
@@ -1122,6 +1234,7 @@ impl StreamConn {
                             format!("{}: failed to decode event: {}", summary.text, e.text()),
                             format!("{}: failed to decode event: {}", summary.log, e.log_text()),
                         );
+                        self.standalone_fails(call);
                         self.end_call(call, err).await;
                         return (Vec::new(), 0, true);
                     }

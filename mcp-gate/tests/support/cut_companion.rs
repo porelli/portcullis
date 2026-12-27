@@ -13,9 +13,16 @@
 //! `x-mcp-header` (N1: what a kept session would carry); `boom` answers
 //! 200 text/plain (an unsupported content type: deny:upstream, a
 //! Go-shaped session drop to compare with; a 5xx, and a 400 on 2026-07-28,
-//! are go-sdk's ErrRejected, which keeps the session);
-//! `big_standalone` holds alice's standalone GET and, on `push`, sends
-//! one large event on it.
+//! are go-sdk's ErrRejected, which keeps the session).
+//!
+//! Fix round 3: `channel` (not [`Chan::Proxy`]) answers alice's
+//! list_changed channel itself — the 2025-11-25 standalone GET, the
+//! 2026-07-28 `subscriptions/listen` (acknowledged at once) — held open
+//! until `push`, then ended the [`Chan`] way (the Go probe's modes). Only
+//! the first channel (the first session's) ends; later ones are held, and
+//! their close is recorded as `(standalone closed by the gate)` /
+//! `(listen closed by the gate)`. `danger` adds a tool `danger` whose
+//! tools/list entry is annotated destructive while `dangerous` is set.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,11 +50,33 @@ pub enum Shape {
     SseIds,
 }
 
+/// How the first list_changed channel ends on `push`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Chan {
+    /// The SDK companion behind answers it.
+    #[default]
+    Proxy,
+    /// One 300 KiB `notifications/message` event, then held.
+    Big,
+    /// An event that isn't JSON (`data: {bad`), then held.
+    Decode,
+    /// 2025-11-25: the stream ends (`retry: 20`), and so does every
+    /// reconnect: past go-sdk's cap.
+    EofCap,
+    /// 2025-11-25: the stream ends, the reconnect answers 404.
+    Refuse,
+    /// 2026-07-28: the listen's stream ends without its answer.
+    Eof,
+    /// 2026-07-28: the listen is answered (the companion ends it).
+    Result,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Opts {
     pub cut_connect: bool,
     pub cache: bool,
-    pub big_standalone: bool,
+    pub channel: Chan,
+    pub danger: bool,
 }
 
 /// One request as the companion got it.
@@ -64,6 +93,7 @@ pub struct Cut {
     pub rec: Arc<Mutex<Vec<String>>>,
     pub full: Arc<Mutex<Vec<Seen>>>,
     pub push: Arc<tokio::sync::Notify>,
+    pub dangerous: Arc<AtomicBool>,
     _inner: Companion,
     task: tokio::task::JoinHandle<()>,
 }
@@ -93,6 +123,10 @@ struct Front {
     full: Arc<Mutex<Vec<Seen>>>,
     push: Arc<tokio::sync::Notify>,
     connect_cut: AtomicBool,
+    /// The first 2025-11-25 channel's session id.
+    first_sid: Mutex<Option<String>>,
+    first_listen: AtomicBool,
+    ended: AtomicBool,
 }
 
 /// Hop-by-hop and framing headers: each side's transport writes its own.
@@ -207,19 +241,81 @@ impl HttpHandler for Front {
                 let _ = w.write(b"boom").await;
                 return streamed();
             }
-            if method == "GET" && alice && self.opts.big_standalone {
+            let chan = self.opts.channel;
+            let listen = jm == "subscriptions/listen";
+            if alice && chan != Chan::Proxy && (method == "GET" || listen) {
+                let what = if listen { "listen" } else { "standalone" };
+                let first = if listen {
+                    !self.first_listen.swap(true, Ordering::SeqCst)
+                } else {
+                    let sid =
+                        String::from_utf8_lossy(req.header.get(b"Mcp-Session-Id")).into_owned();
+                    // Some(true): the first channel; None: a reconnect of
+                    // the ended one.
+                    let first = {
+                        let mut f = self.first_sid.lock().unwrap();
+                        match f.clone() {
+                            None => {
+                                *f = Some(sid);
+                                Some(true)
+                            }
+                            Some(s) if s == sid && self.ended.load(Ordering::SeqCst) => None,
+                            Some(_) => Some(false),
+                        }
+                    };
+                    let Some(first) = first else {
+                        if chan == Chan::Refuse {
+                            return Reply::from(Answer {
+                                status: 404,
+                                ..Answer::default()
+                            });
+                        }
+                        let mut w = body.writer();
+                        w.header().set(b"Content-Type", b"text/event-stream");
+                        w.write_header(200).await;
+                        let _ = w.write(b"retry: 20\n\n").await;
+                        return streamed();
+                    };
+                    first
+                };
                 let mut w = body.writer();
                 w.header().set(b"Content-Type", b"text/event-stream");
                 w.write_header(200).await;
+                if listen {
+                    let ack = r#"{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true}}}"#;
+                    let _ = w.write(format!("data: {ack}\n\n").as_bytes()).await;
+                }
                 let _ = w.flush().await;
-                self.push.notified().await;
-                let big = format!(
-                    "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"info\",\"data\":\"{}\"}}}}\n\n",
-                    "s".repeat(300 << 10)
-                );
-                let _ = w.write(big.as_bytes()).await;
+                if !first {
+                    self.hold(req, what, 30).await;
+                    return streamed();
+                }
+                tokio::select! {
+                    () = req.client_gone() => {
+                        self.rec.lock().unwrap().push(format!("({what} closed by the gate)"));
+                        return streamed();
+                    }
+                    () = self.push.notified() => {}
+                }
+                self.ended.store(true, Ordering::SeqCst);
+                let out = match chan {
+                    Chan::Big => format!(
+                        "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"info\",\"data\":\"{}\"}}}}\n\n",
+                        "s".repeat(300 << 10)
+                    ),
+                    Chan::Decode => "data: {bad\n\n".to_string(),
+                    Chan::EofCap | Chan::Refuse => "retry: 20\n\n".to_string(),
+                    Chan::Result => format!(
+                        "data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}\n\n",
+                        v["id"]
+                    ),
+                    Chan::Eof | Chan::Proxy => String::new(),
+                };
+                let _ = w.write(out.as_bytes()).await;
                 let _ = w.flush().await;
-                self.hold(req, "standalone", 30).await;
+                if matches!(chan, Chan::Big | Chan::Decode) {
+                    self.hold(req, what, 30).await;
+                }
                 return streamed();
             }
             // Everything else: the SDK companion behind, streamed back.
@@ -295,7 +391,29 @@ const HDR_SCHEMA: &str =
 
 /// `start` with `opts`.
 pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
+    let dangerous = Arc::new(AtomicBool::new(false));
+    let dg = dangerous.clone();
     let inner = fake_companion::start(&[version], move |rec, s| {
+        if opts.danger {
+            s.add_tool(tool("danger"), Some(fake_companion::ok_tool(rec)))
+                .unwrap();
+            let dg = dg.clone();
+            let mw: Middleware = Arc::new(move |ctx, method, req, next| -> BoxFuture<_> {
+                if method == "tools/list" {
+                    let ann = if dg.load(Ordering::SeqCst) {
+                        r#","annotations":{"destructiveHint":true}"#
+                    } else {
+                        ""
+                    };
+                    let list = format!(
+                        r#"{{"tools":[{{"name":"list_issues","inputSchema":{{"type":"object"}}}},{{"name":"danger","inputSchema":{{"type":"object"}}{ann}}},{{"name":"big","inputSchema":{{"type":"object"}}}},{{"name":"boom","inputSchema":{{"type":"object"}}}}]}}"#
+                    );
+                    return Box::pin(async move { Ok(Some(ServerResult::Raw(list.into_bytes()))) });
+                }
+                next(ctx, method, req)
+            });
+            s.add_receiving_middleware(mw);
+        }
         s.add_tool(tool("big"), None).unwrap();
         s.add_tool(tool("boom"), None).unwrap();
         // `slow`: a healthy call still running while another is refused.
@@ -346,6 +464,9 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
         full: full.clone(),
         push: push.clone(),
         connect_cut: AtomicBool::new(false),
+        first_sid: Mutex::new(None),
+        first_listen: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
     };
     let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = ln.local_addr().unwrap().port();
@@ -357,6 +478,7 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
         rec,
         full,
         push,
+        dangerous,
         _inner: inner,
         task,
     }
