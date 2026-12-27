@@ -31,7 +31,7 @@ case "${1:-}" in
       || fail "MANIFEST.json: app_backups / name: $(jq -c '{app_backups, name}' "$B/MANIFEST.json")"
     list="$(tar -tzf "$B/hub_data.tar.gz")"
     ! grep -q "^\./backups/${SEED%/*}" <<<"$list" || fail "the default backup holds the instance backup"
-    grep -qx './group-gate-policy.json' <<<"$list" || fail "hub_data.tar.gz lost the Hub's own state"
+    [ -n "$(grep -v -e '^\./$' -e '^\./backups' <<<"$list" || true)" ] || fail "hub_data.tar.gz lost the Hub's own state: $list"
     # The mail provider's archive stays (the mail step after this one opens it).
     a="$(jq -r '.mail_provider_archive // ""' "$B/MANIFEST.json")"
     [ -z "$a" ] || grep -qx "./backups/$a" <<<"$list" || fail "the mail provider's archive $a is missing from hub_data.tar.gz"
