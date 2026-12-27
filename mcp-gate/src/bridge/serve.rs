@@ -72,10 +72,40 @@ pub struct Config {
     /// `X-Portcullis-Gate-Request`) stalled past the listener's
     /// `write_stall` (None = nothing called).
     pub on_write_timeout: Option<WriteTimeoutFn>,
+    /// Task 17W fix 1 (I-2): a POST with this gate id reached the SDK;
+    /// the value is kept until its handlers end (None = nothing called).
+    pub on_request: Option<RequestHoldFn>,
+    /// Tests only (Task 17W fix 1, C-1): awaited with the method right
+    /// after a forwarded request's in-flight entry is made, before its
+    /// checks.
+    #[cfg(feature = "test-hooks")]
+    pub entered: Option<EnteredHook>,
 }
+
+/// Tests only: [`Config::entered`].
+#[cfg(feature = "test-hooks")]
+pub type EnteredHook =
+    Arc<dyn Fn(&str) -> crate::mcpsdk::streamable_client::BoxFuture<'static, ()> + Send + Sync>;
 
 /// [`Config::on_write_timeout`]: called with the request's gate id.
 pub type WriteTimeoutFn = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// [`Config::on_request`]: called with the request's gate id.
+pub type RequestHoldFn =
+    Arc<dyn Fn(&str) -> Option<crate::mcpsdk::streamable_server::RequestHold> + Send + Sync>;
+
+/// [`Config::on_request`] as the SDK handler's hook.
+pub(crate) fn request_hook(
+    f: Option<&RequestHoldFn>,
+) -> Option<crate::mcpsdk::streamable_server::OnRequest> {
+    let f = Arc::clone(f?);
+    Some(crate::mcpsdk::streamable_server::OnRequest(Arc::new(
+        move |req: &gocompat::http::server::Request| {
+            let id = req.header.get(super::REQUEST_ID_HEADER.as_bytes());
+            f(&String::from_utf8_lossy(id))
+        },
+    )))
+}
 
 /// [`Config::on_write_timeout`] as the SDK handler's hook: the request's
 /// gate id from its header.
@@ -113,6 +143,8 @@ impl Default for Config {
             no_cursor_key: false,
             drain: None,
             on_write_timeout: None,
+            on_request: None,
+            entered: None,
         }
     }
 }
@@ -347,9 +379,10 @@ impl Bridge {
         self.0.cfg.drain.as_ref().map(|d| d.claim(cancel.clone()))
     }
 
-    /// [`Bridge::claim`] of the downstream request `rid` (Task 17W:
-    /// [`crate::drain::Drain::cut`] finds it).
-    pub(crate) fn claim_for(
+    /// [`Bridge::claim`] of the downstream request `rid`, made before its
+    /// checks and armed where they pass ([`crate::drain::Claim::arm`];
+    /// Task 17W fix 1, C-1): [`crate::drain::Drain::cut`] finds it.
+    pub(crate) fn claim_pending(
         &self,
         cancel: &gocompat::http::server::Ctx,
         rid: &str,
@@ -358,7 +391,7 @@ impl Bridge {
             .cfg
             .drain
             .as_ref()
-            .map(|d| d.claim_for(cancel.clone(), rid))
+            .map(|d| d.claim_pending(cancel.clone(), rid))
     }
 
     /// Task 17W: the SDK handlers' write-timeout hook (the bridge's and
@@ -367,6 +400,21 @@ impl Bridge {
         &self,
     ) -> Option<crate::mcpsdk::streamable_server::OnWriteTimeout> {
         write_timeout_hook(self.0.cfg.on_write_timeout.as_ref())
+    }
+
+    /// Tests only: [`Config::entered`].
+    #[cfg(feature = "test-hooks")]
+    pub(crate) async fn entered(&self, method: &str) {
+        let f = self.0.cfg.entered.clone();
+        if let Some(f) = f {
+            f(method).await;
+        }
+    }
+
+    /// Task 17W fix 1: the SDK handlers' request hook
+    /// ([`Config::on_request`]).
+    pub(crate) fn request_hook(&self) -> Option<crate::mcpsdk::streamable_server::OnRequest> {
+        request_hook(self.0.cfg.on_request.as_ref())
     }
 
     pub(crate) fn emit(&self, e: Event) {
@@ -492,6 +540,7 @@ impl Bridge {
                 session_timeout: Some(self.0.idle_timeout),
                 max_body,
                 on_write_timeout: self.write_timeout_hook(),
+                on_request: self.request_hook(),
                 ..HandlerOptions::default()
             },
         );
@@ -509,6 +558,7 @@ impl Bridge {
                 session_timeout: None,
                 max_body,
                 on_write_timeout: self.write_timeout_hook(),
+                on_request: self.request_hook(),
                 ..HandlerOptions::default()
             },
         );

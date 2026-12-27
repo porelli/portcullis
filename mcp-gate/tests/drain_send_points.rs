@@ -71,9 +71,27 @@ const SEND_POINTS: &[(&str, &str)] = &[
         "src/bridge/upstream.rs",
         ".ok_or_else(server::RpcError::unanswered)",
     ),
+    // Task 17W fix 1 (C-1): the request's claim exists before its
+    // in-flight entry, is armed only where it was made before, and an
+    // unarmed claim never sends; a relayed request whose own write
+    // stalled is never answered, whatever the claim.
     (
         "src/bridge/forward.rs",
-        "letclaim=self.claim_for(&ctx.cancel,&ev.request_id);",
+        "letclaim=self.claim_pending(&ctx.cancel,&ev.request_id);let_leave=l.enter(ctx,&ev.client,&ev.request_id,claim.as_ref());",
+    ),
+    ("src/bridge/forward.rs", "ifletSome(c)=&claim{c.arm();}"),
+    (
+        "src/drain.rs",
+        "ifself.0.drain.stopping()||!self.0.armed.load(Ordering::SeqCst){",
+    ),
+    ("src/bridge/upstream.rs", "Asked::WriteTimedOut=>None,"),
+    (
+        "src/bridge/upstream.rs",
+        "Err(f)iff.write_timed_out=>Asked::WriteTimedOut,",
+    ),
+    (
+        "src/mcpsdk/streamable_server.rs",
+        "letres=ifw.write_timed_out(){Ack::Stalled}",
     ),
     ("src/server.rs", "a2.write_timeout(rid);d2.cut(rid);"),
 ];
@@ -116,7 +134,12 @@ const DIRECT_SENDS: &[(&str, &str)] = &[
 ];
 
 /// R-1: hubapi's requests to the Hub, each decided by its caller.
-const HUBAPI_METHODS: &[&str] = &["credentials", "create_confirmation", "consume"];
+/// Every `async fn` of hubapi.rs, whatever its visibility (Task 17W fix
+/// 1, M-2): the one send (`post`) and its three reviewed callers.
+const HUBAPI_METHODS: &[&str] = &["post", "credentials", "create_confirmation", "consume"];
+
+/// The reviewed callers' uses of `post` (M-2).
+const HUBAPI_POSTS: usize = 3;
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
@@ -269,9 +292,9 @@ fn hubapi_methods_are_reviewed() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let src = squeeze(&std::fs::read_to_string(root.join("src/hubapi.rs")).unwrap());
     let found: Vec<String> = src
-        .match_indices("pubasyncfn")
+        .match_indices("asyncfn")
         .map(|(i, _)| {
-            src.get(i + "pubasyncfn".len()..)
+            src.get(i + "asyncfn".len()..)
                 .unwrap()
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
@@ -286,6 +309,17 @@ fn hubapi_methods_are_reviewed() {
         src.matches(".http.").count(),
         1,
         "hubapi's client used outside its one send"
+    );
+    assert_eq!(
+        src.matches("self.post(").count(),
+        HUBAPI_POSTS,
+        "a hubapi send through `post` outside the reviewed callers"
+    );
+    // No other way to name it (a stored fn pointer, `Self::post`).
+    assert_eq!(
+        src.matches("post(").count() - src.matches("asyncfnpost(").count(),
+        HUBAPI_POSTS,
+        "`post` named outside `self.post(`"
     );
 }
 

@@ -95,6 +95,19 @@ pub struct LinkEvent {
     pub request_id: String,
 }
 
+/// What a relayed elicitation gave.
+#[derive(Debug)]
+pub enum Asked {
+    /// The person's answer.
+    Answer(ElicitResult),
+    /// No answer (refused, failed, timed out, cancelled): declined.
+    Failed,
+    /// Task 17W fix 1 (C-1): its write to the person stalled past
+    /// WRITE_STALL. Go's relay is still blocked on that write and never
+    /// answers the companion: neither does the gate.
+    WriteTimedOut,
+}
+
 /// Where a link relays an in-band elicitation: the downstream session
 /// (Go `*mcp.ServerSession.Elicit`; a trait so tests can stand in).
 pub trait Downstream: Send + Sync + 'static {
@@ -103,7 +116,7 @@ pub trait Downstream: Send + Sync + 'static {
         ctx: &'a server::Ctx,
         params: &'a ElicitParams,
         timeout: Duration,
-    ) -> BoxFuture<'a, Option<ElicitResult>>;
+    ) -> BoxFuture<'a, Asked>;
 }
 
 impl Downstream for server::ServerSession {
@@ -112,11 +125,13 @@ impl Downstream for server::ServerSession {
         ctx: &'a server::Ctx,
         params: &'a ElicitParams,
         timeout: Duration,
-    ) -> BoxFuture<'a, Option<ElicitResult>> {
+    ) -> BoxFuture<'a, Asked> {
         Box::pin(async move {
-            server::ServerSession::elicit(self, ctx, params, timeout)
-                .await
-                .ok()
+            match server::ServerSession::elicit_relayed(self, ctx, params, timeout).await {
+                Ok(r) => Asked::Answer(r),
+                Err(f) if f.write_timed_out => Asked::WriteTimedOut,
+                Err(_) => Asked::Failed,
+            }
         })
     }
 }
@@ -196,7 +211,8 @@ struct Inflight {
     ctx: server::Ctx,
     client: String,
     request_id: String,
-    /// Task 17W: the request's upstream claim ([`Entered::set_claim`]).
+    /// Task 17W: the request's upstream claim, given at [`Link::enter`]
+    /// (fix 1, C-1: never an entry without it).
     claim: Option<crate::drain::Claim>,
 }
 
@@ -263,19 +279,6 @@ impl fmt::Debug for Link {
 pub struct Entered {
     link: Weak<LinkInner>,
     id: u64,
-}
-
-impl Entered {
-    /// Task 17W: the in-flight request's upstream claim, which
-    /// [`Link::elicit`] reads.
-    pub fn set_claim(&self, c: Option<&crate::drain::Claim>) {
-        if let Some(l) = self.link.upgrade() {
-            let mut st = lock(&l.st);
-            if let Some(a) = st.active.iter_mut().find(|a| a.id == self.id) {
-                a.claim = c.cloned();
-            }
-        }
-    }
 }
 
 impl Drop for Entered {
@@ -566,7 +569,15 @@ impl Link {
 
     /// `enter`: records an in-flight downstream request; in-band requests
     /// from the companion go to the newest one (its own response stream).
-    pub fn enter(&self, ctx: &server::Ctx, client: &str, request_id: &str) -> Entered {
+    /// `claim` = the request's upstream claim (Task 17W: a relayed
+    /// request of a cut one is never answered).
+    pub fn enter(
+        &self,
+        ctx: &server::Ctx,
+        client: &str,
+        request_id: &str,
+        claim: Option<&crate::drain::Claim>,
+    ) -> Entered {
         let id = self.0.next_inflight.fetch_add(1, Ordering::SeqCst);
         let now = (self.0.deps.now)();
         let mut st = lock(&self.0.st);
@@ -575,7 +586,7 @@ impl Link {
             ctx: ctx.clone(),
             client: client.to_string(),
             request_id: request_id.to_string(),
-            claim: None,
+            claim: claim.cloned(),
         });
         st.last_use = Some(now);
         Entered {
@@ -672,9 +683,11 @@ impl Link {
     }
 
     /// [`Link::elicit`] as the client's handler runs it. None (Task 17W):
-    /// never answered. The downstream request was cut (its write stalled
-    /// past WRITE_STALL while this was relayed): Go's relay is still
-    /// blocked on that write and never answers.
+    /// never answered. Its own write to the person stalled past
+    /// WRITE_STALL ([`Asked::WriteTimedOut`], fix 1 C-1: whatever the
+    /// claim), or the downstream request it went to was cut (another of
+    /// its writes stalled): Go's relay is still blocked on that write and
+    /// never answers.
     pub(crate) async fn relay_elicit(&self, params: ElicitParams) -> Option<ElicitResult> {
         if !self.screen_elicit(&params) {
             return Some(decline());
@@ -683,11 +696,12 @@ impl Link {
         let Some((ss, dctx, claim)) = self.downstream() else {
             return Some(decline());
         };
-        let r = ss.elicit(&dctx, &params, ELICIT_WAIT).await;
-        if r.is_none() && claim.as_ref().is_some_and(crate::drain::Claim::is_cut) {
-            return None;
+        match ss.elicit(&dctx, &params, ELICIT_WAIT).await {
+            Asked::Answer(r) => Some(r),
+            Asked::WriteTimedOut => None,
+            Asked::Failed if claim.as_ref().is_some_and(crate::drain::Claim::is_cut) => None,
+            Asked::Failed => Some(decline()),
         }
-        Some(r.unwrap_or_else(decline))
     }
 
     // ---- annotations (G23): the gate's own cached tools/list per link

@@ -67,6 +67,11 @@ struct ClaimInner {
     drain: Arc<Drain>,
     /// The gate's id of the downstream request ("" = none: never cut).
     rid: String,
+    /// Task 17W fix 1 (C-1): false = made before the request's checks
+    /// ([`Drain::claim_pending`]): the stop leaves it alone until
+    /// [`Claim::arm`] (a request refused before anything goes upstream
+    /// keeps its own path, as before), but [`Drain::cut`] finds it.
+    armed: AtomicBool,
 }
 
 /// The upstream sends of one downstream request (or one fan-out leg):
@@ -111,23 +116,31 @@ impl Drain {
     /// [`Drain::claim`] of the downstream request the gate knows as `rid`
     /// (its `X-Portcullis-Gate-Request`): [`Drain::cut`] finds it.
     pub fn claim_for(self: &Arc<Self>, cancel: Ctx, rid: &str) -> Claim {
+        let c = self.claim_pending(cancel, rid);
+        c.arm();
+        c
+    }
+
+    /// Task 17W fix 1 (C-1): [`Drain::claim_for`]'s claim made before the
+    /// request's own checks, so its in-flight entry is never without one
+    /// ([`Drain::cut`] finds it from the start). Not armed: nothing of it
+    /// may go upstream, and the stop doesn't cancel it, until
+    /// [`Claim::arm`] (where [`Drain::claim_for`] would have made it).
+    pub fn claim_pending(self: &Arc<Self>, cancel: Ctx, rid: &str) -> Claim {
         let c = Claim(
             Arc::new(ClaimInner {
                 st: Mutex::new(St::Unsent),
                 cancel,
                 drain: Arc::clone(self),
                 rid: rid.to_string(),
+                armed: AtomicBool::new(false),
             }),
             false,
         );
-        {
-            let mut v = lock(&self.claims);
-            v.retain(|w| w.strong_count() > 0);
-            v.push(Arc::downgrade(&c.0));
-        }
-        if self.stopping() {
-            c.cancel_unsent();
-        }
+        let mut v = lock(&self.claims);
+        v.retain(|w| w.strong_count() > 0);
+        v.push(Arc::downgrade(&c.0));
+        drop(v);
         c
     }
 
@@ -154,7 +167,16 @@ impl Drain {
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.shutdown.cancel();
-        let claims: Vec<_> = lock(&self.claims).drain(..).collect();
+        // An unarmed claim stays listed (a cut still finds it); its
+        // `arm` sees the stop and cancels it then.
+        let claims: Vec<_> = {
+            let mut v = lock(&self.claims);
+            let (armed, pending): (Vec<_>, Vec<_>) = v
+                .drain(..)
+                .partition(|w| w.upgrade().is_some_and(|c| c.armed.load(Ordering::SeqCst)));
+            *v = pending;
+            armed
+        };
         for w in claims {
             if let Some(c) = w.upgrade() {
                 Claim(c, false).cancel_unsent();
@@ -198,6 +220,18 @@ impl Claim {
         Claim(Arc::clone(&self.0), true)
     }
 
+    /// Arms a [`Drain::claim_pending`] claim: from here on it is a
+    /// [`Drain::claim_for`] claim (cancelled now when the gate is
+    /// already stopping). Armed already: nothing changes.
+    pub fn arm(&self) {
+        if self.0.armed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if self.0.drain.stopping() {
+            self.cancel_unsent();
+        }
+    }
+
     /// The claim's downstream request was cut ([`Drain::cut`]).
     pub fn is_cut(&self) -> bool {
         *lock(&self.0.st) == St::Cut
@@ -234,7 +268,9 @@ impl Claim {
         if matches!(*claim, St::Cancelled | St::Cut) {
             return false;
         }
-        if self.0.drain.stopping() {
+        // Fail closed: a claim not yet armed never sends (no path gives
+        // one to a send; one that did is cancelled).
+        if self.0.drain.stopping() || !self.0.armed.load(Ordering::SeqCst) {
             *claim = St::Cancelled;
             drop(claim);
             self.0.cancel.cancel();

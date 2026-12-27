@@ -1,10 +1,17 @@
 //! `ServerOptions::write_stall` (not a Go field; mcp-gate Task 17W): a
 //! write that makes no progress for the stall limit fails as a timeout
 //! (`ResponseWriter::write_timed_out`, `Body::write_timed_out`), the
-//! connection's context is cancelled and the connection closed; a reader
-//! that takes bytes, however slowly, is never cut and reads what a server
-//! without the rule writes; None (every Go-shaped server: enroll,
-//! forwarder, wg) never cuts. In-memory pipes on tokio's paused clock.
+//! connection's context is cancelled and the connection closed; progress
+//! is a write step completing at the stream. Through an in-memory pipe
+//! (tokio's paused clock) any reader that takes bytes completes steps and
+//! is never cut, and reads what a server without the rule writes. Over
+//! real TCP a step completes only when the kernel reports the socket
+//! writable again, after a large part of its send buffer drained (Linux,
+//! default buffers: about 930 KiB, measured), so a reader slower than
+//! about that step per stall is cut (Task 17W fix 1, I-1): the loopback
+//! tests pin a reader well above that floor (never cut) and a stopped one
+//! (cut). None (every Go-shaped server: enroll, forwarder, wg) never
+//! cuts.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -179,4 +186,113 @@ async fn no_rule_waits() {
     assert!(rec.lock().unwrap().is_empty(), "{:?}", rec.lock().unwrap());
     assert!(!t.is_finished());
     t.abort();
+}
+
+// ---- real TCP (Task 17W fix 1, I-1): loopback, default socket buffers,
+// real time.
+
+/// The stall, scaled down from mcp-gate's 60 s.
+const TCP_STALL: Duration = Duration::from_secs(2);
+/// The safe reader: 4 MiB/s. Linux's writable step with default buffers
+/// is about 930 KiB (measured: python epoll edge-triggered writer, a
+/// steady reader, kernel defaults and Ubuntu's tcp_rmem/tcp_wmem), so a
+/// step takes it about 0.23 s: ~8.7× inside the 2 s stall. The floor at
+/// this stall is about 465 KiB/s (930 KiB / 2 s); at mcp-gate's 60 s,
+/// about 15.5 KiB/s.
+const TCP_RATE: usize = 4 << 20;
+
+/// One `Writes` server on a loopback listener: the client's stream.
+async fn serve_tcp(
+    stall: Option<Duration>,
+    n: usize,
+) -> (
+    tokio::net::TcpStream,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ln.local_addr().unwrap();
+    let rec = Arc::new(Mutex::new(Vec::new()));
+    let h = Arc::new(Writes {
+        n,
+        chunk: 64 << 10,
+        rec: rec.clone(),
+    });
+    let opts = ServerOptions {
+        write_stall: stall,
+        disable_keep_alives: true,
+        ..ServerOptions::default()
+    };
+    let t = tokio::spawn(async move {
+        let (s, peer) = ln.accept().await.unwrap();
+        server::serve_conn(s, peer, addr, h, &opts, Ctx::new()).await;
+    });
+    let c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    (c, rec, t)
+}
+
+/// A reader at [`TCP_RATE`] (steady 10 ms ticks) for 3× the stall over
+/// real TCP is never cut and reads the whole answer; the longest wait for
+/// a read is printed (the floor's evidence on the platform that runs it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_reader_above_the_floor_never_cut() {
+    let n = TCP_RATE * 3 * TCP_STALL.as_secs() as usize;
+    let (mut c, rec, t) = serve_tcp(Some(TCP_STALL), n).await;
+    c.write_all(GET.as_bytes()).await.unwrap();
+    let tick = Duration::from_millis(10);
+    let per = TCP_RATE / 100;
+    let mut buf = vec![0u8; per];
+    let mut got = 0usize;
+    let mut worst = Duration::ZERO;
+    let mut next = Instant::now();
+    loop {
+        let mut want = per;
+        let mut eof = false;
+        while want > 0 {
+            let t0 = Instant::now();
+            let k = c.read(&mut buf[..want]).await.unwrap();
+            worst = worst.max(t0.elapsed());
+            if k == 0 {
+                eof = true;
+                break;
+            }
+            got += k;
+            want -= k;
+        }
+        if eof {
+            break;
+        }
+        next += tick;
+        tokio::time::sleep_until(next).await;
+    }
+    t.await.unwrap();
+    println!("tcp reader: {got} bytes, longest read wait {worst:?}");
+    assert_eq!(*rec.lock().unwrap(), ["end timed_out=false gone=false"]);
+    assert!(got > n, "{got} of {n}");
+}
+
+/// A reader that stops over real TCP: cut after the stall, not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_stopped_reader_cut() {
+    let (mut c, rec, t) = serve_tcp(Some(TCP_STALL), 256 << 20).await;
+    c.write_all(GET.as_bytes()).await.unwrap();
+    let mut head = [0u8; 12];
+    c.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
+    let t0 = Instant::now();
+    let end = t0 + TCP_STALL * 4;
+    while rec.lock().unwrap().is_empty() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let took = t0.elapsed();
+    assert_eq!(
+        *rec.lock().unwrap(),
+        ["failed timed_out=true", "end timed_out=true gone=true"]
+    );
+    // (The stall began when the buffers filled, just before `t0`.)
+    assert!(
+        took + Duration::from_millis(500) >= TCP_STALL,
+        "cut after {took:?}"
+    );
+    t.await.unwrap();
 }

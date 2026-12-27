@@ -310,7 +310,14 @@ impl Bridge {
         // many upstreams.
         let lss = (rt.via != "aggregate").then_some(&ss);
         let l = self.link_for(k, &r, lss);
-        let _leave = l.enter(ctx, &ev.client, &ev.request_id);
+        // Task 17W fix 1 (C-1): the request's claim exists before its
+        // in-flight entry, so a companion's request relayed to it at any
+        // point sees its cut. Armed below, where it was made before; a
+        // request refused before then never arms it (nothing upstream).
+        let claim = self.claim_pending(&ctx.cancel, &ev.request_id);
+        let _leave = l.enter(ctx, &ev.client, &ev.request_id, claim.as_ref());
+        #[cfg(feature = "test-hooks")]
+        self.entered(method).await;
 
         // R8 (deny-only): a direct list request's cursor must be one this
         // process issued for this method, person, session and upstream;
@@ -402,8 +409,9 @@ impl Bridge {
         // before the first one cancels the call (Go's cancel path).
         // Task 17W: the claim is the request's (its gate id): a stalled
         // answer cuts it (Drain::cut).
-        let claim = self.claim_for(&ctx.cancel, &ev.request_id);
-        _leave.set_claim(claim.as_ref());
+        if let Some(c) = &claim {
+            c.arm();
+        }
         let cut = || claim.as_ref().is_some_and(crate::drain::Claim::is_cut);
         let (mut uctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
             .with_keep(ctx.keep.clone())
@@ -443,6 +451,10 @@ impl Bridge {
             )
             .await
         {
+            // Task 17W fix 1 (I-2): the answer arrived although the
+            // request was cut: the call keeps its own line (Go logs it so),
+            // and the access log adds `deny:write_timeout` after it.
+            Ok(out) if cut() && !budget.is_refused() => Ok(Some(out)),
             // Task 17W: cut while in flight: no failure handling (it would
             // drop the session, a DELETE Go never sends), no answer read.
             _ if cut() => Err(write_timeout(ev)),

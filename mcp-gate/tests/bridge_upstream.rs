@@ -30,7 +30,7 @@ use tokio::net::TcpListener;
 use gocompat::gotime::Time;
 use mcp_gate::bridge::identity::{lookup_url, MintGate};
 use mcp_gate::bridge::upstream::{
-    fingerprint, upstream_version, AnnotationError, Downstream, Link, LinkDeps, LinkError,
+    fingerprint, upstream_version, AnnotationError, Asked, Downstream, Link, LinkDeps, LinkError,
     LinkEvent, ELICIT_WAIT, MAX_DESTRUCTIVE,
 };
 use mcp_gate::config::Snapshot;
@@ -267,14 +267,14 @@ impl Downstream for FakeDown {
         ctx: &'a server::Ctx,
         params: &'a ElicitParams,
         timeout: Duration,
-    ) -> BoxFuture<'a, Option<ElicitResult>> {
+    ) -> BoxFuture<'a, Asked> {
         self.asked.lock().unwrap().push((
             ctx.header_version.clone(),
             params.message.clone(),
             timeout,
         ));
         Box::pin(async {
-            Some(ElicitResult {
+            Asked::Answer(ElicitResult {
                 action: "accept".into(),
                 ..ElicitResult::default()
             })
@@ -316,8 +316,8 @@ async fn elicitation_to_newest_in_flight_request() {
     // Nobody in flight: declined, nobody asked.
     assert_eq!(l.elicit(form("q0")).await.action, "decline");
     assert!(down.asked.lock().unwrap().is_empty());
-    let a = l.enter(&sctx("A"), "claude", "req-A");
-    let b = l.enter(&sctx("B"), "claude", "req-B");
+    let a = l.enter(&sctx("A"), "claude", "req-A", None);
+    let b = l.enter(&sctx("B"), "claude", "req-B", None);
     assert_eq!(l.elicit(form("q1")).await.action, "accept");
     drop(b);
     assert_eq!(l.elicit(form("q2")).await.action, "accept");
@@ -398,7 +398,7 @@ async fn pooled_link_declines() {
     let snaps = case_snaps("app_token_format");
     let events: Events = Arc::default();
     let l = link(Route::new(1), &snaps, GITEA, "alice", None, &events);
-    let _in = l.enter(&sctx("A"), "c", "r");
+    let _in = l.enter(&sctx("A"), "c", "r", None);
     assert_eq!(l.elicit(form("q")).await.action, "decline");
 }
 

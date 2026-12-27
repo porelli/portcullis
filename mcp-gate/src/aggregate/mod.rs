@@ -497,6 +497,7 @@ impl Aggregate {
                 session_timeout: Some(self.0.idle_timeout),
                 max_body,
                 on_write_timeout: self.0.cfg.bridge.write_timeout_hook(),
+                on_request: self.0.cfg.bridge.request_hook(),
                 ..HandlerOptions::default()
             },
         );
@@ -516,6 +517,7 @@ impl Aggregate {
                 session_timeout: None,
                 max_body,
                 on_write_timeout: self.0.cfg.bridge.write_timeout_hook(),
+                on_request: self.0.cfg.bridge.request_hook(),
                 ..HandlerOptions::default()
             },
         );

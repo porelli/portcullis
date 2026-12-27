@@ -9,12 +9,13 @@
 
 //! Task 17W: the downstream write deadline (deny-side class 14, Rust only;
 //! Go has no WriteTimeout, main.go:217, and keeps waiting). A downstream
-//! write that makes no progress for `server::WRITE_STALL` (30 s; scaled to
+//! write that makes no progress for `server::WRITE_STALL` (60 s; scaled to
 //! 1 s here through the listener's `write_stall`) is a write timeout: the
 //! answer is dropped, the connection closed, every lease the answer holds
 //! given back, the call's upstream work ended on Go's cancel path with
 //! nothing new sent upstream, and the access log gets `deny:write_timeout`
-//! (a second line when the request's own line was already written).
+//! after the request's own line when it has one (fix 1, I-2: Go's line
+//! keeps its place, whichever comes first), else as its one line.
 //! Pinned in tests/vectors/accepted/server_write_timeout.json.
 
 mod common;
@@ -38,7 +39,7 @@ use mcp_gate::mcpsdk::server::{BoxFuture, ToolHandler};
 use gate_env::*;
 use support::fake_companion::{any, text_result, tool};
 
-/// WRITE_STALL scaled 30×.
+/// WRITE_STALL scaled 60×.
 const STALL: Duration = Duration::from_secs(1);
 /// What the tests allow past the stall before the release must show.
 const SLACK: Duration = Duration::from_secs(4);
@@ -89,17 +90,22 @@ fn head(host: &str, tok: &str, version: &str, extra: &str, len: usize) -> String
 /// A 2025-11-25 session on gitea.example.com (raw: initialize, then
 /// notifications/initialized): its id. `caps` = the client capabilities.
 async fn session_2025(e: &Env, tok: &str, caps: &str) -> String {
+    session_on(e, "gitea.example.com", tok, caps).await
+}
+
+/// [`session_2025`] on `host`.
+async fn session_on(e: &Env, host: &str, tok: &str, caps: &str) -> String {
     let init = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-11-25","capabilities":{caps},"clientInfo":{{"name":"x","version":"1"}}}}}}"#
     );
-    let r = e.raw("POST", "gitea.example.com", tok, &init, &[]).await;
+    let r = e.raw("POST", host, tok, &init, &[]).await;
     assert_eq!(r.status, 200, "{}", r.body);
     let sid = r.h("Mcp-Session-Id");
     assert!(!sid.is_empty());
     let r = e
         .raw(
             "POST",
-            "gitea.example.com",
+            host,
             tok,
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             &[("Mcp-Session-Id", &sid)],
@@ -207,6 +213,7 @@ async fn slow_reader_released_after_stall() {
             within(Duration::from_secs(10), || p.available() + BIG * 28 <= size).await,
             "{ver}: the answer was never charged"
         );
+        let n = e.comp.rec.headers.lock().unwrap().len();
         let t0 = Instant::now();
         assert!(
             within(STALL + SLACK, || p.available() == size).await,
@@ -229,6 +236,10 @@ async fn slow_reader_released_after_stall() {
         assert_eq!(cut["user"], "alice");
         assert_eq!(cut["tool"], "big");
         assert_eq!(cut["resource"], GITEA_URL);
+        // M-3: nothing reached the companion after the call, on both
+        // versions (2025-11-25: its session and SSE stream live).
+        let sent = comp_since(&e, n);
+        assert!(sent.is_empty(), "{ver}: sent after the timeout: {sent:?}");
     }
 }
 
@@ -369,7 +380,10 @@ async fn mid_call(e: &Env, opts: http_server::ServerOptions, slow: bool) -> Vec<
 
 /// A slow but progressing reader is never cut, and what it reads is byte
 /// for byte what a listener without the stall rule writes (framing,
-/// flushes and chunks unchanged; the Date header aside).
+/// flushes and chunks unchanged; the Date header aside). An in-memory
+/// pipe: over TCP a reader below the floor (about 930 KiB per stall on
+/// Linux) is cut; gocompat's tcp_* tests pin a safe reader, PORTING class
+/// 14 the floor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reading_client_unaffected() {
     let e = env(|_| {}, Some(STALL)).await;
@@ -529,4 +543,241 @@ async fn no_upstream_after_write_timeout() {
     // The pin holds these outcomes.
     let pin = common::load_obj("accepted/server_write_timeout.json");
     assert_eq!(pin["go_allows"], true);
+}
+
+/// The access log's lines, once `f` holds of them (5 s at most; without
+/// waiting for requests still handled).
+async fn lines_when(e: &Env, f: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let l = read_lines(&e.log_path);
+        if f(&l) || Instant::now() > end {
+            return l;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Fix 1, C-1 (allow-side): a companion's in-band elicitation is relayed
+/// to the newest request in flight on the session, here one that the
+/// gate refuses before anything goes upstream (a tools/list with a cursor
+/// the gate never issued), held right after its in-flight entry was made
+/// (the `entered` test hook) — where b0067e96's entry had no claim yet.
+/// The person's client doesn't read: the relayed write stalls. Go's relay
+/// is blocked on that write for ever and never answers the companion, so
+/// the gate sends the companion nothing: no answer (b0067e96 declined),
+/// no notifications/cancelled. The refused request's own line comes first,
+/// then `deny:write_timeout` (I-2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relayed_elicitation_of_a_refused_request_never_answered() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let go = Arc::new(tokio::sync::Notify::new());
+    let (en, g2) = (entered.clone(), go.clone());
+    let hook: mcp_gate::bridge::serve::EnteredHook = Arc::new(move |method: &str| {
+        let pause = method == "tools/list";
+        let (en, g2) = (en.clone(), g2.clone());
+        Box::pin(async move {
+            if pause {
+                en.notify_one();
+                g2.notified().await;
+            }
+        })
+    });
+    let e = Env::with_server(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!(["2025-11-25"]),
+        move |h| h.entered = Some(hook),
+        |o| o.write_stall = Some(STALL),
+    )
+    .await;
+    let now = Arc::new(tokio::sync::Notify::new());
+    let asked = Arc::new(AtomicBool::new(false));
+    let (n2, a2) = (now.clone(), asked.clone());
+    let ask: ToolHandler = Arc::new(move |ctx, req| -> BoxFuture<_> {
+        let (n2, a2) = (n2.clone(), a2.clone());
+        Box::pin(async move {
+            n2.notified().await;
+            let p = ElicitParams {
+                message: "m".repeat(8 << 20),
+                requested_schema: any(
+                    r#"{"type":"object","properties":{"name":{"type":"string"}}}"#,
+                ),
+                ..ElicitParams::default()
+            };
+            a2.store(true, Ordering::SeqCst);
+            let r = req.session.elicit(&ctx, &p, Duration::from_secs(60)).await;
+            Ok(text_result(&format!("asked {}", r.is_ok())))
+        })
+    });
+    e.comp.server.add_tool(tool("ask"), Some(ask)).unwrap();
+    let tok = e.token("alice", GITEA_URL, "mcp:gitea.gitea");
+    let sid = session_2025(&e, &tok, r#"{"elicitation":{"form":{}}}"#).await;
+    let sess = format!("Mcp-Session-Id: {sid}\r\n");
+    // A: the call whose companion asks; its client reads.
+    let call =
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ask","arguments":{}}}"#;
+    let mut a = TcpStream::connect(e.addr).await.unwrap();
+    a.write_all(head("gitea.example.com", &tok, "2025-11-25", &sess, call.len()).as_bytes())
+        .await
+        .unwrap();
+    a.write_all(call.as_bytes()).await.unwrap();
+    let reader = tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 << 10];
+        while matches!(a.read(&mut buf).await, Ok(n) if n > 0) {}
+    });
+    assert!(
+        within(Duration::from_secs(10), || e
+            .comp
+            .rec
+            .methods
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "tools/call"))
+        .await,
+        "the call never reached the companion"
+    );
+    // B: refused before anything goes upstream; held after its entry.
+    let list = r#"{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{"cursor":"bogus"}}"#;
+    let mut b = small_window(&e).await;
+    b.write_all(head("gitea.example.com", &tok, "2025-11-25", &sess, list.len()).as_bytes())
+        .await
+        .unwrap();
+    b.write_all(list.as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the list never reached the bridge");
+    let n = e.comp.rec.headers.lock().unwrap().len();
+    now.notify_one();
+    assert!(
+        within(Duration::from_secs(10), || asked.load(Ordering::SeqCst)).await,
+        "the companion never asked"
+    );
+    // The relayed write stalls (B's client doesn't read) and times out.
+    tokio::time::sleep(STALL + SLACK).await;
+    go.notify_one();
+    tokio::time::sleep(STALL).await;
+    let sent = comp_since(&e, n);
+    assert!(sent.is_empty(), "sent to the companion: {sent:?}");
+    let lines = lines_when(&e, |l| decisions(l, "tools/list").len() >= 2).await;
+    assert_eq!(
+        decisions(&lines, "tools/list"),
+        ["deny:cursor", "deny:write_timeout"],
+        "{lines:?}"
+    );
+    assert!(closed(&mut b).await, "B's connection stayed open");
+    reader.abort();
+}
+
+/// A 2025-11-25 session on the aggregate (mcp.example.com): its id.
+async fn agg_session(e: &Env, tok: &str) -> String {
+    session_on(e, "mcp.example.com", tok, "{}").await
+}
+
+/// Fix 1, I-2, the people route (an id-less claim, never cut): the Hub
+/// answered first. Alice's `portcullis__big` through the aggregate gets
+/// a 12 MiB answer her client doesn't read: Go's line (allow, in the
+/// call's reserved slot), then `deny:write_timeout`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn people_call_answered_then_cut() {
+    let e = env(|_| {}, Some(STALL)).await;
+    e.hub
+        .people
+        .add_tool(tool("big"), Some(big_tool(BIG)))
+        .unwrap();
+    let tok = e.token("alice", MCP_URL, "mcp:all");
+    let sid = agg_session(&e, &tok).await;
+    let call = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"portcullis__big","arguments":{}}}"#;
+    let h = head(
+        "mcp.example.com",
+        &tok,
+        "2025-11-25",
+        &format!("Mcp-Session-Id: {sid}\r\n"),
+        call.len(),
+    );
+    let mut c = stalled(&e, &h, call).await;
+    tokio::time::sleep(STALL + SLACK).await;
+    assert!(closed(&mut c).await, "the connection stayed open");
+    let lines = e.lines().await;
+    assert_eq!(
+        decisions(&lines, "tools/call"),
+        ["allow", "deny:write_timeout"],
+        "{lines:?}"
+    );
+}
+
+/// Fix 1, I-2, the people route, the other order: the timeout comes
+/// while the Hub still holds the call's answer (the hook's own pair,
+/// `Activity::write_timeout` then `Drain::cut`, called for the request's
+/// id; the id-less leg is never cut). The leg runs to its end, as Go's
+/// handler does: its line (allow) keeps the reserved slot and comes
+/// first, `deny:write_timeout` after it; no line is dropped, none is
+/// written outside the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn people_call_cut_before_its_answer() {
+    let ids = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let i2 = ids.clone();
+    let rng: mcp_gate::server::RngFn = Arc::new(move || {
+        let mut v = i2.lock().unwrap();
+        let id = format!("rid{:04}", v.len());
+        v.push(id.clone());
+        Ok(id)
+    });
+    let e = Env::with_server(
+        |_| {},
+        move |h| h.rng = Some(rng),
+        |o| o.write_stall = Some(STALL),
+    )
+    .await;
+    let tok = e.token("alice", MCP_URL, "mcp:all");
+    let sid = agg_session(&e, &tok).await;
+    e.hub.st.lock().unwrap().hold_calls = true;
+    let call = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"portcullis__my_apps","arguments":{}}}"#;
+    let mut c = TcpStream::connect(e.addr).await.unwrap();
+    c.write_all(
+        head(
+            "mcp.example.com",
+            &tok,
+            "2025-11-25",
+            &format!("Mcp-Session-Id: {sid}\r\n"),
+            call.len(),
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    c.write_all(call.as_bytes()).await.unwrap();
+    assert!(
+        within(Duration::from_secs(10), || e.hub.st.lock().unwrap().held
+            >= 1)
+        .await,
+        "the call never reached the Hub"
+    );
+    let rid = ids.lock().unwrap().last().cloned().unwrap();
+    e.gate.act.write_timeout(&rid);
+    e.gate.drain.cut(&rid);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let early = read_lines(&e.log_path);
+    assert!(
+        decisions(&early, "tools/call").is_empty(),
+        "a line before the call's own ({rid} of {:?}): {early:?}",
+        ids.lock().unwrap()
+    );
+    e.hub.st.lock().unwrap().hold_calls = false;
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut out)).await;
+    let lines = e.lines().await;
+    assert_eq!(
+        decisions(&lines, "tools/call"),
+        ["allow", "deny:write_timeout"],
+        "{lines:?}"
+    );
+}
+
+/// Fix 1, M-4: a request is never registered (so never gets a line from
+/// the write-timeout hook) without its person, resource and method.
+#[tokio::test]
+async fn no_registration_without_request_info() {
+    let e = env(|_| {}, None).await;
+    assert!(e.gate.act.begin_for_tests(false).is_none());
+    assert!(e.gate.act.begin_for_tests(true).is_some());
 }

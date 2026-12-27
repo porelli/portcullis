@@ -73,11 +73,17 @@ pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// Task 17W (deny side, Rust only; Go has no WriteTimeout, main.go:217,
 /// and waits for ever): a downstream write that makes no progress (no
-/// byte accepted by the socket) for this long is a write timeout. The
-/// answer is dropped, the connection closed, every lease given back, the
-/// call's upstream work ended on Go's cancel path with nothing new sent
-/// upstream (`Drain::cut`), and the access log gets `deny:write_timeout`.
-pub const WRITE_STALL: Duration = Duration::from_secs(30);
+/// write step completing at the socket) for this long is a write
+/// timeout. The answer is dropped, the connection closed, every lease
+/// given back, the call's upstream work ended on Go's cancel path with
+/// nothing new sent upstream (`Drain::cut`), and the access log gets
+/// `deny:write_timeout`. 60 s, not 30 (fix 1, main's I-1 ruling): Linux
+/// reports a TCP socket writable again only after about 930 KiB of its
+/// send buffer drained (default buffers, measured), so a reader slower
+/// than that per stall is cut although it reads; at 30 s that floor was
+/// about 31 KiB/s (above the ruling's 8 KiB/s bound), at 60 s it is
+/// about 15.5 KiB/s (PORTING.md class 14).
+pub const WRITE_STALL: Duration = Duration::from_secs(60);
 /// The decision of [`WRITE_STALL`].
 pub const DENY_WRITE_TIMEOUT: &str = "deny:write_timeout";
 /// E6: the main listener's connection cap (Go: none).
@@ -411,9 +417,20 @@ struct SlotSt {
     done: bool,
     id: Option<String>,
     ri: Option<ReqInfo>,
-    /// Task 17W: its `deny:write_timeout` line is written; later events
-    /// of the request are dropped.
+    /// Task 17W: its answer's write stalled ([`Activity::timeout`]).
     timed_out: bool,
+    /// Task 17W fix 1 (I-2): the request's own line is written (a
+    /// reserved request's tools/call line; any line otherwise).
+    own: bool,
+    /// A slot was reserved for it ([`Slot::put`]).
+    reserved: bool,
+    /// Its `deny:write_timeout` line is written.
+    denied: bool,
+    /// Its handlers still running ([`Activity::hold`]): until they end
+    /// the request's own line may still come.
+    holds: usize,
+    /// [`Activity::end`] ran.
+    ended: bool,
 }
 
 impl Slot {
@@ -426,22 +443,36 @@ impl Slot {
     }
 
     fn put(&self, res: Reservation) {
-        self.st().res = Some(res);
+        let mut st = self.st();
+        st.res = Some(res);
+        st.reserved = true;
     }
 
-    fn take(&self) -> Option<Reservation> {
-        self.st().res.take()
-    }
-
-    /// The reserved slot gets `l`; false when there is none.
+    /// The reserved slot gets `l` (the request's own line); false when
+    /// there is none.
     fn write(&self, l: Line) -> bool {
-        match self.take() {
+        let mut st = self.st();
+        match st.res.take() {
             Some(r) => {
+                st.own = true;
                 r.write(l);
                 true
             }
             None => false,
         }
+    }
+}
+
+/// Task 17W fix 1 (I-2): one running handler of a registered request
+/// ([`Activity::hold`]), kept with its messages until it ends.
+pub struct Hold {
+    act: Arc<Activity>,
+    slot: Arc<Slot>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.act.release(&self.slot);
     }
 }
 
@@ -528,74 +559,189 @@ impl Activity {
 
     /// `event`: the bridge's and the aggregate's `OnEvent`.
     pub fn event(&self, ev: Event) {
-        let mut res = None;
-        if !ev.request_id.is_empty() {
-            let slot = lock(&self.pending).get(&ev.request_id).cloned();
-            if let Some(slot) = slot {
-                let mut st = slot.st();
-                if st.timed_out {
-                    // Task 17W: the request's line is its write timeout.
-                    return;
-                }
-                st.done = true;
-                if ev.method == "tools/call" {
-                    // The call's own line goes into its reserved slot.
-                    res = st.res.take();
-                }
-            }
-        }
-        let via = if ev.via.is_empty() {
-            "direct".to_string()
+        let slot = if ev.request_id.is_empty() {
+            None
         } else {
-            ev.via.clone()
+            lock(&self.pending).get(&ev.request_id).cloned()
         };
-        let m = log_method(&ev.method);
-        let mut l = Line {
-            time: now_time(),
-            user: ev.user.clone(),
-            client: ev.client.clone(),
-            resource: ev.resource.clone(),
-            instance: ev.instance.clone(),
-            companion: ev.companion.clone(),
-            via,
-            tool: log_tool(&m, &ev.tool),
-            args_sha256: if m == "tools/call" {
-                ev.args_sha256()
-            } else {
-                String::new()
-            },
-            decision: ev.decision.clone(),
-            upstream_status: ev.upstream_status,
-            duration_ms: ev.duration_ms(),
-            method: m,
-            ..Line::default()
+        let l = event_line(&ev);
+        let Some(slot) = slot else {
+            self.write(l);
+            return;
         };
-        // §15.8: the consumed confirmation's id, on its tools/call only.
-        if l.method == "tools/call" && confirm_id_ok(&ev.confirmation) {
-            l.confirmation_id = ev.confirmation.clone();
-        }
+        let mut st = slot.st();
+        st.done = true;
+        // The call's own line goes into its reserved slot.
+        let res = if ev.method == "tools/call" {
+            st.res.take()
+        } else {
+            None
+        };
+        let own = !st.reserved || ev.method == "tools/call";
         match res {
             Some(r) => r.write(l),
             None => self.write(l),
         }
+        if own {
+            st.own = true;
+            // Task 17W fix 1 (I-2): a timed-out request's own line came
+            // (Go's line, as Go writes it): its `deny:write_timeout`
+            // follows it.
+            self.settle(&mut st);
+        }
     }
+}
 
+/// [`Activity::event`]'s line.
+fn event_line(ev: &Event) -> Line {
+    let via = if ev.via.is_empty() {
+        "direct".to_string()
+    } else {
+        ev.via.clone()
+    };
+    let m = log_method(&ev.method);
+    let mut l = Line {
+        time: now_time(),
+        user: ev.user.clone(),
+        client: ev.client.clone(),
+        resource: ev.resource.clone(),
+        instance: ev.instance.clone(),
+        companion: ev.companion.clone(),
+        via,
+        tool: log_tool(&m, &ev.tool),
+        args_sha256: if m == "tools/call" {
+            ev.args_sha256()
+        } else {
+            String::new()
+        },
+        decision: ev.decision.clone(),
+        upstream_status: ev.upstream_status,
+        duration_ms: ev.duration_ms(),
+        method: m,
+        ..Line::default()
+    };
+    // §15.8: the consumed confirmation's id, on its tools/call only.
+    if l.method == "tools/call" && confirm_id_ok(&ev.confirmation) {
+        l.confirmation_id = ev.confirmation.clone();
+    }
+    l
+}
+
+impl Activity {
     /// `begin`: registers the request under a new id (E2: None when the
-    /// RNG failed; E1: None when the map is poisoned).
+    /// RNG failed; E1: None when the map is poisoned). Task 17W fix 1
+    /// (M-4): a slot without its request's info is never registered
+    /// (fail closed: refused as `deny:internal`), so every line a
+    /// registered request gets ([`Activity::timeout`]'s included) names
+    /// its person, resource and method.
     fn begin(&self, slot: &Arc<Slot>) -> Option<String> {
+        let has_info = slot.st().ri.is_some();
+        if !has_info {
+            return None;
+        }
         let id = (self.rng)().ok()?;
+        slot.st().id = Some(id.clone());
         let Ok(mut p) = self.pending.lock() else {
+            slot.st().id = None;
             return None;
         };
         p.insert(id.clone(), Arc::clone(slot));
-        slot.st().id = Some(id.clone());
         Some(id)
+    }
+
+    /// Tests only (M-4): [`Activity::begin`] of a fresh slot, with its
+    /// request's info (`with_info`) or without: the id it got.
+    #[cfg(feature = "test-hooks")]
+    pub fn begin_for_tests(&self, with_info: bool) -> Option<String> {
+        let slot = Arc::new(Slot::default());
+        if with_info {
+            slot.set_info(&ReqInfo::new());
+        }
+        let id = self.begin(&slot)?;
+        let _ = self.end(&slot);
+        Some(id)
+    }
+
+    /// Task 17W fix 1 (I-2): a handler of the request registered as `rid`
+    /// started; until every hold is dropped its own line may still come,
+    /// and a write timeout's `deny:write_timeout` waits for it (None =
+    /// no such request).
+    pub fn hold(self: &Arc<Self>, rid: &str) -> Option<Hold> {
+        if rid.is_empty() {
+            return None;
+        }
+        let slot = lock(&self.pending).get(rid).cloned()?;
+        let mut st = slot.st();
+        if st.ended && st.holds == 0 {
+            return None;
+        }
+        st.holds = st.holds.saturating_add(1);
+        drop(st);
+        Some(Hold {
+            act: Arc::clone(self),
+            slot,
+        })
+    }
+
+    /// A [`Hold`] ended: the last one writes a timed-out request's
+    /// pending `deny:write_timeout` (no own line came: it is the
+    /// request's line, in its reserved slot) and, once the request has
+    /// ended, unregisters it.
+    fn release(&self, slot: &Slot) {
+        let mut st = slot.st();
+        st.holds = st.holds.saturating_sub(1);
+        if st.holds > 0 {
+            return;
+        }
+        self.settle(&mut st);
+        if st.ended {
+            if let Some(id) = st.id.take() {
+                lock(&self.pending).remove(&id);
+            }
+        }
+    }
+
+    /// Writes a timed-out request's `deny:write_timeout`, once: after its
+    /// own line as a second, low-priority line (M-1: dropped, like any
+    /// refusal line, when the log has no room), else as the request's
+    /// line (into its reserved slot when it has one). Not timed out, or
+    /// written already: nothing.
+    fn settle(&self, st: &mut SlotSt) {
+        if !st.timed_out || st.denied {
+            return;
+        }
+        st.denied = true;
+        let Some(ri) = st.ri.as_ref() else {
+            // Unreachable (begin refuses such a slot; via_hub sets it
+            // first): never an empty line.
+            gocompat::log::printf("mcp-gate: a write timeout without its request: no line written");
+            return;
+        };
+        let l = line(ri, DENY_WRITE_TIMEOUT);
+        if !st.own {
+            if let Some(r) = st.res.take() {
+                r.write(l);
+                return;
+            }
+        }
+        let _ = self.log.write_low(l);
     }
 
     /// `done()`: whether an event wrote the line, and the slot no event
     /// used.
+    /// Task 17W fix 1 (I-2): a timed-out request whose handlers still run
+    /// stays registered (its own line, and then its timeout, still come:
+    /// [`Activity::release`]) and keeps its slot; it reports its line as
+    /// written (no fallback).
     fn end(&self, slot: &Slot) -> (bool, Option<Reservation>) {
         let mut st = slot.st();
+        st.ended = true;
+        if st.timed_out {
+            if st.holds > 0 {
+                return (true, None);
+            }
+            self.settle(&mut st);
+        }
         if let Some(id) = st.id.take() {
             lock(&self.pending).remove(&id);
         }
@@ -616,33 +762,39 @@ impl Activity {
 
     /// Task 17W, the explicit second-line API: the request's answer
     /// stalled past [`WRITE_STALL`]. Once per request, its
-    /// `deny:write_timeout` line: in its reserved slot when no event used
-    /// it (the call's one line), else as the request's line when none was
-    /// written yet, else a second line after the one already written (an
-    /// `allow`: Go's line stays as it was). Every later event of the
-    /// request is dropped, and the fallback line isn't written.
+    /// `deny:write_timeout` line ([`Activity::settle`]); the fallback line
+    /// isn't written. Fix 1 (I-2): the request's own line keeps its place
+    /// (Go's line, as Go writes it):
+    /// - written already (e.g. the call's `allow`): `deny:write_timeout`
+    ///   now, as a second line;
+    /// - not yet, a handler still running ([`Activity::hold`]): it waits
+    ///   for that line (the reserved slot stays the call's) and follows
+    ///   it, or, when the last handler ends without one, is the request's
+    ///   one line, in its slot;
+    /// - not yet, no handler running: the request's one line now.
     fn timeout(&self, slot: &Slot) {
         let mut st = slot.st();
         if st.timed_out {
             return;
         }
         st.timed_out = true;
-        let ri = st.ri.clone().unwrap_or_else(ReqInfo::new);
-        let l = line(&ri, DENY_WRITE_TIMEOUT);
         st.done = true;
-        match st.res.take() {
-            Some(r) => r.write(l),
-            None => {
-                let _ = self.log.write_low(l);
-            }
+        if st.own || st.holds == 0 {
+            self.settle(&mut st);
         }
     }
 
     /// The request ended without its pipeline finishing: a reserved slot
     /// gets the line `decision` (E1 `deny:internal`, a dropped request
-    /// `deny:client_gone`); nothing else is written.
+    /// `deny:client_gone`); nothing else is written. A timed-out request
+    /// keeps [`Activity::end`]'s rule (its own line, then the timeout).
     fn abandon(&self, slot: &Slot, decision: &str) {
         let mut st = slot.st();
+        if st.timed_out {
+            drop(st);
+            let _ = self.end(slot);
+            return;
+        }
         if let Some(id) = st.id.take() {
             lock(&self.pending).remove(&id);
         }
@@ -1395,6 +1547,9 @@ pub struct Hooks {
     pub inflight: Option<InFlight>,
     /// The access log's group (None = [`accesslog::log::DEFAULT_GROUP`]).
     pub log_group: Option<i64>,
+    /// The bridge's [`bridge::serve::Config::entered`] (tests only).
+    #[cfg(feature = "test-hooks")]
+    pub entered: Option<bridge::serve::EnteredHook>,
 }
 
 /// `gate`: the components the handler serves with.
@@ -1459,12 +1614,22 @@ impl Gate {
         let drain = Drain::new();
         let a1 = Arc::clone(&act);
         let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |e| a1.event(e));
-        // Task 17W: the line first (the call's later event is dropped),
-        // then the cut (which ends the call).
+        // Task 17W: the timeout is marked first (its line follows the
+        // call's own one, fix 1 I-2), then the cut (which ends the call).
         let (a2, d2) = (Arc::clone(&act), Arc::clone(&drain));
         let on_write_timeout: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |rid| {
             a2.write_timeout(rid);
             d2.cut(rid);
+        });
+        // Task 17W fix 1 (I-2): each SDK handler of a registered request
+        // holds its slot, so a timed-out request's own line keeps its
+        // place before `deny:write_timeout`.
+        let a3 = Arc::clone(&act);
+        let on_request: bridge::serve::RequestHoldFn = Arc::new(move |rid| {
+            a3.hold(rid).map(|h| {
+                let b: crate::mcpsdk::streamable_server::RequestHold = Box::new(h);
+                b
+            })
         });
         let bridge = Bridge::new(bridge::Config {
             snapshot: o.snapshot.clone(),
@@ -1483,6 +1648,9 @@ impl Gate {
             no_cursor_key: false,
             drain: Some(Arc::clone(&drain)),
             on_write_timeout: Some(on_write_timeout),
+            on_request: Some(on_request),
+            #[cfg(feature = "test-hooks")]
+            entered: o.hooks.entered.clone(),
         });
         let mut acfg = aggregate::Config::new(o.snapshot.clone(), bridge.clone());
         acfg.limits = Some(Arc::clone(&lim));

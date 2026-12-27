@@ -142,12 +142,18 @@ pub struct ServerOptions {
     /// A handler already running goes on. None = never shut down.
     pub shutdown: Option<Ctx>,
     /// Not a Go field (Go has no such rule; mcp-gate's Task 17W): a write
-    /// to the socket that makes no progress (no byte accepted, no flush
-    /// done) for this long fails as a timeout, like a passed write
-    /// deadline: the connection's context is cancelled, the connection
-    /// closed, and [`ResponseWriter::write_timed_out`] /
-    /// [`Body::write_timed_out`] say so. A reader that takes bytes, however
-    /// slowly, is never cut. None = no such rule (Go's behaviour).
+    /// to the socket that makes no progress for this long fails as a
+    /// timeout, like a passed write deadline: the connection's context is
+    /// cancelled, the connection closed, and
+    /// [`ResponseWriter::write_timed_out`] / [`Body::write_timed_out`] say
+    /// so. Progress is a write step completing at the socket (a
+    /// `poll_write` accepting bytes, a flush step done), not a byte the
+    /// peer read: over TCP the kernel reports the socket writable only
+    /// after a large part of its send buffer drained (Linux, default
+    /// buffers: about 930 KiB, measured), so a reader slower than about
+    /// that step per stall is cut although it reads (at 60 s about
+    /// 15.5 KiB/s; Go would serve it). None = no such rule (Go's
+    /// behaviour).
     pub write_stall: Option<Duration>,
 }
 

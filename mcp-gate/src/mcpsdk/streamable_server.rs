@@ -61,6 +61,11 @@ pub struct HandlerOptions {
     /// listener's `write_stall` (the connection is closed), before the
     /// write is acknowledged to the session. None = nothing called.
     pub on_write_timeout: Option<OnWriteTimeout>,
+    /// Not go-sdk (mcp-gate Task 17W fix 1): called once per POST that
+    /// carries messages, before they reach the session; its value is kept
+    /// with them (`RequestExtra::hold`) until the HTTP request and every
+    /// handler of them have ended. None = nothing called.
+    pub on_request: Option<OnRequest>,
 }
 
 /// [`HandlerOptions::on_write_timeout`].
@@ -73,6 +78,22 @@ impl std::fmt::Debug for OnWriteTimeout {
     }
 }
 
+/// [`HandlerOptions::on_request`]'s value.
+pub type RequestHold = Box<dyn std::any::Any + Send + Sync>;
+
+/// [`OnRequest`]'s function: a POST's request to its hold.
+pub type OnRequestFn = Arc<dyn Fn(&Request) -> Option<RequestHold> + Send + Sync>;
+
+/// [`HandlerOptions::on_request`].
+#[derive(Clone)]
+pub struct OnRequest(pub OnRequestFn);
+
+impl std::fmt::Debug for OnRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnRequest")
+    }
+}
+
 impl Default for HandlerOptions {
     fn default() -> Self {
         HandlerOptions {
@@ -81,6 +102,7 @@ impl Default for HandlerOptions {
             max_body: 4 << 20,
             keep_alive: Some(DEFAULT_STREAM_KEEP_ALIVE),
             on_write_timeout: None,
+            on_request: None,
         }
     }
 }
@@ -176,7 +198,17 @@ enum Cmd {
     Override(u16, Vec<u8>),
 }
 
-type CmdTx = mpsc::Sender<(Cmd, oneshot::Sender<bool>)>;
+/// The pump's answer to one queued write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ack {
+    Written,
+    Failed,
+    /// Task 17W fix 1 (C-1): it failed because it stalled past the
+    /// listener's `write_stall`.
+    Stalled,
+}
+
+type CmdTx = mpsc::Sender<(Cmd, oneshot::Sender<Ack>)>;
 
 struct StreamState {
     /// The connected writer (`s.w`), as the HTTP handler's queue.
@@ -331,19 +363,22 @@ impl Connection for StreamConn {
                 Cmd::Event(data)
             };
             let (ack_tx, ack_rx) = oneshot::channel();
-            let sent = tx.send((cmd, ack_tx)).await.is_ok() && ack_rx.await.unwrap_or(false);
+            let ack = if tx.send((cmd, ack_tx)).await.is_ok() {
+                ack_rx.await.unwrap_or(Ack::Failed)
+            } else {
+                Ack::Failed
+            };
             if done {
                 if let Some(d) = g.done.take() {
                     d.cancel();
                 }
                 lock(&state).streams.remove(&s.id);
             }
-            if sent {
-                Ok(())
-            } else {
-                Err(WriteError::rejected(
-                    "rejected by transport: undelivered message: write failed",
-                ))
+            const FAILED: &str = "rejected by transport: undelivered message: write failed";
+            match ack {
+                Ack::Written => Ok(()),
+                Ack::Failed => Err(WriteError::rejected(FAILED)),
+                Ack::Stalled => Err(WriteError::stalled(FAILED)),
             }
         })
     }
@@ -384,7 +419,7 @@ async fn pump(
     w: &mut ResponseWriter<'_>,
     req: &Request,
     stream: &Arc<Stream>,
-    mut rx: mpsc::Receiver<(Cmd, oneshot::Sender<bool>)>,
+    mut rx: mpsc::Receiver<(Cmd, oneshot::Sender<Ack>)>,
     done: &CancelCtx,
     conn_done: &CancelCtx,
     ka: KeepAlive,
@@ -432,6 +467,15 @@ async fn pump(
                     }
                 };
                 check_stall(w);
+                // A stalled flush after a buffered write fails it too.
+                let res = if w.write_timed_out() {
+                    Ack::Stalled
+                } else if ok {
+                    Ack::Written
+                } else {
+                    Ack::Failed
+                };
+                let ok = res == Ack::Written;
                 let now = Instant::now();
                 if last_write.is_none() {
                     if let Some(d) = keep_alive {
@@ -441,7 +485,7 @@ async fn pump(
                     }
                 }
                 last_write = Some(now);
-                let _ = ack.send(ok);
+                let _ = ack.send(res);
                 if !ok {
                     break;
                 }
@@ -987,6 +1031,7 @@ impl Handler {
         let extra = Arc::new(RequestExtra {
             token_info: token,
             header: req.header.clone(),
+            hold: self.inner.opts.on_request.as_ref().and_then(|h| (h.0)(req)),
         });
         let base = Ctx {
             cancel: if propagate {

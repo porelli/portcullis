@@ -526,6 +526,9 @@ impl InitInfo {
 pub struct RequestExtra {
     pub token_info: Option<Arc<TokenInfo>>,
     pub header: Header,
+    /// Task 17W fix 1 (I-2): the transport's `on_request` value (Rust
+    /// only), dropped with the last of the POST's messages and handlers.
+    pub hold: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 /// The decoded params the default handlers read.
@@ -1613,6 +1616,9 @@ pub struct SessionState {
 pub struct WriteError {
     pub text: String,
     pub rejected: bool,
+    /// Task 17W fix 1 (C-1): the write stalled past the listener's
+    /// `write_stall` (Rust only; the text is Go's rejected one).
+    pub stalled: bool,
 }
 
 impl WriteError {
@@ -1621,6 +1627,7 @@ impl WriteError {
         WriteError {
             text: text.into(),
             rejected: true,
+            stalled: false,
         }
     }
 
@@ -1629,8 +1636,25 @@ impl WriteError {
         WriteError {
             text: text.into(),
             rejected: false,
+            stalled: false,
         }
     }
+
+    /// A rejected write that stalled past the write deadline.
+    pub fn stalled(text: impl Into<String>) -> WriteError {
+        WriteError {
+            stalled: true,
+            ..WriteError::rejected(text)
+        }
+    }
+}
+
+/// [`ServerSession::elicit_relayed`]'s failure: Go's error, and whether
+/// the request's own write stalled (Task 17W fix 1, C-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitFailure {
+    pub error: ElicitError,
+    pub write_timed_out: bool,
 }
 
 /// A session's transport (`mcp.Connection`, the streamable server conn).
@@ -1783,6 +1807,11 @@ impl ServerSession {
     /// `ctx.Err() == nil` (a response's `notDone` context is always
     /// live).
     async fn write(&self, ctx: Ctx, msg: Message, ctx_live: bool) -> Result<(), String> {
+        self.write_e(ctx, msg, ctx_live).await.map_err(|e| e.text)
+    }
+
+    /// [`Self::write`] with the whole failure.
+    async fn write_e(&self, ctx: Ctx, msg: Message, ctx_live: bool) -> Result<(), WriteError> {
         let notification = matches!(&msg, Message::Request { id, .. } if !id.is_valid());
         let refused = if notification {
             None
@@ -1793,11 +1822,10 @@ impl ServerSession {
             Some(e) => Err(WriteError::broken(e)),
             None => self.conn.write(ctx, msg).await,
         };
-        res.map_err(|e| {
+        res.inspect_err(|e| {
             if ctx_live && !e.rejected {
                 self.break_writes(&e.text);
             }
-            e.text
         })
     }
 
@@ -2317,6 +2345,35 @@ impl ServerSession {
         params: &ElicitParams,
         timeout: Duration,
     ) -> Result<ElicitResult, ElicitError> {
+        let mut stalled = false;
+        self.elicit_inner(ctx, params, timeout, &mut stalled).await
+    }
+
+    /// [`Self::elicit`], saying whether it failed because its write to
+    /// the client stalled past the listener's `write_stall` (Task 17W fix
+    /// 1, C-1: a relay never answers the companion then).
+    pub async fn elicit_relayed(
+        &self,
+        ctx: &Ctx,
+        params: &ElicitParams,
+        timeout: Duration,
+    ) -> Result<ElicitResult, ElicitFailure> {
+        let mut stalled = false;
+        self.elicit_inner(ctx, params, timeout, &mut stalled)
+            .await
+            .map_err(|error| ElicitFailure {
+                error,
+                write_timed_out: stalled,
+            })
+    }
+
+    async fn elicit_inner(
+        &self,
+        ctx: &Ctx,
+        params: &ElicitParams,
+        timeout: Duration,
+        stalled: &mut bool,
+    ) -> Result<ElicitResult, ElicitError> {
         const M: &str = "elicitation/create";
         {
             let st = lock(&self.state);
@@ -2364,7 +2421,7 @@ impl ServerSession {
             method: M.to_string(),
             params: Some(body),
         };
-        let out = self.await_call(ctx, n, call, rx, timeout).await;
+        let out = self.await_call(ctx, n, call, rx, timeout, stalled).await;
         self.busy_add(-1);
         let mut res = out?;
         // An accepted answer's content is checked against the requested
@@ -2386,11 +2443,17 @@ impl ServerSession {
         call: Message,
         rx: oneshot::Receiver<Message>,
         timeout: Duration,
+        stalled: &mut bool,
     ) -> Result<ElicitResult, ElicitError> {
         const M: &str = "elicitation/create";
-        if let Err(e) = self.write(ctx.clone(), call, !ctx.cancel.is_done()).await {
+        if let Err(e) = self.write_e(ctx.clone(), call, !ctx.cancel.is_done()).await {
             lock(&self.outgoing).remove(&n);
-            return Err(ElicitError(format!("calling {}: {e}", strconv::quote(M))));
+            *stalled = e.stalled;
+            return Err(ElicitError(format!(
+                "calling {}: {}",
+                strconv::quote(M),
+                e.text
+            )));
         }
         let reason = tokio::select! {
             r = rx => match r {
