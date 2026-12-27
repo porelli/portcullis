@@ -213,11 +213,13 @@ docker)
     lldap_gql http://127.0.0.1:17170 "mutation { addUserToGroup(userId: \"${m#*:}\", groupId: $gid) { ok } }" | jq -e '.data.addUserToGroup.ok' >/dev/null || fail "could not add ${m#*:} to ${m%%:*}"
   done
   # An instance backup inside hub_data (Docker keeps them there; Kubernetes
-  # on hub-backups: the restore moves them, Task 26 queued item).
+  # on hub-backups: the restore moves them, Task 26 queued item), carried by
+  # --with-app-backups (a plain backup leaves them out); the same shape as a
+  # backup made before they were left out.
   docker run --rm --network none -u 10001:10001 -v portcullis_hub_data:/vol "$ALPINE" sh -c 'mkdir -p /vol/backups/rt-inst && umask 077 && printf rt-instance-backup > /vol/backups/rt-inst/20261121T000000Z.tar'
-  COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml ./portcullis backup
+  COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml ./portcullis backup --with-app-backups
   B="$(find backups -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | tail -n1)"
-  jq -e '.runtime.name == "docker"' "$B/MANIFEST.json" >/dev/null || fail "the Docker backup's MANIFEST.json"
+  jq -e '.runtime.name == "docker" and .app_backups == true' "$B/MANIFEST.json" >/dev/null || fail "the Docker backup's MANIFEST.json"
   (umask 077 && cp -R --preserve=mode,timestamps "$B" "$RUNNER_TEMP/rt-backup")
   chmod 700 "$RUNNER_TEMP/rt-backup"
   # The source's uuids, hashes (sha256 of each) and memberships, from the
