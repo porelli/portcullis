@@ -214,5 +214,8 @@ pub fn handler(g: &dyn Gatherer, header: &Header, raw_query: &[u8]) -> Reply {
             body: Body::Plain(body),
         },
         writes,
+        // Go's promhttp has no such switch: the writes go through Go's
+        // 2048-byte bufio.Writer as Go's server frames them.
+        whole_body: false,
     }
 }
