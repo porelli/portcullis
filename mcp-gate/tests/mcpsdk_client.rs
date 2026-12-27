@@ -938,6 +938,62 @@ async fn cut_state_survives_second_refresh() {
     );
 }
 
+/// Task 17W fix 4 (n-1): a -32020 refresh's tools/list isn't the call's
+/// own request, so it never sets the call's `CallStatus`. The call is
+/// answered -32020 (HTTP 200: noted), then the refresh's tools/list gets
+/// no head before the call's deadline: the status stays the call's 200
+/// (with the bug the list's failed send noted 0 over it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refresh_list_never_sets_call_status() {
+    use mcp_gate::mcpsdk::client::CallStatus;
+    let w = World {
+        pages: vec![(
+            vec![WTool {
+                name: "g".into(),
+                header: Some("H".into()),
+            }],
+            false,
+            false,
+        )],
+        stubborn: Some("g".into()),
+        ..World::default()
+    };
+    let (seq, h) = Seq::new(w).await;
+    // The tool cached first (its bindings known).
+    seq.cs
+        .list_tools(&Ctx::background(), &ListParams::default())
+        .await
+        .unwrap();
+    {
+        let mut w = seq.srv.world.lock().unwrap();
+        w.lists = 0;
+        w.late = Some(0);
+    }
+    let st = CallStatus::new();
+    let ctx = Ctx::background()
+        .with_timeout(Duration::from_millis(150))
+        .with_call_status(st.clone());
+    let p = CallToolParams {
+        name: "g".into(),
+        arguments: Some(br#"{"a":"v"}"#.to_vec()),
+        ..CallToolParams::default()
+    };
+    let r = seq.cs.call_tool(&ctx, &p).await;
+    assert!(r.is_err(), "the call succeeded");
+    let reqs: Vec<String> = seq
+        .srv
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.method.clone())
+        .collect();
+    assert_eq!(reqs, ["tools/list", "tools/call", "tools/list"], "{reqs:?}");
+    assert_eq!(st.get(), 200, "the refresh's list set the call's status");
+    seq.srv.stop.notify_one();
+    let _ = h.await;
+}
+
 /// Runs `c` and checks E10 on every error: Go's text keeps the
 /// companion's bytes (`secret` appears in some op's or connect's text),
 /// the log text never has them raw (no newline) and clips them at 256.

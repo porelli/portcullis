@@ -1831,8 +1831,10 @@ impl ClientSession {
                 return None;
             }
             // I3: a page's charge only while it is read here (it never
-            // becomes the answer).
-            let page = ctx.clone().with_keep(Keep::default());
+            // becomes the answer). Task 17W fix 4 (n-1): the refresh's
+            // lists aren't the call's own requests: they never set its
+            // fate (a cut during them keeps the first attempt's).
+            let page = ctx.clone().with_keep(Keep::default()).without_call_status();
             let r = self.list_tools(&page, &p).await.ok()?;
             for t in r.tools.as_slice().iter().flatten() {
                 if t.name == name {
