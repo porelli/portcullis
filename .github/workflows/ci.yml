@@ -998,9 +998,14 @@ jobs:
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # tests/e2e/vpn-client for the replay stage.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
         run: bash .github/ci/rust-toolchain.sh wg
       - name: Restore Cargo cache
@@ -1019,6 +1024,9 @@ jobs:
         run: bash .github/ci/wg-rust.sh hardening
       - name: wg
         run: bash .github/ci/wg-rust.sh crate
+      - name: Replay the committed exports (diff_fixed.rs, replay_tunnel.rs with vpn-client)
+        timeout-minutes: 20
+        run: bash .github/ci/wg-rust.sh replay
       - name: Scripts
         run: bash .github/ci/wg-rust.sh scripts
       - name: Image (BuildKit)

@@ -51,7 +51,16 @@ wg_need() { # wg_need <stage> <fixed string>
     echo "FAIL: wg-rust.sh $1 no longer runs: $2"; fails=1
   fi
 }
-for s in gocompat hardening crate scripts image buildah; do need wg-rust "wg-rust.sh $s"; done
+for s in gocompat hardening crate replay scripts image buildah; do need wg-rust "wg-rust.sh $s"; done
+# The committed exports' replays (plan 2026-12-23-rust-wg Task 23): they
+# keep the proof once the Go wg and its harness jobs are gone.
+need wg-rust "actions/setup-go@"
+wg_need replay "go build -o \"\$tmp/vpn-client\" ."
+wg_need replay "WG_REPLAY_REQUIRE=1 WG_VPN_CLIENT=\"\$tmp/vpn-client\""
+wg_need replay "cargo test --locked --test diff_fixed --test replay_tunnel"
+wg_need replay "^diff_fixed: PASS, .* replayed from tests/vectors/diff_fixed.json"
+wg_need replay "^replay_tunnel: PASS, .* steps replayed with vpn-client"
+wg_need replay "replay_up"
 wg_need gocompat 'rust-crate-check.sh" rust-shared/gocompat --all-features'
 wg_need hardening 'rust-hardening.sh" clippy wg'
 wg_need hardening 'rust-hardening.sh" lints wg'

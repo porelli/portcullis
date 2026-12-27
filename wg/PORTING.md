@@ -3475,11 +3475,20 @@ scripted scenarios, each in its own work dir with the file clock
   addresses with its own Traefik fake and clients, and requires every
   recorded component back; the `people` / `link` profiles need the
   WireGuard peers and are named, not replayed (Task 20's tunnel replay).
-  Without `WG_DIFF_FIXED` or `tests/vectors/diff_fixed.json` it skips.
+  Without `WG_DIFF_FIXED` it replays the committed
+  `tests/vectors/diff_fixed.json`, which must exist.
   It refuses an export whose counts aren't `failures` 0 and `critical` 0,
-  and one replaying no scenario; `EXPECTED_RUN_ID`, `EXPECTED_COUNTS` and
-  `EXPECTED_SHA256` (None until Task 23 pins the committed export) are
-  checked when set. Its secret scan looks for every form run.py's does
+  and one replaying no scenario; on the committed export (Task 23: CI run
+  52069943079, head 78b7004d, plain JSON, 763098 bytes) `EXPECTED_RUN_ID`,
+  `EXPECTED_COUNTS` (21 scenarios, 458 steps, 133 allow, 325 deny, 8
+  pinned), `EXPECTED_SHA256` and `NOT_REPLAYED` are checked. It replays
+  16 scenarios / 318 steps (every edge and pod one); **structural only**
+  (counted and named, never driven: they need the deleted wireguard-go
+  peer and fake agents): `people`, `link`, `link_agents`,
+  `link_agents_gzip`, `link_agents_help_not_utf8` (140 steps). It runs in
+  CI wg-rust (`wg-rust.sh replay`: net.py's addresses on lo with sudo,
+  `WG_REPLAY_REQUIRE=1`, so missing addresses fail instead of skipping;
+  elsewhere, macOS included, it checks the export and says it skipped). Its secret scan looks for every form run.py's does
   (raw, hex, base64 / base64url at each alignment of the marker and of
   every key and bearer).
 - **`Hooks::watch_now`** (test hook, Task 19): the vpn.json watcher's
@@ -3545,14 +3554,36 @@ per case and side.
 - **Export** `{version 1, run_id, cases:[{case, documents (built at the
   fixed epoch 2026-12-24T00:00:00Z, public keys only), steps:[{step, go,
   rust, class}]}], counts}`, gzipped in the artifact, none from a failed
-  run. `tests/replay_tunnel.rs` refuses an export with a failure or a
-  CRITICAL and, on Linux with the harness addresses, starts the Rust wg
-  in-process at the epoch per people case and replays its leading
-  handshake steps with the Rust test client against Go's recorded
-  answers (`WG_REPLAY_TUNNEL`, else the committed
-  `tests/vectors/replay_tunnel.json`; neither: skip).
-  `EXPECTED_RUN_ID` / `EXPECTED_SHA256` stay None until an export is
-  committed.
+  run. `tests/replay_tunnel.rs` refuses an export with a failure, a
+  CRITICAL or a class that is neither `equal` nor a pin's of
+  `accepted/replay.json`, then (on Unix with the harness addresses) per
+  case starts the Rust wg in-process at the epoch with run.py's
+  environment, fake Traefik and fake DNS upstream (ported from run.py /
+  fake_dns.py) and replays the recorded steps against Go's recorded
+  outcome, Traefik records and upstream queries (Rust's where the step
+  has a pinned transport class) with **`tests/e2e/vpn-client`**
+  (`WG_VPN_CLIENT`), then cross-checks each people case's leading
+  handshakes with the Rust test client (`WG_REPLAY_TUNNEL`, else the
+  committed `tests/vectors/replay_tunnel.json`, which must exist).
+  The committed export (Task 23: CI run 52069943079, plain JSON, 153189
+  bytes) is pinned by `EXPECTED_RUN_ID`, `EXPECTED_SHA256`,
+  `EXPECTED_COUNTS` (12 cases, 159 steps, 149 equal, 10 transport) and
+  the split **`REPLAYED` 44 / `STRUCTURAL` 115**. Replayed with
+  vpn-client: the people cases' 27 `handshake` steps (the kernel and
+  wireguard-go clients' by their key: the outcome is only whether wg
+  answers that key), the vpn-client's 6 `probe` and 8 `dns` steps, 2
+  `doc` reloads (built at the replay's clock) and 1 `sleep`. **Structural
+  only** (records checked by `check_export`, never driven: they need the
+  kernel client's network namespace or the long-lived wireguard-go peer,
+  deleted with the Go wg): the people cases' kernel `tcp` 34, `probe` 12,
+  `udp` 10, `hs_time` 5, `bulk` 2, `hold` 2, `reset` 2, `roam` 2,
+  `route_src` 2, `readdr` 1, the peer's `tcp` 7 and `bulk` 2, `held` 2,
+  `flood` 1, and both link cases (`reachability_link`, `link`: 31 steps,
+  the worker listeners and link.json's TLS identities). The replay needs
+  neither `tests/wg_diff/` nor `tests/wg_replay/`: CI wg-rust's
+  `wg-rust.sh replay` builds vpn-client, adds net.py's addresses to lo
+  (sudo) and `ip_unprivileged_port_start` 53 for the stage, and sets
+  `WG_REPLAY_REQUIRE=1` (a missing address or vpn-client fails).
 - **Local run.** Docker Desktop's VM kernel has WireGuard: a holder
   container (NET_ADMIN, the docker socket) runs `net.py up` and the
   replay; each wg runs `--network container:<holder>`, each kernel client

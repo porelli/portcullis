@@ -19,14 +19,18 @@
 //!
 //! Replayed: the profiles `edge` and `pod` (the edge, documents, caps,
 //! pressure, rechecks, the status port). The `people` and `link` profiles
-//! need the harness's WireGuard peers (tests/wg_diff/peer: wireguard-go):
-//! they are counted and named, not replayed here; the tunnel's own replay
-//! is tests/replay_tunnel.rs (wg-replay, Task 20).
+//! need the harness's WireGuard peers (tests/wg_diff/peer: wireguard-go,
+//! deleted with the Go wg): they are counted and named (`NOT_REPLAYED`),
+//! not replayed here; the tunnel's own replay is tests/replay_tunnel.rs.
 //!
 //! The export: `WG_DIFF_FIXED` (CI wg-diff: this run's, set only by
-//! .github/ci/wg-diff.sh), else `tests/vectors/diff_fixed.json` (Task 22
-//! commits a green run's, then pinned here by run id, counts and sha256).
-//! Neither present: the test says so and passes (skip).
+//! .github/ci/wg-diff.sh; the pins aren't checked then), else the
+//! committed `tests/vectors/diff_fixed.json` (Task 23: CI run
+//! 52069943079's, pinned here by run id, counts, sha256 and the scenarios
+//! not replayed; it must exist). The addresses (net.py's, on lo) are
+//! added by CI wg-rust's `wg-rust.sh replay`, which sets
+//! `WG_REPLAY_REQUIRE=1`: then a missing address fails; without it the
+//! replay says so and only the export is checked.
 
 #![allow(
     clippy::expect_used,
@@ -39,19 +43,37 @@
     clippy::too_many_lines
 )]
 
-/// The committed export (Task 22).
+/// The committed export (Task 23).
 const EXPORT: &str = "tests/vectors/diff_fixed.json";
 
-/// The committed export's pins (Task 23 sets them; checked when Some):
-/// the run id, the counts `{scenarios, steps, allow, deny, pinned}` and
-/// the sha256 of the file's bytes. Whatever the export, it must be a run
-/// with no failure and no CRITICAL, and replay at least one scenario.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const EXPECTED_RUN_ID: Option<&str> = None;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const EXPECTED_COUNTS: Option<[(&str, u64); 5]> = None;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const EXPECTED_SHA256: Option<&str> = None;
+/// The committed export's pins (Task 23; checked on the committed export
+/// only): CI run 52069943079 (head 78b7004d, wg-diff / wg-replay / wg-rust
+/// green), the counts `{scenarios, steps, allow, deny, pinned}`, the
+/// sha256 of the file's bytes and the scenarios it holds but doesn't
+/// replay (the people / link profiles). Whatever the export, it must be a
+/// run with no failure and no CRITICAL, and replay at least one scenario.
+#[cfg_attr(not(unix), allow(dead_code))]
+const EXPECTED_RUN_ID: Option<&str> = Some("52069943079");
+#[cfg_attr(not(unix), allow(dead_code))]
+const EXPECTED_COUNTS: Option<[(&str, u64); 5]> = Some([
+    ("scenarios", 21),
+    ("steps", 458),
+    ("allow", 133),
+    ("deny", 325),
+    ("pinned", 8),
+]);
+#[cfg_attr(not(unix), allow(dead_code))]
+const EXPECTED_SHA256: Option<&str> =
+    Some("a02e48b9e479e202c3fae2c2a6127d76356c97e670d3b49f41a5fe3abdef9176");
+/// 16 scenarios / 318 steps are replayed; these 5 (140 steps) are not.
+#[cfg_attr(not(unix), allow(dead_code))]
+const NOT_REPLAYED: [&str; 5] = [
+    "people (people: tunnel peers)",
+    "link (link: tunnel peers)",
+    "link_agents (link: tunnel peers)",
+    "link_agents_gzip (link: tunnel peers)",
+    "link_agents_help_not_utf8 (link: tunnel peers)",
+];
 
 #[test]
 fn replay_diff_fixed() {
@@ -59,23 +81,22 @@ fn replay_diff_fixed() {
         Ok(p) if !p.is_empty() => (std::path::PathBuf::from(p), "WG_DIFF_FIXED"),
         _ => {
             let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT);
-            if !p.exists() {
-                println!("diff_fixed: SKIP, no export ({EXPORT} is committed by Task 22; CI wg-diff sets WG_DIFF_FIXED)");
-                return;
-            }
+            assert!(
+                p.exists(),
+                "diff_fixed: {EXPORT} is missing (the committed export is a fixed expectation)"
+            );
             (p, EXPORT)
         }
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     linux::replay(&path.0, path.1);
-    #[cfg(not(target_os = "linux"))]
-    panic!(
-        "diff_fixed: {} is set but the replay needs Linux (the harness's addresses)",
-        path.1
-    );
+    #[cfg(not(unix))]
+    println!("diff_fixed: SKIP, the replay needs Unix ({})", path.1);
 }
 
-#[cfg(target_os = "linux")]
+/// The replay (Linux in CI; it compiles and checks the export on any
+/// Unix, and replays where the harness addresses are local).
+#[cfg(unix)]
 mod linux {
     use std::collections::BTreeMap;
     use std::io::{ErrorKind, Read, Write};
@@ -1176,7 +1197,7 @@ mod linux {
 
     /// A failed run's export is no expectation (run.py writes none then;
     /// this refuses one anyway), and the committed one is the pinned run.
-    fn check_export(export: &Value, raw: &[u8]) {
+    fn check_export(export: &Value, raw: &[u8], committed: bool) {
         let counts = &export["counts"];
         assert_eq!(
             counts["failures"].as_u64(),
@@ -1190,6 +1211,9 @@ mod linux {
             "diff_fixed: the export is from a run with a CRITICAL ({})",
             counts
         );
+        if !committed {
+            return;
+        }
         if let Some(id) = super::EXPECTED_RUN_ID {
             assert_eq!(
                 export["run_id"].as_str(),
@@ -1410,30 +1434,53 @@ mod linux {
     }
 
     pub fn replay(path: &Path, from: &str) {
-        for a in ALL {
-            assert!(
-                std::net::TcpListener::bind((addr(a), 0)).is_ok(),
-                "diff_fixed: {a} ({}) isn't a local address: run `sudo python3 tests/wg_diff/net.py up` first",
-                addr(a)
-            );
-        }
+        let committed = from == super::EXPORT;
         let export = load(path);
         assert_eq!(export["version"], 1, "export version");
-        check_export(&export, &std::fs::read(path).unwrap());
-        let traefik = Arc::new(Traefik::start());
+        check_export(&export, &std::fs::read(path).unwrap(), committed);
         let steps = export["steps"].as_array().unwrap();
+        let mut skipped = Vec::new();
+        for meta in export["scenarios"].as_array().unwrap() {
+            let name = meta["name"].as_str().unwrap();
+            let p = meta["profile"].as_str().unwrap();
+            if p != "edge" && p != "pod" {
+                skipped.push(format!("{name} ({p}: tunnel peers)"));
+            }
+        }
+        if committed {
+            assert_eq!(
+                skipped,
+                super::NOT_REPLAYED,
+                "diff_fixed: the scenarios not replayed"
+            );
+        }
+        let missing: Vec<String> = ALL
+            .iter()
+            .filter(|a| std::net::TcpListener::bind((addr(a), 0)).is_err())
+            .map(|a| format!("{a} ({})", addr(a)))
+            .collect();
+        if !missing.is_empty() {
+            assert!(
+                !std::env::var("WG_REPLAY_REQUIRE").is_ok_and(|v| v == "1"),
+                "diff_fixed: WG_REPLAY_REQUIRE=1 but these harness addresses aren't local: {} (wg-rust.sh replay adds them to lo)",
+                missing.join(", ")
+            );
+            println!(
+                "diff_fixed: SKIP the replay, export checked ({from}); the harness addresses aren't local: {}",
+                missing.join(", ")
+            );
+            return;
+        }
+        let traefik = Arc::new(Traefik::start());
         let mut fails = Vec::new();
-        let (mut replayed, mut skipped, mut nsteps) = (0, Vec::new(), 0);
+        let (mut replayed, mut nsteps) = (0, 0);
         for meta in export["scenarios"].as_array().unwrap() {
             let name = meta["name"].as_str().unwrap();
             let mine: Vec<&Value> = steps.iter().filter(|s| s["scenario"] == name).collect();
-            match meta["profile"].as_str().unwrap() {
-                "edge" | "pod" => {
-                    replay_scenario(meta, &mine, &traefik, &mut fails);
-                    replayed += 1;
-                    nsteps += mine.len();
-                }
-                p => skipped.push(format!("{name} ({p}: tunnel peers)")),
+            if let "edge" | "pod" = meta["profile"].as_str().unwrap() {
+                replay_scenario(meta, &mine, &traefik, &mut fails);
+                replayed += 1;
+                nsteps += mine.len();
             }
         }
         assert!(
