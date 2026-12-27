@@ -320,14 +320,29 @@ pub fn normalize_path_candidates(raw: &str) -> Result<Vec<String>, PathError> {
 
 /// `SIGNIN_EXACT`.
 pub const SIGNIN_EXACT: [&str; 2] = ["/signin", "/api/me/signin"];
-/// `SIGNIN_IMPERSONATION_EXACT`.
-pub const SIGNIN_IMPERSONATION_EXACT: [&str; 3] = [
+/// The new UI's Sign-in page (contract §4 "Sign-in paths of the new UI"):
+/// the page, its RSC payloads, the two `<head>` scripts and `/api/session`.
+pub const SIGNIN_NEW_UI_EXACT: [&str; 7] = [
+    "/signin/",
+    "/signin/index.txt",
+    "/signin/__next._tree.txt",
+    "/signin/__next.signin.__PAGE__.txt",
+    "/theme-init.js",
+    "/freshauth-callback.js",
+    "/api/session",
+];
+/// `SIGNIN_IMPERSONATION_EXACT`, with the new UI's Stop page (contract §4).
+pub const SIGNIN_IMPERSONATION_EXACT: [&str; 7] = [
     "/impersonation/stop",
     "/api/me/impersonation",
     "/api/me/impersonation/stop",
+    "/impersonation/stop/",
+    "/impersonation/stop/index.txt",
+    "/impersonation/stop/__next._tree.txt",
+    "/impersonation/stop/__next.impersonation.stop.__PAGE__.txt",
 ];
-/// `SIGNIN_PREFIXES`.
-pub const SIGNIN_PREFIXES: [&str; 2] = ["/api/me/signin/", "/static/"];
+/// `SIGNIN_PREFIXES`, with the new UI's static export (contract §4).
+pub const SIGNIN_PREFIXES: [&str; 3] = ["/api/me/signin/", "/static/", "/_next/static/"];
 
 /// `signin_path(host, raw_path, impersonated)` with the module's DOMAIN
 /// (`Config::domain`; `DOMAIN_OK` = `valid_hostname(domain)`). A missing
@@ -346,6 +361,7 @@ pub fn signin_path(domain: &str, host: &str, raw_path: &str, impersonated: bool)
     !candidates.is_empty()
         && candidates.iter().all(|c| {
             SIGNIN_EXACT.contains(&c.as_str())
+                || SIGNIN_NEW_UI_EXACT.contains(&c.as_str())
                 || (impersonated && SIGNIN_IMPERSONATION_EXACT.contains(&c.as_str()))
                 || SIGNIN_PREFIXES
                     .iter()
