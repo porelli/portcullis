@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # rust-hardening.sh — the Rust hardening checks, shared by every Rust crate
-# of this repo (group-gate today; enroll, wg, mcp-gate when ported). CI job
+# of this repo (group-gate and wg today; enroll, mcp-gate when ported). CI job
 # gate-rust runs them (one step), gate-fuzz the fuzzing, build-and-test
 # `container`; group-gate/SECURITY.md documents them.
 #

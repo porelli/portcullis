@@ -13,10 +13,11 @@ docker inspect --format 'Hub: {{.State.Status}} health={{if .State.Health}}{{.St
   || { echo "FAIL: no Hub container before vpn init"; docker compose ps -a; exit 1; }
 ./portcullis vpn init 2>&1 | redact
 WG_CID="$(docker compose ps -q wg)"
-docker inspect "$WG_CID" | jq -e '.[0] | .Config.User == "10006:10006" and (.HostConfig.CapAdd // [] | length) == 0
+# wg's image is scratch (the /wg binary alone: no shell or id): its uid in
+# the container is the running container's User, from the engine.
+docker inspect "$WG_CID" | jq -e '.[0] | .State.Running and .Config.User == "10006:10006" and (.HostConfig.CapAdd // [] | length) == 0
     and (.HostConfig.Privileged | not) and (.HostConfig.Devices // [] | length) == 0' >/dev/null \
-  || { echo "FAIL: wg on Podman: $(docker inspect "$WG_CID" | jq -c '.[0] | {User: .Config.User, CapAdd: .HostConfig.CapAdd, Privileged: .HostConfig.Privileged}')"; exit 1; }
-[ "$(docker compose exec -T wg id -u)" = 10006 ] || { echo "FAIL: wg's uid in its container"; exit 1; }
+  || { echo "FAIL: wg on Podman: $(docker inspect "$WG_CID" | jq -c '.[0] | {Running: .State.Running, User: .Config.User, CapAdd: .HostConfig.CapAdd, Privileged: .HostConfig.Privileged}')"; exit 1; }
 for i in $(seq 1 40); do
   docker compose exec -T wg /wg status | jq -e '.people.ok and .edge.ok' >/dev/null 2>&1 && break
   [ "$i" -eq 40 ] && { echo "FAIL: wg status: $(docker compose exec -T wg /wg status)"; docker compose logs --tail=40 wg hub; exit 1; }

@@ -1,8 +1,7 @@
 # Which Go oracle writes each vector file here: "<file> <owner> [host=<goos>/<goarch>]".
-# forwarder = the forwarder's Go oracle, enroll = enroll's Go oracle (both
-# deleted: their files are fixed expectations), wg = wg/oracle_test.go.
-# Each oracle fails on a file it writes that isn't listed as its own, and
-# its CHECK on a file listed as its own (for its host) that it didn't write;
+# forwarder = the forwarder's Go oracle, enroll = enroll's Go oracle, wg =
+# wg's Go oracle (wg/oracle_test.go). All three are deleted: every file here
+# is a fixed expectation, never regenerated.
 # .github/ci/gocompat-vector-owners.sh fails on a file without a line.
 log_format.json forwarder
 net_parseip.json forwarder

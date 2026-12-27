@@ -1,0 +1,8 @@
+# wg/Dockerfile's ignore file, the plain one so every builder reads it
+# (BuildKit, buildah under Podman, the legacy builder). The image builds
+# from Cargo.*, rust-toolchain.toml, src/ and rust-vendor/.
+target/
+rust-vendor/*/target/
+rust-vendor/*/tests/
+tests/
+fuzz/

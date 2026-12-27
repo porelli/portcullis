@@ -1,0 +1,531 @@
+{
+  "cases": [
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_MODE": "admin",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "no_doc",
+      "steps": [
+        {
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"admin\",\"edge\":{\"ok\":false,\"error\":\"vpn.json: missing\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "malformed_doc",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":false,\"error\":\"vpn.json: $: malformed object\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "invalid_doc",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":1}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":false,\"error\":\"vpn.json: version 1, want 2\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_MODE": "server",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "valid_doc",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9003,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"server\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "expired_doc",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T09:59:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9004,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":false,\"error\":\"vpn.json: past valid_until (the Hub hasn't republished it)\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "block": [
+        9005
+      ],
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "listener_retry",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9005,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":false,\"error\":\"edge: listening on port 9005 for hs failed\"},\"people\":null,\"link\":null}\n"
+        },
+        {
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":null}\n",
+          "unblock": true
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "doc_then_gone",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9006,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":null}\n"
+        },
+        {
+          "files": {
+            "vpn.json": ""
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":false,\"error\":\"vpn.json: missing\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "people_empty_key",
+      "steps": [
+        {
+          "files": {
+            "people.key": "\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9007,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "people_bad_key",
+      "steps": [
+        {
+          "files": {
+            "people.key": "nope\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9008,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":false,\"error\":\"people: the key file holds no WireGuard key\",\"public_key\":\"\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[]},\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "people_missing_key",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9009,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":false,\"error\":\"people: the key file is unreadable\",\"public_key\":\"\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[]},\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "people_ok",
+      "steps": [
+        {
+          "files": {
+            "people.key": "4PEHlsJAljtRrh4dhgh585Hiv9z121/6yNBMiiBBmJk=\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"QfrwQbuh/6pUcu+KlsMYEnnD4wI9fgJ+paJHown6mzU=\",\"device_id\":\"d2\",\"expires\":\"2026-12-23T09:00:00Z\"}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9010,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":true,\"error\":\"\",\"public_key\":\"JRyWfQ+o8mtTPYfeICZYUI5Y151ULYLwQYQFmTzM6xg=\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[{\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"last_handshake\":null}]},\"link\":null}\n"
+        },
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9010,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":true,\"error\":\"\",\"public_key\":\"JRyWfQ+o8mtTPYfeICZYUI5Y151ULYLwQYQFmTzM6xg=\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[]},\"link\":null}\n"
+        },
+        {
+          "files": {
+            "vpn.json": ""
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":false,\"error\":\"vpn.json: missing\"},\"people\":{\"ok\":false,\"error\":\"vpn.json: missing\",\"public_key\":\"JRyWfQ+o8mtTPYfeICZYUI5Y151ULYLwQYQFmTzM6xg=\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[]},\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "people_key_mismatch",
+      "steps": [
+        {
+          "files": {
+            "people.key": "4PEHlsJAljtRrh4dhgh585Hiv9z121/6yNBMiiBBmJk=\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"QfrwQbuh/6pUcu+KlsMYEnnD4wI9fgJ+paJHown6mzU=\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9011,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":false,\"error\":\"vpn.json: builtin.server_public_key isn't this server's key\",\"public_key\":\"JRyWfQ+o8mtTPYfeICZYUI5Y151ULYLwQYQFmTzM6xg=\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[]},\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_METRICS": "off",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "hold_people": true,
+      "name": "people_port_busy",
+      "steps": [
+        {
+          "files": {
+            "people.key": "4PEHlsJAljtRrh4dhgh585Hiv9z121/6yNBMiiBBmJk=\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9012,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":false,\"error\":\"tunnel: up: listen udp4 :$PEOPLE_PORT: bind: address already in use\",\"public_key\":\"\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[]},\"link\":null}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_LINK": "on",
+        "WG_LINK_CONTROL_ADDR": "192.0.2.1:3128",
+        "WG_LINK_DATA_ADDR": "192.0.2.2:3129",
+        "WG_LINK_FILE": "$DIR/link.json",
+        "WG_LINK_KEY": "$DIR/link.key",
+        "WG_LINK_PORT": "$LINK_PORT",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "link_missing_key",
+      "steps": [
+        {
+          "files": {
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9013,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":{\"ok\":false,\"error\":\"link: the key file is unreadable\",\"public_key\":\"\",\"port\":0,\"peers\":[]}}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_LINK": "on",
+        "WG_LINK_CONTROL_ADDR": "192.0.2.1:3128",
+        "WG_LINK_DATA_ADDR": "192.0.2.2:3129",
+        "WG_LINK_FILE": "$DIR/link.json",
+        "WG_LINK_KEY": "$DIR/link.key",
+        "WG_LINK_PORT": "$LINK_PORT",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "link_empty_key",
+      "steps": [
+        {
+          "files": {
+            "link.key": " \n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9014,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":{\"ok\":false,\"error\":\"link: no key (run ./portcullis link init)\",\"public_key\":\"\",\"port\":0,\"peers\":[]}}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_LINK": "on",
+        "WG_LINK_CONTROL_ADDR": "192.0.2.1:3128",
+        "WG_LINK_DATA_ADDR": "192.0.2.2:3129",
+        "WG_LINK_FILE": "$DIR/link.json",
+        "WG_LINK_KEY": "$DIR/link.key",
+        "WG_LINK_PORT": "$LINK_PORT",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "link_bad_key",
+      "steps": [
+        {
+          "files": {
+            "link.key": "nope\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9015,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":{\"ok\":false,\"error\":\"link: the key file holds no WireGuard key\",\"public_key\":\"\",\"port\":0,\"peers\":[]}}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_LINK": "on",
+        "WG_LINK_CONTROL_ADDR": "192.0.2.1:3128",
+        "WG_LINK_DATA_ADDR": "192.0.2.2:3129",
+        "WG_LINK_FILE": "$DIR/link.json",
+        "WG_LINK_KEY": "$DIR/link.key",
+        "WG_LINK_PORT": "$LINK_PORT",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "link_no_doc",
+      "steps": [
+        {
+          "files": {
+            "link.key": "uflJeszAlCiTPITp9/d8UDXjl9/hd+lpWMl8NFuOVD0=\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9016,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":{\"ok\":false,\"error\":\"link.json: missing\",\"public_key\":\"maEcvueptpH+X82vIDvoiyWWjn2KM96VZJPkf9jd9xo=\",\"port\":\"$LINK_PORT\",\"peers\":[]}}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_LINK": "on",
+        "WG_LINK_CONTROL_ADDR": "192.0.2.1:3128",
+        "WG_LINK_DATA_ADDR": "192.0.2.2:3129",
+        "WG_LINK_FILE": "$DIR/link.json",
+        "WG_LINK_KEY": "$DIR/link.key",
+        "WG_LINK_PORT": "$LINK_PORT",
+        "WG_METRICS": "off",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "link_doc_listen_fails",
+      "steps": [
+        {
+          "files": {
+            "link.json": "{\"version\":1,\"written_at\":\"2026-12-23T09:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"if2aJrGPPLIzL2Y0KuxrL336dkJW0VRPgNlMlNlnjW8=\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"}],\"relays\":[]}",
+            "link.key": "uflJeszAlCiTPITp9/d8UDXjl9/hd+lpWMl8NFuOVD0=\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9017,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":{\"ok\":false,\"error\":\"link: listening on the control address failed\",\"public_key\":\"maEcvueptpH+X82vIDvoiyWWjn2KM96VZJPkf9jd9xo=\",\"port\":\"$LINK_PORT\",\"peers\":[{\"id\":\"w1\",\"ip\":\"10.214.0.10\",\"handshake\":null,\"rx\":0,\"tx\":0}]}}\n"
+        },
+        {
+          "files": {
+            "link.json": "{"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"apps\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":null,\"link\":{\"ok\":false,\"error\":\"link.json: $: malformed object\",\"public_key\":\"maEcvueptpH+X82vIDvoiyWWjn2KM96VZJPkf9jd9xo=\",\"port\":\"$LINK_PORT\",\"peers\":[]}}\n"
+        }
+      ]
+    },
+    {
+      "env": {
+        "WG_DNS_UPSTREAM": "127.0.0.1:1",
+        "WG_DOMAIN": "example.org",
+        "WG_EDGE_ADDR": "127.0.0.2",
+        "WG_LINK": "on",
+        "WG_LINK_CONTROL_ADDR": "192.0.2.1:3128",
+        "WG_LINK_DATA_ADDR": "192.0.2.2:3129",
+        "WG_LINK_FILE": "$DIR/link.json",
+        "WG_LINK_KEY": "$DIR/link.key",
+        "WG_LINK_PORT": "$LINK_PORT",
+        "WG_METRICS": "off",
+        "WG_MODE": "server",
+        "WG_PEOPLE": "on",
+        "WG_PEOPLE_KEY": "$DIR/people.key",
+        "WG_PORT": "$PEOPLE_PORT",
+        "WG_STATUS_FILE": "$DIR/status.json",
+        "WG_TRAEFIK": "127.0.0.1:1",
+        "WG_VPN_ADDR": "127.0.0.1",
+        "WG_VPN_FILE": "$DIR/vpn.json"
+      },
+      "name": "all_roles",
+      "steps": [
+        {
+          "files": {
+            "link.json": "{\"version\":1,\"written_at\":\"2026-12-23T09:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"if2aJrGPPLIzL2Y0KuxrL336dkJW0VRPgNlMlNlnjW8=\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"}],\"relays\":[]}",
+            "link.key": "uflJeszAlCiTPITp9/d8UDXjl9/hd+lpWMl8NFuOVD0=\n",
+            "people.key": "4PEHlsJAljtRrh4dhgh585Hiv9z121/6yNBMiiBBmJk=\n",
+            "vpn.json": "{\"version\":2,\"valid_until\":\"2026-12-23T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"$PEOPLE_PUB\",\"domains\":[\"team-b.test\"],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9018,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-12-23T09:59:00Z\",\"stale_after\":\"2026-12-23T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+          },
+          "status": "{\"version\":1,\"written\":\"2026-12-23T10:00:00Z\",\"mode\":\"server\",\"edge\":{\"ok\":true,\"error\":\"\"},\"people\":{\"ok\":true,\"error\":\"\",\"public_key\":\"JRyWfQ+o8mtTPYfeICZYUI5Y151ULYLwQYQFmTzM6xg=\",\"port\":\"$PEOPLE_PORT\",\"subnet\":\"10.213.0.0/22\",\"mtu\":1280,\"peers\":[{\"public_key\":\"d7+5Sds4RejfQbZUrRwhjDK43qta2imu/7GG+pfu5+k=\",\"last_handshake\":null}]},\"link\":{\"ok\":false,\"error\":\"link: listening on the control address failed\",\"public_key\":\"maEcvueptpH+X82vIDvoiyWWjn2KM96VZJPkf9jd9xo=\",\"port\":\"$LINK_PORT\",\"peers\":[{\"id\":\"w1\",\"ip\":\"10.214.0.10\",\"handshake\":null,\"rx\":0,\"tx\":0}]}}\n"
+        }
+      ]
+    }
+  ],
+  "people_key": "4PEHlsJAljtRrh4dhgh585Hiv9z121/6yNBMiiBBmJk=",
+  "t0": "2026-12-23T10:00:00Z"
+}

@@ -3,7 +3,9 @@
 # tests/lint_rust_ci.sh — ci.yml still runs every Rust hardening check of
 # group-gate/SECURITY.md in its job: gate-rust (fmt, clippy -D warnings,
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
-# image checks), gate-fuzz (every target), build-and-test (the running
+# image checks), enroll-rust (enroll's crate, lints, deny, image), wg-rust
+# (the same for wg, plus its buildah image), gate-fuzz and wg-fuzz (every
+# target), build-and-test (the running
 # container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
@@ -35,6 +37,68 @@ need gate-rust "rust-hardening.sh seeds group-gate"
 need gate-rust "cargo test --locked"
 need gate-rust "gate-image-data.sh portcullis-group-gate:test"
 need gate-rust "rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data"
+need wg-rust "rust-toolchain.sh wg"
+# wg-rust's steps live in .github/ci/wg-rust.sh (ci.yml's size cap): the job
+# calls every stage, and each stage still runs its checks.
+wgs="$root/.github/ci/wg-rust.sh"
+stage() { # stage <name>: the uncommented body of that case arm in wg-rust.sh
+  awk -v s="  $1)" '$0 == s {f=1; next} f && /^    ;;$/ {exit} f' "$wgs" | grep -v '^ *#'
+}
+wg_need() { # wg_need <stage> <fixed string>
+  if grep -qF -- "$2" <<<"$(stage "$1")"; then
+    echo "ok: wg-rust.sh $1 runs $2"
+  else
+    echo "FAIL: wg-rust.sh $1 no longer runs: $2"; fails=1
+  fi
+}
+for s in gocompat hardening crate replay scripts image buildah saturation; do need wg-rust "wg-rust.sh $s"; done
+# The committed exports' replays (plan 2026-12-23-rust-wg Task 23): they
+# keep the proof once the Go wg and its harness jobs are gone.
+need wg-rust "actions/setup-go@"
+wg_need replay "go build -o \"\$tmp/vpn-client\" ."
+wg_need replay "WG_REPLAY_REQUIRE=1 WG_VPN_CLIENT=\"\$tmp/vpn-client\""
+wg_need replay "cargo test --locked --test diff_fixed --test replay_tunnel"
+wg_need replay "^diff_fixed: PASS, .* replayed from tests/vectors/diff_fixed.json"
+wg_need replay "^replay_tunnel: PASS, .* steps replayed with vpn-client and the raw devices"
+wg_need replay "^replay_tunnel: .* cases replayed with the Rust test client"
+wg_need replay "trap replay_down EXIT"
+wg_need replay "replay_up"
+wg_need gocompat 'rust-crate-check.sh" rust-shared/gocompat --all-features'
+wg_need hardening 'rust-hardening.sh" clippy wg'
+wg_need hardening 'rust-hardening.sh" lints wg'
+wg_need hardening 'rust-hardening.sh" install-deny'
+wg_need hardening 'rust-hardening.sh" deny wg'
+wg_need hardening 'rust-hardening.sh" locks wg'
+wg_need hardening 'rust-hardening.sh" seeds wg'
+wg_need crate 'rust-crate-check.sh" wg'
+wg_need scripts 'rust-toolchains-match.sh"'
+wg_need scripts 'gocompat-copies.sh"'
+wg_need image "docker build -f wg/Dockerfile -t portcullis-wg:test wg"
+wg_need image 'wg-image.sh" portcullis-wg:test'
+wg_need image 'rust-image-check.sh" portcullis-wg:test 10006:10006 /wg /data=2750'
+wg_need buildah "buildah bud"
+wg_need buildah 'wg-image.sh" portcullis-wg:buildah'
+# The saturation run (final review C-I5): its own wg-rust step, run even
+# after an earlier failure, and the stage still runs the SAT_MODE=all load
+# against a --memory 128m server and checks oom_kill 0.
+sat_step="$(job wg-rust | grep -v '^ *#' | awk '/^      - name: Saturation/ {f=1; print; next} f && /^      - / {exit} f')"
+if grep -qF 'run: bash .github/ci/wg-rust.sh saturation' <<<"$sat_step" \
+   && grep -qF 'if: ${{ !cancelled() }}' <<<"$sat_step"; then
+  echo "ok: wg-rust's saturation step runs if !cancelled()"
+else
+  echo "FAIL: wg-rust's saturation step is gone or no longer runs after an earlier failure"; fails=1
+fi
+wg_need saturation "saturation"
+sat_body="$(awk '/^saturation\(\) \{$/ {f=1} f {print} f && /^}$/ {exit}' "$wgs" | grep -v '^ *#')"
+for s in "--memory 128m --memory-swap 128m" "saturation_server --ignored" "-e SAT_MODE=all" \
+  "saturation_load --ignored" "oom_kill 0" "SAT server PASS" "cargo test --locked --release --test saturation" \
+  "trap sat_down EXIT"; do
+  if grep -qF -- "$s" <<<"$sat_body"; then
+    echo "ok: wg-rust.sh saturation runs $s"
+  else
+    echo "FAIL: wg-rust.sh saturation no longer runs: $s"; fails=1
+  fi
+done
 need enroll-rust "rust-crate-check.sh rust-shared/gocompat --all-features"
 need enroll-rust "rust-crate-check.sh enroll"
 need enroll-rust "cargo clippy --locked --release --lib --bins -- -D warnings"
@@ -46,7 +110,10 @@ need enroll-rust "rust-hardening.sh deny rust-shared/gocompat"
 need enroll-rust "enroll-image.sh portcullis-enroll:rust-test"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
+need wg-fuzz "rust-hardening.sh install-fuzz"
+need wg-fuzz "rust-hardening.sh fuzz wg 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"
+need build-and-test "rust-hardening.sh container .github/ci/container-specs/wg.json wg"
 # The clippy subcommand itself fails on any warning.
 grep -qF 'cargo clippy --locked --all-targets -- -D warnings' "$root/.github/ci/rust-hardening.sh" \
   && echo "ok: rust-hardening.sh clippy denies warnings" \

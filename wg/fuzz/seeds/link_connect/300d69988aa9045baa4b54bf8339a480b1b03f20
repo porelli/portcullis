@@ -1,0 +1,5 @@
+CONNECT gitea-b.web.relay:80 HTTP/1.1
+Host: gitea-b.web.relay:80
+Proxy-Authorization: Bearer tok-b
+
+ping

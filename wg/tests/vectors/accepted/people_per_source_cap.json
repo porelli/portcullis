@@ -1,0 +1,56 @@
+{
+  "class": "people-per-source-cap",
+  "rule": "security review 2026-12-24 (approved by main): the people netstack holds at most 256 accepted TCP sockets per source address (ESTABLISHED_PER_SOURCE; every socket past its SYN from that tunnel IPv4 address, all its ports together: established, in a listener's accept queue, accepted, closing or orphaned, until the socket is freed), counted with the source's half-open sockets, so a completed handshake never passes it. A SYN to an open port from a source at the cap is answered at once with an RST+ACK (sequence 0, acknowledging the SYN, as a closed port's: the client's connect fails 'connection refused', no timeout) and counted in wg_netstack_refused_total{reason=\"per_source\"}; a retransmitted SYN of a connection a socket already holds is dropped as before, never reset. The link role has no such cap (NetConfig::link: per_source None). Go (gVisor's netstack under wireguard-go) has no per-source bound, only the stack's total, so one device can hold every people socket (about 1280 within the 40 MiB budget) and starve the others; Go answers the SYN with a SYN-ACK. Each case opens held full handshakes (held: from = one source, count connections, each from its own port, none accepted by the application) to port 443 of a netstack of its role (people: NetConfig::people(1024) at 10.213.0.1; link: NetConfig::link(256, 8192) at 10.214.0.1), then, when freed is given, accepts that many connections, closes them and resets them from the client so the sockets are freed, then sends one SYN from probe (a fresh port); rust is the answer to that SYN (syn-ack or rst), then_rust the answer to one more SYN from probe after it (the freed slot counted back exactly once). Replayed by tests/netstack.rs::deny_side_people_per_source_cap_pinned, which also requires the RST's form, the refusal counter and the count back at 0 once every socket is gone; tests/netstack.rs::per_source_cap_refuses_a_tunnel_dial_at_once checks the client's view through a real tunnel (the 257th dial DialError::Refused in under 1 s, another device admitted meanwhile, one closed connection admitting exactly one more).",
+  "cases": [
+    {
+      "name": "one_source_past_256",
+      "role": "people",
+      "held": [{"from": "10.213.0.5", "count": 256}],
+      "probe": "10.213.0.5",
+      "go": "syn-ack",
+      "rust": "rst",
+      "test": "tests/netstack.rs::deny_side_people_per_source_cap_pinned"
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "one_source_at_256",
+      "role": "people",
+      "held": [{"from": "10.213.0.5", "count": 255}],
+      "probe": "10.213.0.5",
+      "go": "syn-ack",
+      "rust": "syn-ack",
+      "then_rust": "rst",
+      "test": "tests/netstack.rs::deny_side_people_per_source_cap_pinned"
+    },
+    {
+      "name": "a_second_source_while_the_first_is_capped",
+      "role": "people",
+      "held": [{"from": "10.213.0.5", "count": 256}],
+      "probe": "10.213.0.6",
+      "go": "syn-ack",
+      "rust": "syn-ack",
+      "test": "tests/netstack.rs::deny_side_people_per_source_cap_pinned"
+    },
+    {
+      "name": "one_freed_admits_exactly_one",
+      "role": "people",
+      "held": [{"from": "10.213.0.5", "count": 256}],
+      "freed": 1,
+      "probe": "10.213.0.5",
+      "go": "syn-ack",
+      "rust": "syn-ack",
+      "then_rust": "rst",
+      "test": "tests/netstack.rs::deny_side_people_per_source_cap_pinned"
+    },
+    {
+      "name": "link_role_uncapped",
+      "role": "link",
+      "held": [{"from": "10.214.0.10", "count": 300}],
+      "probe": "10.214.0.10",
+      "go": "syn-ack",
+      "rust": "syn-ack",
+      "test": "tests/netstack.rs::deny_side_people_per_source_cap_pinned"
+    }
+  ]
+}
