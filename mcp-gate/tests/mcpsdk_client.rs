@@ -1052,7 +1052,8 @@ async fn log_text_rpc_body_message() {
 
 /// The companion's own request id in the answer's summary (`sending
 /// jsonrpc response #<id>`): the error text keeps it, the log quotes and
-/// clips it.
+/// clips it. The stream then hangs: the call ends only through the failed
+/// answer (with the case's result after it, the result could win the race).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn log_text_response_id() {
     let mut c = case_named("elicit_r13_go_accepts_pattern");
@@ -1061,11 +1062,10 @@ async fn log_text_response_id() {
         r#""id":"s1""#,
         &format!(r#""id":{}"#, Json::from(id.as_str())),
     );
-    c["post"][2]["parts"][0]["data"] = Json::from(data);
+    c["post"][2]["parts"] = serde_json::json!([{"data": data}, {"hang": true}]);
     c["post"][3] = serde_json::json!({"status": 400});
     assert_logs_clipped(&c, "RDSECRET9").await;
 }
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn log_text_session_id_mismatch() {
     let mut c = case_named("session_id_mismatch");
