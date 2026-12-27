@@ -846,10 +846,10 @@ IMP_REASON = "checking quota"
 IMP_BANNER = f"You are signed in as alice (by root) · reason “{IMP_REASON}” ·"
 READ_ONLY = "not while you are signed in as someone else: Stop first"
 # The Sign-in page's (Hub ui/apps/people/components/signin/: <MySignInPage>,
-# its actions in self/self-actions.tsx) data-msi-act values that change a
-# sign-in method; hidden while someone is signed in as you (Hub Task 5).
-MSI_CHANGING_ACTS = {"pw-change", "pw-remove", "pk-rename", "pk-rename-go", "bc-create", "bc-go", "revoke",
-                     "yk-renew", "yk-renew-go", "yk-issue", "yk-issue-go", "pw-go"}
+# its actions in self/self-actions.tsx) data-msi-act values that change
+# nothing: the only ones it may draw while someone is signed in as you (Hub
+# Task 5). Any other fails. (The imp-* acts are on the person page, not here.)
+MSI_READ_ONLY_ACTS = {"hist-reload", "hist-more", "panel-close", "pem-download"}
 # The new UI's Stop page and its payloads: group-gate admits them for any
 # session only while it is impersonated.
 IMP_STOP_PATHS = ("/impersonation/stop/", "/impersonation/stop/index.txt", "/impersonation/stop/__next._tree.txt",
@@ -2724,6 +2724,7 @@ def main() -> int:
                 assert READ_ONLY not in out, f"control {method} {path} as alice: HTTP {code} {out[:200]}"
             r = people_req(page, "GET", "/api/me/apps")
             assert r.status == 200, f"GET /api/me/apps: HTTP {r.status}"
+            # imp1's session proves the Hub serves these files; the 403s without an impersonation prove the gate's half.
             for path in IMP_STOP_PATHS:
                 r = people_req(page, "GET", path)
                 assert r.status == 200, f"{path} while impersonated: HTTP {r.status} {r.text()[:200]}"
@@ -2751,13 +2752,12 @@ def main() -> int:
             base.shot(page, "imp1-signin-read-only")
             text = body(page)
             assert "Changes are off while root is signed in as you." in text, text[:400]
-            # Every control the page offers, printed; the mutating ones
-            # (Set / Change / Remove / Create / Revoke / Renew / Issue / Rename,
-            # and + Add) must be gone. The history's Refresh / Show older and
-            # the impersonation's own Stop change none of alice's methods.
+            # Every control the page offers, printed: only those of
+            # MSI_READ_ONLY_ACTS (the history's Refresh / Show older, a panel's
+            # Close, a download) may be drawn, and no + Add.
             acts = page.eval_on_selector_all("[data-msi-act]", "els => els.map(e => [e.dataset.msiAct, e.innerText.trim()])")
             print(f"    controls while impersonated: {acts}", flush=True)
-            changing = [a for a in acts if a[0] in MSI_CHANGING_ACTS]
+            changing = [a for a in acts if a[0] not in MSI_READ_ONLY_ACTS]
             assert not changing, f"actions on the Sign-in page while impersonated: {changing}"
             assert "+ Add" not in text, "+ Add offered while impersonated"
             page.remove_listener("dialog", on_dialog)
