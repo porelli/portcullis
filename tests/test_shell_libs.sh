@@ -8502,13 +8502,13 @@ mvk() { rm -f "$MV/calls" "$MV/streamed"; kt "_kube_restore_volume() { :; }; _ku
   cd '$MV' && _kube_restore_volume_t26 '$MV/b' hub_data 10001 10001; echo \"F=\$RESTORE_APP_FAILED\""; }
 OUT="$(mvk)"
 expect_eq "instance-backup move: pod to pod (hub-state's tar → the untar as the Hub in a pyhelper pod on hub-backups, adding), nothing unpacked on the host, hub-state's copy emptied after" \
-  "$(printf '%s' "$OUT" | tail -n1):$(grep -c 'exec src-pod -- tar -cf - -C /vol/backups .' "$MV/calls"):$(grep -c '^dst-pod hub-backups 10001:10001 rw py volume-backup$' "$MV/calls"):$(grep -c 'exec -i dst-pod -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_GZ=0 python3 -c' "$MV/calls"):$(cat "$MV/streamed"):$(test -e "$MV/outside/pwn" && echo PWNED || echo clean):$(grep -c 'exec src-pod -- find /vol/backups -mindepth 1 -delete' "$MV/calls"):$(grep -c EMPTIED "$MV/calls" || true):$(declare -f _kube_restore_volume_t26 | grep -c 'tar -x[a-z]*f "\$dir' || true)" \
+  "$(printf '%s\n' "$OUT" | grep '^F='):$(grep -c 'exec src-pod -- tar -cf - -C /vol/backups .' "$MV/calls"):$(grep -c '^dst-pod hub-backups 10001:10001 rw py volume-backup$' "$MV/calls"):$(grep -c 'exec -i dst-pod -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_GZ=0 python3 -c' "$MV/calls"):$(cat "$MV/streamed"):$(test -e "$MV/outside/pwn" && echo PWNED || echo clean):$(grep -c 'exec src-pod -- find /vol/backups -mindepth 1 -delete' "$MV/calls"):$(grep -c EMPTIED "$MV/calls" || true):$(declare -f _kube_restore_volume_t26 | grep -c 'tar -x[a-z]*f "\$dir' || true)" \
   "F=false:1:1:1:TARSTREAM:clean:1:0:0"
 OUT="$(mvk 3)"
 expect_eq "instance-backup move: a refused member → loud (the restore goes on, exits 1 at its end), hub-state keeps its copy" \
-  "$(printf '%s' "$OUT" | tail -n1):$(printf '%s' "$OUT" | grep -c 'ERROR:.*could not all be moved into hub-backups'):$(grep -c 'find /vol/backups -mindepth 1 -delete' "$MV/calls" || true)" "F=true:1:0"
+  "$(printf '%s\n' "$OUT" | grep '^F='):$(printf '%s' "$OUT" | grep -c 'ERROR:.*could not all be moved into hub-backups'):$(grep -c 'find /vol/backups -mindepth 1 -delete' "$MV/calls" || true)" "F=true:1:0"
 OUT="$(kt "_kube_restore_volume() { return 3; }; _kube_volume_exists() { :; }; _kube_restore_volume_t26 '$MV/b' hub_backups 10001 10001; echo \"F=\$RESTORE_APP_FAILED\"")"
-expect_eq "kube restore of hub_backups.tar.gz: a refused member → loud, the restore goes on" "$(printf '%s' "$OUT" | tail -n1)" "F=true"
+expect_eq "kube restore of hub_backups.tar.gz: a refused member → loud, the restore goes on" "$(printf '%s\n' "$OUT" | grep '^F=')" "F=true"
 OUT="$(kt 'for q in 1Gi 512Mi 2048Ki 1073741824 1G 10Ti 1.5Gi 1gi ""; do printf "%s=%s " "$q" "$(_kube_quantity_kib "$q")"; done; echo')"
 expect_eq "_kube_quantity_kib: binary / decimal suffixes and bytes in KiB; anything else nothing (refused upstream)" "$(printf '%s\n' "$OUT" | head -n1)" \
   "1Gi=1048576 512Mi=524288 2048Ki=2048 1073741824=1048576 1G=976562 10Ti=10737418240 1.5Gi= 1gi= = "
