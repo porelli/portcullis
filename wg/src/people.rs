@@ -521,15 +521,22 @@ fn split_host(hostport: &[u8]) -> Option<&[u8]> {
 
 /// Go `RedirectHandler`'s answer: 308 to `https://<host><RequestURI>`
 /// (the Host's port dropped when it splits), or 400 `no host` when the
-/// host is empty or holds `/`, `\`, `@` or a space.
+/// host is empty or holds `/`, `\`, `@` or a space. Deny-side class
+/// `people-redirect-target` (PORTING.md): also 400 `no host` unless the
+/// RequestURI starts with exactly one `/` (Go's opaque, `*` and `//`
+/// targets put request-target bytes into the Location's authority).
 pub fn redirect_answer(req: &Request) -> Answer {
     let host = split_host(&req.host).unwrap_or(&req.host);
     if host.is_empty() || host.iter().any(|b| b"/\\@ ".contains(b)) {
         return gohttp::error(Header::new(), b"no host", 400);
     }
+    let uri = req.url.request_uri();
+    if !origin_path(&uri) {
+        return gohttp::error(Header::new(), b"no host", 400);
+    }
     let mut loc = b"https://".to_vec();
     loc.extend_from_slice(host);
-    loc.extend_from_slice(&req.url.request_uri());
+    loc.extend_from_slice(&uri);
     let mut header = Header::new();
     header.set(b"Location", &loc);
     Answer {
@@ -537,6 +544,12 @@ pub fn redirect_answer(req: &Request) -> Answer {
         header,
         body: gohttp::Body::Plain(Vec::new()),
     }
+}
+
+/// Whether `uri` starts with exactly one `/` (then the end, `?` or any
+/// byte but `/`): appended to `https://<host>` it can only be a path.
+fn origin_path(uri: &[u8]) -> bool {
+    uri.first() == Some(&b'/') && uri.get(1) != Some(&b'/')
 }
 
 /// test-hooks: a request for this Host makes the handler panic (the D24
