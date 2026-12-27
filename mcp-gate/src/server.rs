@@ -431,6 +431,10 @@ struct SlotSt {
     holds: usize,
     /// [`Activity::end`] ran.
     ended: bool,
+    /// Task 17W fix 2 (N-1): the bridge's line for the cut request
+    /// (`deny:write_timeout` with what it knows: forwarded or not), which
+    /// [`Activity::settle`] writes instead of the request-info line.
+    cut_line: Option<Line>,
 }
 
 impl Slot {
@@ -570,6 +574,19 @@ impl Activity {
             return;
         };
         let mut st = slot.st();
+        // Task 17W fix 2 (N-1): a cut request's own event is its timeout's
+        // line: written once, by `settle` (in its reserved slot when no
+        // line of its own came first), never as another line.
+        if !ev.link && ev.decision == DENY_WRITE_TIMEOUT {
+            st.done = true;
+            if !st.denied {
+                st.cut_line = Some(l);
+                if st.timed_out && (st.own || st.holds == 0) {
+                    self.settle(&mut st);
+                }
+            }
+            return;
+        }
         st.done = true;
         // The call's own line goes into its reserved slot.
         let res = if ev.method == "tools/call" {
@@ -577,7 +594,10 @@ impl Activity {
         } else {
             None
         };
-        let own = !st.reserved || ev.method == "tools/call";
+        // Fix 2 (N-2): a link's own event (a refused sampling, roots or
+        // elicitation request of the companion's) is its own line, never
+        // the request's.
+        let own = !ev.link && (!st.reserved || ev.method == "tools/call");
         match res {
             Some(r) => r.write(l),
             None => self.write(l),
@@ -717,7 +737,10 @@ impl Activity {
             gocompat::log::printf("mcp-gate: a write timeout without its request: no line written");
             return;
         };
-        let l = line(ri, DENY_WRITE_TIMEOUT);
+        let l = st
+            .cut_line
+            .take()
+            .unwrap_or_else(|| line(ri, DENY_WRITE_TIMEOUT));
         if !st.own {
             if let Some(r) = st.res.take() {
                 r.write(l);

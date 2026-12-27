@@ -70,6 +70,10 @@ pub struct Event {
     /// `Duration` in nanoseconds (Go's `b.now().Sub(start)`: an injected
     /// clock may run backwards).
     pub duration_ns: i64,
+    /// Task 17W fix 2 (N-2): a link's own event (a refused request of the
+    /// companion's, tagged with the newest request in flight): never that
+    /// request's own line. Not written to the log.
+    pub link: bool,
 }
 
 impl Event {

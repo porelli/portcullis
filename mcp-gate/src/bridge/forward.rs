@@ -125,10 +125,28 @@ fn request_id(req: &Request) -> String {
 }
 
 /// Task 17W: what a cut request's handler returns (never written: its
-/// connection is closed); its event is marked so that it isn't emitted
-/// (the gate wrote the request's line at the cut).
+/// connection is closed). Fix 2 (N-1): its event, `deny:write_timeout`,
+/// is the request's line ([`crate::server::Activity::event`]): cut before
+/// anything of it was sent upstream, so it never left the gate (no
+/// instance or companion, upstream status 0).
 fn write_timeout(ev: &mut Event) -> server::RpcError {
+    write_timeout_after(ev, crate::mcpsdk::client::CallStatus::NONE)
+}
+
+/// [`write_timeout`] of a request cut once its upstream request's fate is
+/// `fate` ([`crate::mcpsdk::client::CallStatus`]): forwarded, its line is
+/// Go's line of a forwarded call (instance and companion kept) with the
+/// upstream status of its response head (0 when none came: never an
+/// invented 200); not forwarded, [`write_timeout`]'s.
+fn write_timeout_after(ev: &mut Event, fate: i64) -> server::RpcError {
     ev.decision = crate::server::DENY_WRITE_TIMEOUT.to_string();
+    if fate == crate::mcpsdk::client::CallStatus::NONE {
+        ev.instance.clear();
+        ev.companion.clear();
+        ev.upstream_status = 0;
+    } else {
+        ev.upstream_status = fate;
+    }
     rpc_error(CODE_INTERNAL, "the answer could not be written in time")
 }
 
@@ -253,11 +271,9 @@ impl Bridge {
             .forward_inner(&ctx, k, method, &req, &rt, call, &mut ev)
             .await;
         ev.duration_ns = super::sub_ns(self.now(), start);
-        // Task 17W: a cut request's line is the gate's own
-        // (`deny:write_timeout`, written at the cut): no event.
-        if ev.decision != crate::server::DENY_WRITE_TIMEOUT {
-            self.emit(ev);
-        }
+        // Task 17W fix 2 (N-1): a cut request's event (`deny:write_timeout`)
+        // is the line the access log writes for its timeout.
+        self.emit(ev);
         out
     }
 
@@ -433,7 +449,12 @@ impl Bridge {
             Err(e) => return self.failure(ev, method, &res, &l, None, Fail::Link(e)),
         };
         ev.upstream_status = 200;
-        let cctx = uctx.with_timeout(self.limits().timeout());
+        // Task 17W fix 2 (N-1): whether the request left the gate, and its
+        // response head's status, for a cut request's line.
+        let fate = crate::mcpsdk::client::CallStatus::new();
+        let cctx = uctx
+            .with_timeout(self.limits().timeout())
+            .with_call_status(fate.clone());
         match self
             .dispatch(
                 &cctx,
@@ -457,7 +478,8 @@ impl Bridge {
             Ok(out) if cut() && !budget.is_refused() => Ok(Some(out)),
             // Task 17W: cut while in flight: no failure handling (it would
             // drop the session, a DELETE Go never sends), no answer read.
-            _ if cut() => Err(write_timeout(ev)),
+            // Fix 2 (N-1): its line says whether it was forwarded.
+            _ if cut() => Err(write_timeout_after(ev, fate.get())),
             // I3: one of this call's responses found no room in the pool:
             // the call was cancelled (whatever it answered) and is refused.
             _ if budget.is_refused() => self.result_budget(ev, method, &l, Some(&cs)),

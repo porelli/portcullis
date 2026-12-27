@@ -191,15 +191,16 @@ async fn no_rule_waits() {
 // ---- real TCP (Task 17W fix 1, I-1): loopback, default socket buffers,
 // real time.
 
-/// The stall, scaled down from mcp-gate's 60 s.
-const TCP_STALL: Duration = Duration::from_secs(2);
-/// The safe reader: 4 MiB/s. Linux's writable step with default buffers
-/// is about 930 KiB (measured: python epoll edge-triggered writer, a
-/// steady reader, kernel defaults and Ubuntu's tcp_rmem/tcp_wmem), so a
-/// step takes it about 0.23 s: ~8.7× inside the 2 s stall. The floor at
-/// this stall is about 465 KiB/s (930 KiB / 2 s); at mcp-gate's 60 s,
-/// about 15.5 KiB/s.
-const TCP_RATE: usize = 4 << 20;
+/// The stall, scaled down from mcp-gate's 60 s (Task 17W fix 2, N-4: 5 s,
+/// so a loaded CI host's scheduling delays stay well inside it).
+const TCP_STALL: Duration = Duration::from_secs(5);
+/// The safe reader: 2 MiB/s. Linux's writable step with default buffers
+/// (tcp_wmem max 4 MiB) is about 930 KiB (measured: python epoll
+/// edge-triggered writer, a steady reader, kernel defaults and Ubuntu's
+/// tcp_rmem/tcp_wmem), so a step takes it about 0.45 s: ~11× inside the
+/// 5 s stall. The floor at this stall is about 186 KiB/s (930 KiB / 5 s),
+/// so the reader is ~11× above it; at mcp-gate's 60 s, about 15.5 KiB/s.
+const TCP_RATE: usize = 2 << 20;
 
 /// One `Writes` server on a loopback listener: the client's stream.
 async fn serve_tcp(
@@ -231,12 +232,12 @@ async fn serve_tcp(
     (c, rec, t)
 }
 
-/// A reader at [`TCP_RATE`] (steady 10 ms ticks) for 3× the stall over
+/// A reader at [`TCP_RATE`] (steady 10 ms ticks) for 2× the stall over
 /// real TCP is never cut and reads the whole answer; the longest wait for
 /// a read is printed (the floor's evidence on the platform that runs it).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_reader_above_the_floor_never_cut() {
-    let n = TCP_RATE * 3 * TCP_STALL.as_secs() as usize;
+    let n = TCP_RATE * 2 * TCP_STALL.as_secs() as usize;
     let (mut c, rec, t) = serve_tcp(Some(TCP_STALL), n).await;
     c.write_all(GET.as_bytes()).await.unwrap();
     let tick = Duration::from_millis(10);

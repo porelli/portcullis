@@ -905,10 +905,26 @@ impl StreamConn {
         h.set(b"Accept", b"application/json, text/event-stream");
         self.set_mcp_headers(&mut h, msg_version.as_deref(), ctx);
         set_standard_headers(ctx.tool(), &mut h, msg);
-        let resp = match self
+        // Task 17W fix 2 (N-1): a request with an id notes whether it left
+        // the gate (its claim's send count moved; no claim = sent) and, once
+        // it came, its response head's status.
+        let note = ctx.call_status().filter(|_| for_call.is_some());
+        let before = ctx.claim().map(crate::drain::Claim::commits);
+        let sent = |ctx: &Ctx| match (ctx.claim(), before) {
+            (Some(c), Some(b)) => c.commits() > b,
+            _ => true,
+        };
+        let res = self
             .send(ctx, "POST", h, Body::InMemory(Zeroizing::new(data)))
-            .await
-        {
+            .await;
+        if let Some(n) = note {
+            match &res {
+                Ok(r) => n.set(i64::from(r.status)),
+                Err(_) if sent(ctx) => n.set(0),
+                Err(_) => {}
+            }
+        }
+        let resp = match res {
             Ok(r) => r,
             Err(SendError::NewRequest(e)) => return Err(e),
             Err(SendError::Do(e)) => return Err(rejected_wrap(&summary, e)),

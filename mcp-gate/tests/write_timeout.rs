@@ -545,6 +545,178 @@ async fn no_upstream_after_write_timeout() {
     assert_eq!(pin["go_allows"], true);
 }
 
+/// A 2025-11-25 gitea gate whose companion's `name` handler first runs
+/// `before` on its session, then elicits 8 MiB (relayed to the person):
+/// the env and the flag set once it asks.
+async fn asking_env(name: &str, prompt: bool, before: bool) -> (Env, Arc<AtomicBool>) {
+    let e = env(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!(["2025-11-25"]),
+        Some(STALL),
+    )
+    .await;
+    let asked = Arc::new(AtomicBool::new(false));
+    let a2 = asked.clone();
+    let run = move |ctx: mcp_gate::mcpsdk::server::Ctx,
+                    req: mcp_gate::mcpsdk::server::Request,
+                    a: Arc<AtomicBool>| async move {
+        if before {
+            // Refused by the gate (deny:sampling, a link event tagged
+            // with this request).
+            let _ = req
+                .session
+                .request_raw(
+                    &ctx,
+                    "sampling/createMessage",
+                    br#"{"messages":[],"maxTokens":1}"#.to_vec(),
+                    Duration::from_secs(5),
+                )
+                .await;
+        }
+        let p = ElicitParams {
+            message: "m".repeat(8 << 20),
+            requested_schema: any(r#"{"type":"object","properties":{"name":{"type":"string"}}}"#),
+            ..ElicitParams::default()
+        };
+        a.store(true, Ordering::SeqCst);
+        let r = req.session.elicit(&ctx, &p, Duration::from_secs(60)).await;
+        format!("asked {}", r.is_ok())
+    };
+    if prompt {
+        let h: mcp_gate::mcpsdk::server::PromptHandler = Arc::new(move |ctx, req| {
+            let a = a2.clone();
+            Box::pin(async move {
+                let text = run(ctx, req, a).await;
+                Ok(mcp_gate::mcpsdk::protocol::GetPromptResult {
+                    messages: gocompat::json::Slice::from_vec(vec![Some(
+                        mcp_gate::mcpsdk::protocol::PromptMessage {
+                            content: mcp_gate::mcpsdk::protocol::Content::Text {
+                                text,
+                                meta: gocompat::json::GoMap(None),
+                                annotations: None,
+                            },
+                            role: "user".to_string(),
+                        },
+                    )]),
+                    ..Default::default()
+                })
+            })
+        });
+        e.comp.server.add_prompt(
+            mcp_gate::mcpsdk::protocol::Prompt {
+                name: name.to_string(),
+                ..Default::default()
+            },
+            Some(h),
+        );
+    } else {
+        let h: ToolHandler = Arc::new(move |ctx, req| -> BoxFuture<_> {
+            let a = a2.clone();
+            Box::pin(async move { Ok(text_result(&run(ctx, req, a).await)) })
+        });
+        e.comp.server.add_tool(tool(name), Some(h)).unwrap();
+    }
+    (e, asked)
+}
+
+/// Sends `body` on a 2025-11-25 session's small-window socket whose
+/// client stops reading, waits for the companion to ask and for the cut:
+/// the access log's lines once `method` has `n` of them.
+async fn cut_mid_call(
+    e: &Env,
+    asked: &AtomicBool,
+    body: &str,
+    method: &str,
+    n: usize,
+) -> Vec<Value> {
+    let tok = e.token("alice", GITEA_URL, "mcp:gitea.gitea");
+    let sid = session_2025(e, &tok, r#"{"elicitation":{"form":{}}}"#).await;
+    let h = head(
+        "gitea.example.com",
+        &tok,
+        "2025-11-25",
+        &format!("Mcp-Session-Id: {sid}\r\n"),
+        body.len(),
+    );
+    let mut c = stalled(e, &h, body).await;
+    assert!(
+        within(Duration::from_secs(10), || asked.load(Ordering::SeqCst)).await,
+        "the companion never asked"
+    );
+    tokio::time::sleep(STALL + SLACK).await;
+    assert!(closed(&mut c).await, "the connection stayed open");
+    lines_when(e, |l| decisions(l, method).len() >= n).await
+}
+
+/// Fix 2, N-1 (controller ruling, option a): a call forwarded to the
+/// companion and cut before its answer came (the companion's in-band
+/// elicitation stalls the person's stream) never looks like a call that
+/// never left the gate. Its one line, `deny:write_timeout`, is Go's line
+/// of a forwarded call: instance, companion, the route, the tool and the
+/// arguments' digest, and the upstream status of the call's response head
+/// (200: the elicitation came on the call's own SSE stream).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_call_cut_before_its_answer_marked() {
+    let (e, asked) = asking_env("ask", false, false).await;
+    let call =
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ask","arguments":{}}}"#;
+    let lines = cut_mid_call(&e, &asked, call, "tools/call", 1).await;
+    let mine: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["method"] == "tools/call")
+        .collect();
+    assert_eq!(mine.len(), 1, "{lines:?}");
+    let l = mine[0];
+    assert_eq!(l["decision"], "deny:write_timeout", "{l}");
+    assert_eq!(l["instance"], "gitea", "{l}");
+    assert_eq!(l["companion"], "gitea", "{l}");
+    assert_eq!(l["via"], "direct", "{l}");
+    assert_eq!(l["tool"], "ask", "{l}");
+    assert_eq!(l["upstream_status"], 200, "{l}");
+    assert_eq!(l["user"], "alice", "{l}");
+    assert!(
+        !l["args_sha256"].as_str().unwrap_or_default().is_empty(),
+        "{l}"
+    );
+}
+
+/// Fix 2, N-2: a link's own events (here the gate's refusal of the
+/// companion's sampling request, tagged with the request in flight) are
+/// separate lines and never count as the timed-out request's own line: a
+/// prompts/get (no reserved slot) whose companion asks for sampling, then
+/// elicits 8 MiB to a client that doesn't read, gets `deny:sampling`
+/// first, then its own `deny:write_timeout` (forwarded: status 200), and
+/// nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_event_never_the_requests_own_line() {
+    let (e, asked) = asking_env("p", true, true).await;
+    let get = r#"{"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"p"}}"#;
+    let lines = cut_mid_call(&e, &asked, get, "prompts/get", 1).await;
+    let order: Vec<(String, String)> = lines
+        .iter()
+        .filter(|l| l["method"] == "prompts/get" || l["method"] == "sampling/createMessage")
+        .map(|l| {
+            (
+                l["method"].as_str().unwrap_or_default().to_string(),
+                l["decision"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (
+                "sampling/createMessage".to_string(),
+                "deny:sampling".to_string()
+            ),
+            ("prompts/get".to_string(), "deny:write_timeout".to_string()),
+        ],
+        "{lines:?}"
+    );
+    let l = lines.iter().find(|l| l["method"] == "prompts/get").unwrap();
+    assert_eq!(l["upstream_status"], 200, "{l}");
+    assert_eq!(l["instance"], "gitea", "{l}");
+}
+
 /// The access log's lines, once `f` holds of them (5 s at most; without
 /// waiting for requests still handled).
 async fn lines_when(e: &Env, f: impl Fn(&[Value]) -> bool) -> Vec<Value> {

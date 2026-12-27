@@ -26,7 +26,7 @@
 //! process ends the whole request at exit.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use gocompat::http::client as goclient;
@@ -72,6 +72,9 @@ struct ClaimInner {
     /// [`Claim::arm`] (a request refused before anything goes upstream
     /// keeps its own path, as before), but [`Drain::cut`] finds it.
     armed: AtomicBool,
+    /// Task 17W fix 2 (N-1): the upstream requests sent under it (each
+    /// one counted at its [`Phase::Commit`]).
+    commits: AtomicUsize,
 }
 
 /// The upstream sends of one downstream request (or one fan-out leg):
@@ -134,6 +137,7 @@ impl Drain {
                 drain: Arc::clone(self),
                 rid: rid.to_string(),
                 armed: AtomicBool::new(false),
+                commits: AtomicUsize::new(0),
             }),
             false,
         );
@@ -278,8 +282,16 @@ impl Claim {
         }
         if phase == Phase::Commit {
             *claim = St::Sent;
+            self.0.commits.fetch_add(1, Ordering::SeqCst);
         }
         true
+    }
+
+    /// Task 17W fix 2 (N-1): how many upstream requests were sent under
+    /// this claim so far (a request whose count moved across its round
+    /// trip left the gate).
+    pub fn commits(&self) -> usize {
+        self.0.commits.load(Ordering::SeqCst)
     }
 }
 

@@ -434,9 +434,53 @@ pub struct Ctx {
     budget: Option<Budget>,
     /// Task 19 (C2): the claim its upstream requests are sent under.
     claim: Option<crate::drain::Claim>,
+    /// Task 17W fix 2 (N-1): where the transport notes its requests'
+    /// fate ([`CallStatus`]).
+    call_status: Option<CallStatus>,
+}
+
+/// Task 17W fix 2 (N-1): the fate of the latest upstream request (one with
+/// an id) sent with a context: [`CallStatus::NONE`] = none left the gate,
+/// 0 = sent, no response head yet, else the response head's HTTP status.
+#[derive(Clone, Debug)]
+pub struct CallStatus(Arc<std::sync::atomic::AtomicI64>);
+
+impl CallStatus {
+    /// Nothing sent.
+    pub const NONE: i64 = -1;
+
+    pub fn new() -> CallStatus {
+        CallStatus(Arc::new(std::sync::atomic::AtomicI64::new(Self::NONE)))
+    }
+
+    /// What was noted.
+    pub fn get(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set(&self, v: i64) {
+        self.0.store(v, Ordering::SeqCst);
+    }
+}
+
+impl Default for CallStatus {
+    fn default() -> Self {
+        CallStatus::new()
+    }
 }
 
 impl Ctx {
+    /// The context whose requests note their fate in `s`.
+    pub fn with_call_status(mut self, s: CallStatus) -> Ctx {
+        self.call_status = Some(s);
+        self
+    }
+
+    /// Where this context's requests note their fate.
+    pub(crate) fn call_status(&self) -> Option<&CallStatus> {
+        self.call_status.as_ref()
+    }
+
     /// The context whose upstream requests are sent under `c`.
     pub fn with_claim(mut self, c: Option<crate::drain::Claim>) -> Ctx {
         self.claim = c;
@@ -531,6 +575,8 @@ impl Ctx {
             // No claim: a send held for its claim's cancel would never
             // end here; once stopping it is refused instead (C2).
             claim: None,
+            // Its sends aren't the call's.
+            call_status: None,
         }
     }
 

@@ -594,6 +594,7 @@ impl Bridge {
                         method: e.method,
                         decision: e.decision,
                         request_id: e.request_id,
+                        link: true,
                         ..Event::default()
                     });
                 }

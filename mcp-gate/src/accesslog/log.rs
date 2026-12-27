@@ -811,6 +811,24 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|v| *v).await;
 }
 
+/// What a blocking write's join gave ([`joined`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Joined {
+    /// It ran: the write's own result (a panic is a failed write).
+    Done(Result<(), String>),
+    /// It was cancelled before it ran (the runtime shutting down).
+    Cancelled,
+}
+
+/// Task 17W fix 2 (N-3): a cancelled blocking write is not a panic.
+fn joined(r: Result<Result<(), String>, tokio::task::JoinError>) -> Joined {
+    match r {
+        Ok(res) => Joined::Done(res),
+        Err(e) if e.is_cancelled() => Joined::Cancelled,
+        Err(_) => Joined::Done(Err("access log write panicked".to_string())),
+    }
+}
+
 /// The writer task (supervised: run again after a panic, with the line it
 /// held in `l.current` written first).
 async fn writer(
@@ -848,10 +866,23 @@ async fn writer(
         loop {
             l.writing_since.store(l.now_ns(), Ordering::SeqCst);
             let (l2, b2) = (Arc::clone(&l), Arc::clone(&b));
-            let res = tokio::task::spawn_blocking(move || l2.write_line(&b2))
-                .await
-                .unwrap_or_else(|_| Err("access log write panicked".to_string()));
+            let joined = joined(tokio::task::spawn_blocking(move || l2.write_line(&b2)).await);
             l.writing_since.store(0, Ordering::SeqCst);
+            let res = match joined {
+                Joined::Done(res) => res,
+                // Task 17W fix 2 (N-3): the runtime is shutting down (the
+                // only way a blocking task is cancelled here). Not a write
+                // failure: nothing was written or refused by the file (Go's
+                // failure counts a write error), so neither `errs` nor
+                // `failing_since` moves; the line stays held and the writer
+                // ends (a retry would only be cancelled again).
+                Joined::Cancelled => {
+                    gocompat::log::printf(
+                        "mcp-gate: access log write cancelled (shutting down): the line it held is not written",
+                    );
+                    return;
+                }
+            };
             let Err(err) = res else {
                 l.failing_since.store(0, Ordering::SeqCst);
                 *lock(&l.current) = None;
@@ -908,5 +939,35 @@ async fn pruner(l: Arc<Inner>, mut stop: watch::Receiver<bool>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::{joined, Joined};
+
+    /// N-3: a cancelled blocking task is told apart from a panicking one;
+    /// a finished one gives its own result.
+    #[tokio::test]
+    async fn cancelled_write_is_not_a_panic() {
+        let h = tokio::spawn(std::future::pending::<Result<(), String>>());
+        h.abort();
+        let e = h.await.unwrap_err();
+        assert_eq!(joined(Err(e)), Joined::Cancelled);
+
+        let h = tokio::spawn(async { panic!("boom") });
+        let e = h.await.unwrap_err();
+        assert_eq!(
+            joined(Err(e)),
+            Joined::Done(Err("access log write panicked".to_string()))
+        );
+
+        assert_eq!(joined(Ok(Ok(()))), Joined::Done(Ok(())));
+        assert_eq!(
+            joined(Ok(Err("x".to_string()))),
+            Joined::Done(Err("x".to_string()))
+        );
     }
 }
