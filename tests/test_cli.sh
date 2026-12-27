@@ -157,6 +157,8 @@ backup destination set https://s3.example.org/b --allow-rotating-addresses AKIAS
 backup destination show extra|unknown argument: extra
 restore a b|unexpected argument: b
 restore --frob|unknown option: --frob
+restore --without-app-backups backups/x|--without-app-backups goes with --from-offsite
+backup verify --with-app-backups|unknown argument: --with-app-backups
 version --bogus|unknown argument: --bogus
 status --json --bogus|unknown argument: --bogus
 init --domain|--domain needs a value

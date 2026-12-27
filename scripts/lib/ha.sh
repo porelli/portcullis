@@ -1014,10 +1014,38 @@ _ha_certmanager_webhook_ready() {
 
 KUBE_BACKUP_STATUS_CM="portcullis-backup-status"
 # Kubernetes keeps the Hub's instance backups on their own PVC hub-backups
-# (contract §20.1; on Docker they are inside hub_data): the core backup
-# carries it too (Task 19 review M9).
-# shellcheck disable=SC2034  # read by kube.sh (_backup_create_kube, _backup_restore_kube)
+# (contract §20.1; on Docker they are inside hub_data). The core backup
+# carries it only with --with-app-backups (_kube_backup_extra_volumes);
+# --offsite uploads it as its own snapshot (_kube_app_backups_stream);
+# restore reads hub_backups.tar.gz whenever a backup has one.
+# shellcheck disable=SC2034  # read by kube.sh (_backup_restore_kube)
 KUBE_BACKUP_EXTRA_VOLUMES="hub_backups:$CT_UID_HUB:$CT_UID_HUB"
+_kube_backup_extra_volumes() { [ "${BACKUP_WITH_APP_BACKUPS:-false}" != true ] || printf '%s' "$KUBE_BACKUP_EXTRA_VOLUMES"; }
+
+# _kube_app_backups_stream — backup.sh _backup_app_stream on Kubernetes:
+# the hub-backups PVC read-only in a pyhelper pod as the Hub, one
+# uncompressed tar over exec (no PVC: an empty tar).
+_kube_app_backups_stream() {
+  local pod rc=0
+  _kube_volume_exists hub_backups || { tar -cf - -T /dev/null; return; }
+  pod="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" ro "$(_kube_image_of pyhelper)" volume-backup)" \
+    || { echo "could not start a backup helper for hub-backups" >&2; return 1; }
+  kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 APP_SRC=/vol python3 -c "$_BACKUP_PY_APP_TAR" || rc=$?
+  _kube_helper_done "$pod"
+  return "$rc"
+}
+
+# _kube_app_backups_sink — backup.sh _restore_app_backups_sink on
+# Kubernetes: the tar on stdin unpacked into the hub-backups PVC as the Hub
+# (adding; nothing there is deleted).
+_kube_app_backups_sink() {
+  local pod rc=0
+  _kube_volume_exists hub_backups || { echo "no hub-backups volume" >&2; return 1; }
+  pod="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" rw "$PORTCULLIS_HELPER_IMAGE")" || return 1
+  kube_ctl -n "$(kube_ns)" exec -i "$pod" -- tar -xf - -C /vol || rc=$?
+  _kube_helper_done "$pod"
+  return "$rc"
+}
 
 # _kube_restore_volume_t26 <dir> <key> <uid> <gid> — _kube_restore_volume,
 # then (queued item) a Docker / Podman backup's instance backups
@@ -1027,11 +1055,12 @@ KUBE_BACKUP_EXTRA_VOLUMES="hub_backups:$CT_UID_HUB:$CT_UID_HUB"
 # host (security review: an archive's symlink or hard-link member could
 # reach host files): hub_data's own restore already unpacked it inside a
 # helper pod; a hub-state helper tars backups/ out and a hub-backups helper
-# unpacks it (pod to pod, both as the Hub, read-only roots), then hub-state's
-# copy is emptied (the directory stays: the Hub's mount point). A
-# Kubernetes backup has its own hub_backups.tar.gz.
+# unpacks it over what hub-backups holds (pod to pod, both as the Hub,
+# read-only roots; the instance backups already there are kept), then
+# hub-state's copy is emptied (the directory stays: the Hub's mount point).
+# A Kubernetes backup has its own hub_backups.tar.gz (--with-app-backups).
 _kube_restore_volume_t26() {
-  local dir="$1" key="$2" src dst rc=0 ns used cap
+  local dir="$1" key="$2" src dst rc=0 ns used cap have
   _kube_restore_volume "$@" || return 1
   [ "$key" = hub_data ] && [ ! -f "$dir/hub_backups.tar.gz" ] && _kube_volume_exists hub_backups || return 0
   ns="$(kube_ns)"
@@ -1039,17 +1068,17 @@ _kube_restore_volume_t26() {
   if ! kube_ctl -n "$ns" exec "$src" -- sh -c '[ -d /vol/backups ] && [ ! -L /vol/backups ] && [ -n "$(ls -A /vol/backups)" ]' >/dev/null 2>&1; then
     _kube_helper_done "$src"; return 0
   fi
-  # Review NN4: they must fit hub-backups (1Gi by default) before it is
-  # emptied; refused, they stay in hub_data (nothing lost).
-  used="$(kube_ctl -n "$ns" exec "$src" -- du -sk /vol/backups 2>/dev/null | awk 'NR == 1 {print $1}')"
-  cap="$(_kube_quantity_kib "$(kube_ctl -n "$ns" get pvc "$(kube_pvc_name hub_backups)" -o jsonpath='{.status.capacity.storage}' 2>/dev/null)")"
-  if ! [[ "$used" =~ ^[0-9]+$ ]] || ! [[ "$cap" =~ ^[0-9]+$ ]] || [ $((used + used / 20 + 1024)) -gt "$cap" ]; then
-    _kube_helper_done "$src"
-    fail "the backup's instance backups (${used:-?} KiB) don't fit the hub-backups volume (${cap:-?} KiB): they stay in hub_data. Grow the PVC $(kube_pvc_name hub_backups) (kubectl -n $ns edit pvc, where its storage class allows it) and restore again"
-  fi
-  info "Moving the instance backups from hub_data into hub-backups..."
-  _kube_empty_volume hub_backups "$CT_UID_HUB" "$CT_UID_HUB" || { _kube_helper_done "$src"; return 1; }
   dst="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" rw "$PORTCULLIS_HELPER_IMAGE")" || { _kube_helper_done "$src"; return 1; }
+  # Review NN4: they must fit what hub-backups (1Gi by default) has free
+  # next to its own; refused, they stay in hub_data (nothing lost).
+  used="$(kube_ctl -n "$ns" exec "$src" -- du -sk /vol/backups 2>/dev/null | awk 'NR == 1 {print $1}')"
+  have="$(kube_ctl -n "$ns" exec "$dst" -- du -sk /vol 2>/dev/null | awk 'NR == 1 {print $1}')"
+  cap="$(_kube_quantity_kib "$(kube_ctl -n "$ns" get pvc "$(kube_pvc_name hub_backups)" -o jsonpath='{.status.capacity.storage}' 2>/dev/null)")"
+  if ! [[ "$used" =~ ^[0-9]+$ ]] || ! [[ "$have" =~ ^[0-9]+$ ]] || ! [[ "$cap" =~ ^[0-9]+$ ]] || [ $((used + used / 20 + 1024 + have)) -gt "$cap" ]; then
+    _kube_helper_done "$dst"; _kube_helper_done "$src"
+    fail "the backup's instance backups (${used:-?} KiB) don't fit next to the hub-backups volume's own (${have:-?} of ${cap:-?} KiB): they stay in hub_data. Grow the PVC $(kube_pvc_name hub_backups) (kubectl -n $ns edit pvc, where its storage class allows it) and restore again"
+  fi
+  info "Moving the instance backups from hub_data into hub-backups (the ones there are kept)..."
   # The PVC root keeps its mode (tar's "." member would set the source's).
   kube_ctl -n "$ns" exec "$src" -- tar -cf - -C /vol/backups . \
     | kube_ctl -n "$ns" exec -i "$dst" -- sh -c 'm="$(stat -c %a /vol)" && tar -xf - -C /vol && chmod "$m" /vol' || rc=1

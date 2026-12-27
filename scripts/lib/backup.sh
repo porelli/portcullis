@@ -18,11 +18,27 @@
 #                        mcp_gate_data (the MCP gate's access log), group_gate_data
 #                        (group-gate's opened log, sign-in history): files, with every
 #                        SQLite database copied through SQLite's online backup
-#                        API (consistent while the service keeps running);
-#                        hub_data includes the Hub's app instance backups
-#                        (/data/backups/<instance>/<UTC>.tar, contract §11.5:
+#                        API (consistent while the service keeps running).
+#                        hub_data leaves out the Hub's app instance backups
+#                        (its backups/<instance>/<UTC>.tar, contract §11.5:
 #                        0600 files of uid 10001, generated app secrets in
-#                        clear), so --offsite ships them too
+#                        clear; Kubernetes: the hub-backups volume) — they are
+#                        backups already, and re-compressing them made every
+#                        core backup (upgrade's restore point) slow — except
+#                        the mail provider's archive this run takes
+#                        (_backup_mail_provider, contract §19.11).
+#                        MANIFEST.json's app_backups says which; with
+#                        --with-app-backups hub_data (Kubernetes:
+#                        hub_backups.tar.gz) holds them all, as before.
+# --offsite uploads the backup, then the Hub's instance backups as their own
+# restic snapshot (tag portcullis-app-backups, one uncompressed tar streamed
+# from the volume by a read-only helper: restic dedups the unchanged
+# archives across runs), both tagged backup=<backup dir name> (MANIFEST.json's
+# name): restore --from-offsite adds that snapshot's files to the Hub's
+# backups (never deleting one); --without-app-backups skips it.
+# A restore never deletes the instance backups already on the target:
+# hub_data is emptied except backups/, and the archive's backups/ entries
+# (an older backup, or --with-app-backups) are added over it.
 # Nothing is stopped for a backup. secrets/ + vault.snap can decrypt the CA
 # and every secret: a backup is as sensitive as the host. Off-host copies
 # are encrypted by restic with BACKUP_PASSWORD — keep that password offline.
@@ -61,6 +77,13 @@ RESTIC_PROVIDER_VARS="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN 
   GOOGLE_PROJECT_ID RESTIC_REST_USERNAME RESTIC_REST_PASSWORD RESTIC_COMPRESSION"
 # shellcheck disable=SC2034  # read by callers (upgrade)
 BACKUP_LAST_DIR=""
+# The Hub's instance backups: left out of the core backup unless
+# --with-app-backups; --offsite uploads them as their own snapshot.
+BACKUP_WITH_APP_BACKUPS="${BACKUP_WITH_APP_BACKUPS:-false}"
+BACKUP_APP_TAG="portcullis-app-backups"
+BACKUP_APP_STDIN_NAME="app-backups.tar"
+# restore --from-offsite: the paired app-backups snapshot (_restore_app_pair).
+RESTORE_APP_SNAPSHOT=""
 _BACKUP_CFG=""
 _RESTIC_MOUNTS=()
 
@@ -75,7 +98,9 @@ BACKUP_PY_MOUNT="/vol"
 
 # Runs inside the (locally built) pyhelper image, as the volume owner:
 # the volume (BACKUP_PY_MOUNT) → gzipped tar on stdout; SQLite files via the
-# online backup API.
+# online backup API. BACKUP_SKIP_DIR (a top-level directory, hub_data's
+# backups) is left out, all but BACKUP_KEEP (a file below it: this run's
+# mail provider archive) and the directories leading to it.
 read -r -d '' _BACKUP_PY_SNAPSHOT <<'PY' || true
 import os, sqlite3, sys, tarfile, tempfile
 SRC = "/vol"
@@ -85,17 +110,33 @@ def is_sqlite(p):
             return f.read(16) == b"SQLite format 3\x00"
     except OSError:
         return False
+skip = os.environ.get("BACKUP_SKIP_DIR", "")
+skip_root = os.path.join(SRC, skip) if skip else None
+keep = set()
+if skip_root and os.environ.get("BACKUP_KEEP", ""):
+    k = os.path.normpath(os.path.join(skip_root, os.environ["BACKUP_KEEP"]))
+    if k.startswith(skip_root + os.sep):
+        while k != skip_root:
+            keep.add(k)
+            k = os.path.dirname(k)
+        keep.add(skip_root)
+def left_out(p):
+    return skip_root is not None and (p == skip_root or p.startswith(skip_root + os.sep)) and p not in keep
 paths, dbs = [], {}
 for root, dirs, files in os.walk(SRC):
     dirs.sort()
+    if left_out(root):
+        dirs[:] = []
+        continue
     paths.append(root)
     # A link to a directory is listed in dirs and never walked: kept as
     # the link itself (mail_tls's current -> .gen-*, mail-cert's pair).
     for d in dirs:
-        if os.path.islink(os.path.join(root, d)):
+        if os.path.islink(os.path.join(root, d)) and not left_out(os.path.join(root, d)):
             paths.append(os.path.join(root, d))
     for fn in sorted(files):
-        paths.append(os.path.join(root, fn))
+        if not left_out(os.path.join(root, fn)):
+            paths.append(os.path.join(root, fn))
 skip = set()
 tmp = tempfile.mkdtemp(dir="/tmp")
 for p in paths:
@@ -123,6 +164,31 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as tf:
         else:
             tf.add(p, arcname=arc, recursive=False)
 print(f"{len(paths)} entries, {len(dbs)} sqlite database(s)", file=sys.stderr)
+PY
+
+# Runs inside the pyhelper image as the Hub, the volume read-only: the
+# Hub's instance backups (APP_SRC) → an UNCOMPRESSED tar on stdout, members
+# sorted and relative to APP_SRC (no "." member: a restore never changes the
+# target directory itself), so restic's chunks of an unchanged archive repeat
+# from run to run. A missing APP_SRC is an empty tar.
+read -r -d '' _BACKUP_PY_APP_TAR <<'PY' || true
+import os, sys, tarfile
+SRC = os.environ["APP_SRC"]
+paths = []
+if os.path.isdir(SRC) and not os.path.islink(SRC):
+    for root, dirs, files in os.walk(SRC):
+        dirs.sort()
+        if root != SRC:
+            paths.append(root)
+        for d in dirs:
+            if os.path.islink(os.path.join(root, d)):
+                paths.append(os.path.join(root, d))
+        for fn in sorted(files):
+            paths.append(os.path.join(root, fn))
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tf:
+    for p in paths:
+        tf.add(p, arcname="./" + os.path.relpath(p, SRC), recursive=False)
+print(f"{len(paths)} entries", file=sys.stderr)
 PY
 
 # Runs inside the python image: lldap_data.tar.gz on stdin → the user
@@ -242,8 +308,9 @@ _backup_manifest() {
     --arg version "$(portcullis_version)" --arg domain "${PORTCULLIS_DOMAIN:-}" \
     --arg hub "$(_svc_image hub)" --arg kc "$(_svc_image keycloak)" --argjson files "$files" \
     --arg rt "$rt" --arg rtv "$(runtime_version)" --arg mpa "${BACKUP_MAIL_ARCHIVE:-}" \
-    '{format: $format, created: $created, portcullis_version: $version, domain: $domain,
-      hub_image: $hub, keycloak_image: $kc,
+    --arg name "$(basename "${dir%.partial}")" --argjson apps "$([ "$BACKUP_WITH_APP_BACKUPS" = true ] && echo true || echo false)" \
+    '{format: $format, created: $created, name: $name, portcullis_version: $version, domain: $domain,
+      hub_image: $hub, keycloak_image: $kc, app_backups: $apps,
       runtime: {name: $rt, version: (if $rtv == "" then null else $rtv end)}, files: $files}
      + (if $mpa == "" then {} else {mail_provider_archive: $mpa} end)' > "$dir/MANIFEST.json"
 }
@@ -328,14 +395,45 @@ _backup_pg_dump() {
   [ "$(head -c 5 "$out")" = PGDMP ] || fail "pg_dump output is not a custom-format dump"
 }
 
-# _backup_volume_files <volume> <uid> <gid> — tar.gz of the volume on stdout.
+# _backup_volume_files <volume> <uid> <gid> [<skip dir> [<keep>]] — tar.gz
+# of the volume on stdout (<skip dir> / <keep>: _BACKUP_PY_SNAPSHOT's
+# BACKUP_SKIP_DIR / BACKUP_KEEP).
 _backup_volume_files() {
   local img
   _rt_docker_only
   img="$(_py_image)" || return 1
   docker run --rm --network none --user "$2:$3" --cap-drop ALL --security-opt no-new-privileges:true \
-    --read-only --tmpfs /tmp -e PYTHONDONTWRITEBYTECODE=1 -v "$1:$BACKUP_PY_MOUNT" \
+    --read-only --tmpfs /tmp -e PYTHONDONTWRITEBYTECODE=1 -e "BACKUP_SKIP_DIR=${4:-}" -e "BACKUP_KEEP=${5:-}" -v "$1:$BACKUP_PY_MOUNT" \
     "$img" python3 -c "$_BACKUP_PY_SNAPSHOT"
+}
+
+# _backup_skip_args <volume key> — hub_data's left-out tree and this run's
+# mail archive (_backup_volume_files' last two arguments), else nothing.
+_backup_skip_args() {
+  [ "$1" = hub_data ] && [ "$BACKUP_WITH_APP_BACKUPS" != true ] || return 0
+  printf '%s\n%s\n' backups "${BACKUP_MAIL_ARCHIVE:-}"
+}
+
+# _backup_app_note — the one line saying the app backups were left out.
+_backup_app_note() {
+  [ "$BACKUP_WITH_APP_BACKUPS" != true ] || return 0
+  info "App backups (the Hub's instance backups) are left out of this backup: --with-app-backups includes them; --offsite uploads them as their own snapshot."
+}
+
+# _backup_app_stream — the Hub's instance backups as one uncompressed tar on
+# stdout (_BACKUP_PY_APP_TAR), read from the volume by a read-only helper as
+# the Hub: hub_data's backups/ (Docker / Podman) or the hub-backups volume
+# (Kubernetes, ha.sh _kube_app_backups_stream). Never extracted on the host.
+_backup_app_stream() { if _rt_is_kube; then _kube_app_backups_stream; else _backup_app_stream_docker; fi; }
+_backup_app_stream_docker() {
+  local full img
+  _rt_docker_only
+  full="$(_volume_name hub_data)"
+  if [ -z "$full" ] || ! docker volume inspect "$full" >/dev/null 2>&1; then tar -cf - -T /dev/null; return; fi
+  img="$(_py_image)" || return 1
+  docker run --rm --network none --user "$CT_UID_HUB:$CT_UID_HUB" --cap-drop ALL --security-opt no-new-privileges:true \
+    --read-only --tmpfs /tmp -e PYTHONDONTWRITEBYTECODE=1 -e "APP_SRC=$BACKUP_PY_MOUNT/backups" -v "$full:$BACKUP_PY_MOUNT:ro" \
+    "$img" python3 -c "$_BACKUP_PY_APP_TAR"
 }
 
 # _backup_dirs — names of the timestamped backups in BACKUP_ROOT, oldest first.
@@ -362,6 +460,9 @@ portcullis_backup_duration_seconds{kind="$1"} $2
 # HELP portcullis_backup_size_bytes Size of the last successful local backup.
 # TYPE portcullis_backup_size_bytes gauge
 portcullis_backup_size_bytes{kind="$1"} $3
+# HELP portcullis_backup_app_backups_included 1 if the last successful backup of this kind holds the Hub's instance backups (offsite: always, as their own snapshot; local: only with --with-app-backups).
+# TYPE portcullis_backup_app_backups_included gauge
+portcullis_backup_app_backups_included{kind="$1"} $([ "$1" = offsite ] || [ "$BACKUP_WITH_APP_BACKUPS" = true ] && echo 1 || echo 0)
 EOF
   # Every recorded run also refreshes backup_config.prom (the Hub's
   # Backups tab): upgrade's and restore's backups too, not only
@@ -475,7 +576,9 @@ _backup_create_docker() {
     full="$(_volume_name "$key")"
     [ -n "$full" ] && docker volume inspect "$full" >/dev/null 2>&1 || continue
     printf '  %-26s' "$key"
-    _backup_volume_files "$full" "$uid" "$gid" > "$work/$key.tar.gz" 2>"$work/.err" \
+    local -a skip=()
+    mapfile -t skip < <(_backup_skip_args "$key")
+    _backup_volume_files "$full" "$uid" "$gid" ${skip[@]+"${skip[@]}"} > "$work/$key.tar.gz" 2>"$work/.err" \
       || { cat "$work/.err" >&2; fail "could not back up volume $key"; }
     printf ' %sdone%s %s\n' "$C_GREEN" "$C_NC" "$(cat "$work/.err")"
     rm -f "$work/.err"
@@ -496,6 +599,7 @@ _backup_create_docker() {
   _backup_metrics local $(( $(date +%s) - t0 )) "$(_backup_size_bytes "$dir")"
   _backup_prune_local
   ok "Backup saved to $dir"
+  _backup_app_note
   warn "It contains secrets/ (Vault root token + unseal key): protect it like the keys themselves."
 }
 
@@ -604,20 +708,24 @@ _restic_ensure_repo() {
   esac
 }
 
-# backup_offsite <dir> — upload a local backup, then apply the retention.
+# backup_offsite <dir> — upload a local backup and, as their own snapshot,
+# the Hub's instance backups (_backup_offsite_apps), then apply the retention.
 backup_offsite() {
-  local dir="$1" t0 d w m
+  local dir="$1" t0 d w m name
   t0="$(date +%s)"
   _restic_require
   _restic_ensure_repo
+  name="$(basename "$dir")"
   info "Uploading $dir to $BACKUP_REPOSITORY (restic, encrypted)..."
   _RESTIC_MOUNTS=(-v "$dir:$BACKUP_SNAPSHOT_PATH:ro")
-  _restic backup --host "$BACKUP_RESTIC_HOST" --tag portcullis --tag "domain=${PORTCULLIS_DOMAIN:-}" \
+  _restic backup --host "$BACKUP_RESTIC_HOST" --tag portcullis --tag "domain=${PORTCULLIS_DOMAIN:-}" --tag "backup=$name" \
     "$BACKUP_SNAPSHOT_PATH" || { _RESTIC_MOUNTS=(); fail "restic backup failed"; }
   _RESTIC_MOUNTS=()
+  _backup_offsite_apps "$dir" "$name"
   d="${BACKUP_KEEP_DAILY:-7}" w="${BACKUP_KEEP_WEEKLY:-4}" m="${BACKUP_KEEP_MONTHLY:-6}"
   info "Retention: $d daily, $w weekly, $m monthly..."
-  _restic forget --host "$BACKUP_RESTIC_HOST" --tag portcullis \
+  # Both series (tags OR'd; grouped by host and path, so each keeps its own).
+  _restic forget --host "$BACKUP_RESTIC_HOST" --tag portcullis --tag "$BACKUP_APP_TAG" \
     --keep-daily "$d" --keep-weekly "$w" --keep-monthly "$m" --prune >/dev/null \
     || warn "restic forget/prune failed (the new snapshot is safe)"
   _backup_metrics offsite $(( $(date +%s) - t0 )) "$(_backup_size_bytes "$dir")"
@@ -625,6 +733,79 @@ backup_offsite() {
   # reached the destination (Kubernetes; a failure to record only warns).
   if _rt_is_kube && [ -n "${PORTCULLIS_BACKUP_S3_URL:-}" ]; then kube_backup_status_record || warn "could not record the backup's time for the Hub (ConfigMap portcullis-backup-status)"; fi
   ok "Off-host backup done ($BACKUP_REPOSITORY)."
+}
+
+# _backup_offsite_apps <dir> <name> — the Hub's instance backups as their
+# own snapshot (tags portcullis-app-backups + backup=<name>, the stdin file
+# app-backups.tar), streamed from the volume (_backup_app_stream). A failure
+# fails --offsite (any partial snapshot of this name is forgotten first):
+# it never reports success with the app backups missing. A backup made with
+# --with-app-backups already holds them: no second copy.
+_backup_offsite_apps() {
+  local dir="$1" name="$2"
+  if [ "$(jq -r '.app_backups' "$dir/MANIFEST.json" 2>/dev/null)" != false ]; then
+    info "The app backups are inside this backup (--with-app-backups): no separate snapshot."
+    return 0
+  fi
+  info "Uploading the app backups (the Hub's instance backups) as their own snapshot (tag $BACKUP_APP_TAG, backup=$name)..."
+  if ! _backup_app_stream | _restic backup --stdin --stdin-filename "$BACKUP_APP_STDIN_NAME" \
+      --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG" --tag "backup=$name"; then
+    _restic forget --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG,backup=$name" >/dev/null 2>&1 || true
+    fail "the app backups' upload failed: the core snapshot of $name is uploaded, but this off-host backup is INCOMPLETE (no instance backups off the server). Fix the cause and run ./portcullis backup --offsite again"
+  fi
+}
+
+# _restic_app_snapshot <name> — the id of the newest app-backups snapshot
+# tagged backup=<name>; nothing (and 1) when there is none or restic fails.
+_restic_app_snapshot() {
+  local out id
+  out="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG,backup=$1")" || return 1
+  id="$(printf '%s' "$out" | jq -r 'sort_by(.time) | last | .id // empty' 2>/dev/null)"
+  [ -n "$id" ] || return 1
+  printf '%s' "$id"
+}
+
+# _restore_app_pair <restored backup dir> <without:true|false> — sets
+# RESTORE_APP_SNAPSHOT to the backup's paired app-backups snapshot. None
+# owed (app_backups not false: inside the backup, or no such key) → nothing;
+# owed but missing → a warning, the core restore goes on (sign-in first).
+_restore_app_pair() {
+  local dir="$1" name
+  RESTORE_APP_SNAPSHOT=""
+  [ "$(jq -r '.app_backups' "$dir/MANIFEST.json" 2>/dev/null)" = false ] || return 0
+  if [ "$2" = true ]; then
+    info "--without-app-backups: the Hub's instance backups are not restored (the ones on this host are kept)."
+    return 0
+  fi
+  name="$(jq -r '.name // ""' "$dir/MANIFEST.json" 2>/dev/null)"
+  if [ -z "$name" ] || ! RESTORE_APP_SNAPSHOT="$(_restic_app_snapshot "$name")"; then
+    RESTORE_APP_SNAPSHOT=""
+    warn "No app-backups snapshot for ${name:-this backup} in $BACKUP_REPOSITORY (tag $BACKUP_APP_TAG): restoring the core only; the Hub's instance backups on this host are kept."
+  fi
+}
+
+# _restore_app_backups — after the volumes: the paired snapshot's files
+# added to the Hub's instance backups (tar over the existing tree: nothing
+# there is deleted), through a helper on the volume, never the host's disk.
+# A failure warns (the core restore goes on).
+_restore_app_backups() {
+  [ -n "${RESTORE_APP_SNAPSHOT:-}" ] || return 0
+  info "Restoring the app backups (snapshot $RESTORE_APP_SNAPSHOT) into the Hub's instance backups (adding, never deleting)..."
+  if _restic dump "$RESTORE_APP_SNAPSHOT" "/$BACKUP_APP_STDIN_NAME" | _restore_app_backups_sink; then
+    ok "App backups restored."
+  else
+    warn "The app backups (snapshot $RESTORE_APP_SNAPSHOT) could not be restored: the core restore goes on. Restoring the same off-host backup again adds them."
+  fi
+}
+_restore_app_backups_sink() { if _rt_is_kube; then _kube_app_backups_sink; else _restore_app_backups_sink_docker; fi; }
+# Into hub_data's backups/ as root (tar keeps the archived owners), made
+# 0700 for the Hub when missing; a link there is replaced by the directory.
+_RESTORE_APP_SH='d="$1"; if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then rm -f "$d"; fi; [ -d "$d" ] || { mkdir -m 0700 "$d" && chown "$2" "$d"; }; tar -xf - -C "$d"'
+_restore_app_backups_sink_docker() {
+  local full
+  _rt_docker_only
+  full="$(_volume_name hub_data)"; [ -n "$full" ] || full="portcullis_hub_data"
+  ct_run --rm -i --network none -v "$full:/data" "$PORTCULLIS_HELPER_IMAGE" sh -c "$_RESTORE_APP_SH" sh /data/backups "$CT_UID_HUB:$CT_UID_HUB"
 }
 
 # backup_snapshots [--json]
@@ -1008,6 +1189,14 @@ backup_verify() {
   info "Restoring ${snap:-latest} into $tmp..."
   dir="$(_restic_restore_to "${snap:-latest}" "$tmp")"
   backup_verify_dir "$dir" || rc=$?
+  # The paired app-backups snapshot (when the backup owes one).
+  if [ "$(jq -r '.app_backups' "$dir/MANIFEST.json" 2>/dev/null)" = false ]; then
+    if _restic_app_snapshot "$(jq -r '.name // ""' "$dir/MANIFEST.json")" >/dev/null; then
+      ok "its app-backups snapshot is in the repository"
+    else
+      rc=1; warn "no app-backups snapshot for this backup (tag $BACKUP_APP_TAG): its instance backups never left the server"
+    fi
+  fi
   rm -rf "$tmp"
   [ "$rc" = 0 ] || fail "off-host backup ${snap:-latest} FAILED verification"
   ok "Off-host backup ${snap:-latest} verified (restic check + restore + sanity checks)."
@@ -1484,6 +1673,16 @@ _backup_restore_docker() {
     full="$(_volume_name "$key")"
     [ -n "$full" ] || { warn "Volume $key is not in the compose config — skipped."; continue; }
     info "Restoring volume $key..."
+    if [ "$key" = hub_data ]; then
+      # The Hub's instance backups on this host are never deleted: the
+      # volume is emptied but for backups/ (_RESTORE_HUB_DATA_SH).
+      docker volume inspect "$full" >/dev/null 2>&1 \
+        || docker volume create --label "com.docker.compose.project=$proj" --label "com.docker.compose.volume=$key" "$full" >/dev/null
+      ct_run --rm --network none -v "$full:/data" -v "$dir:/backup:ro" "$helper" \
+        sh -c "$_RESTORE_HUB_DATA_SH"' && chown "$3" "$1"' sh /data "/backup/$key.tar.gz" "$uid:$gid" \
+        || fail "could not restore volume $key"
+      continue
+    fi
     docker volume rm -f "$full" >/dev/null 2>&1 || true
     docker volume create --label "com.docker.compose.project=$proj" --label "com.docker.compose.volume=$key" "$full" >/dev/null
     # tar as root keeps the archived ownership; the volume root belongs to the service user.
@@ -1491,6 +1690,7 @@ _backup_restore_docker() {
       sh -c "tar xzf '/backup/$key.tar.gz' -C /data && chown $uid:$gid /data" \
       || fail "could not restore volume $key"
   done
+  _restore_app_backups
   info "Starting group-gate's CRL order afresh..."
   _restore_drop_crl_state || warn "$_RESTORE_CRL_STATE_WARN"
 
@@ -1557,6 +1757,13 @@ _backup_restore_docker() {
   # Always the last line, on both restore paths (local and --from-offsite).
   _restore_lost_devices_note
 }
+
+# _RESTORE_HUB_DATA_SH <volume dir> <archive> — hub_data restored without
+# deleting the Hub's instance backups: everything but backups/ removed (a
+# link or a file named backups goes too), then the archive unpacked over it
+# (its own backups/ entries — this run's mail archive, an older backup's or a
+# --with-app-backups backup's — added, files of the same name replaced).
+_RESTORE_HUB_DATA_SH='d="$1"; if [ -L "$d/backups" ] || { [ -e "$d/backups" ] && [ ! -d "$d/backups" ]; }; then rm -f "$d/backups"; fi; find "$d" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} + && tar -xzf "$2" -C "$d"'
 
 # _restore_mail_provider <backup dir> — MANIFEST.json's
 # mail_provider_archive with the slot open: the hold file in hub_data
@@ -1696,7 +1903,7 @@ EOF
 
 help_backup() {
   cat <<'EOF'
-Usage: portcullis backup [--offsite] [--list [--json]]
+Usage: portcullis backup [--offsite] [--with-app-backups] [--list [--json]]
        portcullis backup verify [--local [DIR] | --snapshot ID]
        portcullis backup schedule --systemd [--on-calendar SPEC] [--output DIR]
 
@@ -1705,6 +1912,11 @@ keeps running: Vault raft snapshot, pg_dump of the Keycloak database,
 LLDAP / Hub / ACME / domains (age-encrypted) volumes (SQLite via its online backup API), .env,
 certs/, secrets/, config/ and config files, plus MANIFEST.json with the
 sha256 of every file. Keeps the newest BACKUP_KEEP_LOCAL (7) local backups.
+
+The Hub's app instance backups (hub_data's backups/; Kubernetes: the
+hub-backups volume) are left out — they are backups already — except the
+mail provider's archive this run takes; MANIFEST.json's app_backups says
+so. --offsite uploads them as their own restic snapshot.
 Records the run in monitoring/textfile/backup_local.prom (and
 backup_offsite.prom), and whether offsite is configured and the backup
 timer's next run in backup_config.prom (the Hub's Backups tab reads them).
@@ -1717,7 +1929,16 @@ Options:
               encrypted with BACKUP_PASSWORD (keep that password OFFLINE:
               without it the off-host copies are useless, with it they
               are the keys to everything), then apply the retention
-              BACKUP_KEEP_DAILY/WEEKLY/MONTHLY (7/4/6)
+              BACKUP_KEEP_DAILY/WEEKLY/MONTHLY (7/4/6). The Hub's instance
+              backups go up after it as their own snapshot (tag
+              portcullis-app-backups, backup=<backup dir name>; restic
+              dedups the unchanged archives); if that upload fails,
+              --offsite fails
+  --with-app-backups
+              keep the Hub's instance backups inside the backup (hub_data;
+              Kubernetes: hub_backups.tar.gz), as one archive with the rest
+              (slow with large ones); --offsite then uploads no separate
+              snapshot
   --list      list local backups (with --offsite: the restic snapshots;
               --json for restic's JSON)
 
@@ -1822,7 +2043,7 @@ EOF
 help_restore() {
   cat <<'EOF'
 Usage: portcullis restore [--yes] [--allow-empty-lldap] <backup-dir>
-       portcullis restore [--yes] [--allow-empty-lldap] --from-offsite [SNAPSHOT]
+       portcullis restore [--yes] [--allow-empty-lldap] [--without-app-backups] --from-offsite [SNAPSHOT]
        portcullis restore --list [--offsite]
 
 Stop Portcullis and restore a backup made by `portcullis backup` /
@@ -1838,7 +2059,15 @@ Samba) are taken down first (volumes kept) — a failure there
 changes nothing — and are NOT started again: the restore voids every
 file-share password. Start them again from the Hub.
 
---from-offsite restores SNAPSHOT (default: latest) from BACKUP_REPOSITORY.
+The Hub's instance backups already on this host are never deleted:
+hub_data is replaced except its backups/, and the backup's own instance
+backups (the mail provider's archive, a --with-app-backups backup's, an
+older backup's) are added to them.
+
+--from-offsite restores SNAPSHOT (default: latest) from BACKUP_REPOSITORY,
+then adds its paired app-backups snapshot (tag portcullis-app-backups) to
+the Hub's instance backups (a missing one only warns: the core restore
+goes on); --without-app-backups skips that (a fast core-only restore).
 On a new host without .env, export BACKUP_REPOSITORY, BACKUP_PASSWORD and
 the provider credentials first (the .env comes from the backup).
 
@@ -1853,6 +2082,9 @@ Options:
   --allow-empty-lldap  start even if LLDAP has no users (their Keycloak
                      copies and passkeys are then removed)
   --from-offsite     restore from the restic repository
+  --without-app-backups
+                     with --from-offsite: don't restore the app-backups
+                     snapshot
   --list             list local backups (--offsite: restic snapshots)
 EOF
 }
@@ -1867,6 +2099,7 @@ cmd_backup() {
     case "$sub:$1" in
       *:-h|*:--help) if [ -n "$sub" ]; then "help_backup_$sub"; else help_backup; fi; return 0 ;;
       :--offsite) offsite=true ;;
+      :--with-app-backups) BACKUP_WITH_APP_BACKUPS=true ;;
       :--list) list=true ;;
       :--json) json=true ;;
       verify:--snapshot) need_value "backup verify" "$1" "${2:-}"; snap="$2"; shift ;;
@@ -1914,10 +2147,11 @@ cmd_backup() {
 }
 
 cmd_restore() {
-  local yes=false dir="" offsite=false list=false snap="" tmp allow=false
+  local yes=false dir="" offsite=false list=false snap="" tmp allow=false noapps=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --list) list=true ;;
+      --without-app-backups) noapps=true ;;
       --offsite) offsite=true ;;
       --from-offsite) offsite=true ;;
       -y|--yes) yes=true ;;
@@ -1932,6 +2166,7 @@ cmd_restore() {
     if [ "$offsite" = true ]; then need_env; backup_snapshots; else backup_list; fi
     return 0
   fi
+  [ "$noapps" = false ] || [ "$offsite" = true ] || usage_error restore "--without-app-backups goes with --from-offsite (a local backup's own instance backups are added, never deleting any)"
   if [ "$offsite" = true ]; then
     snap="${dir:-latest}"
     # A new host has no .env yet: BACKUP_* come from the environment.
@@ -1944,6 +2179,7 @@ cmd_restore() {
     restore_runtime_from_host
     info "Restoring snapshot $snap from $BACKUP_REPOSITORY into $tmp..."
     dir="$(_restic_restore_to "$snap" "$tmp")"
+    _restore_app_pair "$dir" "$noapps"
     backup_restore "$dir" "$yes" "$allow"
     _restore_mail_outcome
     return

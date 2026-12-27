@@ -7132,6 +7132,131 @@ bmp '' ':'; rc=$?
 expect_eq "backup with the slot closed: no Hub call, no manifest key" "$rc:$(grep -c 'hub mail' "$BM/calls"):$(jq -c 'has("mail_provider_archive")' "$(bm_dir)/MANIFEST.json")" "0:0:false"
 expect_eq "backup: mail_acme and mail_tls archived online (tlsa.json and the keys), mail_slot never" \
   "$(tr ' ' '\n' <<<"$BACKUP_FILE_VOLUMES" | grep -E '^mail_' | tr '\n' ' ')" "mail_acme:10004:10004 mail_tls:10004:2000 "
+# ── app backups: out of the core backup by default, their own off-host
+# snapshot, never deleted by a restore (2026-12-27 ruling) ──
+# The volume archive leaves hub_data's backups/ out, all but this run's
+# mail provider archive (and the directories leading to it).
+SN="$WORK/snap-apps"; rm -rf "$SN"; mkdir -p "$SN/vol/backups/stalwart" "$SN/vol/backups/nextcloud"
+echo s > "$SN/vol/state.json"; echo m > "$SN/vol/backups/stalwart/20261117T100000Z.tar"
+echo o > "$SN/vol/backups/stalwart/20261101T000000Z.tar"; echo n > "$SN/vol/backups/nextcloud/20261120T000000Z.tar"
+ln -s nextcloud "$SN/vol/backups/link"
+printf '%s' "$_BACKUP_PY_SNAPSHOT" | sed "s#SRC = \"/vol\"#SRC = \"$SN/vol\"#" > "$SN/snap.py"
+expect_eq "volume archive: backups/ left out but the mail archive (BACKUP_SKIP_DIR / BACKUP_KEEP)" \
+  "$(BACKUP_SKIP_DIR=backups BACKUP_KEEP=stalwart/20261117T100000Z.tar python3 "$SN/snap.py" 2>/dev/null | tar -tzf - | sort | tr '\n' ' ')" \
+  "./ ./backups/ ./backups/stalwart/ ./backups/stalwart/20261117T100000Z.tar ./state.json "
+expect_eq "volume archive: backups/ left out entirely without a mail archive" \
+  "$(BACKUP_SKIP_DIR=backups BACKUP_KEEP='' python3 "$SN/snap.py" 2>/dev/null | tar -tzf - | sort | tr '\n' ' ')" "./ ./state.json "
+expect_eq "volume archive: a keep path outside backups/ keeps nothing extra" \
+  "$(BACKUP_SKIP_DIR=backups BACKUP_KEEP=../state.json python3 "$SN/snap.py" 2>/dev/null | tar -tzf - | sort | tr '\n' ' ')" "./ ./state.json "
+expect_eq "volume archive: no BACKUP_SKIP_DIR (--with-app-backups, other volumes) → everything" \
+  "$(python3 "$SN/snap.py" 2>/dev/null | tar -tzf - | grep -c '^./backups/')" 7
+# The off-host stream: uncompressed, sorted, relative, no "." member; a
+# missing directory is an empty tar.
+expect_eq "app-backups stream: an uncompressed tar of backups/, sorted, no '.' member, links kept as links" \
+  "$(APP_SRC="$SN/vol/backups" python3 -c "$_BACKUP_PY_APP_TAR" 2>/dev/null | tar -tf - | tr '\n' ' ')" \
+  "./link ./nextcloud/ ./nextcloud/20261120T000000Z.tar ./stalwart/ ./stalwart/20261101T000000Z.tar ./stalwart/20261117T100000Z.tar "
+expect_eq "app-backups stream: no gzip (restic dedups the unchanged archives)" \
+  "$(APP_SRC="$SN/vol/backups" python3 -c "$_BACKUP_PY_APP_TAR" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' ')" "2e2f"
+expect_eq "app-backups stream: a missing directory → an empty tar" \
+  "$(APP_SRC="$SN/nowhere" python3 -c "$_BACKUP_PY_APP_TAR" 2>/dev/null | tar -tf - | wc -l | tr -d ' ')" "0"
+# backup_create: hub_data's archive gets the skip arguments with this run's
+# mail archive; MANIFEST.json says app_backups false and names the backup;
+# one info line says how to include them. --with-app-backups: none, true.
+BVF='_backup_volume_files() { echo "args $*" >> "$BM/vfargs"; printf x | gzip; }'
+bmp 'PORTCULLIS_MAIL=on' "$BVF"; rc=$?
+expect_eq "backup: hub_data archived without backups/ but the mail archive" "$rc:$(cat "$BM/vfargs")" "0:args portcullis_hub_data 10001 10001 backups stalwart/20261117T100000Z.tar"
+expect_eq "backup: MANIFEST.json app_backups false, name = the backup dir" "$(jq -c '[.app_backups, .name]' "$(bm_dir)/MANIFEST.json")" "[false,\"$(basename "$(bm_dir)")\"]"
+expect_eq "backup: one line says the app backups were left out and how to include them" \
+  "$(grep -c 'App backups (the Hub.s instance backups) are left out of this backup: --with-app-backups includes them' "$BM/out")" 1
+bmp '' "$BVF"; rc=$?
+expect_eq "backup with the slot closed: hub_data without backups/ (no mail archive kept)" "$rc:$(cat "$BM/vfargs")" "0:args portcullis_hub_data 10001 10001 backups "
+bmp 'PORTCULLIS_MAIL=on' "$BVF; BACKUP_WITH_APP_BACKUPS=true"; rc=$?
+expect_eq "backup --with-app-backups: hub_data whole, MANIFEST app_backups true, no note" \
+  "$rc:$(cat "$BM/vfargs"):$(jq -c .app_backups "$(bm_dir)/MANIFEST.json"):$(grep -c 'are left out' "$BM/out" || true)" "0:args portcullis_hub_data 10001 10001:true:0"
+bmp '' 'need_env() { :; }; backup_create() { echo "W=$BACKUP_WITH_APP_BACKUPS" >> "$BM/calls"; }; backup_offsite() { echo "O $1" >> "$BM/calls"; }; cmd_backup --with-app-backups; exit 0'
+expect_eq "backup --with-app-backups: the flag reaches backup_create" "$(cat "$BM/calls")" "W=true"
+expect_eq "upgrade / db upgrade take no backup options (no --with-app-backups there)" \
+  "$(grep -c -- '--with-app-backups' "$HERE/../scripts/lib/stack.sh" "$HERE/../scripts/lib/db.sh" | awk -F: '{s += $2} END {print s}')" 0
+# Restore never deletes the instance backups already on the target.
+RH="$WORK/rhubdata"; rhd() { rm -rf "$RH"; mkdir -p "$RH/data/backups/old" "$RH/src" "$RH/outside"
+  echo keep > "$RH/data/backups/old/20261101T000000Z.tar"; echo old > "$RH/data/state.json"; echo x > "$RH/data/stale.txt"; }
+rhd; echo new > "$RH/src/state.json"; tar -czf "$RH/a.tar.gz" -C "$RH/src" .
+sh -c "$_RESTORE_HUB_DATA_SH" sh "$RH/data" "$RH/a.tar.gz"; rc=$?
+expect_eq "restore hub_data from a backup without backups/: the target's instance backups kept, the rest replaced" \
+  "$rc:$(cat "$RH/data/backups/old/20261101T000000Z.tar"):$(cat "$RH/data/state.json"):$(test -e "$RH/data/stale.txt" && echo stale || echo gone)" "0:keep:new:gone"
+rhd; mkdir -p "$RH/src/backups/new" "$RH/src/backups/old"; echo new > "$RH/src/state.json"
+echo b > "$RH/src/backups/new/20261227T000000Z.tar"; echo replaced > "$RH/src/backups/old/20261101T000000Z.tar"
+echo also > "$RH/data/backups/old/20261102T000000Z.tar"; tar -czf "$RH/a.tar.gz" -C "$RH/src" .
+sh -c "$_RESTORE_HUB_DATA_SH" sh "$RH/data" "$RH/a.tar.gz"; rc=$?
+expect_eq "restore hub_data from a --with-app-backups / older backup: its backups/ entries restored, the target's others kept" \
+  "$rc:$(cat "$RH/data/backups/new/20261227T000000Z.tar"):$(cat "$RH/data/backups/old/20261101T000000Z.tar"):$(cat "$RH/data/backups/old/20261102T000000Z.tar")" "0:b:replaced:also"
+rhd; rm -rf "$RH/data/backups"; ln -s "$RH/outside" "$RH/data/backups"; echo o > "$RH/outside/f"
+mkdir -p "$RH/src/backups/m"; echo a > "$RH/src/backups/m/x.tar"; tar -czf "$RH/a.tar.gz" -C "$RH/src" .
+sh -c "$_RESTORE_HUB_DATA_SH" sh "$RH/data" "$RH/a.tar.gz"; rc=$?
+expect_eq "restore hub_data: a link named backups is replaced by the archive's directory (nothing through it)" \
+  "$rc:$(test -L "$RH/data/backups" && echo link || echo dir):$(cat "$RH/data/backups/m/x.tar"):$(ls "$RH/outside" | tr '\n' ' ')" "0:dir:a:f "
+expect_eq "restore: hub_data goes through _RESTORE_HUB_DATA_SH (never volume rm), the paired snapshot after the volumes" \
+  "$(declare -f _backup_restore_docker | grep -c '_RESTORE_HUB_DATA_SH'):$(declare -f _backup_restore_docker | grep -A30 'Restoring volume' | grep -c '_restore_app_backups')" "1:1"
+rhd; mkdir -p "$RH/s2/new"; echo n > "$RH/s2/new/20261227T000000Z.tar"
+APP_SRC="$RH/s2" python3 -c "$_BACKUP_PY_APP_TAR" 2>/dev/null | sh -c "$_RESTORE_APP_SH" sh "$RH/data/backups" 10001:10001; rc=$?
+expect_eq "restore of the app-backups snapshot: files added, the existing ones kept" \
+  "$rc:$(find "$RH/data/backups" -type f | sed "s#$RH/data/backups/##" | sort | tr '\n' ' ')" "0:new/20261227T000000Z.tar old/20261101T000000Z.tar "
+# --offsite: the core snapshot, then the app backups as their own snapshot
+# (tags portcullis-app-backups + backup=<name>, from the stream on stdin);
+# a failed app upload fails --offsite (its partial snapshot forgotten).
+OF="$WORK/offsite-apps"
+of() {
+  local m="${2:-}"
+  [ -n "$m" ] || m='{"app_backups":false,"name":"20261227-101010"}'
+  rm -rf "$OF"; mkdir -p "$OF/20261227-101010"
+  printf '%s' "$m" > "$OF/20261227-101010/MANIFEST.json"
+  (
+    set -eo pipefail
+    export CONTAINER_RUNTIME=docker PORTCULLIS_DOMAIN=x BACKUP_REPOSITORY="$OF/repo" BACKUP_PASSWORD=p
+    _restic_require() { :; }; _restic_ensure_repo() { :; }; _backup_size_bytes() { echo 1; }
+    _backup_metrics() { echo "metrics $1" >> "$OF/calls"; }
+    _backup_app_stream() { printf TARSTREAM; }
+    _restic() {
+      echo "restic $*" >> "$OF/calls"
+      case " $* " in *" --stdin "*) cat > "$OF/stdin"; return "$(cat "$OF/stdin.rc" 2>/dev/null || echo 0)" ;; esac
+      case "$1" in snapshots) cat "$OF/snaps" 2>/dev/null ;; dump) printf DUMPED ;; esac
+      return 0
+    }
+    eval "$1"
+  ) >"$OF/out" 2>&1
+}
+of 'backup_offsite "$OF/20261227-101010"'; rc=$?
+expect_eq "--offsite: core snapshot tagged backup=<name>, then the app backups' own snapshot from the stream, then retention over both, then the metrics" \
+  "$rc:$(grep -c "^restic backup --host portcullis --tag portcullis --tag domain=x --tag backup=20261227-101010 /portcullis-backup$" "$OF/calls"):$(grep -c '^restic backup --stdin --stdin-filename app-backups.tar --host portcullis --tag portcullis-app-backups --tag backup=20261227-101010$' "$OF/calls"):$(cat "$OF/stdin"):$(grep -c '^restic forget --host portcullis --tag portcullis --tag portcullis-app-backups ' "$OF/calls"):$(sed -n '$p' "$OF/calls")" \
+  "0:1:1:TARSTREAM:1:metrics offsite"
+expect_eq "--offsite: the core upload before the app backups'" "$(grep -n '^restic backup' "$OF/calls" | cut -d: -f1 | tr '\n' ' ')" "1 2 "
+of 'echo 1 > "$OF/stdin.rc"; backup_offsite "$OF/20261227-101010"'; rc=$?
+expect_eq "--offsite: a failed app-backups upload fails it (exit 1, INCOMPLETE named, the partial snapshot forgotten, no success recorded)" \
+  "$rc:$(grep -c 'this off-host backup is INCOMPLETE' "$OF/out"):$(grep -c '^restic forget --host portcullis --tag portcullis-app-backups,backup=20261227-101010$' "$OF/calls"):$(grep -c '^metrics' "$OF/calls" || true):$(grep -c 'Off-host backup done' "$OF/out" || true)" "1:1:1:0:0"
+of '_backup_app_stream() { printf PART; return 1; }; backup_offsite "$OF/20261227-101010"'; rc=$?
+expect_eq "--offsite: a failed stream from the volume fails it too" "$rc:$(grep -c 'INCOMPLETE' "$OF/out"):$(grep -c '^metrics' "$OF/calls" || true)" "1:1:0"
+of 'backup_offsite "$OF/20261227-101010"' '{"app_backups":true,"name":"20261227-101010"}'; rc=$?
+expect_eq "--offsite of a --with-app-backups backup: no second copy" "$rc:$(grep -c -- '--stdin' "$OF/calls" || true)" "0:0"
+bmt() { ( metrics_textfile_write() { cat; }; backup_config_metrics() { :; }; export BACKUP_WITH_APP_BACKUPS="$2"; _backup_metrics "$1" 1 2 ) | grep '^portcullis_backup_app_backups_included'; }
+expect_eq "metrics: app_backups_included local 0 by default, 1 with --with-app-backups, offsite always 1 (the Hub's in_core)" \
+  "$(bmt local false) $(bmt local true) $(bmt offsite false)" \
+  'portcullis_backup_app_backups_included{kind="local"} 0 portcullis_backup_app_backups_included{kind="local"} 1 portcullis_backup_app_backups_included{kind="offsite"} 1'
+# restore --from-offsite: the paired snapshot found by tag; missing → a
+# warning and the core restore goes on; --without-app-backups skips it.
+of 'printf "%s" "[{\"id\":\"aaa\",\"time\":\"2026-12-27T10:10:20Z\"},{\"id\":\"bbb\",\"time\":\"2026-12-27T10:10:30Z\"}]" > "$OF/snaps"; _restore_app_pair "$OF/20261227-101010" false; echo "SNAP=$RESTORE_APP_SNAPSHOT"'; rc=$?
+expect_eq "restore --from-offsite: the newest app-backups snapshot tagged backup=<name>" \
+  "$rc:$(tail -n1 "$OF/out"):$(grep -c '^restic snapshots --json --host portcullis --tag portcullis-app-backups,backup=20261227-101010$' "$OF/calls")" "0:SNAP=bbb:1"
+of 'echo "[]" > "$OF/snaps"; _restore_app_pair "$OF/20261227-101010" false; echo "SNAP=$RESTORE_APP_SNAPSHOT"'; rc=$?
+expect_eq "restore --from-offsite: no paired snapshot → a warning, the core restore goes on" \
+  "$rc:$(tail -n1 "$OF/out"):$(grep -c 'No app-backups snapshot for 20261227-101010' "$OF/out")" "0:SNAP=:1"
+of '_restore_app_pair "$OF/20261227-101010" true; echo "SNAP=$RESTORE_APP_SNAPSHOT"'; rc=$?
+expect_eq "restore --from-offsite --without-app-backups: no lookup, nothing restored" "$rc:$(tail -n1 "$OF/out"):$(test -e "$OF/calls" && echo called || echo none)" "0:SNAP=:none"
+of '_restore_app_pair "$OF/20261227-101010" false; echo "SNAP=$RESTORE_APP_SNAPSHOT"' '{"name":"20261227-101010"}'; rc=$?
+expect_eq "restore --from-offsite of an older backup (no app_backups key: they're in hub_data) → no lookup" "$rc:$(tail -n1 "$OF/out"):$(test -e "$OF/calls" && echo called || echo none)" "0:SNAP=:none"
+of 'RESTORE_APP_SNAPSHOT=bbb; _restore_app_backups_sink() { cat > "$OF/sunk"; }; _restore_app_backups'; rc=$?
+expect_eq "restore: the paired snapshot's tar dumped into the sink" "$rc:$(grep -c '^restic dump bbb /app-backups.tar$' "$OF/calls"):$(cat "$OF/sunk")" "0:1:DUMPED"
+of 'RESTORE_APP_SNAPSHOT=bbb; _restore_app_backups_sink() { cat >/dev/null; return 1; }; _restore_app_backups'; rc=$?
+expect_eq "restore: a failed app-backups restore only warns (the core restore goes on)" "$rc:$(grep -c 'could not be restored: the core restore goes on' "$OF/out")" "0:1"
 # test_restore_stops_mail_provider (Ruling X-H2): the provider mounts no
 # hub_secrets since R-POD2, so the restore takes it down itself — the
 # Hub's wired instance and every project mounting the provider slot or
@@ -8237,19 +8362,41 @@ expect_eq "_kube_quantity_kib: binary / decimal suffixes and bytes in KiB; anyth
 mvsize() { rm -f "$MV/calls" "$MV/streamed"; kt "_kube_restore_volume() { :; }; _kube_volume_exists() { :; }; _kube_empty_volume() { echo EMPTIED >> '$MV/calls'; }; _kube_helper_done() { echo \"DONE \$1\" >> '$MV/calls'; }
   _kube_helper_pod() { case \"\$1\" in hub-state*) echo src-pod ;; *) echo dst-pod ;; esac; }
   kube_ctl() { echo \"K \$*\" >> '$MV/calls'; case \"\$*\" in *'tar -cf -'*) printf TARSTREAM ;; *'tar -xf -'*) cat > '$MV/streamed' ;;
-    *'du -sk'*) echo '$1 /vol/backups' ;; *'get pvc'*) printf '%s' '$2' ;; esac; return 0; }
+    *'exec src-pod -- du -sk'*) echo '$1 /vol/backups' ;; *'du -sk'*) echo '${3:-0} /vol' ;; *'get pvc'*) printf '%s' '$2' ;; esac; return 0; }
   cd '$MV' && _kube_restore_volume_t26 '$MV/b' hub_data 10001 10001"; }
 OUT="$(mvsize 1048000 1Gi)"
-case "$OUT" in *"instance backups (1048000 KiB) don't fit the hub-backups volume (1048576 KiB): they stay in hub_data"*"rc=1")
-  expect_eq "instance-backup move: too big for hub-backups → refused before it is emptied, nothing streamed, the source helper removed" \
-    "$(grep -c '^EMPTIED$' "$MV/calls" || true):$(grep -c 'tar -cf' "$MV/calls" || true):$(test -e "$MV/streamed" && echo streamed || echo none):$(grep -c '^DONE src-pod$' "$MV/calls")" "0:0:none:1" ;;
+case "$OUT" in *"instance backups (1048000 KiB) don't fit next to the hub-backups volume's own (0 of 1048576 KiB): they stay in hub_data"*"rc=1")
+  expect_eq "instance-backup move: too big for hub-backups → refused, nothing streamed, both helpers removed, hub-backups never emptied" \
+    "$(grep -c '^EMPTIED$' "$MV/calls" || true):$(grep -c 'tar -cf' "$MV/calls" || true):$(test -e "$MV/streamed" && echo streamed || echo none):$(grep -c '^DONE src-pod$' "$MV/calls"):$(grep -c '^DONE dst-pod$' "$MV/calls")" "0:0:none:1:1" ;;
   *) t_fail "move too big: $OUT" ;; esac
 OUT="$(mvsize 900000 1Gi)"
-expect_eq "instance-backup move: within hub-backups (with the 5 % + 1 MiB margin) → moved" "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^EMPTIED$' "$MV/calls")" "rc=0:1"
-for bad in "x:1Gi" "100:" "100:1.5Gi"; do
-  OUT="$(mvsize "${bad%%:*}" "${bad#*:}")"
-  case "$OUT" in *"don't fit the hub-backups volume"*"rc=1") t_pass "instance-backup move: an unreadable size or capacity ($bad) → refused (fail closed)" ;; *) t_fail "move unreadable $bad: $OUT" ;; esac
+expect_eq "instance-backup move: within hub-backups (with the 5 % + 1 MiB margin) → moved over what it holds (never emptied)" "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^EMPTIED$' "$MV/calls" || true):$(cat "$MV/streamed")" "rc=0:0:TARSTREAM"
+OUT="$(mvsize 500000 1Gi 600000)"
+case "$OUT" in *"don't fit next to the hub-backups volume's own (600000 of 1048576 KiB)"*"rc=1") t_pass "instance-backup move: hub-backups' own instance backups count (kept, so the room is what's free)" ;; *) t_fail "move next to own: $OUT" ;; esac
+for bad in "x:1Gi" "100:" "100:1.5Gi" "100:1Gi:y"; do
+  IFS=: read -r b1 b2 b3 <<< "$bad"
+  OUT="$(mvsize "$b1" "$b2" "$b3")"
+  case "$OUT" in *"don't fit next to the hub-backups volume"*"rc=1") t_pass "instance-backup move: an unreadable size or capacity ($bad) → refused (fail closed)" ;; *) t_fail "move unreadable $bad: $OUT" ;; esac
 done
+# Kubernetes: hub-backups is in the core backup only with --with-app-backups,
+# never emptied by a restore, and the paired snapshot goes into it.
+expect_eq "kube backup: hub_backups only with --with-app-backups" \
+  "[$(BACKUP_WITH_APP_BACKUPS=false _kube_backup_extra_volumes)] [$(BACKUP_WITH_APP_BACKUPS=true _kube_backup_extra_volumes)]" "[] [hub_backups:10001:10001]"
+expect_eq "kube backup / restore: create loops over _kube_backup_extra_volumes, restore still reads hub_backups.tar.gz, then the paired snapshot" \
+  "$(declare -f _backup_create_kube | grep -c '_kube_backup_extra_volumes'):$(declare -f _backup_restore_kube | grep -c 'KUBE_BACKUP_EXTRA_VOLUMES'):$(declare -f _backup_restore_kube | grep -c '_restore_app_backups')" "1:1:1"
+OUT="$(kt "_kube_volume_exists() { :; }; _kube_empty_volume() { echo \"EMPTIED \$1\" >> '$MV/calls'; }; _kube_helper_pod() { echo pod; }; _kube_helper_done() { :; }
+  kube_ctl() { echo \"K \$*\" >> '$MV/calls'; cat >/dev/null; }; rm -f '$MV/calls'; : > '$MV/b/hub_backups.tar.gz'
+  _kube_restore_volume '$MV/b' hub_backups 10001 10001 < /dev/null && _kube_restore_volume '$MV/b' hub_data 10001 10001 < /dev/null")"
+expect_eq "kube restore: hub_backups.tar.gz unpacked over hub-backups (never emptied); other volumes still emptied first" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c 'EMPTIED hub_backups' "$MV/calls" || true):$(grep -c 'EMPTIED hub_data' "$MV/calls")" "rc=0:0:1"
+OUT="$(kt "_kube_volume_exists() { :; }; _kube_helper_pod() { echo \"\$1 \$3\" > '$MV/pod'; echo pod; }; _kube_helper_done() { :; }; _kube_image_of() { echo py; }
+  kube_ctl() { echo \"K \$*\" > '$MV/kc'; cat > '$MV/sunk'; }; printf T | _kube_app_backups_sink")"
+expect_eq "kube restore: the paired snapshot unpacked into hub-backups as the Hub (tar over exec, adding)" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$MV/pod"):$(grep -c 'exec -i pod -- tar -xf - -C /vol' "$MV/kc"):$(cat "$MV/sunk")" "rc=0:hub-backups rw:1:T"
+OUT="$(kt "_kube_volume_exists() { :; }; _kube_helper_pod() { echo \"\$1 \$2 \$3\" > '$MV/pod'; echo pod; }; _kube_helper_done() { :; }; _kube_image_of() { echo py; }
+  kube_ctl() { echo \"K \$*\" > '$MV/kc'; }; _kube_app_backups_stream")"
+expect_eq "kube --offsite: the app backups streamed from hub-backups read-only as the Hub" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$MV/pod"):$(grep -c 'APP_SRC=/vol python3 -c' "$MV/kc")" "rc=0:hub-backups 10001:10001 ro:1"
 # Re-review R2-M1: the plugin installed but down at the last up → a Postgres line, never none.
 OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; kube_values_file() { echo /nonexistent; }; _kube_barman_ready() { return 1; }
   kube_ctl() { case \"\$*\" in *'get deploy barman-cloud -o name'*) echo deployment.apps/barman-cloud ;; *'get cluster.postgresql.cnpg.io'*) echo '{\"spec\":{},\"status\":{\"conditions\":[]}}' ;; *) return 1 ;; esac; }

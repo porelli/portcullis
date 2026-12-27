@@ -2151,8 +2151,16 @@ jobs:
         timeout-minutes: 15
         run: |
           VAULT_STARTED="$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q vault)")"
-          ./portcullis backup
+          # An instance backup of the Hub's (a seeded archive): left out of
+          # the core backup, kept by --with-app-backups, uploaded by --offsite
+          # as its own snapshot, back after the fresh restore (next steps).
+          bash .github/ci/build-and-test-app-backups.sh seed
+          ./portcullis backup --with-app-backups
+          bash .github/ci/build-and-test-app-backups.sh with "$(find backups -maxdepth 1 -type d -name '2*' | sort | tail -n1)"
+          sleep 1   # backups/<timestamp> are per second
+          ./portcullis backup 2>&1 | tee /tmp/backup.out
           B=$(find backups -maxdepth 1 -type d -name '2*' | sort | tail -n1)
+          bash .github/ci/build-and-test-app-backups.sh without "$B" /tmp/backup.out
           for f in MANIFEST.json .env secrets/vault-init.json secrets/vault-unseal/unseal-key secrets/lldap/key-seed certs/ca-chain.crt vault.snap postgres.dump lldap_data.tar.gz hub_data.tar.gz traefik_acme.tar.gz mcp_gate_data.tar.gz group_gate_data.tar.gz certs/yubikey-ca.crt certs/browser-ca.crt; do
             test -s "$B/$f" || { echo "FAIL: backup lacks $f"; ls -la "$B"; exit 1; }
           done
@@ -2189,13 +2197,14 @@ jobs:
           test "$(jq length <<<"$snaps")" = 2 || { echo "FAIL: retention kept $(jq length <<<"$snaps") same-day snapshots (want 2)"; jq . <<<"$snaps"; exit 1; }
           jq -e --arg f "$first" 'map(.id) | index($f) != null' <<<"$snaps" >/dev/null || { echo "FAIL: oldest snapshot $first was pruned"; exit 1; }
           grep -q 'kind="offsite"' monitoring/textfile/backup_offsite.prom || { echo "FAIL: no offsite metric"; exit 1; }
+          bash .github/ci/build-and-test-app-backups.sh offsite "$snaps"
           ./portcullis backup verify
           # Encrypted at rest: neither the root token nor the .env secrets appear.
           for secret in "$(jq -r .root_token secrets/vault-init.json)" "$(grep '^POSTGRES_PASSWORD=' .env | cut -d= -f2-)"; do
             if grep -rqF -f <(printf '%s\n' "$secret") "$RUNNER_TEMP/restic-repo"; then echo "FAIL: plaintext secret in the restic repository"; exit 1; fi
           done
           if BACKUP_PASSWORD=wrong ./portcullis backup verify; then echo "FAIL: wrong BACKUP_PASSWORD accepted"; exit 1; fi
-          echo "PASS: restic backup (x2), retention, check + restore + sanity checks, encrypted, wrong password refused"
+          echo "PASS: restic backup (x2), retention, check + restore + sanity checks, encrypted, wrong password refused, app backups as their own snapshot"
 
       - name: Restore from off-host into a fresh stack (new host)
         timeout-minutes: 15
