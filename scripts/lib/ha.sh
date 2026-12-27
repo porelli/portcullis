@@ -1035,16 +1035,48 @@ _kube_app_backups_stream() {
   return "$rc"
 }
 
-# _kube_app_backups_sink — backup.sh _restore_app_backups_sink on
-# Kubernetes: the tar on stdin unpacked into the hub-backups PVC as the Hub
-# (adding; nothing there is deleted).
+# _kube_app_backups_sink [gz] — backup.sh _restore_app_backups_sink on
+# Kubernetes: the tar on stdin (gz: gzipped, hub_backups.tar.gz) added to
+# the hub-backups PVC by _BACKUP_PY_APP_UNTAR in a pyhelper pod as the Hub
+# (only adds: a name already there is kept; never through a link).
 _kube_app_backups_sink() {
   local pod rc=0
   _kube_volume_exists hub_backups || { echo "no hub-backups volume" >&2; return 1; }
-  pod="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" rw "$PORTCULLIS_HELPER_IMAGE")" || return 1
-  kube_ctl -n "$(kube_ns)" exec -i "$pod" -- tar -xf - -C /vol || rc=$?
+  pod="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" rw "$(_kube_image_of pyhelper)" volume-backup)" || return 1
+  kube_ctl -n "$(kube_ns)" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol "APP_GZ=$([ "${1:-}" = gz ] && echo 1 || echo 0)" \
+    python3 -c "$_BACKUP_PY_APP_UNTAR" || rc=$?
   _kube_helper_done "$pod"
   return "$rc"
+}
+
+# _kube_restore_app_room <dir> — before a Kubernetes restore changes
+# anything (review M1): the instance backups it would add to hub-backups
+# (hub_backups.tar.gz, else a Docker / Podman backup's hub_data backups/,
+# which _kube_restore_volume_t26 moves there) must fit next to what that
+# volume holds: the bytes of the members not already there
+# (_BACKUP_PY_APP_UNTAR APP_DRY=1, the archive streamed to a read-only
+# pyhelper pod as the Hub, never unpacked on the host) + 5 % + 1 MiB, on
+# top of du. Refused: nothing was restored. No hub-backups volume: nothing
+# to check (they stay in hub_data, as before).
+_kube_restore_app_room() {
+  local dir="$1" a pfx="" ns pod need have cap kib
+  _kube_volume_exists hub_backups || return 0
+  if [ -f "$dir/hub_backups.tar.gz" ]; then a="$dir/hub_backups.tar.gz"
+  elif [ -f "$dir/hub_data.tar.gz" ]; then a="$dir/hub_data.tar.gz"; pfx=backups
+  else return 0; fi
+  ns="$(kube_ns)"
+  pod="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" ro "$(_kube_image_of pyhelper)" volume-backup)" \
+    || fail "could not start a helper on hub-backups to check its free space: nothing was restored"
+  need="$(kube_ctl -n "$ns" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_GZ=1 "APP_PREFIX=$pfx" APP_DRY=1 \
+    python3 -c "$_BACKUP_PY_APP_UNTAR" < "$a" 2>/dev/null | tail -n1)" || true
+  have="$(kube_ctl -n "$ns" exec "$pod" -- du -sk /vol 2>/dev/null | awk 'NR == 1 {print $1}')"
+  _kube_helper_done "$pod"
+  cap="$(_kube_quantity_kib "$(kube_ctl -n "$ns" get pvc "$(kube_pvc_name hub_backups)" -o jsonpath='{.status.capacity.storage}' 2>/dev/null)")"
+  [[ "$need" =~ ^[0-9]+$ ]] && [[ "$have" =~ ^[0-9]+$ ]] && [[ "$cap" =~ ^[0-9]+$ ]] \
+    || fail "could not measure the instance backups to restore against the hub-backups volume (need ${need:-?} B, used ${have:-?} of ${cap:-?} KiB): nothing was restored"
+  kib=$(( (need + 1023) / 1024 ))
+  [ $((kib + kib / 20 + 1024 + have)) -le "$cap" ] \
+    || fail "the backup's instance backups (${kib} KiB not already there) don't fit next to the hub-backups volume's own (${have} of ${cap} KiB): nothing was restored. Grow the PVC $(kube_pvc_name hub_backups) (kubectl -n $ns edit pvc, where its storage class allows it) and restore again"
 }
 
 # _kube_restore_volume_t26 <dir> <key> <uid> <gid> — _kube_restore_volume,
@@ -1054,13 +1086,15 @@ _kube_app_backups_sink() {
 # /data/backups, so in hub-state they'd be hidden). Never extracted on the
 # host (security review: an archive's symlink or hard-link member could
 # reach host files): hub_data's own restore already unpacked it inside a
-# helper pod; a hub-state helper tars backups/ out and a hub-backups helper
-# unpacks it over what hub-backups holds (pod to pod, both as the Hub,
-# read-only roots; the instance backups already there are kept), then
-# hub-state's copy is emptied (the directory stays: the Hub's mount point).
-# A Kubernetes backup has its own hub_backups.tar.gz (--with-app-backups).
+# helper pod; a hub-state helper tars backups/ out and _kube_app_backups_sink
+# adds it to what hub-backups holds (pod to pod, both as the Hub; a name
+# already there is kept), then hub-state's copy is emptied (the directory
+# stays: the Hub's mount point). The room was checked before the restore
+# began (_kube_restore_app_room). A Kubernetes backup has its own
+# hub_backups.tar.gz (--with-app-backups).
 _kube_restore_volume_t26() {
-  local dir="$1" key="$2" src dst rc=0 ns used cap have
+  local dir="$1" key="$2" src ns rc=0
+  if [ "$key" = hub_backups ]; then _kube_restore_volume "$@" || _restore_app_failed_local "$dir/hub_backups.tar.gz"; return 0; fi
   _kube_restore_volume "$@" || return 1
   [ "$key" = hub_data ] && [ ! -f "$dir/hub_backups.tar.gz" ] && _kube_volume_exists hub_backups || return 0
   ns="$(kube_ns)"
@@ -1068,23 +1102,12 @@ _kube_restore_volume_t26() {
   if ! kube_ctl -n "$ns" exec "$src" -- sh -c '[ -d /vol/backups ] && [ ! -L /vol/backups ] && [ -n "$(ls -A /vol/backups)" ]' >/dev/null 2>&1; then
     _kube_helper_done "$src"; return 0
   fi
-  dst="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" rw "$PORTCULLIS_HELPER_IMAGE")" || { _kube_helper_done "$src"; return 1; }
-  # Review NN4: they must fit what hub-backups (1Gi by default) has free
-  # next to its own; refused, they stay in hub_data (nothing lost).
-  used="$(kube_ctl -n "$ns" exec "$src" -- du -sk /vol/backups 2>/dev/null | awk 'NR == 1 {print $1}')"
-  have="$(kube_ctl -n "$ns" exec "$dst" -- du -sk /vol 2>/dev/null | awk 'NR == 1 {print $1}')"
-  cap="$(_kube_quantity_kib "$(kube_ctl -n "$ns" get pvc "$(kube_pvc_name hub_backups)" -o jsonpath='{.status.capacity.storage}' 2>/dev/null)")"
-  if ! [[ "$used" =~ ^[0-9]+$ ]] || ! [[ "$have" =~ ^[0-9]+$ ]] || ! [[ "$cap" =~ ^[0-9]+$ ]] || [ $((used + used / 20 + 1024 + have)) -gt "$cap" ]; then
-    _kube_helper_done "$dst"; _kube_helper_done "$src"
-    fail "the backup's instance backups (${used:-?} KiB) don't fit next to the hub-backups volume's own (${have:-?} of ${cap:-?} KiB): they stay in hub_data. Grow the PVC $(kube_pvc_name hub_backups) (kubectl -n $ns edit pvc, where its storage class allows it) and restore again"
-  fi
   info "Moving the instance backups from hub_data into hub-backups (the ones there are kept)..."
-  # The PVC root keeps its mode (tar's "." member would set the source's).
-  kube_ctl -n "$ns" exec "$src" -- tar -cf - -C /vol/backups . \
-    | kube_ctl -n "$ns" exec -i "$dst" -- sh -c 'm="$(stat -c %a /vol)" && tar -xf - -C /vol && chmod "$m" /vol' || rc=1
-  _kube_helper_done "$dst"
+  # Not all added (see above): hub-state keeps its copy, loud, the restore goes on.
+  kube_ctl -n "$ns" exec "$src" -- tar -cf - -C /vol/backups . | _kube_app_backups_sink || rc=1
   # The directory stays (the Hub's hub-backups mount point), its content goes.
-  [ "$rc" != 0 ] || kube_ctl -n "$ns" exec "$src" -- find /vol/backups -mindepth 1 -delete || rc=1
+  if [ "$rc" = 0 ]; then kube_ctl -n "$ns" exec "$src" -- find /vol/backups -mindepth 1 -delete || rc=1
+  else _restore_app_failed "the instance backups of $dir/hub_data.tar.gz could not all be moved into hub-backups (see above; they stay in hub-state, hidden under the Hub's mount): the rest of the restore goes on. Fix the cause and restore again"; rc=0; fi
   _kube_helper_done "$src"
   return "$rc"
 }

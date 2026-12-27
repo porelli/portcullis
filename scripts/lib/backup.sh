@@ -30,15 +30,22 @@
 #                        MANIFEST.json's app_backups says which; with
 #                        --with-app-backups hub_data (Kubernetes:
 #                        hub_backups.tar.gz) holds them all, as before.
-# --offsite uploads the backup, then the Hub's instance backups as their own
-# restic snapshot (tag portcullis-app-backups, one uncompressed tar streamed
-# from the volume by a read-only helper: restic dedups the unchanged
-# archives across runs), both tagged backup=<backup dir name> (MANIFEST.json's
-# name): restore --from-offsite adds that snapshot's files to the Hub's
-# backups (never deleting one); --without-app-backups skips it.
-# A restore never deletes the instance backups already on the target:
-# hub_data is emptied except backups/, and the archive's backups/ entries
-# (an older backup, or --with-app-backups) are added over it.
+# --offsite uploads the Hub's instance backups as their own restic snapshot
+# FIRST (tag portcullis-app-backups, one uncompressed tar streamed from the
+# volume by a read-only helper: restic dedups the unchanged archives across
+# runs; the Hub's in-flight files left out), then the backup; both tagged
+# backup=<backup dir name> (MANIFEST.json's name) and domain=<domain>, the
+# pair. A failed app upload is forgotten by id and nothing of the run goes
+# up; a failed core upload forgets the app half: a core snapshot never
+# exists without its pair. Retention prunes the core series (grouped by
+# host) and forgets every app snapshot whose core is gone.
+# restore --from-offsite adds the pair's files to the Hub's backups;
+# --without-app-backups skips it; --app-backups-only restores only the pair.
+# A restore only ADDS instance backups: none already on the target is
+# deleted or rewritten (a name already there is kept, _BACKUP_PY_APP_UNTAR,
+# as the Hub, never through a link). hub_data is emptied except backups/,
+# and the archive's backups/ entries (the mail archive, an older backup, or
+# --with-app-backups) are added to it.
 # Nothing is stopped for a backup. secrets/ + vault.snap can decrypt the CA
 # and every secret: a backup is as sensitive as the host. Off-host copies
 # are encrypted by restic with BACKUP_PASSWORD — keep that password offline.
@@ -84,6 +91,9 @@ BACKUP_APP_TAG="portcullis-app-backups"
 BACKUP_APP_STDIN_NAME="app-backups.tar"
 # restore --from-offsite: the paired app-backups snapshot (_restore_app_pair).
 RESTORE_APP_SNAPSHOT=""
+RESTORE_APP_FAILED=false
+RESTORE_APP_ERROR=""
+RESTORE_APP_CORE=""
 _BACKUP_CFG=""
 _RESTIC_MOUNTS=()
 
@@ -170,25 +180,135 @@ PY
 # Hub's instance backups (APP_SRC) → an UNCOMPRESSED tar on stdout, members
 # sorted and relative to APP_SRC (no "." member: a restore never changes the
 # target directory itself), so restic's chunks of an unchanged archive repeat
-# from run to run. A missing APP_SRC is an empty tar.
+# from run to run. Only directories and regular files: the Hub's in-flight
+# work (.staging / .staging-* directories, *.partial files: Hub
+# internal/hub/backup.go) and links are left out, and a path that vanishes
+# while the stream runs (an archive the Hub deletes) is skipped, never a
+# failure. A missing APP_SRC is an empty tar.
 read -r -d '' _BACKUP_PY_APP_TAR <<'PY' || true
-import os, sys, tarfile
+import os, stat, sys, tarfile
 SRC = os.environ["APP_SRC"]
-paths = []
+def inflight(name):
+    return name == ".staging" or name.startswith(".staging-") or name.endswith(".partial")
+paths, left = [], 0
 if os.path.isdir(SRC) and not os.path.islink(SRC):
     for root, dirs, files in os.walk(SRC):
-        dirs.sort()
+        keep = []
+        for d in sorted(dirs):
+            if inflight(d) or os.path.islink(os.path.join(root, d)):
+                left += 1
+            else:
+                keep.append(d)
+        dirs[:] = keep
         if root != SRC:
             paths.append(root)
-        for d in dirs:
-            if os.path.islink(os.path.join(root, d)):
-                paths.append(os.path.join(root, d))
         for fn in sorted(files):
-            paths.append(os.path.join(root, fn))
+            p = os.path.join(root, fn)
+            if inflight(fn) or os.path.islink(p):
+                left += 1
+            else:
+                paths.append(p)
+n = 0
 with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as tf:
     for p in paths:
-        tf.add(p, arcname="./" + os.path.relpath(p, SRC), recursive=False)
-print(f"{len(paths)} entries", file=sys.stderr)
+        try:
+            m = os.lstat(p).st_mode
+            if not (stat.S_ISDIR(m) or stat.S_ISREG(m)):
+                left += 1
+                continue
+            tf.add(p, arcname="./" + os.path.relpath(p, SRC), recursive=False)
+            n += 1
+        except FileNotFoundError:
+            left += 1
+print(f"{n} entries ({left} in flight, links or gone: left out)", file=sys.stderr)
+PY
+
+# Runs inside the pyhelper image as the Hub: a tar of instance backups on
+# stdin (APP_GZ=1: gzipped) added to APP_DST — only the members under
+# APP_PREFIX when set (hub_data's "backups"), the prefix dropped. Restore
+# only ADDS: a name already there is kept untouched (the Hub names them
+# <instance>/<UTC>.tar: the same name is the same backup), nothing is
+# deleted or overwritten. Never through a link: APP_DST itself a link or a
+# file is replaced by a directory (as hub_data's restore does); a member
+# whose path crosses a link or a non-directory is refused (named on
+# stderr); only directories (made 0700) and regular files are written, each
+# through <name>.partial and a hard link (no replace even under a race).
+# APP_DRY=1 writes nothing and prints the bytes it would add. Any refused
+# member: exit 3, after every other member was added.
+read -r -d '' _BACKUP_PY_APP_UNTAR <<'PY' || true
+import os, shutil, stat, sys, tarfile
+DST = os.environ["APP_DST"]
+PFX = os.environ.get("APP_PREFIX", "").strip("/")
+DRY = os.environ.get("APP_DRY") == "1"
+if not DRY:
+    try:
+        if not stat.S_ISDIR(os.lstat(DST).st_mode):
+            os.unlink(DST)
+    except FileNotFoundError:
+        pass
+    if not os.path.lexists(DST):
+        os.mkdir(DST, 0o700)
+def parent_of(parts):
+    p = DST
+    for c in parts:
+        p = os.path.join(p, c)
+        try:
+            if not stat.S_ISDIR(os.lstat(p).st_mode):
+                return None
+        except FileNotFoundError:
+            if not DRY:
+                os.mkdir(p, 0o700)
+    return p
+added = kept = refused = need = 0
+mode = "r|gz" if os.environ.get("APP_GZ") == "1" else "r|"
+with tarfile.open(fileobj=sys.stdin.buffer, mode=mode) as tf:
+    for m in tf:
+        parts = [c for c in m.name.split("/") if c not in ("", ".")]
+        if PFX:
+            if not parts or parts[0] != PFX:
+                continue
+            parts = parts[1:]
+        if not parts:
+            continue
+        rel = "/".join(parts)
+        if ".." in parts or not (m.isdir() or m.isreg()):
+            refused += 1
+            print(f"refused (not a plain file or directory): {rel}", file=sys.stderr)
+            continue
+        if any(c == ".staging" or c.startswith(".staging-") for c in parts) or parts[-1].endswith(".partial"):
+            continue
+        parent = parent_of(parts if m.isdir() else parts[:-1])
+        if parent is None:
+            refused += 1
+            print(f"refused (a link or a file on its path): {rel}", file=sys.stderr)
+            continue
+        if m.isdir():
+            continue
+        target = os.path.join(parent, parts[-1])
+        if os.path.lexists(target):
+            kept += 1
+            continue
+        if DRY:
+            need += m.size
+            continue
+        tmp = target + ".partial"
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(tf.extractfile(m), out)
+            os.fchmod(out.fileno(), m.mode & 0o777)
+        os.utime(tmp, (m.mtime, m.mtime), follow_symlinks=False)
+        try:
+            os.link(tmp, target)
+            added += 1
+        except FileExistsError:
+            kept += 1
+        os.unlink(tmp)
+if DRY:
+    print(need)
+print(f"{added} added, {kept} kept (already there), {refused} refused", file=sys.stderr)
+sys.exit(3 if refused else 0)
 PY
 
 # Runs inside the python image: lldap_data.tar.gz on stdin → the user
@@ -708,26 +828,30 @@ _restic_ensure_repo() {
   esac
 }
 
-# backup_offsite <dir> — upload a local backup and, as their own snapshot,
-# the Hub's instance backups (_backup_offsite_apps), then apply the retention.
+# backup_offsite <dir> — upload the Hub's instance backups as their own
+# snapshot FIRST (_backup_offsite_apps), then the core backup, then the
+# retention (_backup_offsite_retention). App half first: a core snapshot
+# only exists with its pair, so `latest` and the retention never pick a core
+# whose instance backups are missing; a failed core upload forgets this
+# run's app snapshot by id.
 backup_offsite() {
-  local dir="$1" t0 d w m name
+  local dir="$1" t0 name
   t0="$(date +%s)"
   _restic_require
   _restic_ensure_repo
   name="$(basename "$dir")"
+  _backup_offsite_apps "$dir" "$name"
   info "Uploading $dir to $BACKUP_REPOSITORY (restic, encrypted)..."
   _RESTIC_MOUNTS=(-v "$dir:$BACKUP_SNAPSHOT_PATH:ro")
-  _restic backup --host "$BACKUP_RESTIC_HOST" --tag portcullis --tag "domain=${PORTCULLIS_DOMAIN:-}" --tag "backup=$name" \
-    "$BACKUP_SNAPSHOT_PATH" || { _RESTIC_MOUNTS=(); fail "restic backup failed"; }
+  if ! _restic backup --host "$BACKUP_RESTIC_HOST" --tag portcullis --tag "domain=${PORTCULLIS_DOMAIN:-}" --tag "backup=$name" \
+      "$BACKUP_SNAPSHOT_PATH"; then
+    _RESTIC_MOUNTS=()
+    _restic_forget_tagged "$(_backup_app_tags "$name")" \
+      || fail "restic backup failed, and this run's app-backups snapshot could not be forgotten (forget it by hand: ./portcullis backup --list --offsite names the core snapshots; restic snapshots --tag $(_backup_app_tags "$name"))"
+    fail "restic backup failed (this run's app-backups snapshot was forgotten: nothing of $name is in the repository)"
+  fi
   _RESTIC_MOUNTS=()
-  _backup_offsite_apps "$dir" "$name"
-  d="${BACKUP_KEEP_DAILY:-7}" w="${BACKUP_KEEP_WEEKLY:-4}" m="${BACKUP_KEEP_MONTHLY:-6}"
-  info "Retention: $d daily, $w weekly, $m monthly..."
-  # Both series (tags OR'd; grouped by host and path, so each keeps its own).
-  _restic forget --host "$BACKUP_RESTIC_HOST" --tag portcullis --tag "$BACKUP_APP_TAG" \
-    --keep-daily "$d" --keep-weekly "$w" --keep-monthly "$m" --prune >/dev/null \
-    || warn "restic forget/prune failed (the new snapshot is safe)"
+  _backup_offsite_retention
   _backup_metrics offsite $(( $(date +%s) - t0 )) "$(_backup_size_bytes "$dir")"
   # The Hub's backup_stale (contract §14.5): the last core backup that
   # reached the destination (Kubernetes; a failure to record only warns).
@@ -735,12 +859,40 @@ backup_offsite() {
   ok "Off-host backup done ($BACKUP_REPOSITORY)."
 }
 
+# _backup_app_tags <name> — the app-backups snapshot's tag set (AND),
+# what pairs it with its core snapshot: the series tag, backup=<name> and
+# domain=<domain> (both also on the core snapshot).
+_backup_app_tags() { printf '%s' "$BACKUP_APP_TAG,backup=$1,domain=${2-${PORTCULLIS_DOMAIN:-}}"; }
+
+# _restic_ids <tag set> — the ids of this host's snapshots carrying every
+# tag of the set, one per line (1 when restic fails).
+_restic_ids() {
+  local out
+  out="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag "$1")" || return 1
+  printf '%s' "$out" | jq -r '.[]?.id' 2>/dev/null || return 1
+}
+
+# _restic_forget_tagged <tag set> — forgets every snapshot of the set BY
+# ID (restic's forget with tags but no policy removes nothing) and checks
+# none is left; 1 when any is.
+_restic_forget_tagged() {
+  local -a ids=()
+  mapfile -t ids < <(_restic_ids "$1" || echo "?")
+  [ "${#ids[@]}" -gt 0 ] || return 0
+  [ "${ids[*]}" != "?" ] || return 1
+  _restic forget "${ids[@]}" >/dev/null || return 1
+  mapfile -t ids < <(_restic_ids "$1" || echo "?")
+  [ "${#ids[@]}" -eq 0 ]
+}
+
 # _backup_offsite_apps <dir> <name> — the Hub's instance backups as their
-# own snapshot (tags portcullis-app-backups + backup=<name>, the stdin file
-# app-backups.tar), streamed from the volume (_backup_app_stream). A failure
-# fails --offsite (any partial snapshot of this name is forgotten first):
-# it never reports success with the app backups missing. A backup made with
-# --with-app-backups already holds them: no second copy.
+# own snapshot (tags portcullis-app-backups, backup=<name>, domain=<domain>;
+# the stdin file app-backups.tar), streamed from the volume
+# (_backup_app_stream). restic saves whatever it read, even when the stream
+# failed: a failure forgets this run's app snapshot by id, then fails
+# --offsite before the core goes up (never reported as done with the app
+# backups missing). A backup made with --with-app-backups already holds
+# them: no second copy.
 _backup_offsite_apps() {
   local dir="$1" name="$2"
   if [ "$(jq -r '.app_backups' "$dir/MANIFEST.json" 2>/dev/null)" != false ]; then
@@ -749,63 +901,153 @@ _backup_offsite_apps() {
   fi
   info "Uploading the app backups (the Hub's instance backups) as their own snapshot (tag $BACKUP_APP_TAG, backup=$name)..."
   if ! _backup_app_stream | _restic backup --stdin --stdin-filename "$BACKUP_APP_STDIN_NAME" \
-      --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG" --tag "backup=$name"; then
-    _restic forget --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG,backup=$name" >/dev/null 2>&1 || true
-    fail "the app backups' upload failed: the core snapshot of $name is uploaded, but this off-host backup is INCOMPLETE (no instance backups off the server). Fix the cause and run ./portcullis backup --offsite again"
+      --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG" --tag "domain=${PORTCULLIS_DOMAIN:-}" --tag "backup=$name"; then
+    _restic_forget_tagged "$(_backup_app_tags "$name")" \
+      || fail "the app backups' upload failed and its partial snapshot could not be forgotten: run restic forget on the snapshots tagged $(_backup_app_tags "$name") by hand, then ./portcullis backup --offsite again. The core backup of $name was NOT uploaded"
+    fail "the app backups' upload failed (its partial snapshot forgotten): nothing of $name was uploaded, this off-host backup is INCOMPLETE. Fix the cause and run ./portcullis backup --offsite again"
   fi
 }
 
-# _restic_app_snapshot <name> — the id of the newest app-backups snapshot
-# tagged backup=<name>; nothing (and 1) when there is none or restic fails.
+# _backup_offsite_retention — the core series (tag portcullis) by the
+# policy, grouped by host only (Kubernetes' core snapshots each have their
+# own path: grouped by path, nothing would ever be pruned); then every
+# app-backups snapshot whose core (same backup= and domain= tags) is gone,
+# forgotten by id; then one prune. So the two series never disagree.
+_backup_offsite_retention() {
+  local d="${BACKUP_KEEP_DAILY:-7}" w="${BACKUP_KEEP_WEEKLY:-4}" m="${BACKUP_KEEP_MONTHLY:-6}" cores apps g
+  local -a gone=()
+  info "Retention: $d daily, $w weekly, $m monthly..."
+  _restic forget --host "$BACKUP_RESTIC_HOST" --tag portcullis --group-by host \
+    --keep-daily "$d" --keep-weekly "$w" --keep-monthly "$m" >/dev/null \
+    || { warn "restic forget failed (the new snapshots are safe)"; return 0; }
+  if cores="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag portcullis)" \
+      && apps="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG")" \
+      && g="$(jq -rn --argjson c "$cores" --argjson a "$apps" '
+           def key: [.tags[]? | select(startswith("backup=") or startswith("domain="))] | sort;
+           [$c[] | key] as $kept | $a[] | key as $k | select(any($kept[]; . == $k) | not) | .id')"; then
+    [ -z "$g" ] || mapfile -t gone <<< "$g"
+    if [ "${#gone[@]}" -gt 0 ]; then
+      _restic forget "${gone[@]}" >/dev/null || warn "could not forget ${#gone[@]} app-backups snapshot(s) whose core snapshot is gone"
+    fi
+  else
+    warn "could not list the snapshots: the app-backups snapshots of forgotten core snapshots stay until the next run"
+  fi
+  _restic prune >/dev/null || warn "restic prune failed (the new snapshots are safe)"
+}
+
+# _restic_core_snapshot <id|latest> — "<id> <name> <domain>" of a core
+# snapshot (tag portcullis; name and domain from its backup= / domain=
+# tags, "-" when missing). 1: restic failed or no such snapshot.
+_restic_core_snapshot() {
+  local out
+  out="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag portcullis "$1")" || return 1
+  printf '%s' "$out" | jq -er 'sort_by(.time) | last | select(. != null)
+    | def t($p): ([.tags[]? | select(startswith($p)) | ltrimstr($p)] | first // "-") | if . == "" then "-" else . end;
+      "\(.id) \(t("backup=")) \(t("domain="))"' 2>/dev/null
+}
+
+# _restic_app_snapshot <name> <domain> — the id of the newest app-backups
+# snapshot paired with that core (tags backup=<name>, domain=<domain>).
+# 1: none in the repository; 2: restic failed (not the same thing: the
+# caller says which).
 _restic_app_snapshot() {
   local out id
-  out="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag "$BACKUP_APP_TAG,backup=$1")" || return 1
-  id="$(printf '%s' "$out" | jq -r 'sort_by(.time) | last | .id // empty' 2>/dev/null)"
+  out="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag "$(_backup_app_tags "$1" "$2")")" || return 2
+  id="$(printf '%s' "$out" | jq -r 'sort_by(.time) | last | .id // empty' 2>/dev/null)" || return 2
   [ -n "$id" ] || return 1
   printf '%s' "$id"
 }
 
-# _restore_app_pair <restored backup dir> <without:true|false> — sets
-# RESTORE_APP_SNAPSHOT to the backup's paired app-backups snapshot. None
-# owed (app_backups not false: inside the backup, or no such key) → nothing;
-# owed but missing → a warning, the core restore goes on (sign-in first).
+# The one command that redoes only the app-backups half (I3).
+_restore_app_redo() { printf './portcullis restore --from-offsite %s --app-backups-only' "$1"; }
+
+# _restore_app_pair <restored backup dir> <without:true|false> <core id>
+# <name> <domain> — sets RESTORE_APP_SNAPSHOT to the core snapshot's paired
+# app-backups snapshot. None owed (app_backups not false: inside the backup,
+# or no such key) → nothing; owed but not in the repository → a warning, the
+# core restore goes on (sign-in first); restic failing → RESTORE_APP_FAILED
+# (loud now, the restore's exit at the end: _restore_app_outcome).
 _restore_app_pair() {
-  local dir="$1" name
-  RESTORE_APP_SNAPSHOT=""
+  local dir="$1" core="$3" name="$4" dom="$5" rc=0
+  RESTORE_APP_SNAPSHOT=""; RESTORE_APP_CORE="$core"
   [ "$(jq -r '.app_backups' "$dir/MANIFEST.json" 2>/dev/null)" = false ] || return 0
   if [ "$2" = true ]; then
-    info "--without-app-backups: the Hub's instance backups are not restored (the ones on this host are kept)."
+    info "--without-app-backups: the Hub's instance backups are not restored (the ones on this host are kept). Later: $(_restore_app_redo "$core")"
     return 0
   fi
-  name="$(jq -r '.name // ""' "$dir/MANIFEST.json" 2>/dev/null)"
-  if [ -z "$name" ] || ! RESTORE_APP_SNAPSHOT="$(_restic_app_snapshot "$name")"; then
-    RESTORE_APP_SNAPSHOT=""
-    warn "No app-backups snapshot for ${name:-this backup} in $BACKUP_REPOSITORY (tag $BACKUP_APP_TAG): restoring the core only; the Hub's instance backups on this host are kept."
-  fi
+  [ "$dom" != - ] || dom=""
+  if [ "$name" = - ]; then rc=1; else RESTORE_APP_SNAPSHOT="$(_restic_app_snapshot "$name" "$dom")" || rc=$?; fi
+  case "$rc" in
+    0) ;;
+    1) RESTORE_APP_SNAPSHOT=""
+       warn "No app-backups snapshot paired with core snapshot $core (tags $(_backup_app_tags "$name" "$dom")) in $BACKUP_REPOSITORY: restoring the core only; the Hub's instance backups on this host are kept. If it turns up: $(_restore_app_redo "$core")" ;;
+    *) RESTORE_APP_SNAPSHOT=""
+       _restore_app_failed "restic failed looking up the app-backups snapshot paired with core snapshot $core: the core restore goes on WITHOUT the Hub's instance backups. Once restic works: $(_restore_app_redo "$core")" ;;
+  esac
 }
 
-# _restore_app_backups — after the volumes: the paired snapshot's files
-# added to the Hub's instance backups (tar over the existing tree: nothing
-# there is deleted), through a helper on the volume, never the host's disk.
-# A failure warns (the core restore goes on).
+# _restore_app_backups <core id> — after the volumes: the paired snapshot's
+# files added to the Hub's instance backups (_BACKUP_PY_APP_UNTAR: only
+# adds, never deletes or overwrites), through a helper on the volume as the
+# Hub, never the host's disk. A failure is loud (RESTORE_APP_FAILED), the
+# core restore goes on.
 _restore_app_backups() {
   [ -n "${RESTORE_APP_SNAPSHOT:-}" ] || return 0
-  info "Restoring the app backups (snapshot $RESTORE_APP_SNAPSHOT) into the Hub's instance backups (adding, never deleting)..."
+  info "Restoring the app backups (snapshot $RESTORE_APP_SNAPSHOT) into the Hub's instance backups (adding, never deleting or overwriting)..."
   if _restic dump "$RESTORE_APP_SNAPSHOT" "/$BACKUP_APP_STDIN_NAME" | _restore_app_backups_sink; then
     ok "App backups restored."
   else
-    warn "The app backups (snapshot $RESTORE_APP_SNAPSHOT) could not be restored: the core restore goes on. Restoring the same off-host backup again adds them."
+    _restore_app_failed "the app backups (snapshot $RESTORE_APP_SNAPSHOT) could not be restored: the core restore goes on WITHOUT them (or with only part of them). Fix the cause, then: $(_restore_app_redo "${1:-${RESTORE_APP_CORE:-$RESTORE_APP_SNAPSHOT}}")"
   fi
 }
+
+# _restore_app_failed <message> — the app-backups half failed: loud now,
+# the core restore goes on, the restore exits 1 at its end.
+_restore_app_failed() {
+  RESTORE_APP_FAILED=true; RESTORE_APP_ERROR="$1"
+  printf '%sERROR:%s %s\n' "$C_RED" "$C_NC" "$1" >&2
+}
+_restore_app_failed_local() { _restore_app_failed "the instance backups in $1 could not all be added to the Hub's (see above): the rest of the restore goes on. Fix the cause and restore again (instance backups are only added)"; }
+
+# _restore_app_outcome — the restore's exit when the app-backups half
+# failed (after everything else ran): non-zero, naming the redo command.
+_restore_app_outcome() {
+  [ "${RESTORE_APP_FAILED:-false}" = true ] || return 0
+  if [ "${RESTORE_MAIL_FAILED:-false}" = true ]; then warn "$RESTORE_APP_ERROR"; else fail "$RESTORE_APP_ERROR"; fi
+}
+
 _restore_app_backups_sink() { if _rt_is_kube; then _kube_app_backups_sink; else _restore_app_backups_sink_docker; fi; }
-# Into hub_data's backups/ as root (tar keeps the archived owners), made
-# 0700 for the Hub when missing; a link there is replaced by the directory.
-_RESTORE_APP_SH='d="$1"; if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then rm -f "$d"; fi; [ -d "$d" ] || { mkdir -m 0700 "$d" && chown "$2" "$d"; }; tar -xf - -C "$d"'
+# _restore_app_backups_sink_docker [gz [prefix]] — the tar on stdin added
+# to hub_data's backups/ by _BACKUP_PY_APP_UNTAR as the Hub (10001), never
+# root; hub_data must exist (the core restore, or the stack, made it).
 _restore_app_backups_sink_docker() {
   local full
   _rt_docker_only
   full="$(_volume_name hub_data)"; [ -n "$full" ] || full="portcullis_hub_data"
-  ct_run --rm -i --network none -v "$full:/data" "$PORTCULLIS_HELPER_IMAGE" sh -c "$_RESTORE_APP_SH" sh /data/backups "$CT_UID_HUB:$CT_UID_HUB"
+  docker volume inspect "$full" >/dev/null 2>&1 || { echo "no volume $full (restore the core first)" >&2; return 1; }
+  docker run --rm -i --network none --user "$CT_UID_HUB:$CT_UID_HUB" --cap-drop ALL --security-opt no-new-privileges:true \
+    --read-only --tmpfs /tmp -e PYTHONDONTWRITEBYTECODE=1 -e "APP_DST=$BACKUP_PY_MOUNT/backups" \
+    -e "APP_GZ=$([ "${1:-}" = gz ] && echo 1 || echo 0)" -e "APP_PREFIX=${2:-}" -v "$full:$BACKUP_PY_MOUNT" \
+    "$(_py_image)" python3 -c "$_BACKUP_PY_APP_UNTAR"
+}
+
+# restore --from-offsite <snapshot> --app-backups-only — only the core
+# snapshot's paired app-backups snapshot, added to this server's instance
+# backups (nothing else touched; the Hub may keep running).
+restore_app_backups_only() {
+  local snap="$1" core name dom rc=0
+  read -r core name dom < <(_restic_core_snapshot "$snap" || true) || true
+  [ -n "${core:-}" ] || fail "no core snapshot $snap in $BACKUP_REPOSITORY (or restic failed): ./portcullis backup --list --offsite lists them"
+  [ "$name" != - ] || fail "core snapshot $core has no backup= tag: it was made before the app backups went up apart (they are inside it: restore it whole)"
+  [ "$dom" != - ] || dom=""
+  RESTORE_APP_SNAPSHOT="$(_restic_app_snapshot "$name" "$dom")" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) fail "No app-backups snapshot paired with core snapshot $core (tags $(_backup_app_tags "$name" "$dom")) in $BACKUP_REPOSITORY" ;;
+    *) fail "restic failed looking up the app-backups snapshot paired with core snapshot $core: fix it, then $(_restore_app_redo "$core")" ;;
+  esac
+  _restore_app_backups "$core"
+  [ "${RESTORE_APP_FAILED:-false}" != true ] || fail "$RESTORE_APP_ERROR"
 }
 
 # backup_snapshots [--json]
@@ -1191,11 +1433,15 @@ backup_verify() {
   backup_verify_dir "$dir" || rc=$?
   # The paired app-backups snapshot (when the backup owes one).
   if [ "$(jq -r '.app_backups' "$dir/MANIFEST.json" 2>/dev/null)" = false ]; then
-    if _restic_app_snapshot "$(jq -r '.name // ""' "$dir/MANIFEST.json")" >/dev/null; then
-      ok "its app-backups snapshot is in the repository"
-    else
-      rc=1; warn "no app-backups snapshot for this backup (tag $BACKUP_APP_TAG): its instance backups never left the server"
-    fi
+    local core name dom prc=0
+    read -r core name dom < <(_restic_core_snapshot "${snap:-latest}" || true) || true
+    [ "${dom:--}" != - ] || dom=""
+    if [ -z "${core:-}" ] || [ "${name:--}" = - ]; then prc=1; else _restic_app_snapshot "$name" "$dom" >/dev/null || prc=$?; fi
+    case "$prc" in
+      0) ok "its app-backups snapshot is in the repository (tags $(_backup_app_tags "$name" "$dom"))" ;;
+      1) rc=1; warn "no app-backups snapshot paired with core snapshot ${core:-${snap:-latest}} (tag $BACKUP_APP_TAG): its instance backups never left the server" ;;
+      *) rc=1; warn "restic failed looking up the app-backups snapshot of ${core:-${snap:-latest}}" ;;
+    esac
   fi
   rm -rf "$tmp"
   [ "$rc" = 0 ] || fail "off-host backup ${snap:-latest} FAILED verification"
@@ -1681,6 +1927,7 @@ _backup_restore_docker() {
       ct_run --rm --network none -v "$full:/data" -v "$dir:/backup:ro" "$helper" \
         sh -c "$_RESTORE_HUB_DATA_SH"' && chown "$3" "$1"' sh /data "/backup/$key.tar.gz" "$uid:$gid" \
         || fail "could not restore volume $key"
+      _restore_app_backups_sink_docker gz backups < "$dir/$key.tar.gz" || _restore_app_failed_local "$dir/$key.tar.gz"
       continue
     fi
     docker volume rm -f "$full" >/dev/null 2>&1 || true
@@ -1759,11 +2006,15 @@ _backup_restore_docker() {
 }
 
 # _RESTORE_HUB_DATA_SH <volume dir> <archive> — hub_data restored without
-# deleting the Hub's instance backups: everything but backups/ removed (a
-# link or a file named backups goes too), then the archive unpacked over it
-# (its own backups/ entries — this run's mail archive, an older backup's or a
-# --with-app-backups backup's — added, files of the same name replaced).
-_RESTORE_HUB_DATA_SH='d="$1"; if [ -L "$d/backups" ] || { [ -e "$d/backups" ] && [ ! -d "$d/backups" ]; }; then rm -f "$d/backups"; fi; find "$d" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} + && tar -xzf "$2" -C "$d"'
+# touching the Hub's instance backups: everything but backups/ removed (a
+# link or a file named backups goes too), the archive unpacked as root
+# (archived owners kept) into an empty directory inside the volume, its own
+# backups/ dropped there, the rest moved into place (the volume root takes
+# the archive's mode). The archive's backups/ entries — this run's mail
+# archive, an older backup's or a --with-app-backups backup's — are added
+# afterwards by _BACKUP_PY_APP_UNTAR as the Hub (only adds: a name already
+# there is kept).
+_RESTORE_HUB_DATA_SH='d="$1"; t="$d/.restore-new"; if [ -L "$d/backups" ] || { [ -e "$d/backups" ] && [ ! -d "$d/backups" ]; }; then rm -f "$d/backups"; fi; find "$d" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} + && mkdir -m 0700 "$t" && tar -xzf "$2" -C "$t" && rm -rf "$t/backups" && chmod "$(stat -c %a "$t")" "$d" && find "$t" -mindepth 1 -maxdepth 1 -exec mv {} "$d/" \; && rmdir "$t"'
 
 # _restore_mail_provider <backup dir> — MANIFEST.json's
 # mail_provider_archive with the slot open: the hold file in hub_data
@@ -1930,10 +2181,12 @@ Options:
               without it the off-host copies are useless, with it they
               are the keys to everything), then apply the retention
               BACKUP_KEEP_DAILY/WEEKLY/MONTHLY (7/4/6). The Hub's instance
-              backups go up after it as their own snapshot (tag
-              portcullis-app-backups, backup=<backup dir name>; restic
-              dedups the unchanged archives); if that upload fails,
-              --offsite fails
+              backups go up first as their own snapshot (tag
+              portcullis-app-backups, backup=<backup dir name>,
+              domain=<domain>; restic dedups the unchanged archives), the
+              backup after it; if either upload fails, --offsite fails and
+              the run's snapshots are forgotten. The retention keeps the
+              two as pairs
   --with-app-backups
               keep the Hub's instance backups inside the backup (hub_data;
               Kubernetes: hub_backups.tar.gz), as one archive with the rest
@@ -2044,6 +2297,7 @@ help_restore() {
   cat <<'EOF'
 Usage: portcullis restore [--yes] [--allow-empty-lldap] <backup-dir>
        portcullis restore [--yes] [--allow-empty-lldap] [--without-app-backups] --from-offsite [SNAPSHOT]
+       portcullis restore --from-offsite [SNAPSHOT] --app-backups-only
        portcullis restore --list [--offsite]
 
 Stop Portcullis and restore a backup made by `portcullis backup` /
@@ -2059,15 +2313,22 @@ Samba) are taken down first (volumes kept) — a failure there
 changes nothing — and are NOT started again: the restore voids every
 file-share password. Start them again from the Hub.
 
-The Hub's instance backups already on this host are never deleted:
-hub_data is replaced except its backups/, and the backup's own instance
-backups (the mail provider's archive, a --with-app-backups backup's, an
-older backup's) are added to them.
+A restore only ADDS the Hub's instance backups: none already on this
+host is deleted or rewritten (an archive of the same name is kept as it
+is). hub_data is replaced except its backups/, and the backup's own
+instance backups (the mail provider's archive, a --with-app-backups
+backup's, an older backup's) are added to it.
 
 --from-offsite restores SNAPSHOT (default: latest) from BACKUP_REPOSITORY,
-then adds its paired app-backups snapshot (tag portcullis-app-backups) to
-the Hub's instance backups (a missing one only warns: the core restore
-goes on); --without-app-backups skips that (a fast core-only restore).
+then adds its paired app-backups snapshot (tag portcullis-app-backups, the
+same backup= and domain= tags) to the Hub's instance backups. A missing pair
+only warns and the core restore goes on; restic failing there is an error
+(the core restore still goes on, the command exits 1). Either message names
+the command that redoes only that half:
+  portcullis restore --from-offsite SNAPSHOT --app-backups-only
+which adds the pair's files to this server's instance backups and touches
+nothing else (the stack keeps running). --without-app-backups skips the
+pair (a fast core-only restore).
 On a new host without .env, export BACKUP_REPOSITORY, BACKUP_PASSWORD and
 the provider credentials first (the .env comes from the backup).
 
@@ -2085,6 +2346,8 @@ Options:
   --without-app-backups
                      with --from-offsite: don't restore the app-backups
                      snapshot
+  --app-backups-only with --from-offsite: restore only SNAPSHOT's paired
+                     app-backups snapshot (adds files, nothing else)
   --list             list local backups (--offsite: restic snapshots)
 EOF
 }
@@ -2147,11 +2410,12 @@ cmd_backup() {
 }
 
 cmd_restore() {
-  local yes=false dir="" offsite=false list=false snap="" tmp allow=false noapps=false
+  local yes=false dir="" offsite=false list=false snap="" tmp allow=false noapps=false appsonly=false core name dom
   while [ $# -gt 0 ]; do
     case "$1" in
       --list) list=true ;;
       --without-app-backups) noapps=true ;;
+      --app-backups-only) appsonly=true ;;
       --offsite) offsite=true ;;
       --from-offsite) offsite=true ;;
       -y|--yes) yes=true ;;
@@ -2167,6 +2431,16 @@ cmd_restore() {
     return 0
   fi
   [ "$noapps" = false ] || [ "$offsite" = true ] || usage_error restore "--without-app-backups goes with --from-offsite (a local backup's own instance backups are added, never deleting any)"
+  [ "$appsonly" = false ] || [ "$offsite" = true ] || usage_error restore "--app-backups-only goes with --from-offsite <snapshot>"
+  [ "$appsonly" = false ] || [ "$noapps" = false ] || usage_error restore "--app-backups-only and --without-app-backups are exclusive"
+  if [ "$appsonly" = true ]; then
+    # Only the pair, added to this server's instance backups: the stack
+    # stays as it is.
+    need_env
+    _restic_require
+    restore_app_backups_only "${dir:-latest}"
+    return
+  fi
   if [ "$offsite" = true ]; then
     snap="${dir:-latest}"
     # A new host has no .env yet: BACKUP_* come from the environment.
@@ -2177,10 +2451,15 @@ cmd_restore() {
     # The runtime before the first docker call (restic runs in a container).
     if [ -f "$(env_file)" ]; then need_env; fi
     restore_runtime_from_host
-    info "Restoring snapshot $snap from $BACKUP_REPOSITORY into $tmp..."
-    dir="$(_restic_restore_to "$snap" "$tmp")"
-    _restore_app_pair "$dir" "$noapps"
+    # The core snapshot by id (latest resolved once): the restore and its
+    # app-backups pair are the same snapshot's.
+    read -r core name dom < <(_restic_core_snapshot "$snap" || true) || true
+    [ -n "${core:-}" ] || fail "no core snapshot $snap in $BACKUP_REPOSITORY (or restic failed): ./portcullis restore --list --offsite lists them"
+    info "Restoring snapshot $core from $BACKUP_REPOSITORY into $tmp..."
+    dir="$(_restic_restore_to "$core" "$tmp")"
+    _restore_app_pair "$dir" "$noapps" "$core" "$name" "$dom"
     backup_restore "$dir" "$yes" "$allow"
+    _restore_app_outcome
     _restore_mail_outcome
     return
   fi
@@ -2193,5 +2472,6 @@ cmd_restore() {
   need_env
   restore_runtime_from_host
   backup_restore "$dir" "$yes" "$allow"
+  _restore_app_outcome
   _restore_mail_outcome
 }

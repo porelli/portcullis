@@ -42,6 +42,7 @@ unset VAULT_TOKEN
 # The Hub's instance backups came back from their own snapshot.
 grep -q "App backups restored." /tmp/restore.out || { echo "FAIL: restore --from-offsite didn't restore the app-backups snapshot"; exit 1; }
 bash .github/ci/build-and-test-app-backups.sh restored
+bash .github/ci/build-and-test-app-backups.sh redo
 # Its last line (T24, both restore paths): authenticator apps and passkeys
 # removed since the backup work again.
 tail -n1 /tmp/restore.out | sed 's/\x1b\[[0-9;]*m//g' \

@@ -490,6 +490,18 @@ dest)
   [ -s "$t/data/e2e-bucket/k3s/core/config" ] || fail "no restic repository at <url>/core"
   K -n portcullis get configmap portcullis-backup-status -o jsonpath='{.data.last_success}' | grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T' >/dev/null || fail "no portcullis-backup-status record for the Hub"
   echo "PASS: the core offsite went to <url>/core (restic), recorded for the Hub's backup_stale"
+  # Review M3: hub-backups went up as its own snapshot, paired with every
+  # core one by backup= and domain= (the repository read on the bucket's
+  # disk by the host restic; the password by environment, masked).
+  rpw="$(sed -n 's/^BACKUP_PASSWORD=//p' .env)"; echo "::add-mask::$rpw"
+  snaps="$(RESTIC_PASSWORD="$rpw" restic -r "$t/data/e2e-bucket/k3s/core" snapshots --no-cache --json --host portcullis)" || fail "restic can't list <url>/core"
+  unset rpw
+  jq -e 'def key: [.tags[] | select(startswith("backup=") or startswith("domain="))] | sort;
+    [.[] | select(.tags | index("portcullis"))] as $c | [.[] | select(.tags | index("portcullis-app-backups"))] as $a
+    | ($c | length) >= 1 and ($a | all(.paths == ["/app-backups.tar"]))
+      and ($c | all(key as $k | ($k | length) == 2 and any($a[]; key == $k)))' <<<"$snaps" >/dev/null \
+    || fail "the Kubernetes offsite has no paired app-backups snapshot per core one: $(jq -c '[.[] | {id: .short_id, tags, paths}]' <<<"$snaps")"
+  echo "PASS: the Kubernetes offsite uploaded hub-backups as its own snapshot (app-backups.tar), paired with its core one by backup= and domain="
   # Longhorn's node prerequisites (the CLI's own check stays the judge):
   # provided here only on a GitHub-hosted runner (a throwaway VM, never a
   # shared host) — open-iscsi and nfs-common from apt, iscsi_tcp, and

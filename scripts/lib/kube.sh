@@ -2034,10 +2034,11 @@ _kube_empty_volume() {
 
 # _kube_restore_volume <dir> <key> <uid> <gid> — the archive into the
 # emptied PVC, as its owner (single-owner volumes), over exec stdin;
-# hub-backups is never emptied (the instance backups there are kept).
+# hub-backups is never emptied: its archive is only added (ha.sh sink).
 _kube_restore_volume() {
   local pod rc=0
-  [ "$2" = hub_backups ] || _kube_empty_volume "$2" "$3" "$4" || return 1
+  [ "$2" != hub_backups ] || { _kube_app_backups_sink gz < "$1/$2.tar.gz"; return; }
+  _kube_empty_volume "$2" "$3" "$4" || return 1
   pod="$(_kube_helper_pod "$(kube_pvc_name "$2")" "$(kube_volume_owner "$2" "$3" "$4")" rw "$PORTCULLIS_HELPER_IMAGE")" || return 1
   kube_ctl -n "$(kube_ns)" exec -i "$pod" -- tar -xzf - -C /vol < "$1/$2.tar.gz" || rc=$?
   _kube_helper_done "$pod"
@@ -2127,6 +2128,7 @@ _backup_restore_kube() {
   fi
   [ -n "$RESTORE_RUNTIME" ] || restore_runtime_from_host
   kube_lldap_convert_preflight "$dir"  # a Docker / Podman backup's LLDAP first (lldap_convert.sh)
+  _kube_restore_app_room "$dir"  # hub-backups' room first (ha.sh)
   # Every later sync of this run puts every object (never compared).
   export KUBE_SYNC_FULL=1
   info "Stopping the Hub..."

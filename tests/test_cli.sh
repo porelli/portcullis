@@ -158,6 +158,8 @@ backup destination show extra|unknown argument: extra
 restore a b|unexpected argument: b
 restore --frob|unknown option: --frob
 restore --without-app-backups backups/x|--without-app-backups goes with --from-offsite
+restore --app-backups-only backups/x|--app-backups-only goes with --from-offsite
+restore --from-offsite --app-backups-only --without-app-backups|--app-backups-only and --without-app-backups are exclusive
 backup verify --with-app-backups|unknown argument: --with-app-backups
 version --bogus|unknown argument: --bogus
 status --json --bogus|unknown argument: --bogus
@@ -2070,7 +2072,7 @@ printf '{{- "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127
 expect_eq "the enroll healthcheck check bites: a wget probe in compose and the chart" \
   "$(svc_health "$ENH" enroll | cut -d: -f1 | paste -sd' ' -)" "docker-compose.yml docker-compose.yml enroll.yaml enroll.yaml"
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
-  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:6"
+  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:8"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \
   "$(bash -c "source '$ROOT_DIR/scripts/lib/common.sh' >/dev/null 2>&1; source '$ROOT_DIR/scripts/lib/network.sh'; case \" \$CORE_SERVICE_NAMES \" in *' pyhelper '*) echo yes ;; esac")" yes
 # VPN (contract §16, security ruling): every core router's entrypoints
