@@ -24,14 +24,16 @@
 //!   [`MAX_AGENT_SCRAPES`] at once) and [`MAX_AGENT_BODY`] more (refused:
 //!   no body read), [`AGENT_PARSE_BOUND`] more before the parse (one parse
 //!   at a time); after the parse the charge shrinks to the parsed
-//!   families' size ([`families_bytes`]). The merge's and the hand-off's
-//!   memory (the merged copy in `Gatherers`, the encoded text, its gzip
-//!   copy) is charged before the merge, then every charge is set to the
-//!   merged families' size plus the hand-off and travels with them in
-//!   [`Gathered::hold`] until `/metrics` has encoded its body. A joined
-//!   `/metrics` takes the shared families when it is the last holder, else
-//!   its copy is charged first. Any refused charge fails the agents'
-//!   scrapes it covers (`wg_link_agent_scrape_ok` 0). The scrape's charges
+//!   families' size ([`families_bytes`]). The merge's memory is charged
+//!   before the merge; after it every charge is set to the merged
+//!   families' size plus the hand-off (the merged copy in `Gatherers`,
+//!   the body from its exact encoded length, its gzip copy) and travels
+//!   with them in [`Gathered::hold`] until `/metrics` has encoded its
+//!   body. A joined `/metrics` takes the shared families when it is the
+//!   last holder, else its copy is charged first. A refused scrape charge
+//!   fails that scrape; a refused merge or hand-off charge fails the
+//!   largest agents until the others fit (`wg_link_agent_scrape_ok` 0 for
+//!   those only). The scrape's charges
 //!   ride in the parse's blocking task, so they come back when it ends on
 //!   every path (an error, a timeout that dropped the scrape, a panic in
 //!   the parser).
@@ -59,7 +61,8 @@ use super::{
 use crate::goport::expfmt;
 use crate::goport::http1::{read_agent_body, BufReader, Source};
 use crate::goport::prom::{
-    Bucket, Family, Gathered, Gatherer, Hold, LabelPair, Metric, MetricType, Quantile, Value,
+    expose, gzip, Bucket, Family, Gathered, Gatherer, Hold, LabelPair, Metric, MetricType,
+    Quantile, Value,
 };
 use crate::linkdoc::{Doc, STATE_READY};
 
@@ -93,11 +96,17 @@ pub struct AgentGatherer {
 pub const AGENT_PARSE_BOUND: usize = 48 << 20;
 
 /// A scrape's TLS state from the dial to its end, charged before the dial
-/// (its TCP socket is the link netstack's own charge): rustls' 64 KiB
-/// handshake-message cap and 16 KiB received-plaintext limit, the 18 KiB
-/// record buffer of [`TlsStream`] and the response reader's buffer,
-/// rounded up.
-pub const AGENT_HANDSHAKE_CHARGE: usize = 128 << 10;
+/// (its TCP socket is the link netstack's own charge). Not measured (the
+/// allocator peak needs Linux; final review 2 re-review M1): an upper
+/// estimate. rustls 0.23 joins a handshake message of up to 64 KiB in
+/// its deframer buffer (a Vec growing by doubling: up to 128 KiB of
+/// capacity, the old buffer beside the new one while it moves: 192 KiB)
+/// and then keeps an owned copy of the server's chain (64 KiB at most);
+/// beside them its 16 KiB received-plaintext limit, the 18 KiB record
+/// buffer of [`TlsStream`], the response reader's buffer and the
+/// connection's state: 256 KiB covers a peer sending the largest
+/// Certificate message before it is verified, twice the 128 KiB before.
+pub const AGENT_HANDSHAKE_CHARGE: usize = 256 << 10;
 
 /// A scrape's whole charge at its peak: the TLS state, the body and its
 /// parse.
@@ -108,9 +117,9 @@ pub const AGENT_SCRAPE_CHARGE: usize = AGENT_HANDSHAKE_CHARGE + MAX_AGENT_BODY +
 /// as Go's).
 pub const MAX_AGENT_SCRAPES: usize = 2;
 
-/// Parses at once: two whole scrape charges (2 × 52.1 MiB) never fit the
+/// Parses at once: two whole scrape charges (2 × 52.25 MiB) never fit the
 /// link's floor and the pool (70.4 MiB) together, two bodies and one parse
-/// (56.25 MiB) do.
+/// (56.5 MiB) do.
 const MAX_AGENT_PARSES: usize = 1;
 
 type Flight = watch::Receiver<Option<Arc<Out>>>;
@@ -125,6 +134,9 @@ pub struct ScrapeGate {
     flight: Mutex<Option<Flight>>,
     #[cfg(feature = "test-hooks")]
     parse_panic: Arc<std::sync::atomic::AtomicBool>,
+    /// Test hook: the bytes left free during each merge (usize::MAX: off).
+    #[cfg(feature = "test-hooks")]
+    merge_free: std::sync::atomic::AtomicUsize,
 }
 
 impl ScrapeGate {
@@ -137,6 +149,8 @@ impl ScrapeGate {
             flight: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             parse_panic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(feature = "test-hooks")]
+            merge_free: std::sync::atomic::AtomicUsize::new(usize::MAX),
         }
     }
 
@@ -175,6 +189,33 @@ impl ScrapeGate {
     pub fn set_parse_panic(&self, on: bool) {
         self.parse_panic
             .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test hook: from now on, right before each merge, another user of
+    /// the link's memory takes all of it but `free` bytes until the merge
+    /// has ended (a busy pool); None: off.
+    pub fn set_merge_pressure(&self, free: Option<usize>) {
+        self.merge_free.store(
+            free.unwrap_or(usize::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// The pressure's charge ([`ScrapeGate::set_merge_pressure`]).
+    fn merge_pressure(&self) -> Option<Charge> {
+        let free = self.merge_free.load(std::sync::atomic::Ordering::SeqCst);
+        let g = self.governor.as_ref().filter(|_| free != usize::MAX)?;
+        // The most the link could take now.
+        let (mut lo, mut hi) = (0usize, 1usize << 40);
+        while lo < hi {
+            let mid = lo.saturating_add(hi.saturating_sub(lo).saturating_add(1) / 2);
+            if g.would_fit(Role::Link, None, mid) {
+                lo = mid;
+            } else {
+                hi = mid.saturating_sub(1);
+            }
+        }
+        g.charge(Role::Link, None, lo.saturating_sub(free), false)
     }
 }
 
@@ -261,7 +302,8 @@ pub fn request_bytes(host: &str) -> Vec<u8> {
 }
 
 /// One agent's parsed families, the charge that covers them and the
-/// body's length (the encoded text's estimate).
+/// body's length (with the charge, the order agents are dropped in when
+/// the merge doesn't fit).
 struct Scraped {
     fams: BTreeMap<String, Family>,
     charge: Option<Charge>,
@@ -320,15 +362,31 @@ async fn scrape_inner(
     // its charge and the parse place until then (a panic drops them as
     // it unwinds).
     tokio::task::spawn_blocking(move || {
-        let held = (parse, body);
+        // The parse place is let go only after the charge has come down
+        // (re-review round 2: the next parse's bound, charged as soon as it
+        // takes the place, was refused while this one's was still held).
+        // Locals drop in reverse order, on a panic's unwinding too: the
+        // body first, then the charge covering it, then the place.
+        let parse = parse;
+        let mut charge = charge;
+        let body = body;
         #[cfg(feature = "test-hooks")]
         parse_hook(&hook);
-        let fams = parse_agent(&held.1)?;
-        drop(held);
+        let got = parse_agent(&body);
+        drop(body);
+        let fams = match got {
+            Ok(f) => f,
+            Err(e) => {
+                drop(charge);
+                drop(parse);
+                return Err(e);
+            }
+        };
         if let Some(c) = charge.as_mut() {
             let keep = families_bytes(&fams);
             c.shrink(c.bytes().saturating_sub(keep));
         }
+        drop(parse);
         Ok(Scraped {
             fams,
             charge,
@@ -422,8 +480,8 @@ struct Out {
     families: Vec<Family>,
     /// The charges covering `families` and their hand-off.
     hold: Hold,
-    /// The hand-off's estimate ([`handoff_bytes`]): a joined call's copy
-    /// is charged its families and this.
+    /// The hand-off's bytes ([`handoff_bytes`]): a joined call's copy is
+    /// charged its families and this.
     handoff: usize,
 }
 
@@ -453,22 +511,24 @@ fn hold_of(charges: Vec<Charge>) -> Hold {
 /// What the merge allocates beyond the parsed families, at most: each
 /// series' `server` pair (one slot, its two strings), one relabel's
 /// reallocation at a time, the family lists' appends (old and new lists
-/// side by side, a doubling), the merged map's entries and the
-/// `scrape_ok` family.
-fn merge_headroom(scrapes: &[(String, Option<BTreeMap<String, Family>>)]) -> usize {
+/// side by side, a doubling), the merged map's entries, the `scrape_ok`
+/// family and the hand-off's dry run ([`dry_run_scratch`]).
+fn merge_headroom(scrapes: &[(String, Option<Scraped>)]) -> usize {
     let mut n = heap_of::<LabelPair>(MAX_AGENT_LABELS.saturating_add(1));
     let mut add = |x: usize| n = n.saturating_add(x);
     let mut series_all = 0usize;
-    for (id, fams) in scrapes {
+    let mut scratch = 0usize;
+    for (id, s) in scrapes {
         add(size_of::<Metric>()
             .saturating_add(heap_of::<LabelPair>(1))
             .saturating_add(heap("server".len()))
             .saturating_add(heap(id.len()))
             .saturating_mul(2));
-        let Some(fams) = fams else { continue };
-        for f in fams.values() {
+        let Some(s) = s else { continue };
+        for f in s.fams.values() {
             let series = f.metric.len();
             series_all = series_all.saturating_add(series);
+            scratch = scratch.max(dry_run_scratch(f, id.len()));
             add(ENTRY);
             add(series.saturating_mul(
                 size_of::<LabelPair>()
@@ -480,19 +540,84 @@ fn merge_headroom(scrapes: &[(String, Option<BTreeMap<String, Family>>)]) -> usi
     add(series_all
         .saturating_mul(size_of::<Metric>())
         .saturating_mul(3));
+    add(scratch);
     add(256);
     n
 }
 
-/// What the merged families cost on their way out, at most: `Gatherers`'
-/// merged copy (its new lists doubling, the old ones until each is moved,
-/// a consistency hash per series, the names and helps it clones) and the
-/// encoding (the text at most 4 × the bodies plus every series' `server`
-/// label, in a doubling buffer, and its gzip copy with the compressor's
-/// state).
-fn handoff_bytes<'a>(fams: impl Iterator<Item = &'a Family>, bodies: usize, ids: usize) -> usize {
+/// An escaped name's bytes at most (`ValueEncodingEscaping`: `U__`, each
+/// byte at most `_<hex>_` or `__`).
+fn escaped_len(n: usize) -> usize {
+    n.saturating_mul(8).saturating_add(3)
+}
+
+/// What [`expose::encoded_lens`] allocates for one of `f`'s metrics at a
+/// time (it builds no body): the escaped family name, a sample's
+/// `name + suffix`, and for a metric an escaping changes its escaped
+/// copy (its labels, one more for `server`, and its value's lists); the
+/// floats' and the prototext indent's short strings.
+fn dry_run_scratch(f: &Family, id: usize) -> usize {
+    let name = heap(escaped_len(f.name.len()));
+    let mut copy = 0usize;
+    for m in &f.metric {
+        if !expose::metric_needs_escaping(m) {
+            continue;
+        }
+        let mut c = heap_of::<LabelPair>(m.label.len().saturating_add(1))
+            .saturating_add(heap("server".len()))
+            .saturating_add(heap(id));
+        for l in &m.label {
+            // Only `__name__`'s value is escaped, the others copied.
+            let v = if l.name == "__name__" {
+                escaped_len(l.value.len())
+            } else {
+                l.value.len()
+            };
+            c = c
+                .saturating_add(heap(escaped_len(l.name.len())))
+                .saturating_add(heap(v));
+        }
+        c = c.saturating_add(match &m.value {
+            Value::Summary { quantile, .. } => heap_of::<Quantile>(quantile.len()),
+            Value::Histogram { bucket, .. } => heap_of::<Bucket>(bucket.len()),
+            _ => 0,
+        });
+        copy = copy.max(c);
+    }
+    name.saturating_mul(2)
+        .saturating_add(4 << 10)
+        .saturating_add(copy)
+}
+
+/// The gzip compressor's own state at most (miniz_oxide's dictionary,
+/// hash chains, Huffman tables and output buffer, flate2's 32 KiB
+/// writer buffer: about 300 KiB, rounded up).
+const GZIP_STATE: usize = 512 << 10;
+
+/// What the merged families cost on their way out, at most (final
+/// review 2 re-review I1: from the encoding's exact length, never an
+/// estimate from the bodies):
+///
+/// - `Gatherers`' merged copy: its new lists doubling, the old ones
+///   until each is moved, a consistency hash per series, the names and
+///   helps it clones;
+/// - the body: `len` = the longest body any negotiable format and
+///   escaping makes of these families ([`expose::encoded_lens`], counted
+///   from `encode`'s very writes). `prom::handler` reserves its body at
+///   the negotiated format's exact length ([`expose::encoded_len`], at
+///   most `len`) and its write sizes at [`expose::writes_bound`], so
+///   neither grows by doubling; gzip writes a second Vec beside the body,
+///   reserved at [`gzip::bound`], with the compressor's [`GZIP_STATE`];
+/// - one family at a time while it is encoded: its escaped copy when an
+///   escaping changes it (`encode` works on the family itself otherwise),
+///   the metric being marshalled for protodelim (its nested messages: 4 ×
+///   its length; both protobuf forms stream into the body, never a whole
+///   family's copy), the text encoder's 4096-byte buffer.
+fn handoff_bytes(fams: &[Family]) -> usize {
     let mut series = 0usize;
     let mut names = 0usize;
+    let mut lens: expose::Lens = [0; 4];
+    let mut transient = 0usize;
     for f in fams {
         series = series.saturating_add(f.metric.len());
         names = names
@@ -502,20 +627,42 @@ fn handoff_bytes<'a>(fams: impl Iterator<Item = &'a Family>, bodies: usize, ids:
             .saturating_add(f.help.as_ref().map_or(0, |h| heap(h.len())))
             .saturating_add(f.name.len().saturating_mul(2))
             .saturating_add(64);
+        let mut per: expose::Lens = [0; 4];
+        let mut metric = 0usize;
+        let mut fl = expose::encoded_lens(f, |_, l| {
+            for (t, x) in per.iter_mut().zip(l) {
+                *t = t.saturating_add(x);
+            }
+            metric = metric.max(l.get(1).copied().unwrap_or(0));
+        });
+        for (t, x) in fl.iter_mut().zip(per) {
+            *t = t.saturating_add(x);
+        }
+        let copy = if expose::family_needs_escaping(f) {
+            size_of::<Family>().saturating_add(family_heap(f))
+        } else {
+            0
+        };
+        transient = transient.max(
+            copy.saturating_add(metric.saturating_mul(4))
+                .saturating_add(4096),
+        );
+        for (t, x) in lens.iter_mut().zip(fl) {
+            *t = t.saturating_add(x);
+        }
     }
+    let len = lens.iter().copied().max().unwrap_or(0);
     let gatherers = series
         .saturating_mul(size_of::<Metric>().saturating_mul(3).saturating_add(ENTRY))
         .saturating_add(names);
-    let text = bodies
-        .saturating_add(series.saturating_mul(ids.saturating_add(32)))
-        .saturating_mul(4)
-        .saturating_add(names);
-    // The sink (doubling), its write sizes, the gzip output (doubling).
-    let encode = text
-        .saturating_mul(4)
-        .saturating_add(text / 256)
-        .saturating_add(512 << 10);
-    gatherers.saturating_add(encode)
+    let writes = heap_of::<usize>(expose::writes_bound(len, fams.len()));
+    let body = heap(len)
+        .saturating_add(heap(gzip::bound(len)))
+        .saturating_add(GZIP_STATE);
+    gatherers
+        .saturating_add(transient)
+        .saturating_add(writes)
+        .saturating_add(body)
 }
 
 /// Every agent of `fams` (a gather's merged families) failed: its
@@ -669,98 +816,158 @@ impl AgentGatherer {
             }
         });
         let results = join_all(scrapes.collect()).await;
-        let mut charges = Vec::new();
-        let mut bodies = 0usize;
-        let mut ids = 0usize;
-        let scraped: Vec<(String, Option<BTreeMap<String, Family>>)> = targets
+        let scraped: Vec<(String, Option<Scraped>)> = targets
             .into_iter()
             .zip(results)
-            .map(|((id, _), r)| {
-                ids = ids.max(id.len());
-                let fams = r.ok().map(|s| {
-                    charges.extend(s.charge);
-                    bodies = bodies.saturating_add(s.body_len);
-                    s.fams
-                });
-                (id, fams)
-            })
+            .map(|((id, _), r)| (id, r.ok()))
             .collect();
-        self.merge_charged(scraped, charges, bodies, ids)
+        #[cfg(feature = "test-hooks")]
+        let _pressure = self.gate.merge_pressure();
+        self.merge_charged(scraped)
     }
 
     /// [`merge`] with every byte charged until the families are encoded
-    /// (A-I1): the merge's headroom and a first hand-off estimate before
-    /// it, then the charges set to the merged families' size and their
-    /// hand-off. A refused charge: every agent's `scrape_ok` 0.
-    fn merge_charged(
-        &self,
-        scraped: Vec<(String, Option<BTreeMap<String, Family>>)>,
-        mut charges: Vec<Charge>,
-        bodies: usize,
-        ids: usize,
-    ) -> Out {
-        let failed = |scraped: Vec<(String, Option<BTreeMap<String, Family>>)>| {
-            merge(scraped.into_iter().map(|(id, _)| (id, None)).collect())
+    /// (A-I1): the merge's headroom before it, then the charges set to
+    /// the merged families' size and their hand-off ([`handoff_bytes`]).
+    /// A refused charge fails only the agents that don't fit (re-review
+    /// I1): the largest agent's families (its parse's charge, then its
+    /// body's length) are dropped, its `scrape_ok` 0, and the charge is
+    /// tried again with the others; nothing left to drop: every agent's
+    /// `scrape_ok` 0, uncharged (the `scrape_ok` family alone).
+    fn merge_charged(&self, mut scraped: Vec<(String, Option<Scraped>)>) -> Out {
+        let none_ok = |ids: Vec<String>| Out {
+            families: merge(ids.into_iter().map(|id| (id, None)).collect()),
+            hold: Hold::default(),
+            handoff: 0,
         };
-        // The hand-off of the families as parsed (the merge drops series
-        // and adds the `server` pairs, which `handoff_bytes` counts per
-        // series) and the `scrape_ok` family's.
-        let parsed = scraped
-            .iter()
-            .filter_map(|(_, f)| f.as_ref())
-            .flat_map(|f| f.values());
-        let first_handoff = handoff_bytes(parsed, bodies, ids).saturating_add(
-            scraped
-                .len()
-                .saturating_mul(size_of::<Metric>().saturating_mul(3).saturating_add(ENTRY))
-                .saturating_add(1024),
-        );
-        let extra = merge_headroom(&scraped).saturating_add(first_handoff);
-        let Some(mut extra) = self.gate.charge(extra) else {
-            drop(charges);
-            return Out {
-                families: failed(scraped),
-                hold: Hold::default(),
-                handoff: 0,
-            };
+        let mut extra = loop {
+            if let Some(c) = self.gate.charge(merge_headroom(&scraped)) {
+                break c;
+            }
+            if largest(&scraped)
+                .map(|j| fail_agent(&mut scraped, j))
+                .is_none()
+            {
+                return none_ok(scraped.into_iter().map(|(id, _)| id).collect());
+            }
         };
-        let ids_all: Vec<String> = scraped.iter().map(|(id, _)| id.clone()).collect();
-        let families = merge(scraped);
-        let handoff = handoff_bytes(families.iter(), bodies, ids);
-        let need = merged_bytes(&families).saturating_add(handoff);
-        let held = charges
-            .iter()
-            .chain(extra.iter())
-            .map(Charge::bytes)
-            .fold(0, usize::saturating_add);
-        if let Some(e) = extra.as_mut() {
-            if need > held {
-                // The estimate fell short: grown, or every agent fails.
-                if !e.grow(need.saturating_sub(held)) {
-                    drop(families);
-                    drop(charges);
-                    return Out {
-                        families: merge(ids_all.into_iter().map(|id| (id, None)).collect()),
-                        hold: Hold::default(),
-                        handoff: 0,
-                    };
+        let ids: Vec<String> = scraped.iter().map(|(id, _)| id.clone()).collect();
+        let mut sizes: Vec<Option<(usize, usize)>> = Vec::with_capacity(scraped.len());
+        let mut charges: Vec<Option<Charge>> = Vec::with_capacity(scraped.len());
+        let mut input = Vec::with_capacity(scraped.len());
+        for (id, s) in scraped {
+            sizes.push(s.as_ref().map(size_key));
+            match s {
+                Some(s) => {
+                    charges.push(s.charge);
+                    input.push((id, Some(s.fams)));
                 }
-            } else {
+                None => {
+                    charges.push(None);
+                    input.push((id, None));
+                }
+            }
+        }
+        let mut families = merge(input);
+        loop {
+            let handoff = handoff_bytes(&families);
+            let need = merged_bytes(&families).saturating_add(handoff);
+            let held = charges
+                .iter()
+                .flatten()
+                .chain(extra.iter())
+                .map(Charge::bytes)
+                .fold(0, usize::saturating_add);
+            // Ungoverned (no charge): nothing to fit.
+            let Some(e) = extra.as_mut() else {
+                return Out {
+                    families,
+                    hold: Hold::default(),
+                    handoff,
+                };
+            };
+            if need <= held {
                 let mut over = held.saturating_sub(need);
-                for c in charges.iter_mut().chain(std::iter::once(e)) {
+                for c in charges.iter_mut().flatten().chain(std::iter::once(e)) {
                     let s = over.min(c.bytes());
                     c.shrink(s);
                     over = over.saturating_sub(s);
                 }
+            } else if !e.grow(need.saturating_sub(held)) {
+                // The agent that doesn't fit out, its memory given back
+                // (its series dropped before its charge), then again.
+                let j = sizes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, k)| k.map(|k| (k, j)))
+                    .max()
+                    .map(|(_, j)| j);
+                let Some(j) = j else {
+                    drop(families);
+                    drop(charges);
+                    return none_ok(ids);
+                };
+                let id = ids.get(j).cloned().unwrap_or_default();
+                drop_agent(&mut families, &id);
+                for (k, (other, size)) in ids.iter().zip(sizes.iter_mut()).enumerate() {
+                    if *other == id {
+                        *size = None;
+                        if let Some(c) = charges.get_mut(k) {
+                            *c = None;
+                        }
+                        if let Some(m) = families.first_mut().and_then(|f| f.metric.get_mut(k)) {
+                            m.value = Value::Gauge { value: Some(0.0) };
+                        }
+                    }
+                }
+                continue;
             }
-        }
-        charges.extend(extra);
-        Out {
-            families,
-            hold: hold_of(charges),
-            handoff,
+            let mut held: Vec<Charge> = charges.into_iter().flatten().collect();
+            held.extend(extra);
+            return Out {
+                families,
+                hold: hold_of(held),
+                handoff,
+            };
         }
     }
+}
+
+/// The order in which agents are dropped when the merge doesn't fit:
+/// the parse's charge (its families' size), then the body's length.
+fn size_key(s: &Scraped) -> (usize, usize) {
+    (s.charge.as_ref().map_or(0, Charge::bytes), s.body_len)
+}
+
+/// The largest agent still scraped.
+fn largest(scraped: &[(String, Option<Scraped>)]) -> Option<usize> {
+    scraped
+        .iter()
+        .enumerate()
+        .filter_map(|(j, (_, s))| s.as_ref().map(|s| (size_key(s), j)))
+        .max()
+        .map(|(_, j)| j)
+}
+
+/// Agent `j`'s scrape failed: its families and charge dropped.
+fn fail_agent(scraped: &mut [(String, Option<Scraped>)], j: usize) {
+    if let Some((_, s)) = scraped.get_mut(j) {
+        *s = None;
+    }
+}
+
+/// The merged families without agent `id`'s series (a family left empty
+/// goes; the `scrape_ok` family, first, stays).
+fn drop_agent(families: &mut Vec<Family>, id: &str) {
+    for f in families.iter_mut().skip(1) {
+        f.metric.retain(|m| {
+            !m.label
+                .iter()
+                .any(|lp| lp.name == "server" && lp.value == id)
+        });
+    }
+    let mut first = true;
+    families.retain(|f| std::mem::take(&mut first) || !f.metric.is_empty());
 }
 
 /// Go `Gather`'s merge of the scrapes, in target order: `(id, families)`,

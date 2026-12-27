@@ -512,7 +512,7 @@ Go's recorded head with exactly that line removed, SNI
 
   | Bound | Go | Rust |
   |---|---|---|
-  | body read | `LimitReader(4 MiB + 1)` after gunzip, over 4 MiB refused | `MAX_AGENT_BODY` 4 MiB, the same, checked while reading (identity only) |
+  | body read | `LimitReader(4 MiB + 1)` after gunzip, over 4 MiB refused | `MAX_AGENT_BODY` 4 MiB, the same, checked while reading (identity only). Effective threshold under the governor (`agent-scrape-memory`): with the pool idle any body up to 4 MiB within the caps is read and served; refused only when the link role can't take its charges (256 KiB TLS, the 4 MiB body, the 48 MiB parse, then its families plus about 2 × its longest encoded body for the hand-off: 36 MB measured for a 4 MiB body of 20 000 series) beside what the other roles hold |
   | response head, 1xx included | 10 MiB (`MaxResponseHeaderBytes` default) | `MAX_HEAD` 1 MiB (deny side, `agent-http-head-1mib`); header fields indexed by key (linear) |
   | 1xx responses | no count cap (their bytes count toward the head limit) | the same |
   | chunk-size line | 4096 bytes, at most 16 hex digits, Go's wrapping size check | the same |
@@ -1925,11 +1925,12 @@ Task 10 (the edge):
 - **`agent-scrape-memory`** (final review B-I1, controller ruling
   2026-12-24; final review 2 A-I1 / A-I2).
   - *Input:* an agent scrape while the governor has no room for its
-    charge (role link): `AGENT_HANDSHAKE_CHARGE` (128 KiB, the TLS state)
+    charge (role link): `AGENT_HANDSHAKE_CHARGE` (256 KiB, the TLS state)
     before the dial, `MAX_AGENT_BODY` (4 MiB) once the handshake is done,
     then `AGENT_PARSE_BOUND` (48 MiB, `tests/agent_alloc.rs`'s measured
-    `BOUND`) before the parse; and the merge's and hand-off's estimate
-    before the agents' families are merged.
+    `BOUND`) before the parse; the merge's headroom before the agents'
+    families are merged and their hand-off after it; two workers that
+    complete the handshake and then stall.
   - *Go:* scrapes every ready peer at once, each body up to 4 MiB plus a
     parse of up to ~32-48 MiB, all uncharged; two Prometheus jobs gather
     at once; the merged families and the encoded `/metrics` text are
@@ -1954,32 +1955,90 @@ Task 10 (the edge):
     the body's: no body read). After the parse the charge shrinks to the
     parsed families' estimated size (`families_bytes`: capacities, each
     allocation as glibc's allocator holds it, at least 32 bytes). Before
-    the merge the merge's headroom (each series' `server` pair, the lists'
-    appends) and the hand-off's (`Gatherers`' merged copy, the encoded
-    text at most 4 × the bodies plus the `server` labels, its gzip copy)
-    are charged; after it every charge is set to the merged families' size
-    plus the hand-off and travels with them in `Gathered::hold` through
-    `Gatherers` until `prom::handler` has encoded the body (A-I1: they
-    were given back at the merge). A `/metrics` that joined the gather in
-    flight takes the shared families as their last holder, else its copy
-    is charged first (refused: every agent's scrape_ok 0). Any refused
-    merge charge: every agent's scrape_ok 0. The scrape's charges travel
+    the merge its headroom (each series' `server` pair, the lists'
+    appends, the dry run's scratch) is charged; after it every charge is
+    set to the merged families' size plus the hand-off (re-review I1:
+    from the body's exact length, never an estimate from the bodies):
+    `Gatherers`' merged copy; the body, whose length `len` is the longest
+    any negotiable format and escaping makes of these families
+    (`expose::encoded_lens`, a dry run counting `encode`'s very writes,
+    no body built), and its gzip copy (`gzip::bound(len)` + the
+    compressor's 512 KiB) and write sizes; one metric's message at a
+    time, and a family's escaped copy only when an escaping changes it.
+    So that this is what `/metrics` really holds, `prom::handler` now
+    reserves its body at the negotiated format's exact length
+    (`expose::encoded_len`) and its write sizes at
+    `expose::writes_bound`, gzip reserves its output at `gzip::bound`
+    (no Vec grows by doubling), `encode` works on the family itself
+    unless an escaping changes it, and both protobuf forms stream into
+    the body (never a family's whole message apart; same bytes, same
+    writes). That is about 2 × the longest encoded body (prototext,
+    up to ~6 × the text for short labels) plus the families and
+    `Gatherers`' slots: measured on the macOS workstation
+    (`max_legal_body_scraped_with_an_idle_pool`), the families with
+    their hand-off held 36.0 MB for 20 000 series of ~200 bytes, 19.5
+    MB for 2000 families with ~2 KiB of HELP and 37.7 MB for 20 000
+    series of six short labels, of the link's 70.4 MiB (the
+    first fix's 16 × estimate refused the first two; its 5 × bound with
+    doubling Vecs held 70.5 MB for the first). The charges travel with the families
+    in `Gathered::hold` through `Gatherers` until `prom::handler` has
+    encoded the body (A-I1: they were given back at the merge). A
+    `/metrics` that joined the gather in flight takes the shared families
+    as their last holder, else its copy is charged first (refused: every
+    agent's scrape_ok 0). A refused merge or hand-off charge fails only
+    the agents that don't fit (re-review I1 (b)): the largest agent (its
+    families' charge, then its body's length) is dropped, its series
+    removed and its charge given back, its scrape_ok 0, and the charge is
+    tried again with the others; nothing left to drop: every agent's
+    scrape_ok 0 (the `scrape_ok` family alone, uncharged). Effective
+    threshold: with the pool idle, a single agent's body up to
+    `MAX_AGENT_BODY` within every cap (20 000 series of ~200 bytes, or
+    2000 families with ~2 KiB of HELP) is scraped and served; an agent
+    fails at the merge only when the link role can't take its families
+    and their hand-off beside what the other roles hold (a busy pool).
+    The TLS charge is an upper estimate, not a measurement (re-review M1:
+    the allocator peak needs Linux, not measurable on the macOS
+    workstation): rustls' deframer joining a 64 KiB handshake message (a
+    doubling Vec, up to 192 KiB while it moves), its owned copy of the
+    server's chain (64 KiB), its 16 KiB plaintext limit, `TlsStream`'s
+    18 KiB record buffer and the reader: 256 KiB, twice the 128 KiB
+    before, so a rogue worker's largest Certificate message stays
+    charged. The scrape's charges travel
     in the parse's blocking task, so they come back when it ends on every
-    path (success, error, timeout, a panic in the parser). Residual: the
+    path (success, error, timeout, a panic in the parser); the parse
+    place is given back only after the charge is down to the families
+    (round 2: it was given back first, so the next agent's 48 MiB parse
+    bound was often refused beside the last one's: with three good
+    agents the second and third got scrape_ok 0;
+    `parses_one_after_another_all_fit`). Residual: the
     encoded body itself, once the handler has returned it, is written to
     Prometheus uncharged (it is at most the text the charge covered).
   - *Why:* fail closed on memory under the 128 MiB limit. Ruling on the
-    split charge (the fixer's, within B-I1): two whole charges (2 × 52.1
+    split charge (the fixer's, within B-I1): two whole charges (2 × 52.25
     MiB) never fit the link floor + pool (8 + 62.375 MiB), so charging the
     whole 52 MiB before each scrape would refuse every second agent of a
     gather; the TLS charge first, the body's and the parse's after, one
     parse at a time, keeps every byte charged before it is used and lets
-    two scrapes (56.25 MiB) run.
-  - *Pinned:* `tests/vectors/accepted/agent_scrape_memory.json` (3
+    two scrapes (56.5 MiB) run.
+  - *Pinned:* `tests/vectors/accepted/agent_scrape_memory.json` (5
     refused cases: the TLS charge refused, no dial; the body charge
     refused after the handshake; the parse charge refused after the body;
-    `not_refused`: two TLS states, two bodies and one parse fit), replayed
-    by `tests/agent.rs::deny_side_agent_scrape_memory_pinned`;
+    the merge's hand-off refused under a busy pool (the test hook
+    `gather::set_merge_pressure` leaves 64 KiB free during the merge);
+    two workers stalling after the handshake while the good agent's dial
+    starts 300 ms late: every agent 0 at the deadline, the governor
+    refusing nothing; `not_refused`: two TLS states, two bodies and one
+    parse fit; a legal 4 MiB body of 20 000 series or of 2000 HELP texts
+    with the production link floor and pool idle), replayed by
+    `tests/agent.rs::deny_side_agent_scrape_memory_pinned`;
+    `max_legal_body_scraped_with_an_idle_pool` (both 4 MiB shapes with
+    `Governor::new()`: scrape_ok 1, and `/metrics` in prototext gzipped
+    with nothing refused), `merge_refusal_fails_only_the_largest` (4 MiB
+    free during the merge: the 2 MiB agent 0 and its series gone, the two
+    small ones 1; all 1 without the pressure); `expose`'s unit tests
+    `encoded_lens_bound_encode` (the dry run against `encode` for every
+    format and escaping: never less, exact for text and prototext) and
+    `protobuf_streamed_as_built`;
     `scrape_charges_held_and_refunded_on_every_path` (hanging dials hold
     only their TLS charge and end at the deadline; three agents hanging
     after the handshake hold at most 2 × (TLS + body) + TLS and end at the

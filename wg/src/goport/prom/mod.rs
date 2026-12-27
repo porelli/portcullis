@@ -192,13 +192,27 @@ pub fn handler(g: &dyn Gatherer, header: &Header, raw_query: &[u8]) -> Reply {
     }
     let query = gocompat::url::parse_query(raw_query).0;
     let filter: Option<&Vec<Vec<u8>>> = query.get(b"name[]".as_slice()).filter(|v| !v.is_empty());
-    let mut sink = expose::Sink::default();
-    for mf in &got.families {
-        if let Some(names) = filter {
-            if !names.iter().any(|n| n.as_slice() == mf.name.as_bytes()) {
-                continue;
-            }
-        }
+    let wanted = |mf: &&Family| {
+        filter.is_none_or(|names| names.iter().any(|n| n.as_slice() == mf.name.as_bytes()))
+    };
+    // The body and its write sizes reserved at their exact length (the
+    // count builds nothing): they never grow by doubling, which is what
+    // the agent gatherer's hand-off charge counts on.
+    let (len, n) = got
+        .families
+        .iter()
+        .filter(wanted)
+        .fold((0usize, 0usize), |(len, n), mf| {
+            (
+                len.saturating_add(expose::encoded_len(&format, mf)),
+                n.saturating_add(1),
+            )
+        });
+    let mut sink = expose::Sink {
+        body: Vec::with_capacity(len),
+        writes: Vec::with_capacity(expose::writes_bound(len, n)),
+    };
+    for mf in got.families.iter().filter(wanted) {
         // ContinueOnError: an encoding error goes on with the next family.
         let _ = expose::encode(&format, mf, &mut sink);
     }

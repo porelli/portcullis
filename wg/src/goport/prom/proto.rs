@@ -148,15 +148,31 @@ fn marshal_metric(m: &Metric) -> Vec<u8> {
 /// `proto.Marshal(mf)`.
 pub fn marshal_family(mf: &Family) -> Vec<u8> {
     let mut out = Vec::new();
-    put_bytes(&mut out, 1, mf.name.as_bytes());
-    if let Some(h) = &mf.help {
-        put_bytes(&mut out, 2, h.as_bytes());
-    }
-    put_varint(&mut out, 3, mf.typ.number());
-    for m in &mf.metric {
-        put_bytes(&mut out, 4, &marshal_metric(m));
-    }
+    marshal_family_into(mf, &mut out);
     out
+}
+
+/// [`marshal_family`] appended to `out` (one metric's message built at a
+/// time, never the family's).
+fn marshal_family_into(mf: &Family, out: &mut Vec<u8>) {
+    put_bytes(out, 1, mf.name.as_bytes());
+    if let Some(h) = &mf.help {
+        put_bytes(out, 2, h.as_bytes());
+    }
+    put_varint(out, 3, mf.typ.number());
+    for m in &mf.metric {
+        put_bytes(out, 4, &marshal_metric(m));
+    }
+}
+
+/// The message's exact length ([`marshal_family`]'s), without building
+/// it.
+fn marshal_family_len(mf: &Family) -> usize {
+    let head = delimited_head_len(&mf.name, mf.help.as_deref(), mf.typ).saturating_sub(10);
+    mf.metric
+        .iter()
+        .map(delimited_metric_len)
+        .fold(head, usize::saturating_add)
 }
 
 /// `protodelim.MarshalTo`'s two writes: the varint length, the message.
@@ -165,6 +181,16 @@ pub fn delimited(mf: &Family) -> (Vec<u8>, Vec<u8>) {
     let mut size = Vec::new();
     varint(&mut size, u64::try_from(msg.len()).unwrap_or(0));
     (size, msg)
+}
+
+/// [`delimited`]'s two writes appended to `out`, the message streamed
+/// after its length (counted first): the two writes' sizes.
+pub(super) fn delimited_into(mf: &Family, out: &mut Vec<u8>) -> (usize, usize) {
+    let start = out.len();
+    varint(out, usize_u64(marshal_family_len(mf)));
+    let size = out.len().saturating_sub(start);
+    marshal_family_into(mf, out);
+    (size, out.len().saturating_sub(start).saturating_sub(size))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,15 +202,46 @@ enum Last {
     Close,
 }
 
+/// Where an encoder's bytes go: a buffer, or a [`Count`] of them (the
+/// encoded length without the body).
+pub(super) trait Bytes {
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, s: &[u8]);
+}
+
+impl Bytes for Vec<u8> {
+    fn push(&mut self, b: u8) {
+        Vec::push(self, b);
+    }
+
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        Vec::extend_from_slice(self, s);
+    }
+}
+
+/// The bytes an encoder wrote, counted only.
+#[derive(Default)]
+pub(super) struct Count(pub(super) usize);
+
+impl Bytes for Count {
+    fn push(&mut self, _: u8) {
+        self.0 = self.0.saturating_add(1);
+    }
+
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        self.0 = self.0.saturating_add(s.len());
+    }
+}
+
 /// protobuf-go's internal/encoding/text `Encoder` (without detrand).
-struct TextEnc {
-    out: Vec<u8>,
+struct TextEnc<O: Bytes = Vec<u8>> {
+    out: O,
     indent: &'static str,
     indents: String,
     last: Last,
 }
 
-impl TextEnc {
+impl<O: Bytes> TextEnc<O> {
     fn prepare(&mut self, next: Last) {
         let last = self.last;
         self.last = next;
@@ -268,7 +325,7 @@ impl TextEnc {
         }
     }
 
-    fn message(&mut self, n: &str, body: impl FnOnce(&mut TextEnc)) {
+    fn message(&mut self, n: &str, body: impl FnOnce(&mut TextEnc<O>)) {
         self.name(n);
         self.open();
         body(self);
@@ -277,7 +334,7 @@ impl TextEnc {
 }
 
 /// Go `"00"[1+(bits.Len32(r)-1)/4:]` + hex: the escape's digits.
-fn hex_pad(out: &mut Vec<u8>, r: u32, width: usize) {
+fn hex_pad(out: &mut impl Bytes, r: u32, width: usize) {
     let h = format!("{r:x}");
     let bits = 32usize.saturating_sub(usize::try_from(r.leading_zeros()).unwrap_or(32));
     // Go's (Len-1)/4 truncates toward zero: Len 0 → 0.
@@ -290,7 +347,7 @@ fn hex_pad(out: &mut Vec<u8>, r: u32, width: usize) {
 
 /// protobuf-go `appendString(out, in, outputASCII=false)` for a valid
 /// UTF-8 string.
-fn append_string(out: &mut Vec<u8>, s: &str) {
+fn append_string(out: &mut impl Bytes, s: &str) {
     out.push(b'"');
     for c in s.chars() {
         let r = u32::from(c);
@@ -318,7 +375,7 @@ fn append_string(out: &mut Vec<u8>, s: &str) {
     out.push(b'"');
 }
 
-fn text_metric(e: &mut TextEnc, m: &Metric) {
+fn text_metric<O: Bytes>(e: &mut TextEnc<O>, m: &Metric) {
     for l in &m.label {
         e.message("label", |e| {
             e.field_str("name", &l.name);
@@ -396,8 +453,26 @@ fn finish(e: TextEnc) -> Vec<u8> {
 
 /// `prototext.Format(mf)` (multiline) or `mf.String()` (compact).
 pub fn text_family(mf: &Family, multiline: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    text_family_into(mf, multiline, &mut out);
+    out
+}
+
+impl<B: Bytes> Bytes for &mut B {
+    fn push(&mut self, b: u8) {
+        (**self).push(b);
+    }
+
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        (**self).extend_from_slice(s);
+    }
+}
+
+/// [`text_family`] appended to `out` as it is made (never a copy of the
+/// family's text).
+pub(super) fn text_family_into(mf: &Family, multiline: bool, out: &mut impl Bytes) {
     let mut e = TextEnc {
-        out: Vec::new(),
+        out,
         indent: if multiline { "  " } else { "" },
         indents: String::new(),
         last: Last::None,
@@ -411,7 +486,11 @@ pub fn text_family(mf: &Family, multiline: bool) -> Vec<u8> {
     for m in &mf.metric {
         e.message("metric", |e| text_metric(e, m));
     }
-    finish(e)
+    // `finish`: the multiline form's newline (the name was written, so
+    // the text isn't empty).
+    if multiline {
+        e.out.push(b'\n');
+    }
 }
 
 /// `dto.Metric.String()` (compact; in Go's error texts).
@@ -424,4 +503,168 @@ pub fn text_metric_compact(m: &Metric) -> String {
     };
     text_metric(&mut e, m);
     String::from_utf8_lossy(&finish(e)).into_owned()
+}
+
+/// A varint's bytes.
+fn varint_len(mut v: u64) -> usize {
+    let mut n = 1usize;
+    while v >= 0x80 {
+        v >>= 7;
+        n = n.saturating_add(1);
+    }
+    n
+}
+
+fn usize_u64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// [`put_bytes`]'s bytes for a field of `n` bytes.
+fn bytes_len(field: u64, n: usize) -> usize {
+    varint_len((field << 3) | 2)
+        .saturating_add(varint_len(usize_u64(n)))
+        .saturating_add(n)
+}
+
+fn varint_field_len(field: u64, v: u64) -> usize {
+    varint_len(field << 3).saturating_add(varint_len(v))
+}
+
+fn int_len(field: u64, v: i64) -> usize {
+    varint_field_len(field, u64::from_ne_bytes(v.to_ne_bytes()))
+}
+
+fn opt_double_len(field: u64, v: Option<f64>) -> usize {
+    v.map_or(0, |_| varint_len((field << 3) | 1).saturating_add(8))
+}
+
+/// `marshal_metric(m).len()`, without building it.
+fn metric_len(m: &Metric) -> usize {
+    let mut n = 0usize;
+    let mut add = |x: usize| n = n.saturating_add(x);
+    for l in &m.label {
+        add(bytes_len(
+            1,
+            bytes_len(1, l.name.len()).saturating_add(bytes_len(2, l.value.len())),
+        ));
+    }
+    let mut ts_after = true;
+    match &m.value {
+        Value::Gauge { value } => add(bytes_len(2, opt_double_len(1, *value))),
+        Value::Counter { value, created } => {
+            let mut c = opt_double_len(1, *value);
+            if let Some(ts) = created {
+                let mut t = 0usize;
+                if ts.seconds != 0 {
+                    t = t.saturating_add(int_len(1, ts.seconds));
+                }
+                if ts.nanos != 0 {
+                    t = t.saturating_add(int_len(2, i64::from(ts.nanos)));
+                }
+                c = c.saturating_add(bytes_len(3, t));
+            }
+            add(bytes_len(3, c));
+        }
+        Value::Summary {
+            sample_count,
+            sample_sum,
+            quantile,
+        } => {
+            let mut s = sample_count.map_or(0, |c| varint_field_len(1, c));
+            s = s.saturating_add(opt_double_len(2, *sample_sum));
+            for q in quantile {
+                s = s.saturating_add(bytes_len(
+                    3,
+                    opt_double_len(1, q.quantile).saturating_add(opt_double_len(2, q.value)),
+                ));
+            }
+            add(bytes_len(4, s));
+        }
+        Value::Untyped { value } => add(bytes_len(5, opt_double_len(1, *value))),
+        Value::Histogram {
+            sample_count,
+            sample_count_float,
+            sample_sum,
+            bucket,
+        } => {
+            ts_after = false;
+            if let Some(ts) = m.timestamp_ms {
+                add(int_len(6, ts));
+            }
+            let mut h = sample_count.map_or(0, |c| varint_field_len(1, c));
+            h = h.saturating_add(opt_double_len(2, *sample_sum));
+            for b in bucket {
+                let bb = b
+                    .cumulative_count
+                    .map_or(0, |c| varint_field_len(1, c))
+                    .saturating_add(opt_double_len(2, b.upper_bound))
+                    .saturating_add(opt_double_len(4, b.cumulative_count_float));
+                h = h.saturating_add(bytes_len(3, bb));
+            }
+            h = h.saturating_add(opt_double_len(4, *sample_count_float));
+            add(bytes_len(7, h));
+        }
+    }
+    if ts_after {
+        if let Some(ts) = m.timestamp_ms {
+            add(int_len(6, ts));
+        }
+    }
+    n
+}
+
+/// [`delimited`]'s bytes for a family named `name` (its escaped name),
+/// without its metrics: the message's own fields and its length prefix
+/// at its longest (10 bytes).
+pub(super) fn delimited_head_len(name: &str, help: Option<&str>, typ: MetricType) -> usize {
+    bytes_len(1, name.len())
+        .saturating_add(help.map_or(0, |h| bytes_len(2, h.len())))
+        .saturating_add(varint_field_len(3, typ.number()))
+        .saturating_add(10)
+}
+
+/// One metric's bytes in [`delimited`]'s message.
+pub(super) fn delimited_metric_len(m: &Metric) -> usize {
+    bytes_len(4, metric_len(m))
+}
+
+fn count_enc(multiline: bool, last: Last) -> TextEnc<Count> {
+    TextEnc {
+        out: Count::default(),
+        indent: if multiline { "  " } else { "" },
+        indents: String::new(),
+        last,
+    }
+}
+
+/// [`text_family`]'s bytes for a family named `name`, without its
+/// metrics (the multiline form's final newline included).
+pub(super) fn text_head_len(
+    name: &str,
+    help: Option<&str>,
+    typ: MetricType,
+    multiline: bool,
+) -> usize {
+    let mut e = count_enc(multiline, Last::None);
+    e.field_str("name", name);
+    if let Some(h) = help {
+        e.field_str("help", h);
+    }
+    e.name("type");
+    e.literal(type_name(typ));
+    let n = e.out.0;
+    if multiline {
+        n.saturating_add(1)
+    } else {
+        n
+    }
+}
+
+/// One metric's bytes in [`text_family`]: each `metric` message starts
+/// after a scalar (the type) or a closed message (the metric before),
+/// at the top level, which separate it the same way.
+pub(super) fn text_metric_len(m: &Metric, multiline: bool) -> usize {
+    let mut e = count_enc(multiline, Last::Scalar);
+    e.message("metric", |e| text_metric(e, m));
+    e.out.0
 }

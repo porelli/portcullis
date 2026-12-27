@@ -1,11 +1,11 @@
 {
   "class": "agent-scrape-memory",
-  "rule": "final review B-I1, final review 2 A-I1 / A-I2: each agent scrape is charged to the process-wide governor as role link before it uses the memory: AGENT_HANDSHAKE_CHARGE (131072, the TLS state) before the dial, then once the handshake is done a scrape place (at most 2 at once) and MAX_AGENT_BODY (4194304) more before the body is read, AGENT_PARSE_BOUND (50331648, tests/agent_alloc.rs's measured bound) more before the parse (one parse at a time, one gather in flight, the whole gather within AGENT_TIMEOUT from its start). After the parse the charge shrinks to the parsed families; the merge and the hand-off (Gatherers' copy, the encoded text and its gzip copy) are charged before the merge, and the charges stay with the families until /metrics has encoded its body; a /metrics that joined the gather in flight gets a copy charged first (or the shared families as their last holder). A refused charge fails the agents' scrapes it covers: wg_link_agent_scrape_ok 0 for this gather (the TLS charge refused: no dial; the body's: no body read). Go charges nothing and scrapes every ready peer at once (each body up to 4 MiB plus its parse, uncharged under the 128 MiB limit). Each case runs tests/agent.rs's two_agents fixture (agent a answers portcullis_agent_up 1; agent b's certificate is a's, so b's scrape fails in Go too) with a governor whose link floor is link_floor and whose pool is pool (the other roles' floors 0); replayed by tests/agent.rs::deny_side_agent_scrape_memory_pinned, which requires each case's scrape_ok lines and dial count exactly and the link role's charge back at 0 after the gather. not_refused: the boundary, two TLS states, two bodies and one parse (58982400 bytes), where Rust answers as Go.",
+  "rule": "final review B-I1, final review 2 A-I1 / A-I2 and its re-review I1 / M1 / M2: each agent scrape is charged to the process-wide governor as role link before it uses the memory: AGENT_HANDSHAKE_CHARGE (262144, the TLS state) before the dial, then once the handshake is done a scrape place (at most 2 at once) and MAX_AGENT_BODY (4194304) more before the body is read, AGENT_PARSE_BOUND (50331648, tests/agent_alloc.rs's measured bound) more before the parse (one parse at a time, one gather in flight, the whole gather within AGENT_TIMEOUT from its start). After the parse the charge shrinks to the parsed families; the merge's headroom is charged before the merge, then the charges are set to the merged families plus their hand-off (Gatherers' copy, the body from the exact encoded length of the longest format and escaping, its gzip copy) and stay with the families until /metrics has encoded its body; a /metrics that joined the gather in flight gets a copy charged first (or the shared families as their last holder). A refused scrape charge fails that scrape: wg_link_agent_scrape_ok 0 for this gather (the TLS charge refused: no dial; the body's: no body read; the parse's: no parse). A refused merge or hand-off charge fails the largest agents (by their families' charge, then their body's length) until the others fit; nothing left: every agent 0. Effective threshold: with the pool idle a single agent's body up to MAX_AGENT_BODY within every cap fits (the not_refused cases); an agent fails at the merge only when the link role can't take its families and their hand-off (its families plus about 2 x the longest encoded body: /metrics reserves its body at the exact counted length and gzip its output at its bound) beside what the other roles hold. Two workers that complete the handshake and then stall hold both scrape places until the deadline, so the other agents can't read their bodies and get 0 (Go reads every agent at once). Go charges nothing and scrapes every ready peer at once (each body up to 4 MiB plus its parse, uncharged under the 128 MiB limit). Each case runs tests/agent.rs's two_agents fixture (agent a answers portcullis_agent_up 1, or the body a_body describes: series = one portcullis_agent_big family of that many series, families = that many families of one series with HELP texts, bytes long in all; agent b's certificate is a's, so b's scrape fails in Go too), or the agents it lists (agents: each with its own certificate, mode resp with its body or hang = completes the handshake and never answers, dial_delay_ms = its dial starts that late), with a governor whose link floor is link_floor and whose pool is pool (the other roles' floors 0), the gather's timeout timeout_ms (default 5000) and, with merge_free, all but that many of the link's bytes taken by another user during the merge (a busy pool); replayed by tests/agent.rs::deny_side_agent_scrape_memory_pinned, which requires each case's scrape_ok lines and dial count exactly, the governor's refusals (none where governor_refuses is false) and the link role's charge back at 0 after the gather. not_refused: the boundary, two TLS states, two bodies and one parse (59244544 bytes), and a legal 4 MiB body of either shape with the production link floor and pool idle, where Rust answers as Go.",
   "cases": [
     {
       "name": "handshake_charge_refused_no_dial",
       "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
-      "link_floor": 131071,
+      "link_floor": 262143,
       "pool": 0,
       "go": {"scrape_ok": {"a": 1, "b": 0}},
       "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 0}
@@ -25,14 +25,56 @@
       "pool": 0,
       "go": {"scrape_ok": {"a": 1, "b": 0}},
       "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 2}
+    },
+    {
+      "name": "merge_charge_refused_busy_pool",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 59244544,
+      "pool": 0,
+      "merge_free": 65536,
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 2}
+    },
+    {
+      "name": "two_workers_stall_after_the_handshake",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 8388608,
+      "pool": 65404928,
+      "timeout_ms": 1000,
+      "governor_refuses": false,
+      "agents": {
+        "a": {"mode": "resp", "body": "# TYPE portcullis_agent_up gauge\nportcullis_agent_up 1\n", "dial_delay_ms": 300},
+        "b": {"mode": "hang"},
+        "c": {"mode": "hang"}
+      },
+      "go": {"scrape_ok": {"a": 1, "b": 0, "c": 0}},
+      "rust": {"scrape_ok": {"a": 0, "b": 0, "c": 0}, "dials": 3}
     }
   ],
   "not_refused": [
     {
       "name": "two_bodies_and_one_parse_fit",
       "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
-      "link_floor": 58982400,
+      "link_floor": 59244544,
       "pool": 0,
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 1, "b": 0}, "dials": 2}
+    },
+    {
+      "name": "max_legal_body_20000_series_idle_pool",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 8388608,
+      "pool": 65404928,
+      "a_body": {"series": 20000, "bytes": 4194304},
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 1, "b": 0}, "dials": 2}
+    },
+    {
+      "name": "max_legal_body_2000_helps_idle_pool",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 8388608,
+      "pool": 65404928,
+      "a_body": {"families": 2000, "bytes": 4194304},
       "go": {"scrape_ok": {"a": 1, "b": 0}},
       "rust": {"scrape_ok": {"a": 1, "b": 0}, "dials": 2}
     }

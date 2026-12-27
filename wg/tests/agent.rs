@@ -1801,9 +1801,119 @@ fn link_only(floor: usize, pool: usize) -> Arc<Governor> {
     })
 }
 
+/// A pin's agent body: the text itself, or `{"series": n, "bytes": b}`
+/// (one `portcullis_agent_big` gauge family, n series, b bytes in all)
+/// or `{"families": n, "bytes": b}` (n gauge families of one series,
+/// their HELP texts filling b bytes in all).
+fn pin_body(spec: &Value) -> String {
+    if let Some(s) = spec.as_str() {
+        return s.to_string();
+    }
+    let bytes = spec["bytes"].as_u64().unwrap() as usize;
+    let (head, parts): (String, Vec<String>) = match spec["series"].as_u64() {
+        Some(n) => (
+            "# TYPE portcullis_agent_big gauge\n".to_string(),
+            (0..n)
+                .map(|i| format!("portcullis_agent_big{{i=\"{i}\",p=\"{{}}\"}} 1\n"))
+                .collect(),
+        ),
+        None => (
+            String::new(),
+            (0..spec["families"].as_u64().unwrap())
+                .map(|i| {
+                    format!(
+                        "# HELP portcullis_agent_f{i} {{}}\n# TYPE portcullis_agent_f{i} gauge\nportcullis_agent_f{i} 1\n"
+                    )
+                })
+                .collect(),
+        ),
+    };
+    // Each part's `{}` padded so that the body is `bytes` long.
+    let fixed = head.len() + parts.iter().map(|p| p.len() - 2).sum::<usize>();
+    let (left, open) = (bytes - fixed, parts.len());
+    let mut out = head;
+    for (i, p) in parts.iter().enumerate() {
+        let pad = left / open + usize::from(i < left % open);
+        out.push_str(&p.replacen("{}", &"x".repeat(pad), 1));
+    }
+    assert_eq!(out.len(), bytes, "{spec}");
+    out
+}
+
+/// A link whose dials to some addresses start late.
+struct DelayLink {
+    inner: Arc<TestLink>,
+    late: HashMap<Ipv4Addr, Duration>,
+}
+
+impl AgentLink for DelayLink {
+    fn docs(&self) -> (Option<Arc<Doc>>, Option<Arc<Doc>>) {
+        self.inner.docs()
+    }
+    fn dial(&self, to: SocketAddrV4) -> DialFuture {
+        let late = self.late.get(to.ip()).copied();
+        let dial = self.inner.dial(to);
+        Box::pin(async move {
+            if let Some(d) = late {
+                tokio::time::sleep(d).await;
+            }
+            dial.await
+        })
+    }
+}
+
+/// A pin case's agents (`agents`: id → `mode` `resp` with its `body` or
+/// `hang`, `dial_delay_ms`), each with its own certificate (a, b, c at
+/// 10.214.0.30..).
+async fn pin_agents(v: &Value, spec: &serde_json::Map<String, Value>) -> Arc<dyn AgentLink> {
+    let mut addrs = HashMap::new();
+    let mut late = HashMap::new();
+    let mut peers = Vec::new();
+    for (i, (id, a)) in spec.iter().enumerate() {
+        let (mode, resp) = match a["mode"].as_str().unwrap() {
+            "resp" => {
+                let b = pin_body(&a["body"]);
+                (
+                    Mode::Resp,
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+                        .into_bytes(),
+                )
+            }
+            "hang" => (Mode::Hang, Vec::new()),
+            m => panic!("mode {m}"),
+        };
+        let s = serve_agent(agent_server_config(v, id, false), mode, resp).await;
+        let ip = Ipv4Addr::new(10, 214, 0, 30 + i as u8);
+        addrs.insert(ip, s.addr);
+        if let Some(ms) = a["dial_delay_ms"].as_u64() {
+            late.insert(ip, Duration::from_millis(ms));
+        }
+        peers.push(format!(
+            r#"{{"id":"{id}","public_key":"{}","ip":"{ip}","state":"ready"}}"#,
+            base64::std_encode(&[40 + i as u8; 32])
+        ));
+    }
+    let doc = format!(
+        r#"{{"version":1,"written_at":"2026-12-01T00:00:00Z","subnet":"10.214.0.0/24","peers":[{}],"relays":[]}}"#,
+        peers.join(",")
+    );
+    let d = Arc::new(linkdoc::parse(doc.as_bytes()).unwrap());
+    Arc::new(DelayLink {
+        inner: Arc::new(TestLink {
+            live: Mutex::new(Some(d.clone())),
+            cur: Mutex::new(Some(d)),
+            addrs,
+        }),
+        late,
+    })
+}
+
 /// `agent-scrape-memory` (accepted/agent_scrape_memory.json): a refused
 /// charge gives that agent scrape_ok 0, before the dial when the TLS
-/// state's bytes don't fit, before the body is read when its bytes don't;
+/// state's bytes don't fit, before the body is read when its bytes don't,
+/// and after the parse when the merge and the hand-off don't (a busy
+/// pool: `merge_free`); two workers stalling after the handshake hold
+/// both places until the deadline; a legal 4 MiB body fits an idle pool;
 /// every charge is back after the gather.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deny_side_agent_scrape_memory_pinned() {
@@ -1811,12 +1921,25 @@ async fn deny_side_agent_scrape_memory_pinned() {
         serde_json::from_slice(&vector_files::bytes("accepted/agent_scrape_memory")).unwrap();
     assert_eq!(pin["class"], "agent-scrape-memory");
     assert_eq!(agent::gather::AGENT_PARSE_BOUND, 48 << 20);
+    assert_eq!(agent::gather::AGENT_HANDSHAKE_CHARGE, 256 << 10);
     let v = vectors("agent_gather");
     let mut n = 0;
     for key in ["cases", "not_refused"] {
         for c in pin[key].as_array().unwrap() {
             let name = c["name"].as_str().unwrap();
-            let (link, _dir, cert, key_file, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+            let (two, _dir, cert, key_file, ca) = two_agents(
+                &v,
+                &pin_body(
+                    &c.get("a_body")
+                        .cloned()
+                        .unwrap_or("portcullis_agent_up 1\n".into()),
+                ),
+            )
+            .await;
+            let link: Arc<dyn AgentLink> = match c.get("agents") {
+                Some(a) => pin_agents(&v, a.as_object().unwrap()).await,
+                None => two,
+            };
             let (link, dials) = counting(link);
             let gov = link_only(
                 c["link_floor"].as_u64().unwrap() as usize,
@@ -1827,18 +1950,19 @@ async fn deny_side_agent_scrape_memory_pinned() {
                 cert,
                 key_file,
                 ca,
-                Duration::from_secs(5),
+                Duration::from_millis(c.get("timeout_ms").map_or(5000, |t| t.as_u64().unwrap())),
                 ScrapeGate::new(Some(gov.clone())),
             ));
+            if let Some(free) = c.get("merge_free") {
+                g.gate
+                    .set_merge_pressure(Some(free.as_u64().unwrap() as usize));
+            }
             let got = scrape_ok_lines(g).await;
-            let want: Vec<String> = ["a", "b"]
+            let want: Vec<String> = c["rust"]["scrape_ok"]
+                .as_object()
+                .unwrap()
                 .iter()
-                .map(|s| {
-                    format!(
-                        "wg_link_agent_scrape_ok{{server={s}}} {}",
-                        c["rust"]["scrape_ok"][s]
-                    )
-                })
+                .map(|(s, ok)| format!("wg_link_agent_scrape_ok{{server={s}}} {ok}"))
                 .collect();
             assert_eq!(got, want, "{name}");
             assert_eq!(
@@ -1847,17 +1971,22 @@ async fn deny_side_agent_scrape_memory_pinned() {
                 "{name}: dials"
             );
             assert_eq!(gov.used(Role::Link), 0, "{name}: a charge kept");
+            let refuses = c.get("governor_refuses").and_then(Value::as_bool);
             if key == "not_refused" {
                 assert_eq!(c["rust"]["scrape_ok"], c["go"]["scrape_ok"], "{name}");
                 assert_eq!(gov.refused(Role::Link), 0, "{name}");
             } else {
                 assert_ne!(c["rust"]["scrape_ok"], c["go"]["scrape_ok"], "{name}");
-                assert!(gov.refused(Role::Link) > 0, "{name}");
+                if refuses == Some(false) {
+                    assert_eq!(gov.refused(Role::Link), 0, "{name}");
+                } else {
+                    assert!(gov.refused(Role::Link) > 0, "{name}");
+                }
             }
             n += 1;
         }
     }
-    assert_eq!(n, 4);
+    assert_eq!(n, 8);
 }
 
 /// A link whose dials never complete.
@@ -2150,6 +2279,154 @@ async fn joined_gathers_hold_their_own_charge() {
     assert!(one > 0 && one < both, "{one} of {both}");
     drop(b);
     assert_eq!(gov.used(Role::Link), 0);
+}
+
+/// Re-review I1 (c): one agent answering a body at MAX_AGENT_BODY within
+/// every cap (20 000 series of ~200 bytes; 2000 families with ~2 KiB of
+/// HELP) is scraped with the production governor's pool idle, and
+/// `/metrics` serves it in the largest format (prototext) gzipped, the
+/// governor refusing nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn max_legal_body_scraped_with_an_idle_pool() {
+    let v = vectors("agent_gather");
+    let (_l, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    // The densest for prototext against the body: 20 000 series of six
+    // short labels (prototext ~6 × the text).
+    let mut dense = "# TYPE portcullis_agent_d gauge\n".to_string();
+    for i in 0..20000 {
+        dense.push_str(&format!(
+            "portcullis_agent_d{{a=\"\",b=\"\",c=\"\",d=\"\",e=\"\",i=\"{i}\"}} 1\n"
+        ));
+    }
+    for body in [
+        serde_json::json!({"series": 20000, "bytes": agent::MAX_AGENT_BODY}),
+        serde_json::json!({"families": 2000, "bytes": agent::MAX_AGENT_BODY}),
+        Value::String(dense),
+    ] {
+        let spec = serde_json::json!({"a": {"mode": "resp", "body": body}});
+        let link = pin_agents(&v, spec.as_object().unwrap()).await;
+        let gov = Governor::new();
+        let g = Arc::new(AgentGatherer::new(
+            link,
+            cert.clone(),
+            key.clone(),
+            ca.clone(),
+            Duration::from_secs(5),
+            ScrapeGate::new(Some(gov.clone())),
+        ));
+        let shape = if body.is_string() {
+            "dense".to_string()
+        } else {
+            body.to_string()
+        };
+        let (got, peak, _) = sampled(&gov, g.clone()).await;
+        assert_eq!(got, ["wg_link_agent_scrape_ok{server=a} 1"], "{shape}");
+        eprintln!("{shape}: the link's charge peaked at {peak} bytes");
+        let all: Arc<dyn Gatherer> = g;
+        let gov2 = gov.clone();
+        let len = tokio::task::spawn_blocking(move || {
+            let got = all.gather();
+            eprintln!("the families and their hand-off held {} bytes", gov2.used(Role::Link));
+            drop(got);
+            let mut h = Header::new();
+            h.add(
+                b"Accept",
+                b"application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=text",
+            );
+            h.add(b"Accept-Encoding", b"gzip");
+            let r = prom::handler(&*all, &h, b"");
+            assert_eq!(gov2.used(Role::Link), 0);
+            let wg::gocompat::http::Body::Plain(body) = r.answer.body else {
+                panic!("not a plain body")
+            };
+            body.len()
+        })
+        .await
+        .unwrap();
+        assert!(len > 0);
+        assert_eq!(gov.refused(Role::Link), 0, "{shape}");
+        assert_eq!(gov.used(Role::Link), 0);
+    }
+}
+
+/// Round 2 (found by `merge_refusal_fails_only_the_largest`): a parse
+/// gives its place back only once its charge is down to its families, so
+/// the next parse's 48 MiB bound fits beside it: three good agents with
+/// the production governor all get scrape_ok 1, every time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parses_one_after_another_all_fit() {
+    let v = vectors("agent_gather");
+    let (_l, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let up = "# TYPE portcullis_agent_up gauge\nportcullis_agent_up 1\n";
+    let spec = serde_json::json!({
+        "a": {"mode": "resp", "body": up},
+        "b": {"mode": "resp", "body": up},
+        "c": {"mode": "resp", "body": up},
+    });
+    let link = pin_agents(&v, spec.as_object().unwrap()).await;
+    let gov = Governor::new();
+    let g = Arc::new(AgentGatherer::new(
+        link,
+        cert,
+        key,
+        ca,
+        Duration::from_secs(5),
+        ScrapeGate::new(Some(gov.clone())),
+    ));
+    for _ in 0..10 {
+        let got = scrape_ok_lines(g.clone()).await;
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|l| l.ends_with(" 1")), "{got:?}");
+    }
+    assert_eq!(gov.refused(Role::Link), 0);
+    assert_eq!(gov.used(Role::Link), 0);
+}
+
+/// Re-review I1 (b): a merge that doesn't fit fails only the agents that
+/// don't: under a busy pool (4 MiB left during the merge) the agent with
+/// the 2 MiB body gets scrape_ok 0, the two small ones keep 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn merge_refusal_fails_only_the_largest() {
+    let v = vectors("agent_gather");
+    let (_l, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let spec = serde_json::json!({
+        "a": {"mode": "resp", "body": {"series": 10000, "bytes": 2 << 20}},
+        "b": {"mode": "resp", "body": "# TYPE portcullis_agent_up gauge\nportcullis_agent_up 1\n"},
+        "c": {"mode": "resp", "body": "# TYPE portcullis_agent_up gauge\nportcullis_agent_up 1\n"},
+    });
+    let link = pin_agents(&v, spec.as_object().unwrap()).await;
+    let gov = Governor::new();
+    let g = Arc::new(AgentGatherer::new(
+        link,
+        cert,
+        key,
+        ca,
+        Duration::from_secs(5),
+        ScrapeGate::new(Some(gov.clone())),
+    ));
+    g.gate.set_merge_pressure(Some(4 << 20));
+    let all = {
+        let g = g.clone();
+        tokio::task::spawn_blocking(move || lines_of(&*g).join("\n"))
+            .await
+            .unwrap()
+    };
+    for want in [
+        "wg_link_agent_scrape_ok{server=a} 0",
+        "wg_link_agent_scrape_ok{server=b} 1",
+        "wg_link_agent_scrape_ok{server=c} 1",
+        "portcullis_agent_up{server=b} 1",
+        "portcullis_agent_up{server=c} 1",
+    ] {
+        assert!(all.contains(want), "missing {want:?} in\n{all}");
+    }
+    assert!(!all.contains("portcullis_agent_big"), "a's series kept");
+    assert!(gov.refused(Role::Link) > 0);
+    assert_eq!(gov.used(Role::Link), 0);
+    // Without the pressure all three fit.
+    g.gate.set_merge_pressure(None);
+    let got = scrape_ok_lines(g).await;
+    assert!(got.iter().all(|l| l.ends_with(" 1")), "{got:?}");
 }
 
 /// B-I1 (a): a /metrics while a gather is in flight shares it: one
