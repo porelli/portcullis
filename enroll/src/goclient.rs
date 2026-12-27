@@ -356,9 +356,11 @@ impl TpErr {
     }
 }
 
-/// textproto `trim`: ASCII space, tab, CR, LF at both ends.
+/// textproto's private `trim` (go1.27.5 net/textproto/reader.go:108):
+/// spaces and tabs at both ends, nothing else. A CR left at a line's
+/// edge stays, so the key or value check refuses the line as Go does.
 fn tp_trim(s: &[u8]) -> &[u8] {
-    let sp = |c: &u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    let sp = |c: &u8| matches!(c, b' ' | b'\t');
     let start = s.iter().position(|c| !sp(c)).unwrap_or(s.len());
     let end = s
         .iter()
@@ -515,9 +517,16 @@ fn trim_ows(s: &[u8]) -> &[u8] {
     s.get(start..end.max(start)).unwrap_or_default()
 }
 
-/// textproto.TrimString.
+/// textproto.TrimString (go1.27.5 net/textproto/textproto.go:127):
+/// ASCII space (isASCIISpace: SP, HT, LF, CR) at both ends.
 fn trim_string(s: &[u8]) -> &[u8] {
-    tp_trim(s)
+    let sp = |c: &u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    let start = s.iter().position(|c| !sp(c)).unwrap_or(s.len());
+    let end = s
+        .iter()
+        .rposition(|c| !sp(c))
+        .map_or(start, |i| i.saturating_add(1));
+    s.get(start..end.max(start)).unwrap_or_default()
 }
 
 /// http.ParseHTTPVersion.
@@ -1853,6 +1862,29 @@ mod tests {
             header,
             secret_header,
             body: None,
+        }
+    }
+
+    /// textproto's `trim` (header lines) strips SP and HT only; TrimString
+    /// (Content-Length, the request writer) strips SP, HT, LF and CR.
+    /// No response brings TrimString a CR or LF (validHeaderValueByte
+    /// refuses both first), so its CR / LF half is pinned here.
+    #[test]
+    fn trims_are_gos() {
+        let cases: [(&[u8], &[u8], &[u8]); 9] = [
+            (b"", b"", b""),
+            (b" \t ", b"", b""),
+            (b" \tx: y\t ", b"x: y", b"x: y"),
+            (b"\rX: y", b"\rX: y", b"X: y"),
+            (b"84\r", b"84\r", b"84"),
+            (b"\r\n 84 \t\n\r", b"\r\n 84 \t\n\r", b"84"),
+            (b" \r84\r ", b"\r84\r", b"84"),
+            (b"8\r4", b"8\r4", b"8\r4"),
+            (b"\x0b84\x0c", b"\x0b84\x0c", b"\x0b84\x0c"),
+        ];
+        for (input, trim, trim_str) in cases {
+            assert_eq!(tp_trim(input), trim, "trim {input:?}");
+            assert_eq!(trim_string(input), trim_str, "TrimString {input:?}");
         }
     }
 

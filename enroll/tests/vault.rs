@@ -406,6 +406,50 @@ fn vault_transcript_vectors() {
     }
 }
 
+/// Response header lines with a CR left at a line edge
+/// (tests/vectors/vault_header_trim.json, go1.27.5 + vault/api v1.23.0):
+/// textproto's `trim` strips SP and HT only, so Go refuses each with
+/// `malformed MIME header line` and vault/api reports the transport
+/// error; the well-formed controls are read by both, a CR inside a key
+/// or value is refused by both. Fixed vectors, never regenerated.
+#[test]
+fn vault_header_trim_vectors() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/vault_header_trim.json");
+    let v: Value =
+        serde_json::from_slice(&fs::read(&path).expect("read vault_header_trim.json")).unwrap();
+    let calls = v["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 28, "vault_header_trim cases");
+    let mut bad = Vec::new();
+    // The vault error is the transport's wrapping of ReadResponse's.
+    for c in calls {
+        let name = c["name"].as_str().unwrap();
+        let rr = unhex(&c["read_response"]["err"]);
+        let r = &c["results"][0];
+        let err = unhex(&r["err"]);
+        let consistent = if rr.is_empty() {
+            c["read_response"]["status"] == 200 && r["is_err"] == false
+        } else {
+            r["is_err"] == true && err.ends_with(&rr)
+        };
+        if !consistent {
+            bad.push(format!("{name}: the vector's two Go outcomes disagree"));
+        }
+    }
+    let rt = rt();
+    rt.block_on(async {
+        for c in calls {
+            run_call(c, &mut bad).await;
+        }
+    });
+    if !bad.is_empty() {
+        panic!(
+            "{} vault_header_trim mismatches:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+}
+
 /// The marker a refused or accepted case's secret carries.
 const MARKER: &[u8] = b"RDSECRET";
 
