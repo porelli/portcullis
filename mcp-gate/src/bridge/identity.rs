@@ -767,17 +767,21 @@ impl Inner {
             // Outside the limit: a response Go refuses as too large is
             // refused so before any charge (Go's outcome, Go's label).
             let body = std::mem::replace(&mut resp.body, Box::new(Ended));
+            // Fix round 2: every charge is a person's (the link's), so no
+            // response, the standalone stream included, is outside the
+            // per-person share.
+            let person: Arc<str> = Arc::from(self.user.as_str());
             resp.body = Box::new(PoolCharge {
                 body,
                 pool: pool.clone(),
                 sse,
-                cur: pool.lease(),
+                cur: pool.lease_for(Some(&person)),
                 done: VecDeque::new(),
                 mirror: SseMirror::default(),
                 ended: false,
                 busy: false,
                 budget: None,
-                person: None,
+                person,
             });
         }
         Ok(resp)
@@ -802,8 +806,13 @@ pub const ERR_RESULT_BUDGET: &str =
 /// no room = [`Budget::refuse`]: the call's own context is cancelled, so
 /// the client takes Go's cancel path for that call alone (no reconnect,
 /// `notifications/cancelled`), and the body ends with
-/// [`ERR_RESULT_BUDGET`] (never a partial result). A response of no call
-/// (the standalone stream) waits for room instead: never cut.
+/// [`ERR_RESULT_BUDGET`] (never a partial result). Fix round 2: every
+/// charge is a person's (the link's user, the identity transport's
+/// `user`), within [`crate::limits::PER_PERSON_CAP`]. A long-lived
+/// stream's response (the standalone GET, `subscriptions/listen`: a
+/// [`Budget::stream`]) and a body with no budget wait for room up to
+/// [`crate::limits::BUDGET_WAIT`], never longer; past it the stream's own
+/// budget is refused (that stream alone ends as a cancelled read).
 struct PoolCharge {
     body: Box<dyn RtBody>,
     pool: Pool,
@@ -814,7 +823,8 @@ struct PoolCharge {
     ended: bool,
     busy: bool,
     budget: Option<Budget>,
-    person: Option<Arc<str>>,
+    /// Whose share every lease takes: the link's person.
+    person: Arc<str>,
 }
 
 /// `mcpsdk::sse::Parser`'s event boundaries without its buffers: lines end
@@ -944,13 +954,18 @@ impl PoolCharge {
     }
 
     /// `raw` more bytes of the current lease: at once or refused for a
-    /// call's response, waiting for room for any other.
+    /// call's response; any other (the standalone stream, a response with
+    /// no budget) waits for room up to `BUDGET_WAIT`, never longer. Always
+    /// within the person's share.
     async fn grow(&mut self, raw: usize) -> bool {
-        if self.budget.is_some() {
-            self.cur.grow(raw)
-        } else {
-            self.cur.grow_wait(raw).await
+        match &self.budget {
+            Some(b) if !b.waits() => self.cur.grow(raw),
+            _ => self.cur.grow_within(raw, crate::limits::BUDGET_WAIT).await,
         }
+    }
+
+    fn lease(&self) -> PoolLease {
+        self.pool.lease_for(Some(&self.person))
     }
 
     /// Charges `c`, splitting an SSE chunk at its events' ends.
@@ -966,7 +981,7 @@ impl PoolCharge {
                     return false;
                 }
                 run = 0;
-                let next = self.pool.lease_for(self.person.as_ref());
+                let next = self.lease();
                 let ev = std::mem::replace(&mut self.cur, next);
                 if yields {
                     self.done.push_back(ev);
@@ -1001,23 +1016,26 @@ impl RtBody for PoolCharge {
 
     fn take_lease(&mut self) -> Option<Lease> {
         if !self.sse {
-            let next = self.pool.lease_for(self.person.as_ref());
+            let next = self.lease();
             return Some(Box::new(std::mem::replace(&mut self.cur, next)));
         }
         if let Some(l) = self.done.pop_front() {
             return Some(Box::new(l));
         }
         if self.ended {
-            let next = self.pool.lease_for(self.person.as_ref());
+            let next = self.lease();
             return Some(Box::new(std::mem::replace(&mut self.cur, next)));
         }
         None
     }
 
     fn set_budget(&mut self, budget: Option<Budget>) {
-        // Before any read: the current lease is still empty.
-        self.person = budget.as_ref().and_then(|b| b.person().map(Arc::from));
-        self.cur = self.pool.lease_for(self.person.as_ref());
+        // Before any read: the current lease is still empty. The call's
+        // person is the link's (m3: one key for bodies and results).
+        if let Some(p) = budget.as_ref().and_then(Budget::person) {
+            self.person = Arc::from(p);
+        }
+        self.cur = self.lease();
         self.budget = budget;
     }
 }

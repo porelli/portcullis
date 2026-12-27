@@ -134,6 +134,10 @@ struct BudgetInner {
     cancel: CancelCtx,
     refused: std::sync::atomic::AtomicBool,
     person: Option<Arc<str>>,
+    /// A stream no answer waits on (the standalone GET, `subscriptions/
+    /// listen`): its events wait for room up to `BUDGET_WAIT`, then its
+    /// refusal closes that stream alone.
+    waits: bool,
 }
 
 impl std::fmt::Debug for Budget {
@@ -148,7 +152,24 @@ impl Budget {
             cancel,
             refused: std::sync::atomic::AtomicBool::new(false),
             person: person.map(Arc::from),
+            waits: false,
         }))
+    }
+
+    /// A long-lived stream's budget (fix round 2): waits for room up to
+    /// `BUDGET_WAIT`, then cancels `cancel` (that stream's own context).
+    pub(crate) fn stream(cancel: CancelCtx) -> Budget {
+        Budget(Arc::new(BudgetInner {
+            cancel,
+            refused: std::sync::atomic::AtomicBool::new(false),
+            person: None,
+            waits: true,
+        }))
+    }
+
+    /// Whether the stream's events may wait for room (bounded).
+    pub fn waits(&self) -> bool {
+        self.0.waits
     }
 
     /// No room for one of the call's responses: the call is refused and
@@ -569,7 +590,9 @@ impl StreamConn {
 
     /// `connectStandaloneSSE`.
     async fn connect_standalone_sse(self: &Arc<Self>) {
-        let ctx = Ctx::from_cancel(self.ctx.clone());
+        // I3 fix round 2: its own budget; a refused event closes this
+        // stream alone (the connection's context lives on).
+        let ctx = Ctx::from_cancel(self.ctx.clone()).with_stream_budget();
         let resp = match self.connect_sse(&ctx, &[], 0, true).await {
             Ok(r) => r,
             Err(e) => {

@@ -453,6 +453,19 @@ impl Ctx {
         (self, b)
     }
 
+    /// I3 fix round 2: a child context for a long-lived stream (the
+    /// standalone GET, `subscriptions/listen`); a refused event closes
+    /// that stream alone ([`Budget::stream`]).
+    pub(crate) fn with_stream_budget(mut self) -> Ctx {
+        let child = match &self.cancel {
+            Some(c) => c.child(),
+            None => CancelCtx::new(),
+        };
+        self.budget = Some(Budget::stream(child.clone()));
+        self.cancel = Some(child);
+        self
+    }
+
     /// The call's [`Budget`].
     pub(crate) fn budget(&self) -> Option<&Budget> {
         self.budget.as_ref()
@@ -493,7 +506,8 @@ impl Ctx {
             header_version: self.header_version.clone(),
             tool: self.tool.clone(),
             keep: self.keep.clone(),
-            // Nothing left to cancel: a response here waits for room.
+            // Nothing left to cancel: a response here waits for room up
+            // to BUDGET_WAIT (fix round 2), then its body errors.
             budget: None,
         }
     }
@@ -1349,13 +1363,6 @@ impl ClientSession {
         self.inner.conn.t.session_id()
     }
 
-    /// Whether the transport failed the connection itself
-    /// (`failConnection`: go-sdk's `c.failure() != nil`), so every later
-    /// call through this session fails.
-    pub fn transport_failed(&self) -> bool {
-        self.inner.conn.t.failure().is_some()
-    }
-
     /// `Close`: the listen call cancelled, then the connection (DELETE).
     pub async fn close(&self) -> Option<ClientError> {
         if let Some(c) = lock(&self.inner.listen_cancel).take() {
@@ -1427,7 +1434,8 @@ impl ClientSession {
         *lock(&self.inner.listen_cancel) = Some(c.clone());
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            let ctx = Ctx::from_cancel(c);
+            // I3 fix round 2: a refused event ends this call alone.
+            let ctx = Ctx::from_cancel(c).with_stream_budget();
             let mut o = Obj::new();
             if let Some(m) = meta_bytes(&Meta::default(), inner.inject().as_deref()) {
                 o.raw("_meta", &m);

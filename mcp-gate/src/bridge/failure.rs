@@ -8,8 +8,8 @@
 //! tools-cache refusal is `deny:tools_cache` and leaves the session alone.
 //! I3's `deny:result_budget` (Rust only) is not decided here: forward.rs
 //! reads the call's own `Budget` first and answers through
-//! `Bridge::result_budget`, which keeps the session unless go-sdk
-//! failed the connection itself.
+//! `Bridge::result_budget`, which drops the session as Go's cancel
+//! path does.
 
 use super::identity::IdentityError;
 use super::serve::Bridge;
@@ -103,11 +103,11 @@ impl Bridge {
     /// found no room in the gate-wide pool, and the call was cancelled
     /// (Go's cancel path, `Budget::refuse`). `deny:result_budget`; a
     /// tools/call answers an isError result, other methods -32603, with
-    /// the fixed text. The session stays (main's ruling: no `l.broken`),
-    /// unless the transport failed it itself on the way (go-sdk's
-    /// `endCall` → `failConnection`: a cut JSON body on 2025-11-25), where
-    /// it is dropped as Go's cancel path drops it: its DELETE, and the next
-    /// call connects again.
+    /// the fixed text. Fix round 2 (main's ruled fallback, N1): the
+    /// session is dropped exactly as Go's cancel path drops it (failure()
+    /// → `l.broken`: go-sdk's Close, its DELETE on a stateful session),
+    /// so the next call judges as a fresh session does (no tools cache,
+    /// no R15 flag, a new handshake). A refused connect has no session.
     pub(crate) fn result_budget(
         &self,
         ev: &mut Event,
@@ -116,7 +116,7 @@ impl Bridge {
         cs: Option<&ClientSession>,
     ) -> HandlerResult {
         ev.decision = "deny:result_budget".to_string();
-        if let Some(cs) = cs.filter(|cs| cs.transport_failed()) {
+        if let Some(cs) = cs {
             l.broken(cs);
         }
         let text = super::identity::ERR_RESULT_BUDGET;

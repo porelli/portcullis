@@ -12,8 +12,9 @@
 //! result lease never waits ([`PoolLease::grow`] takes the bytes at once or
 //! refuses), so a call holding a body charge can't deadlock on its result;
 //! a body still waits up to `BudgetWait` and is refused 503 no later.
-//! A body or result lease with no call budget (the standalone stream)
-//! waits for room instead ([`PoolLease::grow_wait`]): it is never cut.
+//! A response no call's answer waits on (the standalone stream) waits for
+//! room up to `BudgetWait` instead ([`PoolLease::grow_within`], fix round
+//! 2: never without a deadline, always within a person's share).
 //!
 //! Fix round 1 (main's addition B1, deny-side): one person's bodies and
 //! results together hold at most [`PER_PERSON_CAP`] (one maximal body
@@ -563,9 +564,12 @@ impl PoolLease {
     }
 
     /// [`PoolLease::grow`] for a response no call waits on (the standalone
-    /// stream): it waits for room in the pool instead of refusing, so that
-    /// stream is never cut. False only past u32 or past the person's share.
-    pub async fn grow_wait(&mut self, raw: usize) -> bool {
+    /// stream, a call's stream that isn't its answer's): it waits for room
+    /// in the pool up to `wait` ([`BUDGET_WAIT`], fix round 2: never
+    /// without a deadline). False past u32, past the person's share (at
+    /// once: the share is never waited for) or at the deadline; nothing is
+    /// taken then (a dropped wait hands its permits back).
+    pub async fn grow_within(&mut self, raw: usize, wait: Duration) -> bool {
         let Some((n, total)) = self.weigh(raw) else {
             return false;
         };
@@ -575,13 +579,13 @@ impl PoolLease {
         if !self.take_share(n) {
             return false;
         }
-        match self.sem.acquire_many(n).await {
-            Ok(p) => {
+        match tokio::time::timeout(wait, self.sem.acquire_many(n)).await {
+            Ok(Ok(p)) => {
                 p.forget();
                 self.held = total;
                 true
             }
-            Err(_) => {
+            _ => {
                 self.give_share(n);
                 false
             }

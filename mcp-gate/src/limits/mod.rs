@@ -26,8 +26,8 @@ use crate::config::{
     self, FIXED_MAX_REQUEST_BYTES, FIXED_MAX_RESULT_BYTES, FIXED_UPSTREAM_TIMEOUT_S,
 };
 pub use inflight::{
-    charge, request_charge, Charge, InFlight, InFlightRefusal, Pool, PoolLease, MAX_BODY_CHARGE,
-    MAX_RESULT_CHARGE, PER_PERSON_CAP, POOL_BYTES, RESULT_FACTOR,
+    charge, request_charge, Charge, InFlight, InFlightRefusal, Pool, PoolLease, BUDGET_WAIT,
+    MAX_BODY_CHARGE, MAX_RESULT_CHARGE, PER_PERSON_CAP, POOL_BYTES, RESULT_FACTOR,
 };
 use rate::{sub, Duration, Nanos};
 use window::Window;

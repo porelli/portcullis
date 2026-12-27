@@ -1,11 +1,23 @@
 //! A companion whose `big` tools/call answer starts and never ends (the
-//! fix round 1 C1 cases, the same as the Go probe's): a JSON body, an SSE
-//! stream without event ids, or one with ids (a complete event first,
-//! then the unfinished answer). Everything else goes to a Rust SDK
-//! companion behind it. Each request is recorded as `METHOD [jsonrpc
-//! method [tool]]`, and `(big stream closed by the gate)` when the gate
-//! drops the unfinished answer.
+//! C1 cases, the same as the Go probes'): a JSON body, an SSE stream
+//! without event ids, or one with ids (a complete event first, then the
+//! unfinished answer). Everything else goes to a Rust SDK companion
+//! behind it. Each request is recorded as `METHOD [jsonrpc method
+//! [tool]]` (`seen`), and with its headers and body (`full`: the session
+//! id kept, the credential left out); `(big stream closed by the gate)`
+//! when the gate drops the unfinished answer.
+//!
+//! Options (fix round 2): `cut_connect` cuts the first `initialize` /
+//! `server/discover` answer the same way (m4, the Go probe's connect
+//! cut); `cache` lists the tools with a cache TTL and `hdr`'s
+//! `x-mcp-header` (N1: what a kept session would carry); `boom` answers
+//! 200 text/plain (an unsupported content type: deny:upstream, a
+//! Go-shaped session drop to compare with; a 5xx, and a 400 on 2026-07-28,
+//! are go-sdk's ErrRejected, which keeps the session);
+//! `big_standalone` holds alice's standalone GET and, on `push`, sends
+//! one large event on it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,10 +30,10 @@ use gocompat::http::server::{
     ServerOptions as HttpOptions,
 };
 use gocompat::http::{Answer, Header};
-use mcp_gate::mcpsdk::server::{BoxFuture, ToolHandler};
+use mcp_gate::mcpsdk::server::{BoxFuture, Middleware, ServerResult, ToolHandler};
 use mcp_gate::mcpsdk::streamable_client::RoundTrip;
 
-use super::fake_companion::{self, text_result, tool, Companion};
+use super::fake_companion::{self, any, text_result, tool, Companion};
 
 /// The unfinished answer's shape.
 #[derive(Clone, Copy, Debug)]
@@ -31,9 +43,27 @@ pub enum Shape {
     SseIds,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Opts {
+    pub cut_connect: bool,
+    pub cache: bool,
+    pub big_standalone: bool,
+}
+
+/// One request as the companion got it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub line: String,
+    /// Canonical key, value; sorted; no `Authorization`.
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
 pub struct Cut {
     pub port: u16,
     pub rec: Arc<Mutex<Vec<String>>>,
+    pub full: Arc<Mutex<Vec<Seen>>>,
+    pub push: Arc<tokio::sync::Notify>,
     _inner: Companion,
     task: tokio::task::JoinHandle<()>,
 }
@@ -48,13 +78,21 @@ impl Cut {
     pub fn seen(&self) -> Vec<String> {
         self.rec.lock().unwrap().clone()
     }
+
+    pub fn full(&self) -> Vec<Seen> {
+        self.full.lock().unwrap().clone()
+    }
 }
 
 struct Front {
     shape: Shape,
+    opts: Opts,
     inner: u16,
     http: HttpClient,
     rec: Arc<Mutex<Vec<String>>>,
+    full: Arc<Mutex<Vec<Seen>>>,
+    push: Arc<tokio::sync::Notify>,
+    connect_cut: AtomicBool,
 }
 
 /// Hop-by-hop and framing headers: each side's transport writes its own.
@@ -78,6 +116,23 @@ fn streamed() -> Reply {
     })
 }
 
+const NOTE: &str =
+    r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#;
+
+impl Front {
+    /// Holds the request until the gate goes away (recorded as `what`).
+    async fn hold(&self, req: &Request, what: &str, secs: u64) {
+        tokio::select! {
+            () = req.client_gone() => {
+                self.rec.lock().unwrap().push(format!("({what} closed by the gate)"));
+            }
+            () = tokio::time::sleep(Duration::from_secs(secs)) => {
+                self.rec.lock().unwrap().push(format!("({what} timed out)"));
+            }
+        }
+    }
+}
+
 impl HttpHandler for Front {
     fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
         Box::pin(async move {
@@ -91,12 +146,37 @@ impl HttpHandler for Front {
                     desc = format!("{desc} {n}");
                 }
             }
-            self.rec.lock().unwrap().push(desc);
-            if v["method"] == "tools/call" && v["params"]["name"] == "big" {
+            let mut headers: Vec<(String, String)> = Vec::new();
+            let mut alice = false;
+            for (k, vs) in req.header.iter() {
+                let ck = String::from_utf8_lossy(&gocompat::http::canonical_mime_header_key(k))
+                    .into_owned();
+                for val in vs {
+                    if ck == "Authorization" {
+                        alice = String::from_utf8_lossy(val).contains(super::ALICE_TOKEN);
+                        continue;
+                    }
+                    headers.push((ck.clone(), String::from_utf8_lossy(val).into_owned()));
+                }
+            }
+            headers.sort();
+            self.rec.lock().unwrap().push(desc.clone());
+            self.full.lock().unwrap().push(Seen {
+                line: desc,
+                headers,
+                body: String::from_utf8_lossy(&b).into_owned(),
+            });
+            let jm = v["method"].as_str().unwrap_or_default();
+            let connect = matches!(jm, "initialize" | "server/discover")
+                && self.opts.cut_connect
+                && !self.connect_cut.swap(true, Ordering::SeqCst);
+            if (jm == "tools/call" && v["params"]["name"] == "big") || connect {
                 let id = v["id"].to_string();
                 let fill = "r".repeat(256 << 10);
                 let mut w = body.writer();
-                let note = r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#;
+                if jm == "initialize" {
+                    w.header().set(b"Mcp-Session-Id", b"sid-cut");
+                }
                 let out = match self.shape {
                     Shape::Json => {
                         w.header().set(b"Content-Type", b"application/json");
@@ -106,24 +186,40 @@ impl HttpHandler for Front {
                     }
                     Shape::Sse => {
                         w.header().set(b"Content-Type", b"text/event-stream");
-                        format!("data: {note}\n\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{fill}")
+                        format!("data: {NOTE}\n\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{fill}")
                     }
                     Shape::SseIds => {
                         w.header().set(b"Content-Type", b"text/event-stream");
-                        format!("id: e1\ndata: {note}\n\nid: e2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{fill}")
+                        format!("id: e1\ndata: {NOTE}\n\nid: e2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{fill}")
                     }
                 };
                 w.write_header(200).await;
                 let _ = w.write(out.as_bytes()).await;
                 let _ = w.flush().await;
-                tokio::select! {
-                    () = req.client_gone() => {
-                        self.rec.lock().unwrap().push("(big stream closed by the gate)".to_string());
-                    }
-                    () = tokio::time::sleep(Duration::from_secs(8)) => {
-                        self.rec.lock().unwrap().push("(big stream timed out)".to_string());
-                    }
-                }
+                let what = if connect { "cut stream" } else { "big stream" };
+                self.hold(req, what, 8).await;
+                return streamed();
+            }
+            if jm == "tools/call" && v["params"]["name"] == "boom" {
+                let mut w = body.writer();
+                w.header().set(b"Content-Type", b"text/plain");
+                w.write_header(200).await;
+                let _ = w.write(b"boom").await;
+                return streamed();
+            }
+            if method == "GET" && alice && self.opts.big_standalone {
+                let mut w = body.writer();
+                w.header().set(b"Content-Type", b"text/event-stream");
+                w.write_header(200).await;
+                let _ = w.flush().await;
+                self.push.notified().await;
+                let big = format!(
+                    "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"info\",\"data\":\"{}\"}}}}\n\n",
+                    "s".repeat(300 << 10)
+                );
+                let _ = w.write(big.as_bytes()).await;
+                let _ = w.flush().await;
+                self.hold(req, "standalone", 30).await;
                 return streamed();
             }
             // Everything else: the SDK companion behind, streamed back.
@@ -190,8 +286,18 @@ impl HttpHandler for Front {
 
 /// A cut companion speaking `version`, its big answer of `shape`.
 pub async fn start(version: &str, shape: Shape) -> Cut {
-    let inner = fake_companion::start(&[version], |_, s| {
+    start_with(version, shape, Opts::default()).await
+}
+
+/// The `hdr` tool's schema: argument `a` bound to `Mcp-Param-A`.
+const HDR_SCHEMA: &str =
+    r#"{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}"#;
+
+/// `start` with `opts`.
+pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
+    let inner = fake_companion::start(&[version], move |rec, s| {
         s.add_tool(tool("big"), None).unwrap();
+        s.add_tool(tool("boom"), None).unwrap();
         // `slow`: a healthy call still running while another is refused.
         let h: ToolHandler = Arc::new(|_ctx, _req| -> BoxFuture<_> {
             Box::pin(async move {
@@ -200,11 +306,34 @@ pub async fn start(version: &str, shape: Shape) -> Cut {
             })
         });
         s.add_tool(tool("slow"), Some(h)).unwrap();
+        let mut hdr = tool("hdr");
+        hdr.input_schema = any(HDR_SCHEMA);
+        s.add_tool(hdr, Some(fake_companion::ok_tool(rec))).unwrap();
+        if opts.cache {
+            let list: &'static str = Box::leak(
+                format!(
+                    r#"{{"ttlMs":60000,"tools":[{{"name":"list_issues","inputSchema":{{"type":"object"}}}},{{"name":"hdr","inputSchema":{HDR_SCHEMA}}},{{"name":"big","inputSchema":{{"type":"object"}}}},{{"name":"boom","inputSchema":{{"type":"object"}}}}]}}"#
+                )
+                .into_boxed_str(),
+            );
+            let mw: Middleware = Arc::new(move |ctx, method, req, next| -> BoxFuture<_> {
+                if method == "tools/list" {
+                    return Box::pin(async move {
+                        Ok(Some(ServerResult::Raw(list.as_bytes().to_vec())))
+                    });
+                }
+                next(ctx, method, req)
+            });
+            s.add_receiving_middleware(mw);
+        }
     })
     .await;
     let rec: Arc<Mutex<Vec<String>>> = Arc::default();
+    let full: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let push = Arc::new(tokio::sync::Notify::new());
     let front = Front {
         shape,
+        opts,
         inner: inner.port,
         http: HttpClient::new(ClientConfig {
             name: "cut",
@@ -214,6 +343,9 @@ pub async fn start(version: &str, shape: Shape) -> Cut {
             ..ClientConfig::default()
         }),
         rec: rec.clone(),
+        full: full.clone(),
+        push: push.clone(),
+        connect_cut: AtomicBool::new(false),
     };
     let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = ln.local_addr().unwrap().port();
@@ -223,6 +355,8 @@ pub async fn start(version: &str, shape: Shape) -> Cut {
     Cut {
         port,
         rec,
+        full,
+        push,
         _inner: inner,
         task,
     }
