@@ -718,9 +718,9 @@ mod linux {
         /// The people peers (run.py start_peer: the wg_diff peer, here on
         /// raw packets) and the runtime their sockets live on.
         peers: BTreeMap<String, RawIp>,
-        /// The peers whose start handshake was answered: a later step of
-        /// theirs without a session is the replay's failure, never wg's
-        /// silence.
+        /// The peers whose start handshake the record has answered
+        /// (`raw_outcome`: these must keep a session, every other peer
+        /// must be refused).
         shook: std::collections::BTreeSet<String>,
         rt: tokio::runtime::Handle,
     }
@@ -770,27 +770,34 @@ mod linux {
             } else {
                 json!(self.rt.block_on(raw.handshake(Duration::from_secs(10))))
             };
-            if hs == true {
-                self.shook.insert(name.clone());
-            }
             self.peers.insert(name, raw);
             hs
         }
 
-        /// A raw step's own failure. A peer whose start handshake was
-        /// answered must have a session for every later step (else the
-        /// replay fails: its packet was never sent); one refused at start
-        /// (expired) or never started (unknown) has its step's handshake
-        /// refused again, which is what the wg_diff peer met too — its
-        /// wireguard-go sent nothing past the initiation — so that is the
-        /// step's deny, driven by the initiation the step sent.
-        fn raw_refused(&self, st: &Value, e: &RawFail) {
+        /// A raw step's result against what the record says of its peer
+        /// (`shook`: the recorded start handshakes). A peer whose start
+        /// handshake the record has answered must have a session for
+        /// every later step (`Some`; a failure fails the replay: its
+        /// packet was never sent). A peer the record has refused (expired)
+        /// or never tried (unknown) must be refused again (`None`, the
+        /// step's deny: the wg_diff peer's wireguard-go sent nothing past
+        /// the initiation, and this step sent one): a session for it is
+        /// Rust answering a peer Go refused, which fails the replay too.
+        fn raw_outcome<T>(&self, st: &Value, got: Result<T, RawFail>) -> Option<T> {
             let peer = st["peer"].as_str().unwrap();
-            assert!(
-                *e == RawFail::NoSession && !self.shook.contains(peer),
-                "diff_fixed: people/{}: {e} (peer {peer}, which handshook at start)",
-                st["name"].as_str().unwrap_or("?")
-            );
+            let step = st["name"].as_str().unwrap_or("?");
+            match (self.shook.contains(peer), got) {
+                (true, Ok(v)) => Some(v),
+                (true, Err(e)) => {
+                    panic!("diff_fixed: people/{step}: {e} (peer {peer}, which handshook at start)")
+                }
+                (false, Err(RawFail::NoSession)) => None,
+                (false, Err(e)) => panic!("diff_fixed: people/{step}: {e} (peer {peer})"),
+                (false, Ok(_)) => panic!(
+                    "diff_fixed: people/{step}: wg answered the handshake of {peer}, \
+                     a peer the record has refused or never tried (an allow-side difference)"
+                ),
+            }
         }
 
         /// The wg_diff peer's doTCP to 10.213.0.1:<port> (one chunk, no
@@ -817,14 +824,12 @@ mod linux {
                 idle_from_last: true,
                 connect_timeout: Duration::from_secs(3),
             };
-            match self.rt.block_on(r.tcp(&o)) {
-                Ok(t) if t.connect == "connected" => (true, t.recv, t.end.gvisor()),
-                Ok(t) => (false, Vec::new(), t.connect),
-                Err(e) => {
-                    self.raw_refused(st, &e);
-                    // doTCP: the dial times out with no handshake.
-                    (false, Vec::new(), "no_answer")
-                }
+            let got = self.rt.block_on(r.tcp(&o));
+            match self.raw_outcome(st, got) {
+                Some(t) if t.connect == "connected" => (true, t.recv, t.end.gvisor()),
+                Some(t) => (false, Vec::new(), t.connect),
+                // doTCP: the dial times out with no handshake.
+                None => (false, Vec::new(), "no_answer"),
             }
         }
 
@@ -1060,13 +1065,7 @@ mod linux {
                         &q,
                         Duration::from_millis(1500),
                     ));
-                    let replies = match got {
-                        Ok((replies, _)) => replies,
-                        Err(e) => {
-                            self.raw_refused(st, &e);
-                            Vec::new()
-                        }
-                    };
+                    let replies = self.raw_outcome(st, got).map_or_else(Vec::new, |g| g.0);
                     let replies: Vec<String> = replies.iter().map(hex::encode).collect();
                     json!({"replies": replies, "error": null})
                 }
@@ -1314,6 +1313,29 @@ mod linux {
         thread::sleep(Duration::from_secs(1));
         if metrics_get().is_none() {
             thread::sleep(Duration::from_secs(2));
+        }
+        // What the record says of each peer's start handshake (`shook`:
+        // the peers it answered). Every peer is in it; one started
+        // without a handshake (no_handshake) is recorded as not tried.
+        let recorded = steps
+            .iter()
+            .find(|r| r["action"]["do"] == "start")
+            .map(|r| r["rust"]["outcome"]["peers"].clone())
+            .unwrap_or(Value::Null);
+        for p in meta["peers"].as_array().into_iter().flatten() {
+            let n = p["name"].as_str().unwrap();
+            let hs = recorded.get(n).unwrap_or_else(|| {
+                panic!("diff_fixed: {name}: the start step records no handshake for {n}")
+            });
+            if p["no_handshake"] == true {
+                assert!(
+                    hs.is_null(),
+                    "diff_fixed: {name}: {n} has no_handshake but a recorded start handshake {hs}"
+                );
+            }
+            if *hs == true {
+                side.shook.insert(n.to_string());
+            }
         }
         // run.py Side.start: the peers, then the metrics base.
         let mut started = Map::new();

@@ -635,7 +635,7 @@ fn driven_field_errors(export: &Value) -> Vec<String> {
                 continue;
             }
             let check = match what {
-                "doc" => st.get("vpn").map(|_| ()).ok_or_else(|| s("no vpn")),
+                "doc" => vpn_spec(&st["vpn"]),
                 "sleep" => st["s"]
                     .as_f64()
                     .map(|_| ())
@@ -657,6 +657,78 @@ fn driven_field_errors(export: &Value) -> Vec<String> {
 
 fn s(x: &str) -> String {
     x.to_string()
+}
+
+/// A doc step's vpn.json spec, every field build_vpn reads
+/// (generators.vpn_doc's input): `valid_for` seconds, peers `{device,
+/// ip, key (a number or people / link), expires}`, providers `[id, edge
+/// port, gateway ip, ranges, refreshed, stale after]`, devices `[ip,
+/// provider, user, id, expires]`; the clock offsets are seconds or null.
+fn vpn_spec(spec: &Value) -> Result<(), String> {
+    let offset = |v: &Value, what: &str| -> Result<(), String> {
+        if v.is_null() || v.as_i64().is_some() {
+            Ok(())
+        } else {
+            Err(format!("vpn: {what}: {v} isn't seconds or null"))
+        }
+    };
+    let list = |v: &Value, what: &str| -> Result<Vec<Value>, String> {
+        match v {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(a) => Ok(a.clone()),
+            _ => Err(format!("vpn: {what} isn't a list")),
+        }
+    };
+    let string = |v: &Value, what: &str| -> Result<(), String> {
+        v.as_str()
+            .map(|_| ())
+            .ok_or_else(|| format!("vpn: {what}: {v} isn't a string"))
+    };
+    if !spec.is_object() {
+        return Err(format!("vpn: {spec} isn't a spec"));
+    }
+    offset(&spec["valid_for"], "valid_for")?;
+    if !spec["peers"].is_array() {
+        return Err(s("vpn: peers isn't a list"));
+    }
+    for p in list(&spec["peers"], "peers")? {
+        string(&p["device"], "peer device")?;
+        parsed::<Ipv4Addr>(&p, "ip").map_err(|e| format!("vpn: peer {e}"))?;
+        let key = &p["key"];
+        if !(key.as_u64().is_some() || matches!(key.as_str(), Some("people" | "link"))) {
+            return Err(format!("vpn: peer key {key} isn't a key number"));
+        }
+        offset(&p["expires"], "peer expires")?;
+    }
+    for p in list(&spec["providers"], "providers")? {
+        let f = p.as_array().filter(|a| a.len() == 6).ok_or_else(|| {
+            format!("vpn: provider {p} isn't [id, port, gateway, ranges, refreshed, stale]")
+        })?;
+        string(&f[0], "provider id")?;
+        f[1].as_u64()
+            .filter(|n| *n <= 65535)
+            .ok_or_else(|| format!("vpn: provider port {} isn't a port", f[1]))?;
+        string(&f[2], "provider gateway")?;
+        for r in list(&f[3], "provider ranges")? {
+            prefix(r.as_str().unwrap_or("")).map_err(|e| format!("vpn: provider {e}"))?;
+        }
+        offset(&f[4], "provider refreshed_at")?;
+        offset(&f[5], "provider stale_after")?;
+    }
+    for d in list(&spec["devices"], "devices")? {
+        let f = d
+            .as_array()
+            .filter(|a| a.len() == 5)
+            .ok_or_else(|| format!("vpn: device {d} isn't [ip, provider, user, id, expires]"))?;
+        for (i, what) in ["device ip", "device provider", "device user", "device id"]
+            .iter()
+            .enumerate()
+        {
+            string(&f[i], what)?;
+        }
+        offset(&f[4], "device expires")?;
+    }
+    Ok(())
 }
 
 /// A vpn-client probe's / dns query's fields (its argv).
@@ -759,6 +831,32 @@ fn every_driven_step_parses() {
     assert!(
         raw_check(&tcp4, Some(&kernel), false).is_err(),
         "no handshake before"
+    );
+    // The doc steps' specs: what build_vpn reads.
+    let ok = serde_json::json!({"devices": [], "providers": [], "valid_for": 3600,
+        "peers": [{"device": "a", "expires": null, "ip": "10.213.0.5", "key": 40}]});
+    assert!(vpn_spec(&ok).is_ok());
+    for (path, v, why) in [
+        ("/peers/0/key", serde_json::json!("nobody"), "key"),
+        ("/peers/0/ip", serde_json::json!("10.213.0"), "ip"),
+        ("/peers/0/expires", serde_json::json!("soon"), "expires"),
+        ("/peers", serde_json::json!(null), "peers"),
+        ("/valid_for", serde_json::json!("1h"), "valid_for"),
+        ("/providers", serde_json::json!([["p", 1, "g"]]), "provider"),
+        (
+            "/devices",
+            serde_json::json!([[1, "p", "u", "d", null]]),
+            "device ip",
+        ),
+    ] {
+        let mut bad = ok.clone();
+        *bad.pointer_mut(path).unwrap() = v;
+        let e = vpn_spec(&bad).unwrap_err();
+        assert!(e.contains(why), "{path}: {e}");
+    }
+    assert!(
+        vpn_spec(&Value::Null).is_err(),
+        "a doc step without its spec"
     );
 }
 
@@ -1361,8 +1459,11 @@ mod unix {
 
     // --- run.py's documents and the vpn-client ----------------------------
 
-    /// generators.vpn_doc through run.py build_vpn, at `now`.
-    fn build_vpn(spec: &Value, now: SystemTime) -> Vec<u8> {
+    /// generators.vpn_doc through run.py build_vpn, at `now`: a spec
+    /// `vpn_spec` refuses is an error (checked on every platform by
+    /// `driven_field_errors` first).
+    fn build_vpn(spec: &Value, now: SystemTime) -> Result<Vec<u8>, String> {
+        super::vpn_spec(spec)?;
         let at = |off: &Value| -> Value {
             off.as_i64().map_or(Value::Null, |s| {
                 let t = if s >= 0 {
@@ -1373,11 +1474,12 @@ mod unix {
                 Value::String(rfc(t))
             })
         };
+        // (vpn_spec checked every key: a name or a number.)
         let pubk = |k: &Value| -> String {
             let n = match k.as_str() {
                 Some("people") => 1,
                 Some("link") => 2,
-                _ => k.as_u64().unwrap(),
+                _ => k.as_u64().unwrap_or(0),
             };
             b64(&public(n))
         };
@@ -1385,7 +1487,7 @@ mod unix {
             .get("valid_for")
             .and_then(Value::as_i64)
             .unwrap_or(3600);
-        let peers = spec["peers"].as_array().unwrap();
+        let peers = spec["peers"].as_array().ok_or("vpn: peers isn't a list")?;
         let mut provs = vec![
             json!({"id": "builtin", "source": "builtin", "ranges": ["10.213.0.0/22"],
                                     "edge_port": 0, "gateway_ip": "", "stale": false}),
@@ -1400,7 +1502,7 @@ mod unix {
         let mut devs: Vec<Value> = peers
             .iter()
             .map(|p| {
-                let d = p["device"].as_str().unwrap();
+                let d = p["device"].as_str().unwrap_or("");
                 json!({"ip": p["ip"], "provider": "builtin", "user": format!("user-{d}"),
                        "device_id": d, "name": d, "expires": at(&p["expires"])})
             })
@@ -1424,9 +1526,9 @@ mod unix {
             "providers": provs,
             "devices": devs,
         });
-        let mut out = serde_json::to_vec_pretty(&doc).unwrap();
+        let mut out = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
         out.push(b'\n');
-        out
+        Ok(out)
     }
 
     /// run.py write_atomic.
@@ -1813,13 +1915,15 @@ mod unix {
             let kind = client.map_or("-", |n| clients[n]["kind"].as_str().unwrap());
             let outcome = match st["do"].as_str().unwrap() {
                 "doc" => {
-                    let spec = st
-                        .get("vpn")
-                        .unwrap_or_else(|| panic!("{name}/{step}: a people case's link.json"));
-                    write_atomic(
-                        &w.work.join("vpn-doc/vpn.json"),
-                        &build_vpn(spec, (w.now)()),
-                    );
+                    let doc = match build_vpn(&st["vpn"], (w.now)()) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            t.fails.push(format!("{name}/{step}: {e}"));
+                            t.replayed += 1;
+                            continue;
+                        }
+                    };
+                    write_atomic(&w.work.join("vpn-doc/vpn.json"), &doc);
                     thread::sleep(DOC_SETTLE);
                     json!({})
                 }
