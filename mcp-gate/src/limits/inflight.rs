@@ -12,6 +12,15 @@
 //! result lease never waits ([`PoolLease::grow`] takes the bytes at once or
 //! refuses), so a call holding a body charge can't deadlock on its result;
 //! a body still waits up to `BudgetWait` and is refused 503 no later.
+//! A body or result lease with no call budget (the standalone stream)
+//! waits for room instead ([`PoolLease::grow_wait`]): it is never cut.
+//!
+//! Fix round 1 (main's addition B1, deny-side): one person's bodies and
+//! results together hold at most [`PER_PERSON_CAP`] (one maximal body
+//! charge + one maximal result charge, 472 MiB), so condition 1 holds for
+//! one person on an idle gate and no person can take the whole pool. Past
+//! it a body is Go's 429 ([`InFlightRefusal::PersonBusy`], at once) and a
+//! result is refused like a full pool.
 //!
 //! The budget is x/sync v0.25.0's `semaphore.Weighted` as a tokio
 //! semaphore: both are FIFO (a large waiter at the head holds back smaller
@@ -39,6 +48,16 @@ pub const POOL_BYTES: i64 = 896 << 20;
 /// What a decoded upstream result holds per raw byte (Task 16's probe b:
 /// 28.2× on a 4 MB page of numbers).
 pub const RESULT_FACTOR: i64 = 28;
+/// One maximal body's charge: the request cap × [`BODY_FACTOR`] (24 MiB).
+pub const MAX_BODY_CHARGE: i64 = crate::config::FIXED_MAX_REQUEST_BYTES * BODY_FACTOR;
+/// One maximal result's charge: the result cap × [`RESULT_FACTOR`]
+/// (448 MiB).
+pub const MAX_RESULT_CHARGE: i64 = crate::config::FIXED_MAX_RESULT_BYTES * RESULT_FACTOR;
+/// I3 (main's ruling, deny-side): one person's share of the pool, bodies
+/// and results together: one maximal body and one maximal result (472
+/// MiB of the 896), so condition 1 still holds for a person alone. Past
+/// it a body is Go's 429 (`PersonBusy`), a result `deny:result_budget`.
+pub const PER_PERSON_CAP: i64 = MAX_BODY_CHARGE + MAX_RESULT_CHARGE;
 /// `BudgetWait`.
 pub const BUDGET_WAIT: Duration = Duration::from_secs(2);
 /// `minCharge`: what an empty or tiny body holds.
@@ -79,12 +98,61 @@ pub fn request_charge(content_length: i64, max: i64) -> i64 {
     }
 }
 
+/// Each person's weighted bytes held in the pool, bodies and results
+/// together ([`PER_PERSON_CAP`]). Cloning shares it.
+#[derive(Clone)]
+struct Shares {
+    held: Arc<Mutex<BTreeMap<Arc<str>, i64>>>,
+    cap: i64,
+}
+
+impl Shares {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<Arc<str>, i64>> {
+        match self.held.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        }
+    }
+
+    /// Takes `n` of `person`'s share, or nothing when that would pass the
+    /// cap.
+    fn take(&self, person: &Arc<str>, n: i64) -> bool {
+        let mut m = self.lock();
+        let cur = m.get(person).copied().unwrap_or(0);
+        match cur.checked_add(n) {
+            Some(t) if t <= self.cap => {
+                m.insert(Arc::clone(person), t);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn give(&self, person: &Arc<str>, n: i64) {
+        if n <= 0 {
+            return;
+        }
+        let mut m = self.lock();
+        let left = m.get(person).copied().unwrap_or(0).saturating_sub(n);
+        if left <= 0 {
+            m.remove(person);
+        } else {
+            m.insert(Arc::clone(person), left);
+        }
+    }
+
+    fn of(&self, person: &str) -> i64 {
+        self.lock().get(person).copied().unwrap_or(0)
+    }
+}
+
 struct Inner {
     per_person: i64,
     budget: Arc<Semaphore>,
     max: i64,
     wait: Duration,
     people: Mutex<BTreeMap<String, i64>>,
+    shares: Shares,
 }
 
 impl Inner {
@@ -154,6 +222,7 @@ impl InFlight {
                 max: pool.max,
                 wait,
                 people: Mutex::new(BTreeMap::new()),
+                shares: pool.shares,
             }),
         }
     }
@@ -163,6 +232,7 @@ impl InFlight {
         Pool {
             sem: self.inner.budget.clone(),
             max: self.inner.max,
+            shares: self.inner.shares.clone(),
         }
     }
 
@@ -199,6 +269,18 @@ impl InFlight {
         let deadline = now.checked_add(f.wait).unwrap_or(now);
         let charge = charge.min(f.max);
         let n = u32::try_from(charge.max(0)).unwrap_or(u32::MAX);
+        // I3's per-person cap (deny-side): no share left = Go's 429 at
+        // once. The share is held from here, given back on every path.
+        let person: Arc<str> = Arc::from(user);
+        if !f.shares.take(&person, i64::from(n)) {
+            drop(slot);
+            return Err(InFlightRefusal::PersonBusy);
+        }
+        let share = ShareHold {
+            shares: f.shares.clone(),
+            person: Some(Arc::clone(&person)),
+            n: i64::from(n),
+        };
         // x/sync's Acquire checks `done` first and, when the semaphore was
         // granted after the context ended ("Pretend we didn't"), gives the
         // tokens back and refuses. So the client going away and the
@@ -216,13 +298,16 @@ impl InFlight {
                 // The permits are this Charge's from now on, given back by
                 // shrink / drop (Go's Release calls).
                 p.forget();
+                share.disarm();
                 Ok(Charge {
                     f: self.inner.clone(),
                     user: slot.disarm(),
+                    person,
                     charge: Mutex::new(i64::from(n)),
                 })
             }
             None => {
+                drop(share);
                 drop(slot);
                 Err(InFlightRefusal::GateBusy)
             }
@@ -237,6 +322,28 @@ impl InFlight {
     /// The budget's free bytes (tests).
     pub fn available(&self) -> usize {
         self.inner.budget.available_permits()
+    }
+}
+
+/// A person's share taken while [`InFlight::admit`] waits: given back on
+/// drop unless the [`Charge`] took it over.
+struct ShareHold {
+    shares: Shares,
+    person: Option<Arc<str>>,
+    n: i64,
+}
+
+impl ShareHold {
+    fn disarm(mut self) {
+        self.person = None;
+    }
+}
+
+impl Drop for ShareHold {
+    fn drop(&mut self) {
+        if let Some(p) = self.person.take() {
+            self.shares.give(&p, self.n);
+        }
     }
 }
 
@@ -266,6 +373,8 @@ impl Drop for Slot {
 pub struct Charge {
     f: Arc<Inner>,
     user: String,
+    /// The person whose share the charge holds.
+    person: Arc<str>,
     charge: Mutex<i64>,
 }
 
@@ -289,7 +398,9 @@ impl Charge {
         let mut held = self.held();
         let c = charge(n);
         if c < *held {
-            self.f.release(held.saturating_sub(c));
+            let back = held.saturating_sub(c);
+            self.f.release(back);
+            self.f.shares.give(&self.person, back);
             *held = c;
         }
     }
@@ -305,6 +416,7 @@ impl Drop for Charge {
     fn drop(&mut self) {
         let c = *self.held();
         self.f.release(c);
+        self.f.shares.give(&self.person, c);
         self.f.leave(&self.user);
     }
 }
@@ -315,6 +427,7 @@ impl Drop for Charge {
 pub struct Pool {
     sem: Arc<Semaphore>,
     max: i64,
+    shares: Shares,
 }
 
 impl std::fmt::Debug for Pool {
@@ -330,21 +443,47 @@ impl Default for Pool {
 }
 
 impl Pool {
-    /// A pool of `bytes` weighted bytes (≤ the semaphore's maximum).
+    /// A pool of `bytes` weighted bytes (≤ the semaphore's maximum), each
+    /// person's share capped at [`PER_PERSON_CAP`].
     pub fn new(bytes: i64) -> Pool {
+        Pool::with_cap(bytes, PER_PERSON_CAP)
+    }
+
+    /// A pool whose per-person share is `cap` (tests).
+    pub fn with_cap(bytes: i64, cap: i64) -> Pool {
         let permits = usize::try_from(bytes.max(0)).unwrap_or(0);
         Pool {
             sem: Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS))),
             max: bytes,
+            shares: Shares {
+                held: Arc::default(),
+                cap,
+            },
         }
     }
 
-    /// An empty lease on the pool.
+    /// An empty lease on the pool, of no person's share.
     pub fn lease(&self) -> PoolLease {
         PoolLease {
             sem: self.sem.clone(),
+            share: None,
             held: 0,
         }
+    }
+
+    /// An empty lease on the pool that also takes `person`'s share
+    /// ([`PER_PERSON_CAP`]).
+    pub fn lease_for(&self, person: Option<&Arc<str>>) -> PoolLease {
+        PoolLease {
+            sem: self.sem.clone(),
+            share: person.map(|p| (self.shares.clone(), Arc::clone(p))),
+            held: 0,
+        }
+    }
+
+    /// The weighted bytes `person` holds now, bodies and results (tests).
+    pub fn share_of(&self, person: &str) -> i64 {
+        self.shares.of(person)
     }
 
     /// The pool's free bytes.
@@ -363,6 +502,8 @@ impl Pool {
 #[must_use = "dropping the lease gives its bytes back at once"]
 pub struct PoolLease {
     sem: Arc<Semaphore>,
+    /// The person whose share the lease also takes (a call's result).
+    share: Option<(Shares, Arc<str>)>,
     held: u32,
 }
 
@@ -373,41 +514,83 @@ impl std::fmt::Debug for PoolLease {
 }
 
 impl PoolLease {
-    /// Takes `raw` × [`RESULT_FACTOR`] more bytes at once, never waiting
-    /// (I3 condition 2): false = the pool has no room (nothing taken).
-    pub fn grow(&mut self, raw: usize) -> bool {
-        let Some(n) = u64::try_from(raw)
+    /// `raw` × [`RESULT_FACTOR`], and the new total (None: past u32).
+    fn weigh(&self, raw: usize) -> Option<(u32, u32)> {
+        let n = u64::try_from(raw)
             .ok()
             .and_then(|r| r.checked_mul(RESULT_FACTOR.unsigned_abs()))
-            .and_then(|n| u32::try_from(n).ok())
-        else {
+            .and_then(|n| u32::try_from(n).ok())?;
+        Some((n, self.held.checked_add(n)?))
+    }
+
+    fn take_share(&self, n: u32) -> bool {
+        match &self.share {
+            Some((s, p)) => s.take(p, i64::from(n)),
+            None => true,
+        }
+    }
+
+    fn give_share(&self, n: u32) {
+        if let Some((s, p)) = &self.share {
+            s.give(p, i64::from(n));
+        }
+    }
+
+    /// Takes `raw` × [`RESULT_FACTOR`] more bytes at once, never waiting
+    /// (I3 condition 2): false = the pool, or the person's share
+    /// ([`PER_PERSON_CAP`]), has no room (nothing taken).
+    pub fn grow(&mut self, raw: usize) -> bool {
+        let Some((n, total)) = self.weigh(raw) else {
             return false;
         };
         if n == 0 {
             return true;
         }
-        let Some(total) = self.held.checked_add(n) else {
+        if !self.take_share(n) {
             return false;
-        };
+        }
         match self.sem.try_acquire_many(n) {
             Ok(p) => {
                 p.forget();
                 self.held = total;
                 true
             }
-            Err(_) => false,
+            Err(_) => {
+                self.give_share(n);
+                false
+            }
+        }
+    }
+
+    /// [`PoolLease::grow`] for a response no call waits on (the standalone
+    /// stream): it waits for room in the pool instead of refusing, so that
+    /// stream is never cut. False only past u32 or past the person's share.
+    pub async fn grow_wait(&mut self, raw: usize) -> bool {
+        let Some((n, total)) = self.weigh(raw) else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        if !self.take_share(n) {
+            return false;
+        }
+        match self.sem.acquire_many(n).await {
+            Ok(p) => {
+                p.forget();
+                self.held = total;
+                true
+            }
+            Err(_) => {
+                self.give_share(n);
+                false
+            }
         }
     }
 
     /// The bytes held.
     pub fn bytes(&self) -> u32 {
         self.held
-    }
-
-    /// Moves `other`'s bytes into this lease.
-    pub fn absorb(&mut self, mut other: PoolLease) {
-        self.held = self.held.saturating_add(other.held);
-        other.held = 0;
     }
 }
 
@@ -417,6 +600,7 @@ impl Drop for PoolLease {
             if let Ok(n) = usize::try_from(self.held) {
                 self.sem.add_permits(n);
             }
+            self.give_share(self.held);
         }
     }
 }

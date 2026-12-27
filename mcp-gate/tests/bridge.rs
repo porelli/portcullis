@@ -532,10 +532,19 @@ async fn leaver_mid_stream_cut() {
             assert_ne!(e.decision, "allow", "{e:?}");
         }
     }
-    let after: Vec<String> = up.rec.methods_of(ALICE_TOKEN)[alice_at_cut..].to_vec();
+    // Exactly one DELETE per closed link (her two pooled links), nothing
+    // else.
     assert!(
-        !after.is_empty() && after.iter().all(|m| m == "DELETE"),
-        "alice's upstream requests after the cut: {after:?}"
+        eventually(5, || up.rec.methods_of(ALICE_TOKEN).len()
+            >= alice_at_cut + 2)
+        .await
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after: Vec<String> = up.rec.methods_of(ALICE_TOKEN)[alice_at_cut..].to_vec();
+    assert_eq!(
+        after,
+        ["DELETE", "DELETE"],
+        "alice's upstream requests after the cut"
     );
     call(&csb, "list_issues", None).await.unwrap();
     h.bridge.drop_user("bob").await;

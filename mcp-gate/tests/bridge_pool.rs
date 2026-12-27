@@ -17,16 +17,33 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mcp_gate::limits::{charge, InFlight, InFlightRefusal, Pool, POOL_BYTES, RESULT_FACTOR};
-use mcp_gate::mcpsdk::server::{BoxFuture, ToolHandler};
+use mcp_gate::limits::{
+    charge, InFlight, InFlightRefusal, Pool, MAX_BODY_CHARGE, MAX_RESULT_CHARGE, PER_PERSON_CAP,
+    POOL_BYTES, RESULT_FACTOR,
+};
+use mcp_gate::mcpsdk::client::{
+    Client, ClientCapabilities, ClientOptions, ElicitationCapabilities, ElicitationHandler,
+};
+use mcp_gate::mcpsdk::protocol::{ElicitParams, ElicitResult, Implementation};
+use mcp_gate::mcpsdk::server::{BoxFuture, Middleware, ServerResult, ToolHandler};
+use mcp_gate::mcpsdk::streamable_client::{
+    BoxFuture as SdkBoxFuture, RoundTrip, RtBody, RtError, RtResponse, Transport,
+};
 
 use support::fake_companion::{self, text_result, tool};
-use support::{call, ctx10, eventually, result_text, snapshot, v, Harness, GITEA_UP};
+use support::{
+    call, ctx10, cut_companion, eventually, result_text, snapshot, v, ClientOpts, Harness, GITEA_UP,
+};
 
 /// The accepted pin's case `name`.
 fn pin(name: &str) -> serde_json::Value {
+    pin_in("bridge_i3_result_budget.json", name)
+}
+
+/// Case `name` of the accepted pin `file`.
+fn pin_in(file: &str, name: &str) -> serde_json::Value {
     let p = format!(
-        "{}/tests/vectors/accepted/bridge_i3_result_budget.json",
+        "{}/tests/vectors/accepted/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
@@ -112,6 +129,109 @@ async fn body_refused_after_two_seconds_when_results_fill_the_pool() {
         .is_ok());
 }
 
+/// B1 (fix round 1): one person's share is one maximal body charge and
+/// one maximal result charge: 472 of the 896 MiB.
+#[test]
+fn per_person_cap_is_one_max_body_and_one_max_result() {
+    assert_eq!(MAX_BODY_CHARGE, 24 << 20);
+    assert_eq!(MAX_RESULT_CHARGE, 448 << 20);
+    assert_eq!(PER_PERSON_CAP, MAX_BODY_CHARGE + MAX_RESULT_CHARGE);
+    assert_eq!(PER_PERSON_CAP, 472 << 20);
+    let c = pin("one person past the share");
+    assert_eq!(c["rust"]["cap_bytes"], PER_PERSON_CAP);
+}
+
+/// B1: condition 1 holds for one person on an idle gate; past the share
+/// a result is refused at once (the bridge's deny:result_budget) and a
+/// body is Go's 429 refusal (`PersonBusy`); another person still fits;
+/// everything is given back.
+#[tokio::test]
+async fn per_person_share() {
+    let f = InFlight::new();
+    let pool = f.pool();
+    let alice: Arc<str> = Arc::from("alice");
+    let bob: Arc<str> = Arc::from("bob");
+    let body = f
+        .admit("alice", charge(8 << 20), std::future::pending())
+        .await
+        .expect("the maximal body");
+    let mut res = pool.lease_for(Some(&alice));
+    assert!(res.grow(16 << 20), "the maximal result");
+    assert_eq!(pool.share_of("alice"), PER_PERSON_CAP);
+    let mut more = pool.lease_for(Some(&alice));
+    assert!(!more.grow(1), "a result past the share");
+    assert_eq!(more.bytes(), 0);
+    assert_eq!(
+        f.admit("alice", charge(1), std::future::pending())
+            .await
+            .err(),
+        Some(InFlightRefusal::PersonBusy),
+        "a body past the share: Go's 429"
+    );
+    assert_eq!(
+        pool.share_of("alice"),
+        PER_PERSON_CAP,
+        "refusals take nothing"
+    );
+    let b = f
+        .admit("bob", charge(8 << 20), std::future::pending())
+        .await
+        .expect("bob's body");
+    let mut bres = pool.lease_for(Some(&bob));
+    assert!(bres.grow(8 << 20), "bob's result");
+    drop((body, res, more, b, bres));
+    assert_eq!(pool.share_of("alice"), 0);
+    assert_eq!(pool.share_of("bob"), 0);
+    assert_eq!(pool.available(), POOL_BYTES as usize);
+}
+
+/// B1 through the bridge: a result past the person's share (the pool
+/// itself has room) is `deny:result_budget` with the pinned text; the
+/// share comes back and a small call still works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn result_past_the_share_through_bridge() {
+    let up = fake_companion::start(&[], move |_, s| {
+        s.add_tool(tool("big"), Some(big_tool(200 << 10))).unwrap();
+    })
+    .await;
+    // A 64 MiB pool, a 2 MiB share: 200 KiB × 28 fits the pool, not the
+    // share.
+    let pool = Pool::with_cap(64 << 20, 2 << 20);
+    let p2 = pool.clone();
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
+        c.pool = p2;
+    })
+    .await;
+    let want = pin("one person past the share");
+    let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    let r = call(&cs, "big", None).await.unwrap();
+    assert!(r.is_error);
+    assert_eq!(
+        serde_json::json!(result_text(&r)),
+        want["rust"]["result"]["text"]
+    );
+    let size = pool.size() as usize;
+    assert!(
+        eventually(5, || pool.available() == size
+            && pool.share_of("alice") == 0)
+        .await
+    );
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    let d: Vec<_> = h
+        .event_list()
+        .into_iter()
+        .filter(|e| e.tool == "big")
+        .map(|e| e.decision)
+        .collect();
+    assert_eq!(
+        serde_json::json!(d),
+        serde_json::json!([want["rust"]["result"]["decision"]])
+    );
+}
+
 fn big_tool(text_len: usize) -> ToolHandler {
     Arc::new(move |_ctx, _req| -> BoxFuture<_> {
         Box::pin(async move { Ok(text_result(&"r".repeat(text_len))) })
@@ -132,7 +252,7 @@ async fn result_budget_refusal_through_bridge() {
     let pool = Pool::new(2 << 20);
     let p2 = pool.clone();
     let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
-        c.pool = Some(p2);
+        c.pool = p2;
     })
     .await;
     let size = pool.size() as usize;
@@ -164,6 +284,34 @@ async fn result_budget_refusal_through_bridge() {
         .map(|e| e.decision)
         .collect();
     assert_eq!(d, ["deny:result_budget", "deny:result_budget"]);
+    // Minor 5: the whole access-log line of the refusal (time and
+    // duration fixed), as gate.go's act writes an event.
+    let e = h
+        .event_list()
+        .into_iter()
+        .find(|e| e.tool == "big")
+        .unwrap();
+    let ln = mcp_gate::accesslog::Line {
+        time: gocompat::gotime::Time::from_unix(1_798_675_200, 0),
+        user: e.user.clone(),
+        client: e.client.clone(),
+        resource: e.resource.clone(),
+        instance: e.instance.clone(),
+        companion: e.companion.clone(),
+        via: e.via.clone(),
+        method: e.method.clone(),
+        tool: e.tool.clone(),
+        args_sha256: e.args_sha256(),
+        decision: e.decision.clone(),
+        upstream_status: e.upstream_status,
+        duration_ms: 0,
+        confirmation_id: e.confirmation.clone(),
+    };
+    let got = mcp_gate::accesslog::encode(&ln, &[], gocompat::gotime::Time::from_unix(0, 0));
+    assert_eq!(
+        serde_json::json!(String::from_utf8(got).unwrap()),
+        pin("tools/call result over the pool")["rust"]["access_log_line"]
+    );
     assert!(eventually(5, || pool.available() == size).await);
 
     // Any other method: -32603 (a tools page with a 200 KiB description).
@@ -177,7 +325,7 @@ async fn result_budget_refusal_through_bridge() {
     let pool2 = Pool::new(2 << 20);
     let p3 = pool2.clone();
     let h2 = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up2.port)], |c| {
-        c.pool = Some(p3);
+        c.pool = p3;
     })
     .await;
     let want_l = pin("tools/list result over the pool");
@@ -193,6 +341,281 @@ async fn result_budget_refusal_through_bridge() {
     assert!(up2.rec.called().is_empty());
     let size2 = pool2.size() as usize;
     assert!(eventually(5, || pool2.available() == size2).await);
+}
+
+/// What the companion receives after a refused `big` call and on the next
+/// call, as the Go probe recorded it for a person cancelling that call.
+async fn cut_case(
+    ver: &str,
+    shape: cut_companion::Shape,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let up = cut_companion::start(ver, shape).await;
+    let pool = Pool::new(2 << 20);
+    let p2 = pool.clone();
+    let sn = snapshot(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |c| c.pool = p2).await;
+    let (cs, rt) = h.connect("alice", v("2025-11-25")).await;
+    let r = match call(&cs, "list_issues", None).await {
+        Ok(r) => r,
+        Err(e) => panic!(
+            "warm call: {} seen={:?} ev={:?} st={:?} logs={:?} calls={:?}",
+            e.text(),
+            up.seen(),
+            h.event_list()
+                .iter()
+                .map(|e| format!("{} {} {}", e.method, e.decision, e.upstream_status))
+                .collect::<Vec<_>>(),
+            rt.statuses.lock().unwrap(),
+            h.logs.lock().unwrap(),
+            rt.tool_calls()
+        ),
+    };
+    assert_eq!(result_text(&r), "ok list_issues");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = up.seen().len();
+    let r = call(&cs, "big", None).await.unwrap();
+    assert!(r.is_error);
+    assert_eq!(
+        result_text(&r),
+        mcp_gate::bridge::identity::ERR_RESULT_BUDGET
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let cut = up.seen();
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues", "{ver} {shape:?}");
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let all = up.seen();
+    let size = pool.size() as usize;
+    assert!(eventually(5, || pool.available() == size).await);
+    let ev: Vec<String> = h
+        .event_list()
+        .iter()
+        .map(|e| {
+            format!(
+                "{} {} {} {}",
+                e.method, e.tool, e.decision, e.upstream_status
+            )
+        })
+        .collect();
+    (cut[before..].to_vec(), all[cut.len()..].to_vec(), ev)
+}
+
+/// C1 (fix round 1, main's ruling): a result-budget refusal is the
+/// caller cancelling that call, on Go's own cancel path, and nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn budget_refusal_is_the_calls_cancel() {
+    use cut_companion::Shape;
+    let strs = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect()
+    };
+    for ver in ["2025-11-25", "2026-07-28"] {
+        for (shape, label) in [
+            (Shape::Json, "json"),
+            (Shape::Sse, "sse"),
+            (Shape::SseIds, "sse with event ids"),
+        ] {
+            let name = format!("{ver} {label}");
+            let c = pin_in("bridge_i3_budget_cancel.json", &name);
+            let (cut, next, ev) = cut_case(ver, shape).await;
+            assert_eq!(cut, strs(&c["rust"]["after_cut"]), "{name}: after the cut");
+            assert_eq!(next, strs(&c["rust"]["next_call"]), "{name}: the next call");
+            assert_eq!(
+                ev,
+                [
+                    "tools/call list_issues allow 200".to_string(),
+                    format!("tools/call big {}", c["rust"]["decision"].as_str().unwrap()),
+                    "tools/call list_issues allow 200".to_string(),
+                ],
+                "{name}"
+            );
+            // Every message is one Go sends for that cancelled call, in
+            // Go's order; Go's racy ones may be absent.
+            let go_cut = strs(&c["go"]["after_cut"]);
+            let racy = strs(&c["go"]["go_racy"]);
+            let required: Vec<String> = go_cut
+                .iter()
+                .filter(|m| !racy.contains(m))
+                .cloned()
+                .collect();
+            let mut at = 0;
+            for m in &cut {
+                let i = go_cut
+                    .get(at..)
+                    .and_then(|r| r.iter().position(|g| g == m))
+                    .unwrap_or_else(|| panic!("{name}: {m} is not in Go's list {go_cut:?}"));
+                at += i + 1;
+            }
+            let go_next = strs(&c["go"]["next_call"]);
+            for m in &next {
+                assert!(
+                    go_next.contains(m),
+                    "{name}: {m} is not in Go's {go_next:?}"
+                );
+            }
+            // The standalone stream is never reopened and the call never
+            // resumed.
+            for m in cut.iter().chain(&next).filter(|m| m.as_str() == "GET") {
+                assert!(
+                    next.first().is_some_and(|f| f == "POST initialize"),
+                    "{name}: a {m} outside a new handshake"
+                );
+            }
+            assert!(!cut
+                .iter()
+                .chain(&next)
+                .any(|m| m == "POST subscriptions/listen"));
+            // Rust leaves out none of Go's messages but the DELETE Go's
+            // bridge adds (l.broken) and Go's racy ones.
+            let go_sdk_failed = ver == "2025-11-25" && label == "json";
+            for m in &required {
+                if m == "DELETE" && !go_sdk_failed {
+                    continue;
+                }
+                assert!(cut.contains(m), "{name}: Go's {m} missing");
+            }
+        }
+    }
+}
+
+/// I2 (fix round 1): the refusal is the refused call's own state. A
+/// healthy call on the same link while another is refused is answered
+/// and logged allow, and the refused call is the one logged
+/// deny:result_budget, whichever starts or ends first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn budget_refusal_is_per_call() {
+    for (ver, big_first) in [
+        ("2025-11-25", false),
+        ("2025-11-25", true),
+        ("2026-07-28", false),
+        ("2026-07-28", true),
+    ] {
+        let up = cut_companion::start(ver, cut_companion::Shape::Sse).await;
+        let pool = Pool::new(2 << 20);
+        let p2 = pool.clone();
+        let sn = snapshot(
+            |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+            false,
+        );
+        let h = Harness::new(sn, &[(GITEA_UP, up.port)], |c| c.pool = p2).await;
+        let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+        let r = call(&cs, "list_issues", None).await.unwrap();
+        assert_eq!(result_text(&r), "ok list_issues");
+        let (slow, big) = if big_first {
+            let big = call(&cs, "big", None);
+            let slow = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                call(&cs, "slow", None).await
+            };
+            let (b, s) = tokio::join!(big, slow);
+            (s, b)
+        } else {
+            let slow = call(&cs, "slow", None);
+            let big = async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                call(&cs, "big", None).await
+            };
+            tokio::join!(slow, big)
+        };
+        let (slow, big) = (slow.unwrap(), big.unwrap());
+        assert!(!slow.is_error, "{ver} {big_first}");
+        assert_eq!(result_text(&slow), "ok slow");
+        assert!(big.is_error);
+        assert_eq!(
+            result_text(&big),
+            mcp_gate::bridge::identity::ERR_RESULT_BUDGET
+        );
+        let ev: Vec<(String, String)> = h
+            .event_list()
+            .iter()
+            .map(|e| (e.tool.clone(), e.decision.clone()))
+            .collect();
+        let of = |t: &str| -> Vec<&str> {
+            ev.iter()
+                .filter(|(tool, _)| tool == t)
+                .map(|(_, d)| d.as_str())
+                .collect()
+        };
+        assert_eq!(of("slow"), ["allow"], "{ver} {big_first} {ev:?}");
+        assert_eq!(of("big"), ["deny:result_budget"], "{ver} {big_first}");
+        // The link is still the same session: the next call goes straight
+        // through, no new handshake.
+        let n = up.seen().len();
+        let r = call(&cs, "list_issues", None).await.unwrap();
+        assert_eq!(result_text(&r), "ok list_issues");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            &up.seen()[n..],
+            ["POST tools/call list_issues"],
+            "{ver} {big_first}"
+        );
+    }
+}
+
+/// The standalone stream has no budget: with the pool full its event
+/// waits for room, never cut, nothing sent upstream, and is handled once
+/// room frees (pinned in accepted/bridge_i3_budget_cancel.json).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn standalone_stream_waits_never_cut() {
+    let c = pin_in(
+        "bridge_i3_budget_cancel.json",
+        "standalone stream with the pool full",
+    );
+    assert_eq!(
+        c["rust"]["test"],
+        "mcp-gate/tests/bridge_pool.rs standalone_stream_waits_never_cut"
+    );
+    let up = fake_companion::start(&["2025-11-25"], |_, _| {}).await;
+    let pool = Pool::new(2 << 20);
+    let p2 = pool.clone();
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
+        c.pool = p2;
+    })
+    .await;
+    let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let lists = |up: &fake_companion::Companion| {
+        up.rec
+            .methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.as_str() == "tools/list")
+            .count()
+    };
+    let before = up.rec.http_methods();
+    assert_eq!(before.iter().filter(|m| m.as_str() == "GET").count(), 1);
+    let lists_before = lists(&up);
+    let size = pool.size() as usize;
+    let mut hog = pool.lease();
+    assert!(hog.grow(size / RESULT_FACTOR as usize));
+    assert!(pool.available() < 1024);
+    up.server
+        .add_tool(
+            tool("late"),
+            Some(support::fake_companion::ok_tool(&up.rec)),
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(up.rec.http_methods(), before, "nothing sent while waiting");
+    assert!(h.logs.lock().unwrap().is_empty());
+    drop(hog);
+    assert!(eventually(5, || pool.available() == size).await);
+    // The list_changed was handled: the next call reloads the tools.
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    assert_eq!(lists(&up), lists_before + 1);
+    let after = up.rec.http_methods();
+    assert_eq!(after.iter().filter(|m| m.as_str() == "GET").count(), 1);
+    assert_eq!(up.rec.deletes(), 0);
 }
 
 /// n1 / the hand-off: a call's stream of notifications (each event
@@ -223,7 +646,7 @@ async fn notification_stream_returns_the_pool_to_empty() {
     let pool = Pool::new(2 << 20);
     let p2 = pool.clone();
     let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
-        c.pool = Some(p2);
+        c.pool = p2;
     })
     .await;
     let (cs, _) = h.connect("alice", v("2025-11-25")).await;
@@ -239,4 +662,248 @@ async fn notification_stream_returns_the_pool_to_empty() {
         .decisions("tools/call")
         .iter()
         .any(|d| d == "deny:result_budget"));
+}
+
+/// A person whose reading of the `big` answer waits for `go`: the gate's
+/// write of it blocks once the socket buffers are full.
+struct SlowReader {
+    inner: Arc<support::ClientRt>,
+    go: Arc<tokio::sync::Semaphore>,
+}
+
+struct HeldBody {
+    inner: Box<dyn RtBody>,
+    go: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+struct Empty;
+
+impl RtBody for Empty {
+    fn next_chunk(
+        &mut self,
+        _deadline: Option<tokio::time::Instant>,
+    ) -> SdkBoxFuture<
+        '_,
+        Result<Option<zeroize::Zeroizing<Vec<u8>>>, gocompat::http::client::ClientError>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl RtBody for HeldBody {
+    fn next_chunk(
+        &mut self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> SdkBoxFuture<
+        '_,
+        Result<Option<zeroize::Zeroizing<Vec<u8>>>, gocompat::http::client::ClientError>,
+    > {
+        Box::pin(async move {
+            if let Some(g) = self.go.take() {
+                let _ = g.acquire().await;
+            }
+            self.inner.next_chunk(deadline).await
+        })
+    }
+}
+
+impl RoundTrip for SlowReader {
+    fn round_trip(
+        &self,
+        method: &'static str,
+        req: gocompat::http::client::Request,
+        deadline: Option<tokio::time::Instant>,
+    ) -> SdkBoxFuture<'static, Result<RtResponse, RtError>> {
+        let big = match &req.body {
+            gocompat::http::client::Body::InMemory(b)
+            | gocompat::http::client::Body::Opaque(b)
+            | gocompat::http::client::Body::Unknown(b) => {
+                String::from_utf8_lossy(b).contains(r#""name":"big""#)
+            }
+            gocompat::http::client::Body::None => false,
+        };
+        let fut = RoundTrip::round_trip(&*self.inner, method, req, deadline);
+        let go = self.go.clone();
+        Box::pin(async move {
+            let mut r = fut.await?;
+            if big {
+                let inner = std::mem::replace(&mut r.body, Box::new(Empty));
+                r.body = Box::new(HeldBody {
+                    inner,
+                    go: Some(go),
+                });
+            }
+            Ok(r)
+        })
+    }
+}
+
+/// Minor 1 (fix round 1): the answer's lease is held until the answer is
+/// written to the person, not only until it is decoded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lease_held_until_the_answer_is_written() {
+    let up = fake_companion::start(&[], move |_, s| {
+        s.add_tool(tool("big"), Some(big_tool(12 << 20))).unwrap();
+    })
+    .await;
+    let pool = Pool::default();
+    let p2 = pool.clone();
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
+        c.pool = p2;
+    })
+    .await;
+    let (_, rt) = h.connect("alice", v("2025-11-25")).await;
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let slow: Arc<dyn RoundTrip> = Arc::new(SlowReader {
+        inner: rt,
+        go: go.clone(),
+    });
+    let tr = Transport::with_round_trip(&format!("http://{}/mcp", h.addr), slow, 0).max_retries(-1);
+    let c = Client::new(
+        Implementation {
+            name: "person".to_string(),
+            version: "1".to_string(),
+            ..Implementation::default()
+        },
+        ClientOptions::default(),
+    );
+    let cs = c.connect(&ctx10(), &tr, "2025-11-25").await.unwrap();
+    let size = pool.size() as usize;
+    assert!(eventually(5, || pool.available() == size).await);
+    let task = tokio::spawn(async move {
+        let r = call(&cs, "big", None).await;
+        (cs, r)
+    });
+    // The result decoded (its charge taken), the write blocked.
+    let full = (12 << 20) * RESULT_FACTOR as usize;
+    assert!(eventually(10, || size - pool.available() >= full).await);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let held = size - pool.available();
+    assert!(held >= full, "held {held} while the answer is unwritten");
+    go.add_permits(1);
+    let (_cs, r) = task.await.unwrap();
+    let r = r.unwrap();
+    assert!(!r.is_error);
+    assert_eq!(result_text(&r).len(), 12 << 20);
+    assert!(eventually(5, || pool.available() == size).await);
+}
+
+/// I1 (fix round 1): responses that never become the answer — the
+/// annotation tools/list pages and the input rounds — are charged only
+/// while each is read. Three 11 MiB pages (a 2025-11-25 companion: on
+/// 2026-07-28 the tools cache caps a page at 3 MiB, R15) and three 11 MiB
+/// rounds (2026-07-28, input_required) — each 308 weighted MiB, any two
+/// together past one person's 472 MiB share, all six 66 MiB raw — pass
+/// on an idle gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pages_and_rounds_are_let_go_as_read() {
+    const PAD: usize = 11 << 20;
+    padded_call("2025-11-25", PAD, 0, 0).await;
+    padded_call("2026-07-28", 0, PAD, 3).await;
+}
+
+/// A `rounds` call to a companion speaking `ver` whose three annotation
+/// pages carry `page_pad` bytes and whose input rounds `round_pad` bytes.
+async fn padded_call(ver: &'static str, page_pad: usize, round_pad: usize, rounds: usize) {
+    let pages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pg = pages.clone();
+    let up = fake_companion::start(&[ver], move |_, s| {
+        let mw: Middleware = Arc::new(move |ctx, method, req, next| -> BoxFuture<_> {
+            if method == "tools/list" {
+                pg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let p: serde_json::Value = req
+                .params
+                .as_deref()
+                .and_then(|p| serde_json::from_slice(p).ok())
+                .unwrap_or_default();
+            let schema = r#"{"type":"object"}"#;
+            let pad = "p".repeat(page_pad);
+            let body = if method == "tools/list" {
+                match p["cursor"].as_str().unwrap_or_default() {
+                    "" => format!(r#"{{"tools":[{{"name":"pad1","description":"{pad}","inputSchema":{schema}}}],"nextCursor":"2"}}"#),
+                    "2" => format!(r#"{{"tools":[{{"name":"pad2","description":"{pad}","inputSchema":{schema}}}],"nextCursor":"3"}}"#),
+                    "3" => format!(r#"{{"tools":[{{"name":"pad3","description":"{pad}","inputSchema":{schema}}}],"nextCursor":"4"}}"#),
+                    _ => format!(r#"{{"tools":[{{"name":"rounds","inputSchema":{schema}}}]}}"#),
+                }
+            } else if method == "tools/call" && p["name"] == "rounds" {
+                let n = match p["requestState"].as_str().unwrap_or_default() {
+                    "" => 0,
+                    s => s.trim_start_matches('r').parse::<usize>().unwrap(),
+                };
+                let next_state = format!("r{}", n + 1);
+                let pad = "p".repeat(round_pad);
+                if n == rounds {
+                    r#"{"content":[{"type":"text","text":"DONE"}]}"#.to_string()
+                } else {
+                    format!(
+                        r#"{{"content":[{{"type":"text","text":"{pad}"}}],"inputRequests":{{"f":{{"method":"elicitation/create","params":{{"mode":"form","message":"name?","requestedSchema":{{"type":"object","properties":{{"name":{{"type":"string"}}}}}}}}}}}},"requestState":"{next_state}","resultType":"input_required"}}"#
+                    )
+                }
+            } else {
+                return next(ctx, method, req);
+            };
+            Box::pin(async move { Ok(Some(ServerResult::Raw(body.into_bytes()))) })
+        });
+        s.add_receiving_middleware(mw);
+    })
+    .await;
+    let sn = snapshot(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    // The default pool (896 MiB) and share (472 MiB): an idle gate.
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |_| {}).await;
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a2 = asked.clone();
+    let person: ElicitationHandler = Arc::new(move |_ctx, _p: ElicitParams| {
+        a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            let mut c = std::collections::BTreeMap::new();
+            c.insert("name".to_string(), fake_companion::any(r#""Al""#));
+            Ok(ElicitResult {
+                action: "accept".to_string(),
+                content: gocompat::json::GoMap(Some(c)),
+                ..ElicitResult::default()
+            })
+        })
+    });
+    let (cs, _) = h
+        .connect(
+            "alice",
+            ClientOpts {
+                version: "2025-11-25".to_string(),
+                opts: Some(ClientOptions {
+                    capabilities: ClientCapabilities {
+                        elicitation: Some(ElicitationCapabilities {
+                            form: true,
+                            url: true,
+                        }),
+                    },
+                    elicitation_handler: Some(person),
+                    ..ClientOptions::default()
+                }),
+                ..ClientOpts::default()
+            },
+        )
+        .await;
+    let r = call(&cs, "rounds", None).await.unwrap();
+    assert!(
+        !r.is_error,
+        "{}",
+        result_text(&r).get(..200).unwrap_or_default()
+    );
+    assert_eq!(result_text(&r), "DONE");
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::SeqCst),
+        rounds,
+        "{ver}"
+    );
+    assert_eq!(
+        pages.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "{ver}: every annotation page read"
+    );
+    drop(up);
+    assert!(!h.decisions("").iter().any(|d| d == "deny:result_budget"));
 }

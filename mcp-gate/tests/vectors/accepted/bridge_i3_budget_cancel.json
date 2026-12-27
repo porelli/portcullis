@@ -1,0 +1,109 @@
+{
+  "class": "I3",
+  "what": "What the companion receives after a deny:result_budget refusal (fix round 1, main's ruling: the refusal is the caller cancelling that call, on Go's own cancel path, and nothing else). Go has no result budget, so the nearest Go behaviour is a person cancelling the same call mid-answer; the go lists are that, recorded by a throwaway go-sdk probe (a 2025-11-25 person session, the companion's big answer started and never finished; two runs, the same lists). The rust lists are what the cut companion records for the refusal (tests/support/cut_companion.rs). Every rust message is one the go list has, in the same order; the standalone stream (2025-11-25: the GET; 2026-07-28: subscriptions/listen) is never reopened after a refusal, and on the call stream there is no Last-Event-ID resume, with or without event ids. Rust keeps the session where Go's bridge drops it on a cancel (failure() -> l.broken: a DELETE on 2025-11-25, then a new handshake on both versions), except where go-sdk itself fails the connection on the cancelled read (2025-11-25 JSON body, canFailIndependently false: Go's DELETE and handshake, kept). go_racy: a message Go sends on some runs only (go-sdk's asynchronous notifications/cancelled racing the connection's close). Each list is the companion's record, 'METHOD [jsonrpc method [tool]]'; '(big stream closed by the gate)' is the companion seeing the gate drop the unfinished answer",
+  "test": "mcp-gate/tests/bridge_pool.rs budget_refusal_is_the_calls_cancel",
+  "cases": [
+    {
+      "name": "2025-11-25 json",
+      "go_allows": true,
+      "go": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled", "DELETE"],
+        "go_racy": ["POST notifications/cancelled"],
+        "next_call": ["POST initialize", "GET", "POST notifications/initialized", "POST tools/call list_issues"],
+        "decision": "deny:upstream 502"
+      },
+      "rust": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "DELETE"],
+        "next_call": ["POST initialize", "GET", "POST notifications/initialized", "POST tools/call list_issues"],
+        "decision": "deny:result_budget 200"
+      }
+    },
+    {
+      "name": "2025-11-25 sse",
+      "go_allows": true,
+      "go": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled", "DELETE"],
+        "go_racy": ["POST notifications/cancelled"],
+        "next_call": ["POST initialize", "GET", "POST notifications/initialized", "POST tools/call list_issues"],
+        "decision": "deny:upstream 502"
+      },
+      "rust": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "next_call": ["POST tools/call list_issues"],
+        "decision": "deny:result_budget 200"
+      }
+    },
+    {
+      "name": "2025-11-25 sse with event ids",
+      "go_allows": true,
+      "go": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled", "DELETE"],
+        "go_racy": ["POST notifications/cancelled"],
+        "next_call": ["POST initialize", "GET", "POST notifications/initialized", "POST tools/call list_issues"],
+        "decision": "deny:upstream 502"
+      },
+      "rust": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "next_call": ["POST tools/call list_issues"],
+        "decision": "deny:result_budget 200"
+      }
+    },
+    {
+      "name": "2026-07-28 json",
+      "go_allows": true,
+      "go": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "go_racy": [],
+        "next_call": ["POST server/discover", "POST subscriptions/listen", "POST tools/call list_issues"],
+        "next_call_unordered": true,
+        "decision": "deny:upstream 502"
+      },
+      "rust": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "next_call": ["POST tools/call list_issues"],
+        "decision": "deny:result_budget 200"
+      }
+    },
+    {
+      "name": "2026-07-28 sse",
+      "go_allows": true,
+      "go": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "go_racy": [],
+        "next_call": ["POST server/discover", "POST subscriptions/listen", "POST tools/call list_issues"],
+        "next_call_unordered": true,
+        "decision": "deny:upstream 502"
+      },
+      "rust": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "next_call": ["POST tools/call list_issues"],
+        "decision": "deny:result_budget 200"
+      }
+    },
+    {
+      "name": "2026-07-28 sse with event ids",
+      "go_allows": true,
+      "go": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "go_racy": [],
+        "next_call": ["POST server/discover", "POST subscriptions/listen", "POST tools/call list_issues"],
+        "next_call_unordered": true,
+        "decision": "deny:upstream 502"
+      },
+      "rust": {
+        "after_cut": ["POST tools/call big", "(big stream closed by the gate)", "POST notifications/cancelled"],
+        "next_call": ["POST tools/call list_issues"],
+        "decision": "deny:result_budget 200"
+      }
+    },
+    {
+      "name": "standalone stream with the pool full",
+      "go_allows": true,
+      "go": "the standalone stream's event decoded and handled at once (no budget)",
+      "rust": {
+        "upstream": "nothing more: the GET stays open, no DELETE, no new GET; the event waits for room (never cut) and is handled once room frees",
+        "test": "mcp-gate/tests/bridge_pool.rs standalone_stream_waits_never_cut"
+      }
+    }
+  ]
+}

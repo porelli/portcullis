@@ -29,7 +29,7 @@ use crate::mcpsdk::client::{
 use crate::mcpsdk::protocol::ToolAnnotationsFields;
 use crate::mcpsdk::protocol::{ElicitParams, ElicitResult, Implementation, Tool, ToolAnnotations};
 use crate::mcpsdk::server::{self, RpcError, CODE_METHOD_NOT_FOUND};
-use crate::mcpsdk::streamable_client::{BoxFuture, RoundTrip, Transport};
+use crate::mcpsdk::streamable_client::{BoxFuture, Keep, RoundTrip, Transport};
 
 /// `elicitWait`: the bound on an elicitation relayed downstream (M6).
 pub const ELICIT_WAIT: Duration = Duration::from_secs(60);
@@ -229,8 +229,6 @@ struct LinkInner {
     st: Mutex<State>,
     ann: Mutex<Ann>,
     too_large: Arc<AtomicBool>,
-    /// I3: a response through this link found no room in the pool.
-    result_busy: Arc<AtomicBool>,
     next_inflight: AtomicU64,
 }
 
@@ -269,11 +267,8 @@ impl Link {
     pub fn new(deps: LinkDeps, user: &str, res: &Res<'_>, ss: Option<Arc<dyn Downstream>>) -> Link {
         let too_large = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&too_large);
-        let result_busy = Arc::new(AtomicBool::new(false));
-        let busy = Arc::clone(&result_busy);
         let idt = IdentityTransport::new(TransportOpts {
             pool: deps.pool.clone(),
-            busy: Some(Arc::new(move || busy.store(true, Ordering::SeqCst))),
             base: Arc::clone(&deps.base),
             snapshot: Arc::clone(&deps.snapshot),
             resource_url: res.url.clone(),
@@ -303,7 +298,6 @@ impl Link {
             }),
             ann: Mutex::new(Ann::default()),
             too_large,
-            result_busy,
             next_inflight: AtomicU64::new(1),
             deps,
         }))
@@ -329,12 +323,6 @@ impl Link {
     /// atomic step (a flag set meanwhile is never lost).
     pub fn take_too_large(&self) -> bool {
         self.0.too_large.swap(false, Ordering::SeqCst)
-    }
-
-    /// I3: whether a response through this link found no room in the
-    /// gate-wide pool since the last take (cleared in the same step).
-    pub fn take_result_budget(&self) -> bool {
-        self.0.result_busy.swap(false, Ordering::SeqCst)
     }
 
     /// When the link was last used.
@@ -645,9 +633,12 @@ impl Link {
                     return Err(AnnotationError::TooManyPages);
                 }
                 i = i.saturating_add(1);
+                // I3: a page is charged only while it is read here: it
+                // never becomes the answer (its lease drops with `page`).
+                let page = ctx.clone().with_keep(Keep::default());
                 let r = cs
                     .list_tools(
-                        ctx,
+                        &page,
                         &ListParams {
                             cursor: cursor.clone(),
                             ..ListParams::default()

@@ -112,10 +112,65 @@ pub trait RtBody: Send {
     fn take_lease(&mut self) -> Option<Lease> {
         None
     }
+
+    /// I3: the [`Budget`] of the call this body answers (`None`: no
+    /// call's, e.g. the standalone stream). Given by the client right
+    /// after the round trip, before the first read.
+    fn set_budget(&mut self, _budget: Option<Budget>) {}
 }
 
 /// A memory charge that lives as long as the value it covers (I3).
 pub type Lease = Box<dyn std::any::Any + Send + Sync>;
+
+/// I3: one call's share of the gate-wide pool. A response of the call
+/// that finds no room [`Budget::refuse`]s: the call's own context is
+/// cancelled (Go's cancel path for that call alone: its read ends, no
+/// reconnect, `notifications/cancelled`), and the refusal stays with the
+/// call ([`Budget::is_refused`]), never with its link.
+#[derive(Clone)]
+pub struct Budget(Arc<BudgetInner>);
+
+struct BudgetInner {
+    cancel: CancelCtx,
+    refused: std::sync::atomic::AtomicBool,
+    person: Option<Arc<str>>,
+}
+
+impl std::fmt::Debug for Budget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Budget")
+    }
+}
+
+impl Budget {
+    pub(crate) fn new(cancel: CancelCtx, person: Option<&str>) -> Budget {
+        Budget(Arc::new(BudgetInner {
+            cancel,
+            refused: std::sync::atomic::AtomicBool::new(false),
+            person: person.map(Arc::from),
+        }))
+    }
+
+    /// No room for one of the call's responses: the call is refused and
+    /// cancelled.
+    pub fn refuse(&self) {
+        self.0
+            .refused
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.cancel.cancel();
+    }
+
+    /// Whether one of the call's responses was refused.
+    pub fn is_refused(&self) -> bool {
+        self.0.refused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The person whose share of the pool the call's leases take
+    /// (`limits::PER_PERSON_CAP`).
+    pub fn person(&self) -> Option<&str> {
+        self.0.person.as_deref()
+    }
+}
 
 /// Charges kept until a request's answer is written (I3): the server's
 /// handler context holds one per request; a client call's context may
@@ -146,6 +201,21 @@ impl Keep {
             Err(p) => std::mem::take(&mut *p.into_inner()),
         };
         drop(v);
+    }
+
+    /// Hands every lease kept so far to `other` (the response that became
+    /// the answer: kept until the answer is written).
+    pub fn move_to(&self, other: &Keep) {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return;
+        }
+        let v = match self.0.lock() {
+            Ok(mut g) => std::mem::take(&mut *g),
+            Err(p) => std::mem::take(&mut *p.into_inner()),
+        };
+        for l in v {
+            other.push(l);
+        }
     }
 
     /// How many leases are kept (tests).
@@ -451,7 +521,7 @@ impl StreamConn {
     }
 
     /// `failure`.
-    fn failure(&self) -> Option<ClientError> {
+    pub(crate) fn failure(&self) -> Option<ClientError> {
         if self.failed.is_done() {
             lock(&self.failure).clone()
         } else {
@@ -602,11 +672,15 @@ impl StreamConn {
         // round trip that answers at the deadline (an identity refusal
         // from its own wait on the same deadline) wins over the context's
         // own error: biased, the round trip first.
-        tokio::select! {
+        let mut resp = tokio::select! {
             biased;
-            r = rt => r.map_err(|e| SendError::Do(http_error(method, &u, e))),
-            k = ctx.done() => Err(SendError::Do(ctx_url_error(method, &u, k))),
-        }
+            r = rt => r.map_err(|e| SendError::Do(http_error(method, &u, e)))?,
+            k = ctx.done() => return Err(SendError::Do(ctx_url_error(method, &u, k))),
+        };
+        // I3: the body charges the pool as the call's (its refusal is the
+        // call's alone).
+        resp.body.set_budget(ctx.budget().cloned());
+        Ok(resp)
     }
 
     /// `Write`.

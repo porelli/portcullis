@@ -66,7 +66,10 @@ n=0
 open=0
 while IFS= read -r t; do
   n=$((n + 1))
-  row="$(printf '%s\n' "$table" | awk -v t="$t" -F'|' '
+  # A here-string, never a pipe: awk exits at the first match, and a
+  # table past the pipe buffer (64 KiB) would make printf die of SIGPIPE
+  # (set -e + pipefail: a false failure).
+  row="$(awk -v t="$t" -F'|' '
     { c = $2; gsub(/^[ \t]+|[ \t]+$/, "", c) }
     c == "`" t "`" {
       r = $3; gsub(/^[ \t]+|[ \t]+$/, "", r)
@@ -74,7 +77,7 @@ while IFS= read -r t; do
       else if (r ~ /(^|[^A-Za-z])(TODO|PARTIAL)([^A-Za-z]|$)/) print "OPEN " r
       else print "OK"
       exit
-    }')"
+    }' <<< "$table")"
   case "$row" in
     OK) ;;
     OPEN\ *)

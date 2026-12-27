@@ -37,6 +37,31 @@ use crate::mcpsdk::server::{
     self, Request, ServerResult, ServerSession, CODE_INTERNAL, META_KEY_CLIENT_CAPABILITIES,
     META_KEY_PROTOCOL_VERSION,
 };
+use crate::mcpsdk::streamable_client::Keep;
+
+/// I3: the charges of one input round's result. [`Round::next`] lets the
+/// previous round's go (it was handled: its answers are in the next
+/// request); dropping it hands the last round's to the request's
+/// [`Keep`] (that result is the answer, or what is left of it).
+struct Round {
+    cur: Keep,
+    answer: Option<Keep>,
+}
+
+impl Round {
+    fn next(&mut self) {
+        self.cur.release();
+    }
+}
+
+impl Drop for Round {
+    fn drop(&mut self) {
+        match &self.answer {
+            Some(a) => self.cur.move_to(a),
+            None => self.cur.release(),
+        }
+    }
+}
 
 /// `mcp.ProtocolStateless`.
 const PROTOCOL_STATELESS: &str = "2026-07-28";
@@ -282,8 +307,19 @@ impl Bridge {
         };
         // Sessionless 2026-07-28: input goes down as input_required.
         let new_client = ss.id().is_empty();
+        // I3: each round's result is charged on its own; a round that
+        // asks for input is let go once the next round starts, and only
+        // the result that leaves this function (the answer) is kept until
+        // the answer is written.
+        let mut round = Round {
+            cur: Keep::default(),
+            answer: cctx.keep().cloned(),
+        };
         for _ in 0..MAX_INPUT_ROUNDS {
-            let mut res = cs.call_tool(cctx, &params).await.map_err(Fail::Client)?;
+            round.next();
+            let rctx = cctx.clone().with_keep(round.cur.clone());
+            let mut res = cs.call_tool(&rctx, &params).await.map_err(Fail::Client)?;
+            drop(rctx);
             // R12 (deny-only): a result go-sdk's server would label
             // input_required whose own resultType says otherwise.
             if res.mislabelled_input() {

@@ -14,6 +14,7 @@
     clippy::as_conversions
 )]
 
+pub mod cut_companion;
 pub mod fake_companion;
 pub mod fake_hub;
 pub mod jwks;
@@ -385,6 +386,10 @@ impl mcp_gate::mcpsdk::streamable_client::RtBody for TeeBody {
 
     fn take_lease(&mut self) -> Option<mcp_gate::mcpsdk::streamable_client::Lease> {
         self.inner.take_lease()
+    }
+
+    fn set_budget(&mut self, b: Option<mcp_gate::mcpsdk::streamable_client::Budget>) {
+        self.inner.set_budget(b);
     }
 }
 

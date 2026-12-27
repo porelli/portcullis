@@ -66,7 +66,7 @@ use super::server::{
     META_KEY_CLIENT_INFO, META_KEY_PROTOCOL_VERSION, META_KEY_SERVER_INFO, MISSING_PARAMS_OK,
     NOTIFICATION, V20241105, V20250326, V20250618, V20251125, V20260728,
 };
-use super::streamable_client::{self, Incoming, Keep, Lease, StreamConn, Transport};
+use super::streamable_client::{self, Budget, Incoming, Keep, Lease, StreamConn, Transport};
 
 /// `supportedProtocolVersions`, newest first.
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] =
@@ -423,6 +423,9 @@ pub struct Ctx {
     /// I3: where the charges of the results this context's calls decode
     /// are kept (the bridge's: the downstream request's).
     keep: Option<Keep>,
+    /// I3: the call's share of the pool (its responses' refusal cancels
+    /// this context alone).
+    budget: Option<Budget>,
 }
 
 impl Ctx {
@@ -430,6 +433,29 @@ impl Ctx {
     pub fn with_keep(mut self, k: Keep) -> Ctx {
         self.keep = Some(k);
         self
+    }
+
+    /// Where this context's calls keep their results' charges.
+    pub fn keep(&self) -> Option<&Keep> {
+        self.keep.as_ref()
+    }
+
+    /// I3: a child context (`context.WithCancel`) whose calls charge the
+    /// pool as `person`'s; a refused response cancels the child only.
+    pub fn with_budget(mut self, person: Option<&str>) -> (Ctx, Budget) {
+        let child = match &self.cancel {
+            Some(c) => c.child(),
+            None => CancelCtx::new(),
+        };
+        let b = Budget::new(child.clone(), person);
+        self.cancel = Some(child);
+        self.budget = Some(b.clone());
+        (self, b)
+    }
+
+    /// The call's [`Budget`].
+    pub(crate) fn budget(&self) -> Option<&Budget> {
+        self.budget.as_ref()
     }
 
     /// `context.Background()`.
@@ -467,6 +493,8 @@ impl Ctx {
             header_version: self.header_version.clone(),
             tool: self.tool.clone(),
             keep: self.keep.clone(),
+            // Nothing left to cancel: a response here waits for room.
+            budget: None,
         }
     }
 
@@ -1321,6 +1349,13 @@ impl ClientSession {
         self.inner.conn.t.session_id()
     }
 
+    /// Whether the transport failed the connection itself
+    /// (`failConnection`: go-sdk's `c.failure() != nil`), so every later
+    /// call through this session fails.
+    pub fn transport_failed(&self) -> bool {
+        self.inner.conn.t.failure().is_some()
+    }
+
     /// `Close`: the listen call cancelled, then the connection (DELETE).
     pub async fn close(&self) -> Option<ClientError> {
         if let Some(c) = lock(&self.inner.listen_cancel).take() {
@@ -1661,7 +1696,10 @@ impl ClientSession {
                 self.inner.tools_cache.mark_diverged();
                 return None;
             }
-            let r = self.list_tools(ctx, &p).await.ok()?;
+            // I3: a page's charge only while it is read here (it never
+            // becomes the answer).
+            let page = ctx.clone().with_keep(Keep::default());
+            let r = self.list_tools(&page, &p).await.ok()?;
             for t in r.tools.as_slice().iter().flatten() {
                 if t.name == name {
                     return Some(Arc::new(clone_tool(t)));

@@ -6,6 +6,10 @@
 //! unavailable (502 when a session existed, the session dropped, one
 //! stderr line). Before all of them, R15 (Rust only): the client's
 //! tools-cache refusal is `deny:tools_cache` and leaves the session alone.
+//! I3's `deny:result_budget` (Rust only) is not decided here: forward.rs
+//! reads the call's own `Budget` first and answers through
+//! `Bridge::result_budget`, which keeps the session unless go-sdk
+//! failed the connection itself.
 
 use super::identity::IdentityError;
 use super::serve::Bridge;
@@ -95,10 +99,15 @@ impl Fail {
 }
 
 impl Bridge {
-    /// I3 (deny-side: Go has no such pool): a response found no room in
-    /// the gate-wide pool. `deny:result_budget`; a tools/call answers an
-    /// isError result, other methods -32603, with the fixed text; the
-    /// session is dropped as for a result too large (its stream was cut).
+    /// I3 (deny-side: Go has no such pool): one of the call's responses
+    /// found no room in the gate-wide pool, and the call was cancelled
+    /// (Go's cancel path, `Budget::refuse`). `deny:result_budget`; a
+    /// tools/call answers an isError result, other methods -32603, with
+    /// the fixed text. The session stays (main's ruling: no `l.broken`),
+    /// unless the transport failed it itself on the way (go-sdk's
+    /// `endCall` → `failConnection`: a cut JSON body on 2025-11-25), where
+    /// it is dropped as Go's cancel path drops it: its DELETE, and the next
+    /// call connects again.
     pub(crate) fn result_budget(
         &self,
         ev: &mut Event,
@@ -107,7 +116,7 @@ impl Bridge {
         cs: Option<&ClientSession>,
     ) -> HandlerResult {
         ev.decision = "deny:result_budget".to_string();
-        if let Some(cs) = cs {
+        if let Some(cs) = cs.filter(|cs| cs.transport_failed()) {
             l.broken(cs);
         }
         let text = super::identity::ERR_RESULT_BUDGET;
@@ -167,9 +176,6 @@ impl Bridge {
             ev.decision = "deny:too_large".to_string();
             broken(cs);
             return Err(rpc_error(CODE_INTERNAL, "result too large"));
-        }
-        if l.take_result_budget() {
-            return self.result_budget(ev, method, l, cs);
         }
         if err.is_deadline() {
             ev.decision = "deny:timeout".to_string();

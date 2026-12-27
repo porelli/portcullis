@@ -349,11 +349,16 @@ impl Bridge {
         // values (`detach`).
         // I3: the results' charges are kept with the downstream request
         // until its answer is written.
-        let uctx = ClientCtx::from_cancel(ctx.cancel.clone()).with_keep(ctx.keep.clone());
+        // The call's own share of the pool: a response that finds no room
+        // cancels this call alone (Go's cancel path), never its link.
+        let (uctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
+            .with_keep(ctx.keep.clone())
+            .with_budget(Some(&ev.user));
         let res: Resource = r.r.clone();
         drop(sn);
         let cs = match l.session(&uctx).await {
             Ok(cs) => cs,
+            Err(_) if budget.is_refused() => return self.result_budget(ev, method, &l, None),
             Err(e) => return self.failure(ev, method, &res, &l, None, Fail::Link(e)),
         };
         ev.upstream_status = 200;
@@ -374,9 +379,9 @@ impl Bridge {
             )
             .await
         {
-            // I3: a response that found no room in the pool on the way
-            // (a resumed stream may still have answered) is refused.
-            Ok(_) if l.take_result_budget() => self.result_budget(ev, method, &l, Some(&cs)),
+            // I3: one of this call's responses found no room in the pool:
+            // the call was cancelled (whatever it answered) and is refused.
+            _ if budget.is_refused() => self.result_budget(ev, method, &l, Some(&cs)),
             Ok(out) => Ok(Some(out)),
             Err(f) => self.failure(ev, method, &res, &l, Some(&cs), f),
         }

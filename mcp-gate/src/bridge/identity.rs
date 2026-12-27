@@ -27,7 +27,9 @@ use crate::config::{CredKey, Res, Snapshot, KIND_COMPANION};
 use crate::hubapi::{self, HubError, MintRequest};
 use crate::limits::{Limits, Pool, PoolLease};
 use crate::mcpsdk::client::Ctx;
-use crate::mcpsdk::streamable_client::{BoxFuture, Lease, RoundTrip, RtBody, RtError, RtResponse};
+use crate::mcpsdk::streamable_client::{
+    BoxFuture, Budget, Lease, RoundTrip, RtBody, RtError, RtResponse,
+};
 use crate::singleflight::Group;
 
 /// `DefaultMintWait`: how long a request waits for a minted credential.
@@ -521,10 +523,9 @@ pub struct TransportOpts {
     /// Called when a response exceeds `max_bytes`.
     pub too_large: Option<Arc<dyn Fn() + Send + Sync>>,
     /// I3: the gate-wide pool every response's bytes are charged to (28×,
-    /// as they arrive, never waiting); `None` = no charge.
+    /// as they arrive; a call's never waiting, its refusal the call's
+    /// [`Budget`]'s); `None` = no charge.
     pub pool: Option<Pool>,
-    /// Called when the pool had no room for a response's bytes.
-    pub busy: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Inner {
@@ -538,7 +539,6 @@ struct Inner {
     max_bytes: u64,
     too_large: Option<Arc<dyn Fn() + Send + Sync>>,
     pool: Option<Pool>,
-    busy: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Identity of the last request: only for the session's DELETE.
     last: Mutex<Option<Headers>>,
 }
@@ -581,7 +581,6 @@ impl IdentityTransport {
             max_bytes: o.max_bytes,
             too_large: o.too_large,
             pool: o.pool,
-            busy: o.busy,
             last: Mutex::new(None),
         }))
     }
@@ -777,7 +776,8 @@ impl Inner {
                 mirror: SseMirror::default(),
                 ended: false,
                 busy: false,
-                on_busy: self.busy.clone(),
+                budget: None,
+                person: None,
             });
         }
         Ok(resp)
@@ -795,8 +795,15 @@ pub const ERR_RESULT_BUDGET: &str =
 /// including its blank line), handed on by [`RtBody::take_lease`] with the
 /// event's message, so a long stream doesn't build up charges; an event
 /// the parser skips (comments, fields without a value) gives its bytes
-/// back at its blank line (n1). No room = the body ends with
-/// [`ERR_RESULT_BUDGET`] (never a partial result) and `on_busy` runs.
+/// back at its blank line (n1).
+///
+/// A call's response (its [`Budget`]: the client sets it before the first
+/// read) also takes the person's share ([`crate::limits::PER_PERSON_CAP`]);
+/// no room = [`Budget::refuse`]: the call's own context is cancelled, so
+/// the client takes Go's cancel path for that call alone (no reconnect,
+/// `notifications/cancelled`), and the body ends with
+/// [`ERR_RESULT_BUDGET`] (never a partial result). A response of no call
+/// (the standalone stream) waits for room instead: never cut.
 struct PoolCharge {
     body: Box<dyn RtBody>,
     pool: Pool,
@@ -806,7 +813,8 @@ struct PoolCharge {
     mirror: SseMirror,
     ended: bool,
     busy: bool,
-    on_busy: Option<Arc<dyn Fn() + Send + Sync>>,
+    budget: Option<Budget>,
+    person: Option<Arc<str>>,
 }
 
 /// `mcpsdk::sse::Parser`'s event boundaries without its buffers: lines end
@@ -928,27 +936,37 @@ impl PoolCharge {
     fn refuse(&mut self) -> HttpError {
         if !self.busy {
             self.busy = true;
-            if let Some(f) = &self.on_busy {
-                f();
+            if let Some(b) = &self.budget {
+                b.refuse();
             }
         }
         HttpError::Text(ERR_RESULT_BUDGET.as_bytes().to_vec())
     }
 
+    /// `raw` more bytes of the current lease: at once or refused for a
+    /// call's response, waiting for room for any other.
+    async fn grow(&mut self, raw: usize) -> bool {
+        if self.budget.is_some() {
+            self.cur.grow(raw)
+        } else {
+            self.cur.grow_wait(raw).await
+        }
+    }
+
     /// Charges `c`, splitting an SSE chunk at its events' ends.
-    fn charge(&mut self, c: &[u8]) -> bool {
+    async fn charge(&mut self, c: &[u8]) -> bool {
         if !self.sse {
-            return self.cur.grow(c.len());
+            return self.grow(c.len()).await;
         }
         let mut run = 0usize;
         for &b in c {
             run = run.saturating_add(1);
             if let Some(yields) = self.mirror.feed(b) {
-                if !self.cur.grow(run) {
+                if !self.grow(run).await {
                     return false;
                 }
                 run = 0;
-                let next = self.pool.lease();
+                let next = self.pool.lease_for(self.person.as_ref());
                 let ev = std::mem::replace(&mut self.cur, next);
                 if yields {
                     self.done.push_back(ev);
@@ -956,7 +974,7 @@ impl PoolCharge {
                 // else: a skipped event's bytes go back now (n1).
             }
         }
-        self.cur.grow(run)
+        self.grow(run).await
     }
 }
 
@@ -974,7 +992,7 @@ impl RtBody for PoolCharge {
                 self.ended = true;
                 return Ok(None);
             };
-            if !self.charge(&c) {
+            if !self.charge(&c).await {
                 return Err(self.refuse());
             }
             Ok(Some(c))
@@ -983,17 +1001,24 @@ impl RtBody for PoolCharge {
 
     fn take_lease(&mut self) -> Option<Lease> {
         if !self.sse {
-            let next = self.pool.lease();
+            let next = self.pool.lease_for(self.person.as_ref());
             return Some(Box::new(std::mem::replace(&mut self.cur, next)));
         }
         if let Some(l) = self.done.pop_front() {
             return Some(Box::new(l));
         }
         if self.ended {
-            let next = self.pool.lease();
+            let next = self.pool.lease_for(self.person.as_ref());
             return Some(Box::new(std::mem::replace(&mut self.cur, next)));
         }
         None
+    }
+
+    fn set_budget(&mut self, budget: Option<Budget>) {
+        // Before any read: the current lease is still empty.
+        self.person = budget.as_ref().and_then(|b| b.person().map(Arc::from));
+        self.cur = self.pool.lease_for(self.person.as_ref());
+        self.budget = budget;
     }
 }
 

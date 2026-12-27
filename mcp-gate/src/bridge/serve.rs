@@ -58,15 +58,18 @@ pub struct Config {
     pub now: Option<Clock>,
     /// Go's standard logger (`log.Printf`); None = `gocompat::log::printf`.
     pub log: Option<config::Log>,
-    /// I3: the gate-wide memory pool (the server's `InFlight::pool()`, so
-    /// the bodies and the decoded results share it). None = a pool of the
-    /// bridge's own of `limits::POOL_BYTES` (tests).
-    pub pool: Option<Pool>,
+    /// I3: the gate-wide memory pool. Required: the server's
+    /// `InFlight::pool()`, so the bodies and the decoded results share ONE
+    /// pool (a second pool would double the gate's memory bound).
+    pub pool: Pool,
     /// R8 / E2 (tests): start as if the RNG had failed, with no cursor
     /// key, so every non-empty cursor both ways is refused.
     pub no_cursor_key: bool,
 }
 
+/// Tests only: production builds every field, so the pool can't be left
+/// to a default of its own.
+#[cfg(feature = "test-hooks")]
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -82,7 +85,7 @@ impl Default for Config {
             max_result_bytes: 0,
             now: None,
             log: None,
-            pool: None,
+            pool: Pool::default(),
             no_cursor_key: false,
         }
     }
@@ -274,7 +277,7 @@ impl Bridge {
             cfg.mint_wait,
             cfg.mint_poll,
         ));
-        let pool = cfg.pool.clone().unwrap_or_default();
+        let pool = cfg.pool.clone();
         let cursor_key = if cfg.no_cursor_key {
             None
         } else {
