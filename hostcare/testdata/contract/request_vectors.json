@@ -1,0 +1,190 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "reboot_now",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "reboot_window",
+   "doc": {
+    "v": 1,
+    "id": "0a1b2c3d4e5f6071",
+    "kind": "reboot_window",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "cli:pc"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "at now + 4 min (accepted)",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:09:30Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "at now + 6 min (future)",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:11:30Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "future"
+  },
+  {
+   "name": "id uppercase",
+   "doc": {
+    "v": 1,
+    "id": "3F9A0C1D2E4B5A69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_id"
+  },
+  {
+   "name": "id 15 characters",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a6",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_id"
+  },
+  {
+   "name": "kind reboot_later",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_later",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_kind"
+  },
+  {
+   "name": "at with an offset",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T11:05:00+01:00",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "actor with a space",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "al ice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_actor"
+  },
+  {
+   "name": "parse: unknown key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIiwiY29tbWFuZCI6InJlYm9vdCJ9"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "parse: missing key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImFjdG9yIjoiYWxpY2UifQ=="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "parse: null key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjpudWxsLCJhdCI6IjIwMjYtMTItMjdUMTA6MDU6MDBaIiwiYWN0b3IiOiJhbGljZSJ9"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "parse: duplicate key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJpZCI6IjBhMWIyYzNkNGU1ZjYwNzEiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "parse: trailing data",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn14"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "trailing_data"
+  },
+  {
+   "name": "parse: 1024 bytes (at the cap)",
+   "doc": {
+    "raw_b64": "eyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgInYiOjEsImlkIjoiM2Y5YTBjMWQyZTRiNWE2OSIsImtpbmQiOiJyZWJvb3Rfbm93IiwiYXQiOiIyMDI2LTEyLTI3VDEwOjA1OjAwWiIsImFjdG9yIjoiYWxpY2UifQ=="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "parse: 1025 bytes",
+   "doc": {
+    "raw_b64": "eyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "too_large"
+  },
+  {
+   "name": "parse: v 2",
+   "doc": {
+    "raw_b64": "eyJ2IjoyLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIn0="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_version"
+  }
+ ]
+}

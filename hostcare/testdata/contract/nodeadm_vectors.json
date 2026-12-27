@@ -1,0 +1,1225 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "GET: an enabled node",
+   "route": "GET /node/v1/hostcare",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {
+     "n1": {
+      "v": 1,
+      "id": "5e6f7a8b9c0d1e2f",
+      "kind": "reboot_window",
+      "at": "2026-04-24T18:00:00Z",
+      "actor": "alice"
+     }
+    },
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": true,
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "request": {
+     "v": 1,
+     "id": "5e6f7a8b9c0d1e2f",
+     "kind": "reboot_window",
+     "at": "2026-04-24T18:00:00Z",
+     "actor": "alice"
+    },
+    "running_ops": {
+     "v": 1,
+     "written_at": "2026-04-25T00:05:10Z",
+     "ops": []
+    },
+    "op_lock": false,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   }
+  },
+  {
+   "name": "GET: a node in nodes_off",
+   "route": "GET /node/v1/hostcare",
+   "node": "n2",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": [
+      "n2"
+     ]
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": false,
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "request": null,
+    "running_ops": {
+     "v": 1,
+     "written_at": "2026-04-25T00:05:10Z",
+     "ops": []
+    },
+    "op_lock": false,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   }
+  },
+  {
+   "name": "GET: cluster off, no settings yet",
+   "route": "GET /node/v1/hostcare",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": false,
+     "settings": null,
+     "nodes_off": []
+    },
+    "running_ops": null,
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": false,
+    "settings": null,
+    "request": null,
+    "running_ops": null,
+    "op_lock": false,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   }
+  },
+  {
+   "name": "GET: another node holds a window (op_lock), the Hub's ops 11 min old (null)",
+   "route": "GET /node/v1/hostcare",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-24T23:54:30Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-24T23:54:20Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {
+     "n3": {
+      "since": "2026-04-24T23:55:00Z",
+      "until": "2026-04-25T01:55:00Z"
+     }
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": true,
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "request": null,
+    "running_ops": null,
+    "op_lock": true,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   }
+  },
+  {
+   "name": "status: its own server",
+   "route": "POST /node/v1/hostcare/status",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "v": 1,
+    "server": "n1",
+    "carrier": "kubernetes",
+    "written_at": "2026-04-25T00:05:12Z",
+    "version": "0.1.0",
+    "tz": "Europe/Rome",
+    "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+    "uptime_seconds": 604800,
+    "os": {
+     "id": "ubuntu",
+     "version_id": "24.04",
+     "pretty_name": "Ubuntu 24.04.4 LTS",
+     "family": "ubuntu",
+     "eol_date": "2029-05-31",
+     "eol_state": "supported",
+     "next_step": null
+    },
+    "settings": {
+     "source": "nodeadm",
+     "seq": 3,
+     "effective": {
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security"
+     },
+     "refused": null
+    },
+    "updates": {
+     "tool": "unattended-upgrades",
+     "security_pending": 1,
+     "other_pending": 4,
+     "held": [
+      {
+       "name": "k3s",
+       "candidate": "1.37.3+k3s1"
+      }
+     ],
+     "checked_at": "2026-04-25T00:05:05Z",
+     "auto_last_run_at": "2026-04-20T06:25:41Z",
+     "auto_last_result": "ok"
+    },
+    "reboot": {
+     "required": true,
+     "since": "2026-04-18T06:30:00Z",
+     "reasons": [
+      "kernel",
+      "reboot_required_file"
+     ],
+     "running_kernel": "6.8.0-106-generic",
+     "newest_kernel": "6.8.0-107-generic",
+     "services": [],
+     "window_next": {
+      "start": "2026-04-25T00:00:00Z",
+      "end": "2026-04-25T03:00:00Z"
+     },
+     "scheduled": {
+      "at": "2026-04-25T00:00:00Z",
+      "kind": "auto",
+      "announced_at": "2026-04-18T06:30:00Z",
+      "sign_in_down": false
+     },
+     "postponed": null,
+     "hold": null,
+     "last": null,
+     "request": null
+    },
+    "checks": [
+     {
+      "id": "run",
+      "severity": "ok",
+      "text": "the run finished",
+      "value": null
+     },
+     {
+      "id": "disk_root",
+      "severity": "ok",
+      "text": "55 % free",
+      "value": 0.55
+     },
+     {
+      "id": "disk_data",
+      "severity": "ok",
+      "text": "38 % free on /var/lib/rancher",
+      "value": 0.38
+     },
+     {
+      "id": "boot_space",
+      "severity": "ok",
+      "text": "same filesystem as /",
+      "value": 0.55
+     },
+     {
+      "id": "time_sync",
+      "severity": "ok",
+      "text": "synchronised (NTP)",
+      "value": null
+     },
+     {
+      "id": "failed_units",
+      "severity": "ok",
+      "text": "no failed unit",
+      "value": 0
+     },
+     {
+      "id": "os_eol",
+      "severity": "ok",
+      "text": "Ubuntu 24.04 is supported until 2029-05-31",
+      "value": null
+     },
+     {
+      "id": "reboot_pending",
+      "severity": "note",
+      "text": "a reboot is scheduled for 2026-04-25 02:00",
+      "value": null
+     },
+     {
+      "id": "updates_tool",
+      "severity": "ok",
+      "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+      "value": null
+     }
+    ],
+    "kernel": {
+     "groups": [],
+     "dropped": 0,
+     "since": "2026-04-18T06:28:00Z"
+    },
+    "fixes": [
+     {
+      "id": "package_cache",
+      "at": "2026-04-19T09:00:11Z",
+      "result": "skipped",
+      "detail": null,
+      "freed_bytes": null
+     }
+    ],
+    "maintenance": {
+     "state": "granted",
+     "until": "2026-04-25T02:04:40Z",
+     "why": null
+    }
+   },
+   "status": 204,
+   "answer": null
+  },
+  {
+   "name": "status: another node's server",
+   "route": "POST /node/v1/hostcare/status",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "v": 1,
+    "server": "n2",
+    "carrier": "kubernetes",
+    "written_at": "2026-04-25T00:05:12Z",
+    "version": "0.1.0",
+    "tz": "Europe/Rome",
+    "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+    "uptime_seconds": 604800,
+    "os": {
+     "id": "ubuntu",
+     "version_id": "24.04",
+     "pretty_name": "Ubuntu 24.04.4 LTS",
+     "family": "ubuntu",
+     "eol_date": "2029-05-31",
+     "eol_state": "supported",
+     "next_step": null
+    },
+    "settings": {
+     "source": "nodeadm",
+     "seq": 3,
+     "effective": {
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security"
+     },
+     "refused": null
+    },
+    "updates": {
+     "tool": "unattended-upgrades",
+     "security_pending": 1,
+     "other_pending": 4,
+     "held": [
+      {
+       "name": "k3s",
+       "candidate": "1.37.3+k3s1"
+      }
+     ],
+     "checked_at": "2026-04-25T00:05:05Z",
+     "auto_last_run_at": "2026-04-20T06:25:41Z",
+     "auto_last_result": "ok"
+    },
+    "reboot": {
+     "required": true,
+     "since": "2026-04-18T06:30:00Z",
+     "reasons": [
+      "kernel",
+      "reboot_required_file"
+     ],
+     "running_kernel": "6.8.0-106-generic",
+     "newest_kernel": "6.8.0-107-generic",
+     "services": [],
+     "window_next": {
+      "start": "2026-04-25T00:00:00Z",
+      "end": "2026-04-25T03:00:00Z"
+     },
+     "scheduled": {
+      "at": "2026-04-25T00:00:00Z",
+      "kind": "auto",
+      "announced_at": "2026-04-18T06:30:00Z",
+      "sign_in_down": false
+     },
+     "postponed": null,
+     "hold": null,
+     "last": null,
+     "request": null
+    },
+    "checks": [
+     {
+      "id": "run",
+      "severity": "ok",
+      "text": "the run finished",
+      "value": null
+     },
+     {
+      "id": "disk_root",
+      "severity": "ok",
+      "text": "55 % free",
+      "value": 0.55
+     },
+     {
+      "id": "disk_data",
+      "severity": "ok",
+      "text": "38 % free on /var/lib/rancher",
+      "value": 0.38
+     },
+     {
+      "id": "boot_space",
+      "severity": "ok",
+      "text": "same filesystem as /",
+      "value": 0.55
+     },
+     {
+      "id": "time_sync",
+      "severity": "ok",
+      "text": "synchronised (NTP)",
+      "value": null
+     },
+     {
+      "id": "failed_units",
+      "severity": "ok",
+      "text": "no failed unit",
+      "value": 0
+     },
+     {
+      "id": "os_eol",
+      "severity": "ok",
+      "text": "Ubuntu 24.04 is supported until 2029-05-31",
+      "value": null
+     },
+     {
+      "id": "reboot_pending",
+      "severity": "note",
+      "text": "a reboot is scheduled for 2026-04-25 02:00",
+      "value": null
+     },
+     {
+      "id": "updates_tool",
+      "severity": "ok",
+      "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+      "value": null
+     }
+    ],
+    "kernel": {
+     "groups": [],
+     "dropped": 0,
+     "since": "2026-04-18T06:28:00Z"
+    },
+    "fixes": [
+     {
+      "id": "package_cache",
+      "at": "2026-04-19T09:00:11Z",
+      "result": "skipped",
+      "detail": null,
+      "freed_bytes": null
+     }
+    ],
+    "maintenance": {
+     "state": "granted",
+     "until": "2026-04-25T02:04:40Z",
+     "why": null
+    }
+   },
+   "status": 403,
+   "answer": {
+    "error": "this client may not call this route"
+   }
+  },
+  {
+   "name": "maintenance on: host care off for the node",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n2",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": [
+      "n2"
+     ]
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "host care is off for n2",
+    "kind": "hostcare_off"
+   }
+  },
+  {
+   "name": "maintenance on: the Hub's ops stale (11 min)",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-24T23:54:30Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-24T23:54:20Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "a Portcullis operation is running (or the Hub hasn't reported for 10 minutes)",
+    "kind": "op_running"
+   }
+  },
+  {
+   "name": "maintenance on: the Hub's ops not empty",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": [
+       {
+        "op_id": "9c8b7a6f5e4d3c2b",
+        "op": "backup",
+        "key": "grafana-team-a",
+        "started_at": "2026-04-25T00:01:00Z"
+       }
+      ]
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "a Portcullis operation is running (or the Hub hasn't reported for 10 minutes)",
+    "kind": "op_running"
+   }
+  },
+  {
+   "name": "maintenance on: another node holds a window",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {
+     "n3": {
+      "since": "2026-04-24T23:55:00Z",
+      "until": "2026-04-25T01:55:00Z"
+     }
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "node n3 is in maintenance: one node at a time",
+    "kind": "another_window"
+   }
+  },
+  {
+   "name": "maintenance on: a single-node cluster (solo)",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 200,
+   "answer": {
+    "until": "2026-04-25T02:05:30Z",
+    "solo": true
+   }
+  },
+  {
+   "name": "maintenance off",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "hostcare": {
+     "enabled": true,
+     "settings": {
+      "v": 1,
+      "seq": 3,
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security",
+      "written_at": "2026-04-17T08:00:00Z",
+      "actor": "alice"
+     },
+     "nodes_off": []
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {
+     "n1": {
+      "since": "2026-04-25T00:05:00Z",
+      "until": "2026-04-25T02:05:00Z"
+     }
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": false
+   },
+   "status": 204,
+   "answer": null
+  }
+ ]
+}

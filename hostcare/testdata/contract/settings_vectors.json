@@ -1,0 +1,874 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "defaults (enable without options)",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "hub writer, mode A, all updates",
+   "doc": {
+    "v": 1,
+    "seq": 8,
+    "mode": "A",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "all",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "alice"
+   },
+   "valid": true
+  },
+  {
+   "name": "mode B",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "B",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "mode lowercase c",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "c",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_mode"
+  },
+  {
+   "name": "mode D",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "D",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_mode"
+  },
+  {
+   "name": "seq 0",
+   "doc": {
+    "v": 1,
+    "seq": 0,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_seq"
+  },
+  {
+   "name": "seq 1",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "seq 2^53-1",
+   "doc": {
+    "v": 1,
+    "seq": 9007199254740991,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "seq 2^53",
+   "doc": {
+    "v": 1,
+    "seq": 9007199254740992,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_seq"
+  },
+  {
+   "name": "minutes 59",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 59
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_minutes"
+  },
+  {
+   "name": "minutes 60",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 60
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "minutes 360",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 360
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "minutes 361",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 361
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_minutes"
+  },
+  {
+   "name": "grace 0",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 0,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_grace"
+  },
+  {
+   "name": "grace 1",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 1,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "grace 90",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 90,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "grace 91",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 91,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_grace"
+  },
+  {
+   "name": "days empty",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_days"
+  },
+  {
+   "name": "days all seven, any order (daily)",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sat",
+      "mon",
+      "sun",
+      "tue",
+      "fri",
+      "wed",
+      "thu"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "days 8 entries",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun",
+      "mon"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_days"
+  },
+  {
+   "name": "days sun twice",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun",
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "duplicate_day"
+  },
+  {
+   "name": "days unknown value Sun",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "Sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_days"
+  },
+  {
+   "name": "start 24:00",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "24:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_start"
+  },
+  {
+   "name": "start 23:59",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "23:59",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "start 00:00",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "00:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "start 3:00",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "3:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_start"
+  },
+  {
+   "name": "start 03:60",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:60",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_start"
+  },
+  {
+   "name": "updates none",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "none",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_updates"
+  },
+  {
+   "name": "written_at with an offset",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T11:00:00+01:00",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "written_at with fractional seconds",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00.5Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "written_at not a time",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "yesterday",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "actor uppercase",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "Alice"
+   },
+   "valid": false,
+   "why": "bad_actor"
+  },
+  {
+   "name": "actor 64 bytes",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "valid": true
+  },
+  {
+   "name": "actor 65 bytes",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "valid": false,
+   "why": "bad_actor"
+  },
+  {
+   "name": "actor cli: empty user",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:"
+   },
+   "valid": false,
+   "why": "bad_actor"
+  },
+  {
+   "name": "actor cli user starting with a digit",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:1pc"
+   },
+   "valid": false,
+   "why": "bad_actor"
+  },
+  {
+   "name": "seq_not_newer: last_seq 7, seq 3 (a restored Hub)",
+   "doc": {
+    "v": 1,
+    "seq": 3,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "last_seq": 7,
+   "valid": false,
+   "why": "seq_not_newer"
+  },
+  {
+   "name": "newer: last_seq 7, seq 8",
+   "doc": {
+    "v": 1,
+    "seq": 8,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "last_seq": 7,
+   "valid": true
+  },
+  {
+   "name": "parse: unknown key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMiLCJub3RlIjoieCJ9"
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "parse: unknown key in window",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjAsInR6IjoiVVRDIn0sImdyYWNlX2RheXMiOjE0LCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "parse: duplicate key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsInNlcSI6MiwibW9kZSI6IkMiLCJ3aW5kb3ciOnsiZGF5cyI6WyJzdW4iXSwic3RhcnQiOiIwMzowMCIsIm1pbnV0ZXMiOjEyMH0sImdyYWNlX2RheXMiOjE0LCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "parse: missing key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIn0="
+   },
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "parse: null key",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjpudWxsLCJ1cGRhdGVzIjoic2VjdXJpdHkiLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDowMFoiLCJhY3RvciI6ImNsaTpwYyJ9"
+   },
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "parse: trailing data",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifXt9"
+   },
+   "valid": false,
+   "why": "trailing_data"
+  },
+  {
+   "name": "parse: 4096 bytes (at the cap)",
+   "doc": {
+    "raw_b64": "eyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": true
+  },
+  {
+   "name": "parse: 4097 bytes",
+   "doc": {
+    "raw_b64": "eyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAidiI6MSwic2VxIjoxLCJtb2RlIjoiQyIsIndpbmRvdyI6eyJkYXlzIjpbInN1biJdLCJzdGFydCI6IjAzOjAwIiwibWludXRlcyI6MTIwfSwiZ3JhY2VfZGF5cyI6MTQsInVwZGF0ZXMiOiJzZWN1cml0eSIsIndyaXR0ZW5fYXQiOiIyMDI2LTEyLTI3VDEwOjAwOjAwWiIsImFjdG9yIjoiY2xpOnBjIn0="
+   },
+   "valid": false,
+   "why": "too_large"
+  },
+  {
+   "name": "parse: v 2",
+   "doc": {
+    "raw_b64": "eyJ2IjoyLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMifQ=="
+   },
+   "valid": false,
+   "why": "bad_version"
+  }
+ ]
+}
