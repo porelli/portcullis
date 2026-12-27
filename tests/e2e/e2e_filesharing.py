@@ -590,15 +590,14 @@ def sign_in(browser, who: str):
 
 
 def open_myapps(page: Page, instance: str):
-    # A fresh load: a goto to the URL the page is already on (only the
-    # hash) wouldn't reload, and the cards would be the old ones.
-    page.goto(PEOPLE + "/#myapps", wait_until="domcontentloaded")
+    # A fresh load: the cards must not be the ones the page already showed.
+    page.goto(PEOPLE + "/my-apps/", wait_until="domcontentloaded")
     page.reload(wait_until="domcontentloaded")
     deadline = time.time() + 60
     while time.time() < deadline:
         if base.on_login_pages(page):
             base.passkey_flow(page, until=PEOPLE, label="people", expect_stepups=0)
-            page.goto(PEOPLE + "/#myapps", wait_until="domcontentloaded")
+            page.goto(PEOPLE + "/my-apps/", wait_until="domcontentloaded")
         row = page.locator(f'[data-ma-cred][data-ma-app="{instance}"][data-ma-key="{KEY}"]')
         if row.count() and row.first.is_visible():
             return row.first
@@ -670,6 +669,14 @@ def create_password(page: Page, auth, instance: str, who: str, replay: bool = Tr
         except PWError:
             pass
 
+    # The UI asks in the page: a native dialog is a failure (dismissed, or the page would hang).
+    dialogs: list[str] = []
+
+    def on_dialog(d):
+        dialogs.append(d.type)
+        d.dismiss()
+
+    page.on("dialog", on_dialog)
     page.on("request", on_request)
     page.context.on("response", on_response)
     before = auth.asserted
@@ -685,7 +692,7 @@ def create_password(page: Page, auth, instance: str, who: str, replay: bool = Tr
         copies = [dict(c, signCount=c.get("signCount", 0) + 1000 * (n - 1)) for c in auth.credentials()]
         pauth = base.Authenticator(popup, credentials=copies)
         seen = drive_popup(popup, f"{who}-{instance}")
-        pw_loc = page.locator("dialog[open] [data-ma-pw]")
+        pw_loc = page.locator("[role=dialog][data-state=open] [data-ma-pw]")
         try:
             pw_loc.wait_for(state="visible", timeout=60_000)
         except PWError:
@@ -716,9 +723,11 @@ def create_password(page: Page, auth, instance: str, who: str, replay: bool = Tr
         assert r.status == 403, f"the same code again: HTTP {r.status} (want 403)"
         assert pw not in text, "the replay's answer carries the password"
         print(f"    {who}: the same code again → 403", flush=True)
-    page.locator('dialog[open] [data-ma-pw-act="done"]').click()
-    page.wait_for_timeout(500)
-    assert page.locator("dialog[open]").count() == 0, "the dialog stayed open"
+    page.locator('[role=dialog][data-state=open] [data-ma-pw-act="done"]').click()
+    page.wait_for_selector("[role=dialog]", state="detached", timeout=10_000)
+    assert page.locator("[role=dialog]").count() == 0, "the dialog stayed open"
+    page.remove_listener("dialog", on_dialog)
+    assert not dialogs, f"native dialogs: {dialogs}"
     assert pw not in page.content(), "the password is still in the page after the dialog closed"
     storage = page.evaluate("() => JSON.stringify([Object.assign({}, localStorage), Object.assign({}, sessionStorage)])")
     assert pw not in storage, "the password is in web storage"

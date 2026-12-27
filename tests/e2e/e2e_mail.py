@@ -528,6 +528,14 @@ def create_mail_password(page: Page, auth, who: str, label: str, strict: bool = 
     """+ New mail password → label → Create → the fresh sign-in popup →
     the shown-once dialog. strict: the password is nowhere after Done."""
     open_mail(page)
+    # The UI asks in the page: a native dialog is a failure (dismissed, or the page would hang).
+    dialogs: list[str] = []
+
+    def on_dialog(d):
+        dialogs.append(d.type)
+        d.dismiss()
+
+    page.on("dialog", on_dialog)
     page.locator('[data-msi-act="mail-create"]').first.click()
     page.locator("[data-msi-maillabel]").fill(label)
     posts: list[tuple[str, str]] = []
@@ -551,7 +559,7 @@ def create_mail_password(page: Page, auth, who: str, label: str, strict: bool = 
         copies = [dict(c, signCount=c.get("signCount", 0) + 1000 * (n - 1)) for c in auth.credentials()]
         base.Authenticator(popup, credentials=copies)
         drive_popup(popup, f"{who}-mail")
-        loc = page.locator("dialog[open] [data-msi-mailsecret]")
+        loc = page.locator("[role=dialog][data-state=open] [data-msi-mailsecret]")
         try:
             loc.wait_for(state="visible", timeout=60_000)
         except PWError:
@@ -563,9 +571,12 @@ def create_mail_password(page: Page, auth, who: str, label: str, strict: bool = 
         page.remove_listener("request", on_request)
     assert len(pw) >= 16, f"the shown password is {len(pw)} characters"
     assert len(posts) == 1, f"{len(posts)} create POSTs (want 1)"
-    page.locator('dialog[open] [data-msi-dlg="done"]').click()
-    page.wait_for_timeout(500)
-    assert page.locator("dialog[open]").count() == 0, "the dialog stayed open"
+    page.locator('[role=dialog][data-state=open] [data-msi-dlg="done"]').click()
+    # The closed dialog (and the create sheet under it) leave the DOM after their exit animation.
+    page.wait_for_selector("[role=dialog]", state="detached", timeout=10_000)
+    assert page.locator("[role=dialog]").count() == 0, "the dialog stayed open"
+    page.remove_listener("dialog", on_dialog)
+    assert not dialogs, f"native dialogs: {dialogs}"
     if strict:
         assert pw not in page.content(), "the password is still in the page after Done"
         storage = page.evaluate("() => JSON.stringify([Object.assign({}, localStorage), Object.assign({}, sessionStorage)])")
@@ -859,7 +870,10 @@ def mail_password_flow() -> None:
     rows = [p for p in my_mail(page)["passwords"] if p["status"] == "active"]
     assert len(rows) == 5, f"active mail passwords: {len(rows)}"
     open_mail(page)
-    assert page.locator('[data-msi-act="mail-create"]').count() == 0, "+ New mail password still offered at 5"
+    create = page.locator('[data-msi-act="mail-create"]')
+    create.wait_for(state="visible")
+    assert create.is_disabled(), "+ New mail password still enabled at 5"
+    page.locator("#msi-mail-full").wait_for(state="visible")
     r = page.request.post(PEOPLE + "/api/me/mail/passwords", data=json.dumps(
         {"label": "e2e sixth", "expiry": "none", "code": "x", "code_verifier": "x", "nonce": "x"}),
         headers={"Content-Type": "application/json"})
@@ -1589,11 +1603,18 @@ def admin_view_flow(ctx, label: str, mail_first: bool) -> None:
 
     ctx.on("response", on_response)
     page = ctx.new_page()
+    dialogs: list[str] = []
+
+    def on_dialog(d):
+        dialogs.append(d.type)
+        d.dismiss()
+
+    page.on("dialog", on_dialog)
     try:
         if mail_first:
             r = page.goto(f"https://mail.{DOMAIN}/")
             assert r is None or r.status != 421, f"{label}: https://mail.{DOMAIN}/ itself answered 421"
-        goto(page, f"{HUB}/#apps/stalwart/mail", f"{label}: the Hub's Mail tab")
+        goto(page, f"{HUB}/apps/instance/?id=stalwart&tab=mail", f"{label}: the Hub's Mail tab")
         btn = page.locator("[data-mail-admin-view-open]")
         btn.wait_for(state="visible", timeout=60_000)
         with ctx.expect_page(timeout=30_000) as pi:
@@ -1620,6 +1641,7 @@ def admin_view_flow(ctx, label: str, mail_first: bool) -> None:
               or "/admin/oauth" not in view.url, 30, every=1)
         view.wait_for_timeout(2000)
         base.shot(view, f"admin-view-{label}-readonly")
+        assert not dialogs, f"{label}: native dialogs on the Hub's Mail tab: {dialogs}"
         problems = mailcheck.admin_view_problems(seen)
         assert not problems, f"{label}: " + "; ".join(problems) + (f" (refused JMAP: {refused})" if refused else "")
         summary(f"admin view ({label}): {len(seen)} responses, no 421 / 403, every step answered")

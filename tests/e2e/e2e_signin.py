@@ -845,10 +845,15 @@ MAIN = f"https://{DOMAIN}"
 IMP_REASON = "checking quota"
 IMP_BANNER = f"You are signed in as alice (by root) · reason “{IMP_REASON}” ·"
 READ_ONLY = "not while you are signed in as someone else: Stop first"
-# The Sign-in page's (web/mysignin.js) data-msi-act values that change a
+# The Sign-in page's (Hub ui/apps/people/components/signin/: <MySignInPage>,
+# its actions in self/self-actions.tsx) data-msi-act values that change a
 # sign-in method; hidden while someone is signed in as you (Hub Task 5).
 MSI_CHANGING_ACTS = {"pw-change", "pw-remove", "pk-rename", "pk-rename-go", "bc-create", "bc-go", "revoke",
                      "yk-renew", "yk-renew-go", "yk-issue", "yk-issue-go", "pw-go"}
+# The new UI's Stop page and its payloads: group-gate admits them for any
+# session only while it is impersonated.
+IMP_STOP_PATHS = ("/impersonation/stop/", "/impersonation/stop/index.txt", "/impersonation/stop/__next._tree.txt",
+                  "/impersonation/stop/__next.impersonation.stop.__PAGE__.txt")
 AI_CLIENT = "portcullis-ai-claude-code"
 AI_CALLBACK = "http://127.0.0.1:33418/callback"
 PEOPLE_MCP = PEOPLE + "/mcp"
@@ -2153,6 +2158,13 @@ def main() -> int:
             password_switch(True)
             ctx = new_context()
             page = ctx.new_page()
+            # Every /_next/static/ answer the page gets (from the first load: a
+            # later one may serve them from the browser's memory, unreported).
+            assets: list = []
+            dialogs: list[str] = []
+            page.on("response", lambda r: assets.append((r.url.split("?")[0], r.request.resource_type, r.status))
+                    if r.url.startswith(PEOPLE + "/_next/static/") else None)
+            page.on("dialog", lambda d: dialogs.append(d.type))  # the context's handler answers it
             try:
                 goto(page, PEOPLE + "/signin")
                 kc_page(page)
@@ -2174,12 +2186,42 @@ def main() -> int:
                     r = people_req(page, "GET", path)
                     assert r.status == 200, f"{path}: HTTP {r.status}"
                 assert people_req(page, "GET", "/api/me/signin").json()["user"] == "pat"
+                # The new UI's page loads whole for this session (contract §4
+                # "Sign-in paths of the new UI"): /signin 308 → /signin/, every
+                # script and stylesheet it asks for, and its own files.
+                resp = goto(page, PEOPLE + "/signin")
+                first = resp.request.redirected_from
+                assert first and first.url == PEOPLE + "/signin" and first.response().status == 308, \
+                    f"/signin: no 308 (at {resp.url})"
+                assert resp.url == PEOPLE + "/signin/" and resp.status == 200 \
+                    and resp.headers.get("content-type", "").startswith("text/html"), \
+                    f"{resp.url}: HTTP {resp.status} {resp.headers.get('content-type')}"
+                page.wait_for_selector("[data-msi-method]", timeout=TIMEOUT_MS)
+                page.wait_for_load_state("load")
+                loaded = [a for a in assets if a[1] in ("script", "stylesheet")]
+                assert {a[1] for a in loaded} == {"script", "stylesheet"}, f"/_next/static/ loaded: {assets}"
+                bad = [a for a in loaded if a[2] != 200]
+                assert not bad, f"/_next/static/ refused: {bad}"
+                assert not dialogs, f"native dialogs on the Sign-in page: {dialogs}"
+                for path in ("/theme-init.js", "/freshauth-callback.js", "/api/session", "/signin/__next._tree.txt"):
+                    r = people_req(page, "GET", path)
+                    assert r.status == 200 and 'id="needs-stronger"' not in r.text(), f"{path}: HTTP {r.status}"
+                # Everything else of the new UI stays behind the people template,
+                # the Stop page too without a live impersonation (with one:
+                # imp_people_read_only).
+                for path in ("/__next._tree.txt", "/people/", "/my-apps/__next._tree.txt") + IMP_STOP_PATHS:
+                    r = people_req(page, "GET", path)
+                    print(f"    {path}: HTTP {r.status}", flush=True)
+                    assert r.status == 403 and 'id="needs-stronger"' in r.text(), \
+                        f"{path}: HTTP {r.status} {r.text()[:200]}"
                 r = people_req(page, "GET", "/api/directory")
                 assert r.status == 403 and 'id="needs-stronger"' in r.text(), f"/api/directory: HTTP {r.status} {r.text()[:200]}"
                 cookie = "; ".join(f"{c['name']}={c['value']}" for c in ctx.cookies(PEOPLE))
                 host = f"people.{DOMAIN}"
                 code, text = raw_request(host, "/api/me/signin", cookie)
                 assert code == 200 and '"user":"pat"' in text.replace(" ", ""), f"raw /api/me/signin: HTTP {code}"
+                code, text = raw_request(host, "/signin", cookie)
+                assert code == 308, f"raw /signin: HTTP {code} {text[:200]}"
                 for path in ("/signin/../api/directory", "/api/me/signin/../../directory", "/static/../api/directory",
                              "/signin/%2e%2e/api/directory", "/api/me/signin/%2E%2E/%2E%2E/directory",
                              "/signin%2F..%2Fapi%2Fdirectory", "/api/me/signin/..%2F..%2Fdirectory",
@@ -2194,9 +2236,10 @@ def main() -> int:
             finally:
                 ctx.close()
                 password_switch(False)
-        check("signin_page_reachable_weak: password on, pat signed in with a password only: /signin and "
-              "/api/me/signin 200; /api/directory and raw unnormalised paths (/signin/../api/directory, encoded "
-              "dots and slashes) refused (#needs-stronger)", signin_page_reachable_weak)
+        check("signin_page_reachable_weak: password on, pat signed in with a password only: /signin (308 → "
+              "/signin/, its scripts, stylesheets and files) and /api/me/signin 200; other pages of the new UI, "
+              "/api/directory and raw unnormalised paths (/signin/../api/directory, encoded dots and slashes) "
+              "refused (#needs-stronger)", signin_page_reachable_weak)
 
         def sign_in_help_actions():
             needs("bc_revoked")
@@ -2681,6 +2724,9 @@ def main() -> int:
                 assert READ_ONLY not in out, f"control {method} {path} as alice: HTTP {code} {out[:200]}"
             r = people_req(page, "GET", "/api/me/apps")
             assert r.status == 200, f"GET /api/me/apps: HTTP {r.status}"
+            for path in IMP_STOP_PATHS:
+                r = people_req(page, "GET", path)
+                assert r.status == 200, f"{path} while impersonated: HTTP {r.status} {r.text()[:200]}"
             r = people_req(page, "GET", "/api/me/impersonation")
             active = r.json().get("active") or {}
             assert active.get("person") == "alice" and active.get("admin") == "root" and active.get("reason") == IMP_REASON, active
@@ -2691,8 +2737,17 @@ def main() -> int:
         def imp_signin_page_read_only():
             needs("imp1")
             page = state["imp1"]["page"]
+            dialogs: list[str] = []
+
+            def on_dialog(d):  # the context's handler answers it
+                dialogs.append(d.type)
+
+            page.on("dialog", on_dialog)
             goto(page, PEOPLE + "/signin")
             page.wait_for_selector("[data-msi-readonly]", timeout=TIMEOUT_MS)
+            # The note shows before the methods load: read the controls only
+            # once the method rows are there.
+            page.wait_for_selector("[data-msi-method]", timeout=TIMEOUT_MS)
             base.shot(page, "imp1-signin-read-only")
             text = body(page)
             assert "Changes are off while root is signed in as you." in text, text[:400]
@@ -2705,6 +2760,8 @@ def main() -> int:
             changing = [a for a in acts if a[0] in MSI_CHANGING_ACTS]
             assert not changing, f"actions on the Sign-in page while impersonated: {changing}"
             assert "+ Add" not in text, "+ Add offered while impersonated"
+            page.remove_listener("dialog", on_dialog)
+            assert not dialogs, f"native dialogs: {dialogs}"
         check("imp_signin_page_read_only: the impersonating browser's Sign-in page says \"Changes are off while root "
               "is signed in as you.\" and offers no action that changes a method", imp_signin_page_read_only)
 
@@ -2925,11 +2982,16 @@ def main() -> int:
                 code, _ = raw_request(f"auth.{DOMAIN}", "/oauth2/auth", f"_oauth2_proxy={old}")
                 assert code == 202 and mine <= session_ids("alice"), f"after the cross-site GET: HTTP {code}"
                 goto(page, PEOPLE + "/signin")
-                page.wait_for_selector("#site-nav #pn-sign-out", timeout=TIMEOUT_MS)
+                dialogs: list[str] = []
+                page.on("dialog", lambda d: dialogs.append(d.type))  # the context's handler answers it
+                page.wait_for_selector("#site-nav #who", timeout=TIMEOUT_MS)
                 until("the Sign-in page's bar names alice", lambda: "alice" in page.locator("#site-nav").inner_text(), 20, 1)
                 base.shot(page, "sign-out-bar-signin")
-                page.click("#site-nav #pn-sign-out")
+                # Sign out is an item of the user menu (drawn outside #site-nav).
+                page.click("#who")
+                page.click("#pn-sign-out")
                 page.wait_for_url(PORTAL + "signed-out", timeout=TIMEOUT_MS)
+                assert not dialogs, f"native dialogs: {dialogs}"
                 assert page.locator("#pc-signed-out").count() == 1, body(page)[:200]
                 base.shot(page, "sign-out-signed-out")
                 code, _ = raw_request(f"auth.{DOMAIN}", "/oauth2/auth", f"_oauth2_proxy={old}")

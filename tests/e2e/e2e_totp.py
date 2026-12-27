@@ -884,11 +884,14 @@ def main() -> int:
             page.wait_for_selector("[data-msi-act=totp-add], [data-msi-act=totp-rename], [data-msi-askadmin]")
 
         def popup_action(page: Page, selector: str, kind: str):
-            """Click a Sign-in page button that opens Keycloak in the popup;
+            """Click a Sign-in page button that opens Keycloak in the popup
+            (Remove asks in an in-page dialog first: its approve opens it);
             the popup re-authenticates with the virtual key; returns the
             popup (still open on the setup page, or closed when done)."""
             with page.context.expect_page() as info:
                 page.click(selector)
+                if kind == "remove":
+                    page.click("#cf-approve")
             pop = info.value
             pop.wait_for_load_state("domcontentloaded")
             s.Key(pop, credentials=state["pat_creds"])
@@ -1017,9 +1020,12 @@ def main() -> int:
                 # The removal (delete_credential:<id>, Keycloak's own confirmation), its re-authentication never code-only.
                 signin_page(page)
                 victim = next(a for a in my_authenticators("pat") if a["label"] == "CI phone")
+                dialogs: list[str] = []
+                page.on("dialog", lambda d: dialogs.append(d.type))  # the context's handler answers it
                 pop = popup_action(page, f"[data-msi-act=totp-remove][data-cred='{victim['id']}']", "remove")
                 wait_status(page, "Authenticator app removed.")
                 assert victim["id"] not in [c["id"] for c in otp_ids("pat")]
+                assert not dialogs, f"native dialogs on the removal: {dialogs}"
                 state["pat_removed"] = True
             finally:
                 ctx.close()
