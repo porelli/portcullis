@@ -1,6 +1,6 @@
 {
   "class": "R8",
-  "what": "A client cursor on one of the aggregate's own lists (tools/list, resources/list, prompts/list on https://mcp.<d>/mcp). Go's aggregate hands it to its go-sdk server, which decodes the bare gob cursor whatever it is: a cursor of another session, person or method, or one the client made, pages the registry from the name it holds (allow); a malformed one is go-sdk's own -32602. Rust's aggregate wraps every nextCursor of its own server in the gate's envelope bound to {method, person = TokenInfo.UserID (user NUL aggregate URL), session id, upstream \"aggregate\"} and refuses any non-empty client cursor that doesn't verify before anything is refreshed or listed: -32602 with the envelope's fixed text, one access-log line on the aggregate (via direct, deny:cursor, no upstream status). An empty cursor passes through both ways. With no cursor key (E2), a page with a nextCursor is refused at its wrap: -32603 \"Portcullis is busy; try again\", deny:cursor",
+  "what": "A client cursor on one of the aggregate's own lists (tools/list, resources/list, prompts/list on https://mcp.<d>/mcp). Go's aggregate hands it to its go-sdk server, which decodes the bare gob cursor whatever it is: a cursor of another session, person or method, or one the client made, pages the registry from the name it holds (allow); a malformed one is go-sdk's own -32602. Rust's aggregate wraps every nextCursor of its own server in the gate's envelope bound to {method, person = TokenInfo.UserID (user NUL aggregate URL), session id, upstream \"aggregate\"} and refuses any non-empty client cursor that doesn't verify before anything is refreshed or listed: -32602 with the envelope's fixed text, one access-log line on the aggregate (via direct, deny:cursor, no upstream status). An empty cursor passes through both ways. The key is the bridge's one process key (Bridge::unwrap_scoped / wrap_scoped): with no cursor key (E2, one state for the bridge and the aggregate), a page with a nextCursor is refused at its wrap: -32603 \"Portcullis is busy; try again\", deny:cursor, and a client cursor -32602 deny:cursor. Upstream transcripts: for a cursor both sides refuse (go_allows false), Go still refreshes first (aggregate.go's ensure runs before go-sdk's gob decode), listing every companion and the people resource; Rust lists nothing.",
   "test": "mcp-gate/tests/aggregate.rs gob_cursor_from_client",
   "cases": [
     {
@@ -36,8 +36,38 @@
     {
       "name": "no_key",
       "go_allows": true,
-      "go": "the first page's nextCursor relayed (allow)",
-      "rust": {"code": -32603, "message": "Portcullis is busy; try again", "decision": "deny:cursor"}
+      "go": "the first page's nextCursor relayed (allow); a client cursor decoded by go-sdk (allow)",
+      "rust": {"code": -32603, "message": "Portcullis is busy; try again", "decision": "deny:cursor", "client_cursor": {"code": -32602, "decision": "deny:cursor"}}
+    },
+    {
+      "name": "before a restart",
+      "go_allows": true,
+      "go": "Go has no key: a 2026-07-28 cursor of the same person and method from before the restart is a gob cursor go-sdk decodes and pages from (allow)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp", "upstream_lists": 0}
+    },
+    {
+      "name": "oversize",
+      "go_allows": false,
+      "go": "a 7 MiB cursor that isn't base64: go-sdk's decode refuses it -32602, after the refresh listed every upstream",
+      "rust": {"code": -32602, "decision": "deny:cursor", "upstream_lists": 0, "note": "the envelope's length cap (MAX_ENVELOPE_LEN, 8 MiB, checked before base64: mcpsdk_wire.rs envelope_oversize_refused_before_base64) equals the body cap, so past it the aggregate's handler answers 413 Request Entity Too Large first, on both sides, nothing listed"}
+    },
+    {
+      "name": "gob shape A",
+      "go_allows": false,
+      "go": "the ignoreStruct overflow (gob_go_panic_ign_struct_overflow.json): go-sdk's gob decode panics on its handler goroutine, the process dies (after the refresh)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "upstream_lists": 0}
+    },
+    {
+      "name": "gob shape B",
+      "go_allows": false,
+      "go": "3,000,000 nested values (gob_nesting_3000000.json): fatal stack overflow, the process dies (after the refresh)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "upstream_lists": 0}
+    },
+    {
+      "name": "gob shape D",
+      "go_allows": false,
+      "go": "2^62 empty map pairs (gob_map_pairs_2p62.json): the decode spins, the request never answers (after the refresh)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "upstream_lists": 0}
     }
   ]
 }

@@ -88,12 +88,13 @@ impl Aggregate {
         };
         let lookup = || -> Option<Target> {
             let st = lock(&e.st);
-            let tab = match method {
-                "tools/call" => &st.tools,
-                "prompts/get" => &st.prompts,
-                _ => &st.resources,
-            };
-            tab.get(&name).cloned()
+            match method {
+                "tools/call" => st.tools.get(&name).cloned(),
+                // Go's table, by bytes: a client's name (UTF-8) never
+                // equals a cut name that isn't, which is `deny:unknown`.
+                "prompts/get" => st.prompts.get(name.as_bytes()).cloned(),
+                _ => st.resources.get(&name).cloned(),
+            }
         };
         // The name in the table before a refresh: if the refresh drops it,
         // the refusal is logged with that upstream's own reason.
@@ -264,6 +265,8 @@ impl Aggregate {
             .with_timeout(self.call_timeout(self.snapshot().as_ref()))
             .with_keep(ctx.keep.clone())
             .with_budget(Some(&id.key.user));
+        // Status 0 when the connect's initialize was refused, 200 once the
+        // Hub answered the call (the bridge's, bridge_i3_result_budget.json).
         let budget_refused = |cs: Option<&crate::mcpsdk::client::ClientSession>,
                               args: Option<CanonArgs>| {
             self.event(
@@ -274,7 +277,7 @@ impl Aggregate {
                 tool,
                 args,
                 "deny:result_budget",
-                0,
+                if cs.is_some() { 200 } else { 0 },
                 start,
             );
             if let Some(cs) = cs {

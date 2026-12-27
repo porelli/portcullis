@@ -1,7 +1,10 @@
 package aggregate
 
 // oracle_aggregate_test.go: mcp-gate's oracle for the aggregate's names
-// (names.go), Task 18. One vector, tool_names:
+// (names.go), Task 18. Three vectors: aggregate_prompts and
+// aggregate_access_lines (below, fix round 1: the listing of a prompt
+// whose name is cut mid-rune; each step's access-log lines as multisets)
+// and tool_names:
 //
 //   - names: ToolName on (instance, tool) pairs, seeded plus the 64-byte
 //     edge (63, 64, 65 and longer), multi-byte runes and a cut inside one
@@ -17,11 +20,22 @@ package aggregate
 // aggregate.rs (tool_names_vectors).
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"math/rand/v2"
+	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type oaName struct {
@@ -149,4 +163,218 @@ func TestOracleAggregate(t *testing.T) {
 		"names":  oaNames(rng),
 		"tables": oaTables(rng),
 	})
+	writeVectors(t, "aggregate_prompts", map[string]any{"cases": oaPrompts(t)})
+	writeVectors(t, "aggregate_access_lines", map[string]any{"cases": oaLines(t)})
+}
+
+// ---- aggregate_access_lines (Task 18 fix round 1, m6) ----
+//
+// Each step's access-log lines as a multiset (D3: the fan-out's order is
+// racy, so every step's lines are written sorted): the initialize's
+// refresh, a tools/list (cached), a routed call and an unknown name, on
+// both client versions, with both companions up and with Grafana down.
+
+type oaLineStep struct {
+	Step  string   `json:"step"`
+	Lines []string `json:"lines"`
+}
+
+type oaLineCase struct {
+	Name    string       `json:"name"`
+	Version string       `json:"version"`
+	Steps   []oaLineStep `json:"steps"`
+}
+
+func oaLines(t *testing.T) []oaLineCase {
+	var out []oaLineCase
+	for _, name := range []string{"two_apps", "grafana_down"} {
+		for _, v := range []string{"2025-11-25", "2026-07-28"} {
+			ups := twoApps(t)
+			if name == "grafana_down" {
+				ups[grafanaUp] = nil
+			}
+			h := newHarness(t, vectorFile(t, nil), ups, nil)
+			rec := oaLineCase{Name: name, Version: v}
+			n := 0
+			step := func(s string) {
+				evs := h.eventList()
+				var ls []string
+				for _, e := range evs[n:] {
+					ls = append(ls, fmt.Sprintf("%s %s %s %s %s %d", e.Via, e.Resource, e.Method, e.Tool, e.Decision, e.UpstreamStatus))
+				}
+				sort.Strings(ls)
+				n = len(evs)
+				rec.Steps = append(rec.Steps, oaLineStep{Step: s, Lines: ls})
+			}
+			cs := h.connect("alice", v, "", nil)
+			step("initialize")
+			toolMap(t, cs)
+			step("tools/list")
+			if _, err := cs.CallTool(ctx20(t), &sdk.CallToolParams{Name: "gitea__list_issues"}); err != nil {
+				t.Fatalf("oracle: %s %s: call: %v", name, v, err)
+			}
+			step("tools/call gitea__list_issues")
+			_, _ = cs.CallTool(ctx20(t), &sdk.CallToolParams{Name: "nope"})
+			step("tools/call nope")
+			cs.Close()
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// ---- aggregate_prompts (Task 18 fix round 1, I1) ----
+//
+// The aggregate's prompts/list answer through the real Aggregate (the
+// test harness above: real bridge, fake companions) when a companion's
+// prompt name is cut mid-rune at byte 55, so the aggregate's name isn't
+// UTF-8: Go registers it under those bytes (go-sdk sorts and pages by
+// them) and encoding/json writes each invalid byte as U+FFFD. Recorded
+// per case and protocol version: the answer's `result` as the gate sent
+// it (hex, json.RawMessage of the JSON-RPC message), and a prompts/get
+// of every listed name (as the client decoded it): the JSON-RPC error or
+// none, and the access-log decision. Replayed by mcp-gate/tests/
+// aggregate.rs (aggregate_prompts_vectors).
+
+type oaPromptGet struct {
+	NameHex  string `json:"name_hex"`
+	Code     int64  `json:"code"`
+	Message  string `json:"message"`
+	Decision string `json:"decision"`
+}
+
+type oaPromptCase struct {
+	Name          string        `json:"name"`
+	Version       string        `json:"version"`
+	Prompts       []string      `json:"prompts"`
+	ListResultHex string        `json:"list_result_hex"`
+	Gets          []oaPromptGet `json:"gets"`
+}
+
+// oaTap records the response body of each prompts/list POST.
+type oaTap struct {
+	inner http.RoundTripper
+	mu    sync.Mutex
+	lists [][]byte
+}
+
+func (o *oaTap) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = b
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	resp, err := o.inner.RoundTrip(r)
+	if err != nil || !bytes.Contains(body, []byte(`"method":"prompts/list"`)) {
+		return resp, err
+	}
+	b, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if rerr != nil {
+		return nil, rerr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	o.mu.Lock()
+	o.lists = append(o.lists, b)
+	o.mu.Unlock()
+	return resp, nil
+}
+
+// oaResult: the `result` of the JSON-RPC answer in a JSON or SSE body.
+func oaResult(t *testing.T, body []byte) []byte {
+	t.Helper()
+	cands := [][]byte{bytes.TrimSpace(body)}
+	for _, l := range bytes.Split(body, []byte("\n")) {
+		if d, ok := bytes.CutPrefix(l, []byte("data: ")); ok {
+			cands = append(cands, d)
+		}
+	}
+	for _, c := range cands {
+		var m struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if json.Unmarshal(c, &m) == nil && len(m.Result) > 0 {
+			return m.Result
+		}
+	}
+	t.Fatalf("oracle: no result in %q", body)
+	return nil
+}
+
+func oaPrompts(t *testing.T) []oaPromptCase {
+	a47 := strings.Repeat("a", 47)
+	cases := []struct {
+		name    string
+		prompts []string
+	}{
+		// é (2 bytes) at the cut: one invalid byte, C3.
+		{"cut_2byte", []string{"summary", a47 + "é" + "_tail_of_the_name"}},
+		// 世 (3 bytes) cut after its first byte, and after its second.
+		{"cut_3byte_1", []string{a47 + "世" + "_tail_of_the_name"}},
+		{"cut_3byte_2", []string{strings.Repeat("a", 46) + "世" + "_tail_of_the_name"}},
+		// A cut name (C3 at byte 54) beside an uncut 64-byte one with E4
+		// there: by bytes the cut one is first, by its U+FFFD (EF) last.
+		{"order_by_bytes", []string{a47 + "é" + "_tail_of_the_name", a47 + "世" + "bbbbbbb"}},
+		// An uncut name holding U+FFFD itself beside a cut one.
+		{"fffd_neighbour", []string{"x\ufffdy", a47 + "é" + "_tail_of_the_name"}},
+	}
+	var out []oaPromptCase
+	for _, c := range cases {
+		for _, v := range []string{"2025-11-25", "2026-07-28"} {
+			out = append(out, oaPromptRun(t, c.name, c.prompts, v))
+		}
+	}
+	return out
+}
+
+func oaPromptRun(t *testing.T, name string, prompts []string, version string) oaPromptCase {
+	ups := twoApps(t)
+	ups[giteaUp] = newUpstream(t, false, giteaTools, func(s *sdk.Server) {
+		for _, p := range prompts {
+			s.AddPrompt(&sdk.Prompt{Name: p, Description: "prompt " + p}, func(ctx context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+				return &sdk.GetPromptResult{Messages: []*sdk.PromptMessage{{Role: "user", Content: &sdk.TextContent{Text: "p"}}}}, nil
+			})
+		}
+	})
+	h := newHarness(t, vectorFile(t, nil), ups, nil)
+	tap := &oaTap{inner: &clientRT{user: "alice"}}
+	c := sdk.NewClient(&sdk.Implementation{Name: "person", Version: "1"}, nil)
+	cs, err := c.Connect(ctx20(t), &sdk.StreamableClientTransport{Endpoint: h.gate.URL + "/mcp", HTTPClient: &http.Client{Transport: tap}, MaxRetries: -1}, &sdk.ClientSessionOptions{ProtocolVersion: version})
+	if err != nil {
+		t.Fatalf("oracle: connect: %v", err)
+	}
+	defer cs.Close()
+	lr, err := cs.ListPrompts(ctx20(t), &sdk.ListPromptsParams{})
+	if err != nil {
+		t.Fatalf("oracle: %s %s: prompts/list: %v", name, version, err)
+	}
+	tap.mu.Lock()
+	if len(tap.lists) != 1 {
+		t.Fatalf("oracle: %s %s: %d prompts/list answers", name, version, len(tap.lists))
+	}
+	res := oaResult(t, tap.lists[0])
+	tap.mu.Unlock()
+	rec := oaPromptCase{Name: name, Version: version, Prompts: prompts, ListResultHex: hex.EncodeToString(res)}
+	for _, p := range lr.Prompts {
+		g := oaPromptGet{NameHex: hex.EncodeToString([]byte(p.Name))}
+		_, err := cs.GetPrompt(ctx20(t), &sdk.GetPromptParams{Name: p.Name})
+		if err != nil {
+			var je *jsonrpc.Error
+			if !errors.As(err, &je) {
+				t.Fatalf("oracle: %s %s: prompts/get %q: %v", name, version, p.Name, err)
+			}
+			g.Code, g.Message = je.Code, je.Message
+		}
+		for _, e := range h.eventList() {
+			if e.Method == "prompts/get" {
+				g.Decision = e.Decision
+			}
+		}
+		rec.Gets = append(rec.Gets, g)
+	}
+	return rec
 }

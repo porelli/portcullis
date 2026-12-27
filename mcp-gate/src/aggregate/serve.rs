@@ -84,20 +84,6 @@ impl Aggregate {
         });
     }
 
-    /// R8: a client's cursor on the aggregate's own list, verified (empty
-    /// passes); no key refuses every non-empty one (E2).
-    fn unwrap_cursor(
-        &self,
-        scope: &envelope::Scope<'_>,
-        cursor: &str,
-    ) -> Result<String, envelope::Refused> {
-        match &self.0.cursor_key {
-            Some(k) => envelope::unwrap_client(k, scope, cursor),
-            None if cursor.is_empty() => Ok(String::new()),
-            None => Err(envelope::Refused::Tag),
-        }
-    }
-
     /// The three list methods: identOf, R8, ensure, then the server's own
     /// list (the registry) with the verified inner cursor, its
     /// `nextCursor` wrapped.
@@ -126,7 +112,9 @@ impl Aggregate {
             Decoded::List { cursor } => cursor.clone(),
             _ => String::new(),
         };
-        let inner = match self.unwrap_cursor(&scope, &cursor) {
+        // R8 under the bridge's one process key (no key: E2, as the
+        // bridge).
+        let inner = match self.0.cfg.bridge.unwrap_scoped(&scope, &cursor) {
             Ok(i) => i,
             Err(r) => {
                 self.refused(&req, &id.key, &id.url, &method, "deny:cursor");
@@ -142,17 +130,12 @@ impl Aggregate {
         let Some(ServerResult::List(mut l)) = out else {
             return Ok(out);
         };
-        if !l.next_cursor.is_empty() {
-            let wrapped = self
-                .0
-                .cursor_key
-                .as_ref()
-                .and_then(|k| envelope::wrap_next(k, &scope, &l.next_cursor).ok());
-            let Some(w) = wrapped else {
+        match self.0.cfg.bridge.wrap_scoped(&scope, &l.next_cursor) {
+            Ok(w) => l.next_cursor = w,
+            Err(e) => {
                 self.refused(&req, &id.key, &id.url, &method, "deny:cursor");
-                return Err(rpc_error(CODE_INTERNAL, "Portcullis is busy; try again"));
-            };
-            l.next_cursor = w;
+                return Err(e);
+            }
         }
         Ok(Some(ServerResult::List(l)))
     }

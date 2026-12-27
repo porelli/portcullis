@@ -825,6 +825,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// A Go string's bytes as encoding/json writes them: valid UTF-8 as it
+/// is, each byte of an invalid sequence one U+FFFD (`utf8.DecodeRune`'s
+/// width 1), so marshalling the result gives Go's bytes for the original.
+pub fn go_lossy(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len());
+    let mut rest = b;
+    while !rest.is_empty() {
+        let (r, w) = gocompat::utf8::decode_rune(rest);
+        out.push(r);
+        rest = rest.get(w.max(1)..).unwrap_or_default();
+    }
+    out
+}
+
 impl Server {
     /// `NewServer(impl, opts)` (an unsupported version in
     /// `SupportedProtocolVersions` is dropped where Go panics: the gate's
@@ -907,6 +921,21 @@ impl Server {
 
     /// `AddPrompt(p, h)` (no refusal).
     pub fn add_prompt(&self, p: Prompt, h: Option<PromptHandler>) {
+        let name = p.name.clone();
+        self.add_prompt_keyed(name.as_bytes(), p, h);
+    }
+
+    /// `AddPrompt(p, h)` with `p.Name` = `uid`, a Go string that may not be
+    /// UTF-8 (the aggregate's byte-cut names, Task 18 fix round 1, I1):
+    /// the prompt is kept and paged under those bytes, as go-sdk keeps it,
+    /// and listed with the name encoding/json writes for them (each byte
+    /// of an invalid sequence one U+FFFD), which replaces `p.name`.
+    pub fn add_prompt_as(&self, uid: &[u8], mut p: Prompt, h: Option<PromptHandler>) {
+        p.name = go_lossy(uid);
+        self.add_prompt_keyed(uid, p, h);
+    }
+
+    fn add_prompt_keyed(&self, uid: &[u8], p: Prompt, h: Option<PromptHandler>) {
         let required = p
             .arguments
             .as_slice()
@@ -916,7 +945,7 @@ impl Server {
             .map(|a| a.name.clone())
             .collect();
         let encoded = Arc::new(json::marshal_no_html(&p));
-        let name = p.name.clone();
+        let name = uid.to_vec();
         self.change_and_notify(NOTIFICATION_PROMPT_LIST_CHANGED, |st| {
             st.prompts.add(
                 &name,
@@ -930,10 +959,10 @@ impl Server {
         });
     }
 
-    /// `RemovePrompts(names...)`.
-    pub fn remove_prompts<S: AsRef<str>>(&self, names: &[S]) {
+    /// `RemovePrompts(names...)` (Go strings: any bytes).
+    pub fn remove_prompts<S: AsRef<[u8]>>(&self, names: &[S]) {
         self.change_and_notify(NOTIFICATION_PROMPT_LIST_CHANGED, |st| {
-            st.prompts.remove(names)
+            st.prompts.remove_bytes(names)
         });
     }
 

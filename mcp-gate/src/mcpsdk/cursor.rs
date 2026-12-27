@@ -69,8 +69,9 @@ impl std::fmt::Display for CursorError {
 
 impl std::error::Error for CursorError {}
 
-/// `encodeCursor(uid)` (it never fails for a string).
-pub fn encode(uid: &str) -> String {
+/// `encodeCursor(uid)` (it never fails for a string; the uid is a Go
+/// string: any bytes, e.g. a feature added under a byte-cut name).
+pub fn encode<U: AsRef<[u8]> + ?Sized>(uid: &U) -> String {
     URL_PADDED.encode_to_string(&gob::encode_page_token(uid))
 }
 

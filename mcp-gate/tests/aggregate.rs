@@ -11,7 +11,8 @@
 //! internal/aggregate's aggregate_test.go ported (the names, the table,
 //! the harness: fake companions on the Rust SDK server, a fake Hub with
 //! `/mcp/people` and `/mcp/admin`, the real bridge and the real people
-//! client), the oracle vector `tool_names.json` replayed, proxy_test.go's
+//! client), the oracle vectors `tool_names.json`, `aggregate_prompts.json`
+//! and `aggregate_access_lines.json` replayed, proxy_test.go's
 //! TestPeopleSession, and the brief's tests: R8 on the aggregate's own
 //! cursors, R12 through the people route, the fan-out, the bounds, the
 //! cache, list_changed, the leaver's names, the access-log lines (D3: as
@@ -58,7 +59,9 @@ use mcp_gate::mcpsdk::protocol::{CallToolResult, Content, Implementation, Tool};
 use mcp_gate::mcpsdk::server::{
     self, Middleware, RpcError, Server, ServerOptions, ServerResult, ToolHandler,
 };
-use mcp_gate::mcpsdk::streamable_client::{BoxFuture, RoundTrip, RtError, RtResponse, Transport};
+use mcp_gate::mcpsdk::streamable_client::{
+    BoxFuture, Budget, Lease, RoundTrip, RtBody, RtError, RtResponse, Transport,
+};
 use mcp_gate::mcpsdk::streamable_server::{Handler, HandlerOptions};
 use mcp_gate::portcullis::{Hub, People, PeopleError};
 use mcp_gate::secret::Secret;
@@ -473,9 +476,106 @@ impl Drop for FakeHubSrv {
 }
 
 async fn fake_hub(extra_tools: &[&str]) -> FakeHubSrv {
+    fake_hub_big(extra_tools, "").await
+}
+
+/// One answer of the people server past a small share (I3): 64 KiB.
+const BIG: usize = 64 << 10;
+
+/// The Hub's options in the harness: extra people tools, which people
+/// answer is [`BIG`] (`""` none; `tools` / `resources` / `prompts` a
+/// listed item's description; `call` the answers of the tool `big`, the
+/// prompt `big` and the resource `portcullis://big`), and the people
+/// client's pool.
+#[derive(Default)]
+struct HubOpts<'a> {
+    tools: &'a [&'a str],
+    big: &'a str,
+    pool: Option<mcp_gate::limits::Pool>,
+}
+
+fn big_people(s: &Server, big: &str) {
+    use mcp_gate::mcpsdk::protocol::{
+        GetPromptResult, Prompt, PromptMessage, ReadResourceResult, Resource as McpResource,
+        ResourceContents,
+    };
+    let pad = "x".repeat(BIG);
+    let desc = |what: &str| {
+        if big == what {
+            pad.clone()
+        } else {
+            String::new()
+        }
+    };
+    match big {
+        "tools" => s.add_tool(tool_def("big_list", &pad), None).unwrap(),
+        "resources" | "prompts" | "call" => {
+            s.add_prompt(
+                Prompt {
+                    name: "big".to_string(),
+                    description: desc("prompts"),
+                    ..Default::default()
+                },
+                Some(Arc::new(move |_, _| -> server::BoxFuture<_> {
+                    let text = "x".repeat(BIG);
+                    Box::pin(async move {
+                        Ok(GetPromptResult {
+                            messages: gocompat::json::Slice::from_vec(vec![Some(PromptMessage {
+                                content: Content::Text {
+                                    text,
+                                    meta: gocompat::json::GoMap(None),
+                                    annotations: None,
+                                },
+                                role: "user".to_string(),
+                            })]),
+                            ..GetPromptResult::default()
+                        })
+                    })
+                })),
+            );
+            s.add_resource(
+                McpResource {
+                    name: "big".to_string(),
+                    uri: "portcullis://big".to_string(),
+                    description: desc("resources"),
+                    ..Default::default()
+                },
+                Some(Arc::new(move |_, _| -> server::BoxFuture<_> {
+                    let text = "x".repeat(BIG);
+                    Box::pin(async move {
+                        Ok(ReadResourceResult {
+                            contents: gocompat::json::Slice::from_vec(vec![Some(
+                                ResourceContents {
+                                    uri: "portcullis://big".to_string(),
+                                    text,
+                                    ..ResourceContents::default()
+                                },
+                            )]),
+                            ..ReadResourceResult::default()
+                        })
+                    })
+                })),
+            )
+            .unwrap();
+            if big == "call" {
+                s.add_tool(
+                    tool_def("big", "does big"),
+                    Some(Arc::new(|_, _| -> server::BoxFuture<_> {
+                        Box::pin(async { Ok(text_result(&"x".repeat(BIG))) })
+                    })),
+                )
+                .unwrap();
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn fake_hub_big(extra_tools: &[&str], big: &str) -> FakeHubSrv {
     let mut tools: Vec<&str> = PEOPLE_TOOLS.to_vec();
     tools.extend_from_slice(extra_tools);
     let people = upstream_with(true, &tools, 0, "", |_, s| {
+        big_people(s, big);
         let mw: Middleware = Arc::new(|ctx, method, req, next| -> server::BoxFuture<_> {
             Box::pin(async move {
                 if method == "tools/call" {
@@ -720,6 +820,21 @@ impl H {
         hub_tools: &[&str],
         tweak: impl FnOnce(&mut AggConfig),
     ) -> H {
+        let o = HubOpts {
+            tools: hub_tools,
+            ..HubOpts::default()
+        };
+        H::with_bridge(f, ups, o, |_| {}, tweak).await
+    }
+
+    async fn with_bridge(
+        f: GateFile,
+        ups: BTreeMap<String, Option<Up>>,
+        o: HubOpts<'_>,
+        btweak: impl FnOnce(&mut BridgeConfig),
+        tweak: impl FnOnce(&mut AggConfig),
+    ) -> H {
+        let hub_tools = o.tools;
         let sn: SnCell = Arc::new(Mutex::new(Some(Arc::new(snap(f)))));
         let routes = Routes::new();
         for (h, u) in &ups {
@@ -731,7 +846,7 @@ impl H {
         let logs: Arc<Mutex<Vec<String>>> = Arc::default();
         let conf = Arc::new(Conf::default());
         let (s2, e2, l2) = (sn.clone(), events.clone(), logs.clone());
-        let bridge = Bridge::new(BridgeConfig {
+        let mut bcfg = BridgeConfig {
             snapshot: Arc::new(move || s2.lock().unwrap().clone()),
             base: Some(routes),
             confirm: Some(conf.clone()),
@@ -742,14 +857,16 @@ impl H {
             mint_wait: Duration::from_secs(1),
             mint_poll: Duration::from_millis(20),
             ..BridgeConfig::default()
-        });
-        let hub = fake_hub(hub_tools).await;
+        };
+        btweak(&mut bcfg);
+        let bridge = Bridge::new(bcfg);
+        let hub = fake_hub_big(hub_tools, o.big).await;
         let ph = Hub::new(
             &format!("http://127.0.0.1:{}", hub.port),
             &secret(HUB_SECRET),
         )
         .unwrap();
-        let people = Arc::new(People::new(ph.people(), None));
+        let people = Arc::new(People::new(ph.people(), o.pool));
         let (s3, s4, e3, l3) = (sn.clone(), sn.clone(), events.clone(), logs.clone());
         let lim = Limits::new(
             Some(Arc::new(move || {
@@ -874,6 +991,23 @@ impl H {
         c.connect(&ctx20(), &tr, version).await
     }
 
+    /// A session through `rt` (a tap around [`agg_rt`]).
+    async fn connect_rt(&self, rt: Arc<dyn RoundTrip>, version: &str) -> ClientSession {
+        let tr =
+            Transport::with_round_trip(&format!("http://{}/mcp", self.addr), rt, 0).max_retries(-1);
+        let c = Client::new(
+            Implementation {
+                name: "person".to_string(),
+                version: "1".to_string(),
+                ..Implementation::default()
+            },
+            ClientOptions::default(),
+        );
+        c.connect(&ctx20(), &tr, version)
+            .await
+            .unwrap_or_else(|e| panic!("connect: {}", e.text()))
+    }
+
     /// One raw POST to the gate (status, body).
     async fn raw(&self, user: &str, amr: &str, resource: &str, body: &str) -> (u16, String) {
         let http = HttpClient::new(ClientConfig::default());
@@ -943,6 +1077,116 @@ impl RoundTrip for AggRt {
         req.header.set(b"X-Forwarded-User", b"root");
         RoundTrip::round_trip(&self.http, method, req, deadline)
     }
+}
+
+fn agg_rt(user: &str) -> AggRt {
+    AggRt {
+        http: HttpClient::new(ClientConfig::default()),
+        user: user.to_string(),
+        amr: String::new(),
+        client: String::new(),
+        resource: String::new(),
+    }
+}
+
+/// `oaTap`: the response bodies of the person's prompts/list POSTs.
+struct TapRt {
+    inner: AggRt,
+    lists: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+fn has(b: &[u8], pat: &[u8]) -> bool {
+    b.windows(pat.len()).any(|w| w == pat)
+}
+
+impl RoundTrip for TapRt {
+    fn round_trip(
+        &self,
+        method: &'static str,
+        req: goclient::Request,
+        deadline: Option<Instant>,
+    ) -> BoxFuture<'static, Result<RtResponse, RtError>> {
+        let tap = matches!(&req.body, goclient::Body::InMemory(b)
+            if has(b, br#""method":"prompts/list""#));
+        let fut = self.inner.round_trip(method, req, deadline);
+        let lists = self.lists.clone();
+        Box::pin(async move {
+            let r = fut.await?;
+            if !tap {
+                return Ok(r);
+            }
+            let i = {
+                let mut l = lists.lock().unwrap();
+                l.push(Vec::new());
+                l.len() - 1
+            };
+            Ok(RtResponse {
+                status: r.status,
+                header: r.header,
+                body: Box::new(TeeBody {
+                    inner: r.body,
+                    out: lists,
+                    i,
+                }),
+            })
+        })
+    }
+}
+
+struct TeeBody {
+    inner: Box<dyn RtBody>,
+    out: Arc<Mutex<Vec<Vec<u8>>>>,
+    i: usize,
+}
+
+impl RtBody for TeeBody {
+    fn next_chunk(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> BoxFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, goclient::ClientError>> {
+        Box::pin(async move {
+            let r = self.inner.next_chunk(deadline).await;
+            if let Ok(Some(c)) = &r {
+                self.out.lock().unwrap()[self.i].extend_from_slice(c);
+            }
+            r
+        })
+    }
+    fn take_lease(&mut self) -> Option<Lease> {
+        self.inner.take_lease()
+    }
+    fn set_budget(&mut self, b: Option<Budget>) {
+        self.inner.set_budget(b);
+    }
+}
+
+/// `oaResult`: the raw `result` of the JSON-RPC answer in a JSON or SSE
+/// body (checked against serde's reading of the same message).
+fn rpc_result(body: &[u8]) -> Vec<u8> {
+    let mut cands: Vec<&[u8]> = vec![body.trim_ascii()];
+    for l in body.split(|c| *c == b'\n') {
+        if let Some(d) = l.strip_prefix(b"data: ") {
+            cands.push(d.trim_ascii_end());
+        }
+    }
+    for c in cands {
+        let Ok(msg) = serde_json::from_slice::<JValue>(c) else {
+            continue;
+        };
+        let pat = br#""result":"#;
+        let Some(at) = c.windows(pat.len()).position(|w| w == pat) else {
+            continue;
+        };
+        let raw = c[at + pat.len()..c.len() - 1].to_vec();
+        assert_eq!(
+            serde_json::from_slice::<JValue>(&raw).ok().as_ref(),
+            msg.get("result"),
+            "result not last in {}",
+            String::from_utf8_lossy(c)
+        );
+        return raw;
+    }
+    panic!("no result in {}", String::from_utf8_lossy(body));
 }
 
 /// `toolMap`: every page (the aggregate's R8-wrapped cursors sent back).
@@ -1962,10 +2206,11 @@ async fn cache_60s_and_expiring() {
     clock.store((now_s + 59) * 1_000_000_000, Ordering::SeqCst);
     tool_map(&cs).await;
     assert_eq!(lists(), n0, "listed again within the cache");
-    // At 60 s: refreshed.
-    clock.store((now_s + 61) * 1_000_000_000, Ordering::SeqCst);
+    // At exactly 60 s: refreshed (Go's `< CacheTTL` keeps it below 60 s
+    // only).
+    clock.store((now_s + 60) * 1_000_000_000, Ordering::SeqCst);
     tool_map(&cs).await;
-    assert_eq!(lists(), n0 + 1, "not refreshed after 60 s");
+    assert_eq!(lists(), n0 + 1, "not refreshed at 60 s");
     // Expiring passes within the next 60 s: dropped at once.
     clock.store((at_s + 1) * 1_000_000_000, Ordering::SeqCst);
     assert!(!tool_map(&cs)
@@ -2193,10 +2438,92 @@ async fn gob_cursor_from_client() {
         gitea_lists,
         "a refused cursor listed"
     );
-    // E2: no cursor key: the first page refused at its wrap.
-    let h = H::with(vf(), two_apps_paged().await, &[], |c| {
-        c.no_cursor_key = true
-    })
+    // Before a restart (another process key, I3 of the review: the
+    // bridge's one key): a V2 cursor of the same scope apart from the
+    // key, refused with nothing listed upstream.
+    let v2 = h.connect("alice", V2, "").await;
+    let old = v2
+        .list_tools(&ctx20(), &ListParams::default())
+        .await
+        .unwrap()
+        .next_cursor
+        .clone();
+    assert!(!old.is_empty());
+    let h2 = H::new(vf(), two_apps_paged().await).await;
+    let v2b = h2.connect("alice", V2, "").await;
+    let v2c = h2.connect("alice", V2, "").await;
+    let n2 = h2.up(GITEA_UP).rec.lists.load(Ordering::SeqCst);
+    let mut more = vec![
+        ("before a restart".to_string(), old.clone()),
+        // The envelope cap is the body cap (8 MiB): the largest cursor a
+        // body can carry, not even base64.
+        ("oversize".to_string(), "!".repeat(7 << 20)),
+    ];
+    for (shape, c) in common::gob_shapes::attack_cursors() {
+        more.push((format!("gob shape {shape}"), c));
+    }
+    for (name, cursor) in &more {
+        let before = h2.event_list().len();
+        let e = v2b
+            .list_tools(
+                &ctx20(),
+                &ListParams {
+                    cursor: cursor.clone(),
+                    ..ListParams::default()
+                },
+            )
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{name}: accepted"));
+        assert!(e.is_code(-32602), "{name}: {}", e.text());
+        let new: Vec<(String, String)> = h2.event_list()[before..]
+            .iter()
+            .map(|e| (e.decision.clone(), e.via.clone()))
+            .collect();
+        assert_eq!(
+            new,
+            [("deny:cursor".to_string(), "direct".to_string())],
+            "{name}"
+        );
+        assert!(
+            cases
+                .iter()
+                .any(|c| c["name"] == name.as_str() && c["go_allows"].is_boolean()),
+            "{name}: no pin"
+        );
+    }
+    // Past the envelope cap = past the body cap: the handler's 413 before
+    // the aggregate sees it (the client then closes its connection).
+    let e = v2c
+        .list_tools(
+            &ctx20(),
+            &ListParams {
+                cursor: "!".repeat(mcp_gate::mcpsdk::cursor::envelope::MAX_ENVELOPE_LEN + 1),
+                ..ListParams::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        e.text().contains("Request Entity Too Large"),
+        "{}",
+        e.text()
+    );
+    assert_eq!(
+        h2.up(GITEA_UP).rec.lists.load(Ordering::SeqCst),
+        n2,
+        "a refused cursor listed"
+    );
+    // E2: no cursor key (the bridge's: one state for both): the first
+    // page refused at its wrap, a client cursor refused as the bridge
+    // refuses it.
+    let h = H::with_bridge(
+        vf(),
+        two_apps_paged().await,
+        HubOpts::default(),
+        |b| b.no_cursor_key = true,
+        |_| {},
+    )
     .await;
     let cs = h.connect("alice", V1, "").await;
     let e = cs
@@ -2208,6 +2535,18 @@ async fn gob_cursor_from_client() {
         "{}",
         e.text()
     );
+    assert_eq!(h.last().decision, "deny:cursor");
+    let e = cs
+        .list_tools(
+            &ctx20(),
+            &ListParams {
+                cursor: old,
+                ..ListParams::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(e.is_code(-32602), "{}", e.text());
     assert_eq!(h.last().decision, "deny:cursor");
 }
 
@@ -2343,6 +2682,192 @@ async fn people_result_budget() {
     agg.close().await;
 }
 
+/// An access-log line as the D3 tests compare it.
+fn ev_line(e: &Event) -> String {
+    format!(
+        "{} {} {} {} {} {}",
+        e.via, e.resource, e.method, e.tool, e.decision, e.upstream_status
+    )
+}
+
+fn multiset(evs: &[Event]) -> Vec<String> {
+    let mut v: Vec<String> = evs.iter().map(ev_line).collect();
+    v.sort();
+    v
+}
+
+/// The initialize's refresh lines of the two companions (all allowed).
+fn companion_init_lines() -> Vec<String> {
+    let mut v = Vec::new();
+    for u in [GITEA_URL, GRAFANA_URL] {
+        for m in ["tools/list", "resources/list", "prompts/list"] {
+            v.push(format!("aggregate {u} {m}  allow 200"));
+        }
+    }
+    v
+}
+
+/// I3 on the people route past the connect (review I4): a people page,
+/// resources/list or prompts/list answer past the person's share is
+/// refused `deny:result_budget` 200, the session dropped, the people
+/// upstream down for the refresh; a people tools/call, prompts/get or
+/// resources/read answer past it answers Go's shapes for a refusal (an
+/// isError result / -32603) with the I3 text. The refresh's lines are
+/// compared as multisets (D3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn people_result_budget_lists_and_calls() {
+    use mcp_gate::bridge::identity::ERR_RESULT_BUDGET;
+    use mcp_gate::mcpsdk::client::{GetPromptParams, ReadResourceParams};
+    let pin = load_pin("aggregate_i3_people_budget.json");
+    let pinned = |name: &str| {
+        pin["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: no pin"))
+            .clone()
+    };
+    let pool = || Some(mcp_gate::limits::Pool::with_cap(64 << 20, 1 << 20));
+    // The lists.
+    for (big, name, people) in [
+        (
+            "tools",
+            "people tools/list page past the share",
+            &["tools/list  deny:result_budget 200"][..],
+        ),
+        (
+            "resources",
+            "people resources/list past the share",
+            &[
+                "tools/list  allow 200",
+                "resources/list  deny:result_budget 200",
+            ][..],
+        ),
+        (
+            "prompts",
+            "people prompts/list past the share",
+            &[
+                "tools/list  allow 200",
+                "resources/list  allow 200",
+                "prompts/list  deny:result_budget 200",
+            ][..],
+        ),
+    ] {
+        let p = pinned(name);
+        assert_eq!(p["go_allows"], true, "{name}");
+        let o = HubOpts {
+            big,
+            pool: pool(),
+            ..HubOpts::default()
+        };
+        let h = H::with_bridge(vf(), two_apps().await, o, |_| {}, |_| {}).await;
+        let cs = h.connect("alice", V1, "").await;
+        assert!(
+            instructions(&cs).contains(p["rust"]["instructions"].as_str().unwrap()),
+            "{name}: {}",
+            instructions(&cs)
+        );
+        let mut want = companion_init_lines();
+        for l in people {
+            want.push(format!("aggregate {PEOPLE_URL} {l}"));
+        }
+        want.sort();
+        assert_eq!(multiset(&h.event_list()), want, "{name}");
+        assert_eq!(h.people.pooled(), 0, "{name}: the refused session kept");
+        let got = names(&tool_map(&cs).await);
+        assert!(
+            !got.iter().any(|n| n.starts_with("portcullis__")),
+            "{name}: {got:?}"
+        );
+        assert!(got.contains(&"gitea__list_issues".to_string()), "{name}");
+    }
+    // The calls.
+    let o = HubOpts {
+        big: "call",
+        pool: pool(),
+        ..HubOpts::default()
+    };
+    let h = H::with_bridge(vf(), two_apps().await, o, |_| {}, |_| {}).await;
+    let cs = h.connect("alice", V1, "").await;
+    assert!(tool_map(&cs).await.contains_key("portcullis__big"));
+    let prompt = cs
+        .list_prompts(&ctx20(), &ListParams::default())
+        .await
+        .unwrap()
+        .prompts
+        .as_slice()
+        .iter()
+        .flatten()
+        .map(|p| p.name.clone())
+        .find(|n| n.starts_with("portcullis__"))
+        .unwrap();
+    assert!(h.people.pooled() > 0);
+    let one = |method: &str, n: usize| {
+        let evs = h.event_list();
+        let new = multiset(&evs[n..]);
+        // The tool column is a tools/call's only (Go's `toolOf`).
+        let tool = if method == "tools/call" { "big" } else { "" };
+        assert_eq!(
+            new,
+            [format!(
+                "aggregate {PEOPLE_URL} {method} {tool} deny:result_budget 200"
+            )],
+            "{method}"
+        );
+        assert_eq!(h.people.pooled(), 0, "{method}: the refused session kept");
+    };
+    let p = pinned("people tools/call answer past the share");
+    assert_eq!(p["go_allows"], true);
+    let n = h.event_list().len();
+    let r = call(&cs, "portcullis__big", None).await.unwrap();
+    assert!(r.is_error, "{r:?}");
+    assert_eq!(text(&r), ERR_RESULT_BUDGET);
+    assert_eq!(text(&r), p["rust"]["text"].as_str().unwrap());
+    one("tools/call", n);
+    for (method, case) in [
+        ("prompts/get", "people prompts/get answer past the share"),
+        (
+            "resources/read",
+            "people resources/read answer past the share",
+        ),
+    ] {
+        let p = pinned(case);
+        assert_eq!(p["go_allows"], true);
+        let n = h.event_list().len();
+        let e = if method == "prompts/get" {
+            cs.get_prompt(
+                &ctx20(),
+                &GetPromptParams {
+                    name: prompt.clone(),
+                    ..GetPromptParams::default()
+                },
+            )
+            .await
+            .err()
+        } else {
+            cs.read_resource(
+                &ctx20(),
+                &ReadResourceParams {
+                    uri: "portcullis://big".to_string(),
+                    ..ReadResourceParams::default()
+                },
+            )
+            .await
+            .err()
+        };
+        let e = e.unwrap_or_else(|| panic!("{method}: answered"));
+        let w = e.rpc_error().unwrap();
+        assert_eq!(
+            (w.code, w.message.as_str()),
+            (-32603, ERR_RESULT_BUDGET),
+            "{method}"
+        );
+        assert_eq!(p["rust"]["code"], -32603);
+        one(method, n);
+    }
+}
+
 /// E10: an upstream's error text in the aggregate's log is quoted and
 /// clipped; the secret past the clip never reaches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2385,9 +2910,10 @@ async fn e10_list_error_quoted_and_clipped() {
 }
 
 /// A null item in a companion's resources or prompts list: Go's refresh
-/// reads the nil item's `URI` / `Name` (a nil dereference); Rust drops
-/// that upstream for the refresh (pinned, aggregate_nil_list_item.json),
-/// the others serve. A null tool is Go-equal: the bridge's FilterTools
+/// reads the nil item's `URI` / `Name` (a nil dereference that kills the
+/// process); Rust skips that upstream for the refresh (the user's ruling,
+/// pinned in aggregate_nil_list_item.json; every cause in
+/// `broken_companion_skipped`), the others serve. A null tool is Go-equal: the bridge's FilterTools
 /// skips it on both sides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nil_list_item_drops_the_upstream() {
@@ -2397,7 +2923,13 @@ async fn nil_list_item_drops_the_upstream() {
         "method": "tools/list",
         "upstream_result": r#"{"tools":[null]}"#,
     });
-    let mut cases: Vec<&JValue> = pin["cases"].as_array().unwrap().iter().collect();
+    let mut cases: Vec<&JValue> = pin["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get("upstream_result").is_some())
+        .collect();
+    assert_eq!(cases.len(), 2, "the null cases");
     cases.push(&control);
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -2455,7 +2987,7 @@ async fn nil_list_item_drops_the_upstream() {
             );
             continue;
         }
-        assert_eq!(case["go_allows"], true);
+        assert_eq!(case["go_allows"], false);
         assert!(
             instructions(&cs).contains("Grafana is unavailable right now"),
             "{name}: {}",
@@ -2468,6 +3000,198 @@ async fn nil_list_item_drops_the_upstream() {
         let want = case["rust"]["log"].as_str().unwrap();
         let lines = h.log_lines();
         assert!(lines.iter().any(|l| l == want), "{name}: {lines:?}");
+    }
+}
+
+/// What a person's aggregate offers: tool names, prompt names, resource
+/// URIs.
+async fn offered(cs: &ClientSession) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let tools = names(&tool_map(cs).await);
+    let prompts = cs
+        .list_prompts(&ctx20(), &ListParams::default())
+        .await
+        .unwrap()
+        .prompts
+        .as_slice()
+        .iter()
+        .flatten()
+        .map(|p| p.name.clone())
+        .collect();
+    let resources = cs
+        .list_resources(&ctx20(), &ListParams::default())
+        .await
+        .unwrap()
+        .resources
+        .as_slice()
+        .iter()
+        .flatten()
+        .map(|r| r.uri.clone())
+        .collect();
+    (tools, prompts, resources)
+}
+
+/// The user's I2 ruling (2026-12-27; accepted/aggregate_nil_list_item.json):
+/// a companion whose resources/list or prompts/list has a null item, an
+/// item that doesn't decode, or whose list task panics is skipped for
+/// the refresh; the list answers with the other upstreams' items. For
+/// each cause on both lists: (a) none of the skipped companion's items
+/// (tools, prompts, resources) appear, on the refresh's answer nor on the
+/// cached answers inside the 60 s window after the companion is healthy
+/// again; (b) the others stay filtered by the person's own policy (bob,
+/// outside Grafana, sees none of Grafana's while Gitea is skipped; alice
+/// sees Grafana's). After the window, Gitea's items are back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn broken_companion_skipped() {
+    use aggregate::ListFault;
+    use mcp_gate::mcpsdk::protocol::{Prompt, Resource as McpResource};
+    let pin = load_pin("aggregate_nil_list_item.json");
+    assert_eq!(pin["go_allows"], false);
+    for cause in ["null", "decode", "panic"] {
+        for method in ["resources/list", "prompts/list"] {
+            let what = format!("{cause} {method}");
+            assert!(
+                pin["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["cause"] == cause && c["method"] == method),
+                "{what}: no pin"
+            );
+            let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let add = |s: &Server, prompt: &str, uri: &str| {
+                s.add_prompt(
+                    Prompt {
+                        name: prompt.to_string(),
+                        ..Default::default()
+                    },
+                    None,
+                );
+                s.add_resource(
+                    McpResource {
+                        name: prompt.to_string(),
+                        uri: uri.to_string(),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            };
+            let mut ups = BTreeMap::new();
+            let (b2, m2) = (broken.clone(), method.to_string());
+            ups.insert(
+                GITEA_UP.to_string(),
+                Some(
+                    upstream_with(false, &GITEA_TOOLS, 0, "", move |_, s| {
+                        add(s, "summary", "gitea://repo");
+                        if cause != "null" {
+                            return;
+                        }
+                        let mw: Middleware =
+                            Arc::new(move |ctx, m, req, next| -> server::BoxFuture<_> {
+                                let hit = m == m2 && b2.load(Ordering::SeqCst);
+                                let key = m.trim_end_matches("/list").to_string();
+                                Box::pin(async move {
+                                    if hit {
+                                        let body = format!(r#"{{"{key}":[null]}}"#);
+                                        return Ok(Some(ServerResult::Raw(body.into_bytes())));
+                                    }
+                                    next(ctx, m, req).await
+                                })
+                            });
+                        s.add_receiving_middleware(mw);
+                    })
+                    .await,
+                ),
+            );
+            ups.insert(
+                GRAFANA_UP.to_string(),
+                Some(
+                    upstream_with(false, &GRAFANA_TOOLS, 0, "", move |_, s| {
+                        add(s, "board_prompt", "grafana://board");
+                    })
+                    .await,
+                ),
+            );
+            let clock = Arc::new(AtomicI64::new(
+                Time::from_system_time(std::time::SystemTime::now()).unix_nano(),
+            ));
+            let (c2, b3) = (clock.clone(), broken.clone());
+            let fault = match cause {
+                "decode" => Some(ListFault::Decode),
+                "panic" => Some(ListFault::Panic),
+                _ => None,
+            };
+            let h = H::with(vf(), ups, &[], move |c| {
+                c.now = Some(Arc::new(move || {
+                    Time::from_unix(0, c2.load(Ordering::SeqCst))
+                }));
+                let m3 = method.to_string();
+                c.list_fault = Some(Arc::new(move |url, m| {
+                    (url == GITEA_URL && m == m3 && b3.load(Ordering::SeqCst))
+                        .then_some(fault)
+                        .flatten()
+                }));
+            })
+            .await;
+            let check = |who: &str, (t, p, r): &(Vec<String>, Vec<String>, Vec<String>)| {
+                assert!(
+                    !t.iter().any(|n| n.starts_with("gitea__"))
+                        && !p.iter().any(|n| n.starts_with("gitea__"))
+                        && !r.iter().any(|u| u.starts_with("gitea://")),
+                    "{what} {who}: the skipped companion's items: {t:?} {p:?} {r:?}"
+                );
+                let graf = t.contains(&"grafana__search_dashboards".to_string())
+                    && p.contains(&"grafana__board_prompt".to_string())
+                    && r.contains(&"grafana://board".to_string());
+                let none = !t.iter().any(|n| n.starts_with("grafana__"))
+                    && !p.iter().any(|n| n.starts_with("grafana__"))
+                    && !r.iter().any(|u| u.starts_with("grafana://"));
+                match who {
+                    "alice" => assert!(graf, "{what} alice: {t:?} {p:?} {r:?}"),
+                    _ => assert!(none, "{what} {who}: outside Grafana: {t:?} {p:?} {r:?}"),
+                }
+                assert!(
+                    t.contains(&"portcullis__my_apps".to_string()),
+                    "{what} {who}"
+                );
+            };
+            let alice = h.connect("alice", V1, "").await;
+            let bob = h.connect("bob", V1, "").await;
+            for (who, cs) in [("alice", &alice), ("bob", &bob)] {
+                assert!(
+                    instructions(cs).contains("Gitea is unavailable right now"),
+                    "{what} {who}: {}",
+                    instructions(cs)
+                );
+                check(who, &offered(cs).await);
+            }
+            let why = if cause == "null" {
+                "a list item is null"
+            } else {
+                "internal error"
+            };
+            let want = format!("mcp-gate: aggregate: {GITEA_URL} for \"alice\": {why}");
+            let lines = h.log_lines();
+            assert!(lines.contains(&want), "{what}: {lines:?}");
+            // Healthy again, inside the window: the cached answers still
+            // without Gitea's items.
+            broken.store(false, Ordering::SeqCst);
+            clock.fetch_add(30 * 1_000_000_000, Ordering::SeqCst);
+            for (who, cs) in [("alice", &alice), ("bob", &bob)] {
+                check(who, &offered(cs).await);
+            }
+            // Past the window: refreshed, Gitea's items back for both.
+            clock.fetch_add(31 * 1_000_000_000, Ordering::SeqCst);
+            for (who, cs) in [("alice", &alice), ("bob", &bob)] {
+                let (t, p, r) = offered(cs).await;
+                assert!(
+                    t.contains(&"gitea__list_issues".to_string())
+                        && p.contains(&"gitea__summary".to_string())
+                        && r.contains(&"gitea://repo".to_string()),
+                    "{what} {who}: not back: {t:?} {p:?} {r:?}"
+                );
+            }
+        }
     }
 }
 
@@ -2528,6 +3252,188 @@ async fn access_lines_multiset_per_request() {
             "aggregate {AGG_URL} tools/call nope deny:unknown 0"
         )]
     );
+}
+
+/// The oracle vector `aggregate_access_lines.json` (review m6): each
+/// step's access-log lines equal to Go's as multisets (D3), on both
+/// versions, with both companions up and with Grafana down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn access_lines_vectors() {
+    let v = common::load_obj("oracle/aggregate_access_lines.json");
+    let mut m = Mismatches::default();
+    for c in v["cases"].as_array().unwrap() {
+        let (name, version) = (c["name"].as_str().unwrap(), c["version"].as_str().unwrap());
+        let mut ups = two_apps().await;
+        if name == "grafana_down" {
+            ups.insert(GRAFANA_UP.to_string(), None);
+        }
+        let h = H::new(vf(), ups).await;
+        let mut n = 0;
+        let mut got: Vec<(String, Vec<String>)> = Vec::new();
+        let mut step = |s: &str| {
+            let evs = h.event_list();
+            got.push((s.to_string(), multiset(&evs[n..])));
+            n = evs.len();
+        };
+        let cs = h.connect("alice", version, "").await;
+        step("initialize");
+        tool_map(&cs).await;
+        step("tools/list");
+        call(&cs, "gitea__list_issues", None).await.unwrap();
+        step("tools/call gitea__list_issues");
+        let _ = call(&cs, "nope", None).await;
+        step("tools/call nope");
+        let want: Vec<(String, Vec<String>)> = c["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["step"].as_str().unwrap().to_string(),
+                    s["lines"]
+                        .as_array()
+                        .map(|l| l.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        m.checked();
+        if got != want {
+            m.add(format!("{name} {version}: {got:#?}\nwant {want:#?}"));
+        }
+    }
+    m.finish("aggregate_access_lines");
+}
+
+/// The oracle vector `aggregate_prompts.json` (review I1): a companion
+/// prompt whose aggregate name is cut inside a multi-byte character is
+/// listed as Go lists it (registered by its bytes, sorted by them, each
+/// invalid byte U+FFFD on the wire: the prompts/list result byte-equal)
+/// and a prompts/get on the listed name is refused as Go refuses it
+/// (-32602 `unknown name`, deny:unknown: the routing table is by bytes,
+/// no client name reaches the cut one); every other prompt is allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn aggregate_prompts_vectors() {
+    use mcp_gate::mcpsdk::client::GetPromptParams;
+    use mcp_gate::mcpsdk::protocol::{GetPromptResult, Prompt, PromptMessage};
+    let v = common::load_obj("oracle/aggregate_prompts.json");
+    let mut m = Mismatches::default();
+    for c in v["cases"].as_array().unwrap() {
+        let (name, version) = (c["name"].as_str().unwrap(), c["version"].as_str().unwrap());
+        let prompts: Vec<String> = c["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect();
+        let mut ups = two_apps().await;
+        ups.insert(
+            GITEA_UP.to_string(),
+            Some(
+                upstream_with(false, &GITEA_TOOLS, 0, "", move |_, s| {
+                    for p in &prompts {
+                        s.add_prompt(
+                            Prompt {
+                                name: p.clone(),
+                                description: format!("prompt {p}"),
+                                ..Default::default()
+                            },
+                            Some(Arc::new(|_, _| -> server::BoxFuture<_> {
+                                Box::pin(async {
+                                    Ok(GetPromptResult {
+                                        messages: gocompat::json::Slice::from_vec(vec![Some(
+                                            PromptMessage {
+                                                content: Content::Text {
+                                                    text: "p".to_string(),
+                                                    meta: gocompat::json::GoMap(None),
+                                                    annotations: None,
+                                                },
+                                                role: "user".to_string(),
+                                            },
+                                        )]),
+                                        ..GetPromptResult::default()
+                                    })
+                                })
+                            })),
+                        );
+                    }
+                })
+                .await,
+            ),
+        );
+        let h = H::new(vf(), ups).await;
+        let lists: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let tap = Arc::new(TapRt {
+            inner: agg_rt("alice"),
+            lists: lists.clone(),
+        });
+        let cs = h.connect_rt(tap, version).await;
+        let lr = cs
+            .list_prompts(&ctx20(), &ListParams::default())
+            .await
+            .unwrap_or_else(|e| panic!("{name} {version}: {}", e.text()));
+        let bodies = lists.lock().unwrap().clone();
+        m.checked();
+        if bodies.len() != 1 {
+            m.add(format!("{name} {version}: {} answers", bodies.len()));
+            continue;
+        }
+        let res = rpc_result(&bodies[0]);
+        if hex::encode(&res) != c["list_result_hex"].as_str().unwrap() {
+            m.add(format!(
+                "{name} {version}: prompts/list {}",
+                String::from_utf8_lossy(&res)
+            ));
+        }
+        let listed: Vec<String> = lr
+            .prompts
+            .as_slice()
+            .iter()
+            .flatten()
+            .map(|p| p.name.clone())
+            .collect();
+        let gets = c["gets"].as_array().unwrap();
+        if listed.len() != gets.len() {
+            m.add(format!("{name} {version}: listed {listed:?}"));
+            continue;
+        }
+        for (p, g) in listed.iter().zip(gets) {
+            m.checked();
+            let r = cs
+                .get_prompt(
+                    &ctx20(),
+                    &GetPromptParams {
+                        name: p.clone(),
+                        ..GetPromptParams::default()
+                    },
+                )
+                .await;
+            let (code, msg) = match &r {
+                Ok(_) => (0, String::new()),
+                Err(e) => e
+                    .rpc_error()
+                    .map(|w| (w.code, w.message.clone()))
+                    .unwrap_or_else(|| panic!("{name}: {}", e.text())),
+            };
+            let decision = h
+                .event_list()
+                .iter()
+                .rfind(|e| e.method == "prompts/get")
+                .map(|e| e.decision.clone())
+                .unwrap_or_default();
+            let got = (hex::encode(p.as_bytes()), code, msg, decision);
+            let want = (
+                g["name_hex"].as_str().unwrap().to_string(),
+                g["code"].as_i64().unwrap_or(0),
+                g["message"].as_str().unwrap_or("").to_string(),
+                g["decision"].as_str().unwrap().to_string(),
+            );
+            if got != want {
+                m.add(format!("{name} {version}: {got:?} want {want:?}"));
+            }
+        }
+    }
+    m.finish("aggregate_prompts");
 }
 
 /// proxy_test.go's TestPeopleSession: the people client carries the four

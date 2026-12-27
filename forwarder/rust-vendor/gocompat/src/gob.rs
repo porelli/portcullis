@@ -183,13 +183,14 @@ fn put_uint(out: &mut Vec<u8>, x: u64) {
 }
 
 /// `gob.NewEncoder(&buf).Encode(pageToken{LastUID: uid})`'s bytes
-/// (encodeCursor before its base64).
-pub fn encode_page_token(uid: &str) -> Vec<u8> {
+/// (encodeCursor before its base64). The uid is a Go string: any bytes.
+pub fn encode_page_token<U: AsRef<[u8]> + ?Sized>(uid: &U) -> Vec<u8> {
+    let uid = uid.as_ref();
     let mut body = vec![0xff, 0x80]; // the value's type id, 64
     if !uid.is_empty() {
         body.push(0x01); // field 0
         put_uint(&mut body, u64::try_from(uid.len()).unwrap_or(u64::MAX));
-        body.extend_from_slice(uid.as_bytes());
+        body.extend_from_slice(uid);
     }
     body.push(0x00);
     let mut out = PAGE_TOKEN_DEF.to_vec();

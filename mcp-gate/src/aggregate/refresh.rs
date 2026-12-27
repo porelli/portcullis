@@ -194,6 +194,21 @@ fn nanos(d: std::time::Duration) -> i64 {
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
 
+/// The end of a refresh, run on drop: its list tasks' context cancelled
+/// and the refresh's charges released (review m3: also when the refresh's
+/// future is dropped before its end; Go's refresh always runs to its end).
+struct RefreshEnd {
+    lc: gocompat::http::server::Ctx,
+    keep: Keep,
+}
+
+impl Drop for RefreshEnd {
+    fn drop(&mut self) {
+        self.lc.cancel();
+        self.keep.release();
+    }
+}
+
 impl Aggregate {
     /// `fresh`.
     fn fresh(&self, e: &Entry, sn: Option<&Arc<Snapshot>>, for_call: bool) -> bool {
@@ -324,6 +339,12 @@ impl Aggregate {
         let deadline = now_i.checked_add(self.0.list_timeout).unwrap_or(now_i);
         // I3: the list results' charges, dropped after the refresh.
         let keep = Keep::default();
+        // However the refresh ends (its normal end, or this future dropped
+        // mid-way): the list tasks are cancelled and the charges let go.
+        let _end = RefreshEnd {
+            lc: lc.clone(),
+            keep: keep.clone(),
+        };
         let running = Arc::new(AtomicI64::new(0));
         let sem = Arc::new(tokio::sync::Semaphore::new(fan));
         let mut handles = Vec::with_capacity(ups.len());
@@ -448,16 +469,16 @@ impl Aggregate {
         if let Some(l) = warn_dropped("prompt", &dropped) {
             self.log(&l);
         }
-        // A cut name that isn't UTF-8 (prompts: tool names are ASCII) was
-        // kept for the collisions above and is dropped here (item to
-        // rule: Go lists it with U+FFFD, and it can never be fetched).
-        let utf8 = |b: BTreeMap<Vec<u8>, Target>| -> BTreeMap<String, Target> {
-            b.into_iter()
-                .filter_map(|(k, t)| String::from_utf8(k).ok().map(|k| (k, t)))
-                .collect()
-        };
-        let mut tools = utf8(tools_b);
-        let prompts = utf8(prompts_b);
+        // Tool names are ASCII (the tool alphabet and the instance id), so
+        // the tool table's names are UTF-8. The prompt table stays Go's,
+        // by bytes (I1): a cut name that isn't UTF-8 is registered and
+        // listed under its bytes, as Go's server lists it, pruned with the
+        // others, and no client name (a decoded JSON string is UTF-8) can
+        // equal it, which is Go's `deny:unknown` for a prompts/get of it.
+        let mut tools: BTreeMap<String, Target> = tools_b
+            .iter()
+            .filter_map(|(k, t)| String::from_utf8(k.clone()).ok().map(|k| (k, t.clone())))
+            .collect();
         let mut resources: BTreeMap<String, Target> = BTreeMap::new();
         for (uri, idx) in &res_by_uri {
             if idx.len() > 1 {
@@ -497,10 +518,11 @@ impl Aggregate {
                 want_tools.insert(name.clone(), def);
             }
         }
+        // Every name of Go's table, by its bytes (the name itself is set
+        // by `add_prompt_as`).
         let mut want_prompts = BTreeMap::new();
-        for (name, t) in &prompts {
+        for (name, t) in &prompts_b {
             if let Some(mut def) = prompt_defs.remove(t) {
-                def.name = name.clone();
                 def.description = format!("{}{}", prefix(&t.url), def.description);
                 def.meta = GoMap(None);
                 want_prompts.insert(name.clone(), def);
@@ -521,7 +543,7 @@ impl Aggregate {
         sync_prompts(e, &mut st, want_prompts);
         sync_resources(e, &mut st, want_res, &mut resources);
         st.tools = tools;
-        st.prompts = prompts;
+        st.prompts = prompts_b;
         st.resources = resources;
         st.down = down;
         st.sn = sn;
@@ -539,8 +561,7 @@ impl Aggregate {
         // tables usable but not cached.
         st.stale = ctx.cancel.is_done();
         drop(st);
-        lc.cancel();
-        keep.release();
+        // `_end` cancels `lc` and releases `keep` here.
     }
 
     /// `list`: one upstream's tools, resources and prompts.
@@ -640,6 +661,8 @@ impl Aggregate {
             if lr.key != "resources" {
                 break;
             }
+            #[cfg(feature = "test-hooks")]
+            let lr = self.list_fault(&u.res.url, "resources/list", lr);
             let items: Vec<Option<PResource>> = lr
                 .items
                 .iter()
@@ -666,6 +689,8 @@ impl Aggregate {
             if lp.key != "prompts" {
                 break;
             }
+            #[cfg(feature = "test-hooks")]
+            let lp = self.list_fault(&u.res.url, "prompts/list", lp);
             let items: Vec<Option<Prompt>> = lp
                 .items
                 .iter()
@@ -689,6 +714,29 @@ impl Aggregate {
         l.res_nil = l.resources.is_empty();
         l.prompts_nil = l.prompts.is_empty();
         Ok(l)
+    }
+
+    /// Tests only: the injected fault of this list, taken by the real
+    /// paths: Decode replaces the bridge's items with one that doesn't
+    /// decode (`decode_item`'s `ListErr::Internal`); Panic unwinds the
+    /// list task (its JoinError is `ListErr::Internal` too).
+    #[cfg(feature = "test-hooks")]
+    fn list_fault(
+        &self,
+        url: &str,
+        method: &str,
+        mut l: crate::mcpsdk::server::ListResult,
+    ) -> crate::mcpsdk::server::ListResult {
+        match self.0.cfg.list_fault.as_ref().and_then(|f| f(url, method)) {
+            Some(super::ListFault::Decode) => {
+                l.items = vec![Arc::new(b"{\"name\":".to_vec())];
+                l
+            }
+            Some(super::ListFault::Panic) => {
+                std::panic::resume_unwind(Box::new("injected list fault"))
+            }
+            None => l,
+        }
     }
 
     /// `listPeople`: the people resource's lists through the gate's own
@@ -932,8 +980,8 @@ fn sync_tools(
 }
 
 /// `syncPrompts`.
-fn sync_prompts(e: &Entry, st: &mut super::EntrySt, want: BTreeMap<String, Prompt>) {
-    let gone: Vec<String> = st
+fn sync_prompts(e: &Entry, st: &mut super::EntrySt, want: BTreeMap<Vec<u8>, Prompt>) {
+    let gone: Vec<Vec<u8>> = st
         .reg_prompt
         .keys()
         .filter(|n| !want.contains_key(*n))
@@ -945,13 +993,16 @@ fn sync_prompts(e: &Entry, st: &mut super::EntrySt, want: BTreeMap<String, Promp
             st.reg_prompt.remove(n);
         }
     }
-    for (name, p) in want {
+    for (name, mut p) in want {
+        // Go's `encode(p)` with `p.Name` = the name: its JSON form.
+        p.name = crate::mcpsdk::server::go_lossy(&name);
         let enc = json::marshal_no_html(&p);
         if st.reg_prompt.get(&name) == Some(&enc) {
             continue;
         }
-        // AddPrompt never refuses.
-        e.server.add_prompt(p, Some(not_routed_prompt()));
+        // AddPrompt never refuses; the prompt is kept under the name's
+        // bytes, as go-sdk keeps it.
+        e.server.add_prompt_as(&name, p, Some(not_routed_prompt()));
         st.reg_prompt.insert(name, enc);
     }
 }

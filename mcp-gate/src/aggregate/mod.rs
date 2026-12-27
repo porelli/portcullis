@@ -26,7 +26,9 @@
 //! R8: the aggregate's own list cursors (its server's gob cursors) reach
 //! the client wrapped in the gate's envelope, bound to the method, the
 //! person (TokenInfo.UserID), the session and the upstream id
-//! "aggregate"; a client cursor that doesn't verify is refused before
+//! "aggregate", under the bridge's one process key
+//! (`Bridge::unwrap_scoped` / `wrap_scoped`: no key, E2, is the same
+//! state on both); a client cursor that doesn't verify is refused before
 //! anything else is done ([`serve`]).
 //!
 //! TODO(Task 19, stack depth): the decoders on the aggregate's paths — the
@@ -51,7 +53,6 @@ use crate::config::{self, Res, Snapshot, FIXED_MAX_REQUEST_BYTES, KIND_AGGREGATE
 use crate::limits::Limits;
 use crate::mcpsdk::auth::{self, TokenInfo, VerifyError};
 use crate::mcpsdk::client::{ClientSession, Ctx as ClientCtx};
-use crate::mcpsdk::cursor::envelope;
 use crate::mcpsdk::protocol::Implementation;
 use crate::mcpsdk::server::{Capabilities, Server, ServerOptions, ServerSession};
 use crate::mcpsdk::streamable_client::BoxFuture;
@@ -82,8 +83,8 @@ pub const MAX_ITEMS: usize = 1000;
 pub const MAX_SESSIONS_PER_KEY: usize = 16;
 /// `maxFanout`: parallel upstream lists per refresh (§15.9).
 pub const MAX_FANOUT: usize = 4;
-/// `maxResponseMessage`: a JSON-RPC error's message is clipped to it.
-pub const MAX_RESPONSE_MESSAGE: usize = 1024;
+// `maxResponseMessage` (1024): the aggregate's errors go through
+// `bridge::rpc_error`, which clips to it.
 /// `maxUpstreamBytes`, `maxTotalBytes` (Go's test vars:
 /// [`Config::max_upstream_bytes`] / [`Config::max_total_bytes`]).
 pub const MAX_UPSTREAM_BYTES: usize = 4 << 20;
@@ -159,12 +160,29 @@ pub struct Config {
     pub call_timeout: Duration,
     /// Go's standard logger; None = `gocompat::log::printf`.
     pub log: Option<config::Log>,
-    /// R8 / E2 (tests): start as if the RNG had failed (no cursor key).
-    pub no_cursor_key: bool,
     /// Go's test vars `maxUpstreamBytes` / `maxTotalBytes`; 0 = 4 / 8 MiB.
     pub max_upstream_bytes: usize,
     pub max_total_bytes: usize,
+    /// Tests only: a fault in a companion's resources/list or
+    /// prompts/list (by URL and method), the causes that skip the
+    /// companion for the refresh besides a null item.
+    #[cfg(feature = "test-hooks")]
+    pub list_fault: Option<ListFaultHook>,
 }
+
+/// Tests only: the injected fault of a companion's list.
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListFault {
+    /// An item of the bridge's answer doesn't decode again.
+    Decode,
+    /// The list task panics.
+    Panic,
+}
+
+/// Tests only: `(companion URL, method)` → the fault, if any.
+#[cfg(feature = "test-hooks")]
+pub type ListFaultHook = Arc<dyn Fn(&str, &str) -> Option<ListFault> + Send + Sync>;
 
 impl Config {
     /// Everything else at its default.
@@ -181,9 +199,10 @@ impl Config {
             idle_timeout: Duration::ZERO,
             call_timeout: Duration::ZERO,
             log: None,
-            no_cursor_key: false,
             max_upstream_bytes: 0,
             max_total_bytes: 0,
+            #[cfg(feature = "test-hooks")]
+            list_fault: None,
         }
     }
 }
@@ -229,13 +248,15 @@ pub(crate) struct EntrySt {
     pub(crate) expires_at: Option<Time>,
     /// Aggregate name → (upstream URL, upstream name).
     pub(crate) tools: BTreeMap<String, Target>,
-    pub(crate) prompts: BTreeMap<String, Target>,
+    /// By the name's bytes, as Go's table: a byte-cut name may not be
+    /// UTF-8 (listed, never routed: no client name equals it).
+    pub(crate) prompts: BTreeMap<Vec<u8>, Target>,
     /// URI → (upstream URL, URI).
     pub(crate) resources: BTreeMap<String, Target>,
     /// Name → encoded definition, as registered.
     pub(crate) reg_tools: BTreeMap<String, Vec<u8>>,
     pub(crate) reg_res: BTreeMap<String, Vec<u8>>,
-    pub(crate) reg_prompt: BTreeMap<String, Vec<u8>>,
+    pub(crate) reg_prompt: BTreeMap<Vec<u8>, Vec<u8>>,
     /// Labels of the upstreams that failed at the last refresh.
     pub(crate) down: Vec<String>,
     pub(crate) order: Vec<Arc<ServerSession>>,
@@ -270,8 +291,6 @@ pub(crate) struct Inner {
     pub(crate) idle_timeout: Duration,
     pub(crate) max_upstream: usize,
     pub(crate) max_total: usize,
-    /// R8: the aggregate's cursor key (None: the RNG failed, E2).
-    pub(crate) cursor_key: Option<envelope::Key>,
     st: Mutex<St>,
     stop: gocompat::http::server::Ctx,
 }
@@ -332,11 +351,6 @@ impl Aggregate {
             .clone()
             .unwrap_or_else(|| Arc::new(gocompat::log::printf));
         let or = |d: Duration, def: Duration| if d.is_zero() { def } else { d };
-        let cursor_key = if cfg.no_cursor_key {
-            None
-        } else {
-            envelope::Key::generate().ok()
-        };
         Aggregate(Arc::new(Inner {
             now,
             log,
@@ -353,7 +367,6 @@ impl Aggregate {
             } else {
                 cfg.max_total_bytes
             },
-            cursor_key,
             cfg,
             st: Mutex::new(St::default()),
             stop: gocompat::http::server::Ctx::new(),
@@ -659,15 +672,15 @@ impl Aggregate {
             st.stale = true;
         }
         let ok = |t: &Target| self.admit(by_url(sn, &t.url), &e.key).is_ok();
-        let gone = |m: &BTreeMap<String, Target>| -> Vec<String> {
+        fn gone<K: Clone>(m: &BTreeMap<K, Target>, ok: &dyn Fn(&Target) -> bool) -> Vec<K> {
             m.iter()
                 .filter(|(_, t)| !ok(t))
                 .map(|(n, _)| n.clone())
                 .collect()
-        };
-        let tools = gone(&st.tools);
-        let prompts = gone(&st.prompts);
-        let res = gone(&st.resources);
+        }
+        let tools = gone(&st.tools, &ok);
+        let prompts = gone(&st.prompts, &ok);
+        let res = gone(&st.resources, &ok);
         for n in &tools {
             st.tools.remove(n);
             st.reg_tools.remove(n);
@@ -732,11 +745,13 @@ impl Aggregate {
     }
 
     /// The live entries (tests).
+    #[cfg(feature = "test-hooks")]
     pub fn entries(&self) -> usize {
         lock(&self.0.st).entries.len()
     }
 
     /// The tracked downstream sessions of every entry of `user` (tests).
+    #[cfg(feature = "test-hooks")]
     pub fn live_sessions(&self, user: &str) -> usize {
         lock(&self.0.st)
             .entries

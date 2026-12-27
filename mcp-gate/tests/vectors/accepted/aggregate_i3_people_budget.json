@@ -1,13 +1,49 @@
 {
   "class": "I3",
-  "what": "The people resource's answers (portcullis.People's client, for the aggregate's refresh and its people calls) charge the person's share of the gate-wide result pool, as the bridge's do (bridge_i3_result_budget.json). Go has no share: the Hub's answer is read and used whatever the other calls of that person hold. Rust refuses an answer past the share: the refused list or call is logged deny:result_budget on the people URL (status 0 when the connect's initialize was refused, 200 for a page or call answer), the session is marked broken (Portcullis::broken: dropped from the People pool through close_people), the refresh treats the people upstream as down (\"Portcullis is unavailable right now\") and a call answers the unavailable text. Each refresh charges a fresh Keep, released when the refresh ends.",
-  "test": "mcp-gate/tests/aggregate.rs people_result_budget",
+  "what": "The people resource's answers (portcullis.People's client, for the aggregate's refresh and its people calls) charge the person's share of the gate-wide result pool, as the bridge's do (bridge_i3_result_budget.json). Go has no share: the Hub's answer is read and used whatever the other calls of that person hold. Rust refuses an answer past the share: the refused list or call is logged deny:result_budget on the people URL (status 0 when the connect's initialize was refused, 200 for a page or call answer), the session is marked broken (Portcullis::broken: dropped from the People pool through close_people), the refresh treats the people upstream as down (\"Portcullis is unavailable right now\"), and a refused call answers the bridge's I3 shapes: a tools/call an isError result, a prompts/get or resources/read -32603, both with bridge::identity::ERR_RESULT_BUDGET's text. Each refresh charges a fresh Keep, released when the refresh ends.",
+  "test": "mcp-gate/tests/aggregate.rs people_result_budget, people_result_budget_lists_and_calls",
   "cases": [
     {
       "name": "people initialize past the share",
       "go_allows": true,
       "go": "the people session connects, its tools are listed (allow 200)",
       "rust": {"decision": "deny:result_budget", "resource": "https://people.example.com/mcp", "instructions": "Portcullis is unavailable right now", "pooled": 0}
+    },
+    {
+      "name": "people tools/list page past the share",
+      "go_allows": true,
+      "go": "the page is read and its tools listed (allow 200)",
+      "rust": {"lines": ["aggregate https://people.example.com/mcp tools/list  deny:result_budget 200"], "instructions": "Portcullis is unavailable right now", "pooled": 0, "listed": "no portcullis__ tool; the companions' tools as before", "note": "the refresh's lines compared as a multiset with the companions' six allow lines (D3)"}
+    },
+    {
+      "name": "people resources/list past the share",
+      "go_allows": true,
+      "go": "the resources are read and listed (allow 200)",
+      "rust": {"lines": ["aggregate https://people.example.com/mcp tools/list  allow 200", "aggregate https://people.example.com/mcp resources/list  deny:result_budget 200"], "instructions": "Portcullis is unavailable right now", "pooled": 0}
+    },
+    {
+      "name": "people prompts/list past the share",
+      "go_allows": true,
+      "go": "the prompts are read and listed (allow 200)",
+      "rust": {"lines": ["aggregate https://people.example.com/mcp tools/list  allow 200", "aggregate https://people.example.com/mcp resources/list  allow 200", "aggregate https://people.example.com/mcp prompts/list  deny:result_budget 200"], "instructions": "Portcullis is unavailable right now", "pooled": 0}
+    },
+    {
+      "name": "people tools/call answer past the share",
+      "go_allows": true,
+      "go": "the Hub's result relayed (allow 200)",
+      "rust": {"is_error": true, "text": "Portcullis is busy with other large answers; try again in a moment", "line": "aggregate https://people.example.com/mcp tools/call big deny:result_budget 200", "pooled": 0}
+    },
+    {
+      "name": "people prompts/get answer past the share",
+      "go_allows": true,
+      "go": "the Hub's prompt relayed (allow 200)",
+      "rust": {"code": -32603, "message": "Portcullis is busy with other large answers; try again in a moment", "line": "aggregate https://people.example.com/mcp prompts/get  deny:result_budget 200", "pooled": 0}
+    },
+    {
+      "name": "people resources/read answer past the share",
+      "go_allows": true,
+      "go": "the Hub's contents relayed (allow 200)",
+      "rust": {"code": -32603, "message": "Portcullis is busy with other large answers; try again in a moment", "line": "aggregate https://people.example.com/mcp resources/read  deny:result_budget 200", "pooled": 0}
     }
   ]
 }

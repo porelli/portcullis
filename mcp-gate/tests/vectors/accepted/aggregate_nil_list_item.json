@@ -1,23 +1,59 @@
 {
   "class": "E1",
-  "what": "A null item in a resources/list or prompts/list page the aggregate reads: a companion's (forwarded unfiltered by the bridge, bridge.go:812) or the people resource's. go-sdk decodes `null` into a nil *mcp.Resource / *mcp.Prompt and Go's refresh then reads its URI / Name (aggregate.go:680-685): a nil pointer dereference in the refresh. Rust's refresh drops that upstream for this refresh (ListErr::NilItem): its names leave the registry, the instructions name it unavailable, the log line is Go's shape with the text \"a list item is null\", and every other upstream serves. A null tool is Go-equal on both routes (the bridge's FilterTools and listPeople skip nil tools; the test checks the companion one as a control). The people lists take the same `ok_or(ListErr::NilItem)` in src/aggregate/refresh.rs; only the companion lists are exercised end to end.",
-  "test": "mcp-gate/tests/aggregate.rs nil_list_item_drops_the_upstream",
+  "go_allows": false,
+  "approved": "the user, 2026-12-27 (Task 18 fix round 1, ruling on review I2): skip the broken companion",
+  "what": "A companion's resources/list or prompts/list the aggregate's refresh can't use: a null item (forwarded unfiltered by the bridge, bridge.go:812), an item that doesn't decode again, or a list task that panics. Go: go-sdk decodes `null` into a nil *mcp.Resource / *mcp.Prompt and the refresh reads its URI / Name (aggregate.go:681/685), a nil pointer dereference on go-sdk's jsonrpc2 request goroutine (conn.go:675/685), outside the only recover (aggregate.go:793, `add`) and outside net/http's: the whole gate process crashes, every person's requests fail, and after a restart the next refresh crashes it again. Go has no decode-again step and no separate list task to panic, so those two causes have no Go behaviour of their own (review item 8). Rust skips that companion for this refresh (ListErr::NilItem / ListErr::Internal, a panicked task's JoinError included): its tools, prompts and resources leave the registry, the instructions name it unavailable, the log line is Go's shape (\"a list item is null\" / \"internal error\"), and the list answers with the other upstreams' items, each filtered by the person's own policy as before. The cached answers inside the 60 s window keep the companion out; the next refresh after the window lists it again. A null tool is Go-equal on both routes (the bridge's FilterTools and listPeople skip nil tools; the companion one is the test's control). The people lists take the same `ok_or(ListErr::NilItem)` in src/aggregate/refresh.rs; only the companion lists are exercised end to end. The decode and panic causes are injected by the test-hooks-only Config::list_fault (Decode feeds the real decode_item an item that doesn't decode; Panic unwinds the real list task).",
+  "test": "mcp-gate/tests/aggregate.rs nil_list_item_drops_the_upstream, broken_companion_skipped",
   "cases": [
     {
       "name": "companion resources/list with a null among the resources",
+      "cause": "null",
       "method": "resources/list",
-      "go_allows": true,
+      "go_allows": false,
       "upstream_result": "{\"resources\":[{\"name\":\"board\",\"uri\":\"grafana://board\"},null]}",
-      "go": "the refresh dereferences the nil resource (a panic)",
+      "go": "the refresh dereferences the nil resource: the process crashes",
       "rust": {"down": "Grafana", "log": "mcp-gate: aggregate: https://grafana.example.com/mcp for \"alice\": a list item is null"}
     },
     {
       "name": "companion prompts/list of a single null",
+      "cause": "null",
       "method": "prompts/list",
-      "go_allows": true,
+      "go_allows": false,
       "upstream_result": "{\"prompts\":[null]}",
-      "go": "the refresh dereferences the nil prompt (a panic)",
+      "go": "the refresh dereferences the nil prompt: the process crashes",
       "rust": {"down": "Grafana", "log": "mcp-gate: aggregate: https://grafana.example.com/mcp for \"alice\": a list item is null"}
+    },
+    {
+      "name": "companion resources/list item that doesn't decode",
+      "cause": "decode",
+      "method": "resources/list",
+      "go_allows": false,
+      "go": "no such step in Go (it uses go-sdk's decoded values)",
+      "rust": {"down": "Gitea", "log_text": "internal error"}
+    },
+    {
+      "name": "companion prompts/list item that doesn't decode",
+      "cause": "decode",
+      "method": "prompts/list",
+      "go_allows": false,
+      "go": "no such step in Go (it uses go-sdk's decoded values)",
+      "rust": {"down": "Gitea", "log_text": "internal error"}
+    },
+    {
+      "name": "companion resources/list task panics",
+      "cause": "panic",
+      "method": "resources/list",
+      "go_allows": false,
+      "go": "a panic in Go's refresh is on the same unrecovered goroutine: the process crashes",
+      "rust": {"down": "Gitea", "log_text": "internal error"}
+    },
+    {
+      "name": "companion prompts/list task panics",
+      "cause": "panic",
+      "method": "prompts/list",
+      "go_allows": false,
+      "go": "a panic in Go's refresh is on the same unrecovered goroutine: the process crashes",
+      "rust": {"down": "Gitea", "log_text": "internal error"}
     }
   ]
 }

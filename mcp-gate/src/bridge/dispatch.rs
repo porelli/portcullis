@@ -27,7 +27,7 @@ use crate::mcpsdk::cursor::envelope;
 use crate::mcpsdk::params;
 use crate::mcpsdk::protocol::{self, ElicitResult, GetPromptResult, ReadResourceResult};
 use crate::mcpsdk::server::{
-    self, Decoded, ListResult, Request, ServerResult, ServerSession, CODE_INTERNAL,
+    self, Decoded, ListResult, Request, RpcError, ServerResult, ServerSession, CODE_INTERNAL,
     CODE_METHOD_NOT_FOUND,
 };
 
@@ -92,11 +92,41 @@ impl Bridge {
         c: &Cursors,
         cursor: &str,
     ) -> Result<String, envelope::Refused> {
+        self.unwrap_scoped(&c.scope(), cursor)
+    }
+
+    /// R8 under the ONE process key, for any scope (the bridge's and the
+    /// aggregate's own lists, Task 18 fix round 1, I3): a client's cursor
+    /// verified, empty passing as it is; no key (E2) refuses every
+    /// non-empty one.
+    pub(crate) fn unwrap_scoped(
+        &self,
+        scope: &envelope::Scope<'_>,
+        cursor: &str,
+    ) -> Result<String, envelope::Refused> {
         match &self.0.cursor_key {
-            Some(k) => envelope::unwrap_client(k, &c.scope(), cursor),
+            Some(k) => envelope::unwrap_client(k, scope, cursor),
             None if cursor.is_empty() => Ok(String::new()),
             None => Err(envelope::Refused::Tag),
         }
+    }
+
+    /// R8 under the one process key: a non-empty `nextCursor` wrapped for
+    /// `scope` (empty passes); no key (E2) or a wrap refusal is -32603
+    /// "Portcullis is busy; try again".
+    pub(crate) fn wrap_scoped(
+        &self,
+        scope: &envelope::Scope<'_>,
+        next: &str,
+    ) -> Result<String, RpcError> {
+        if next.is_empty() {
+            return Ok(String::new());
+        }
+        self.0
+            .cursor_key
+            .as_ref()
+            .and_then(|k| envelope::wrap_next(k, scope, next).ok())
+            .ok_or_else(|| rpc_error(CODE_INTERNAL, "Portcullis is busy; try again"))
     }
 
     /// R8: an upstream's `nextCursor` as the client gets it.
@@ -104,17 +134,7 @@ impl Bridge {
         let Some(c) = c else {
             return Ok(next.to_string());
         };
-        if next.is_empty() {
-            return Ok(String::new());
-        }
-        let Some(k) = &self.0.cursor_key else {
-            return Err(Fail::Cursor(rpc_error(
-                CODE_INTERNAL,
-                "Portcullis is busy; try again",
-            )));
-        };
-        envelope::wrap_next(k, &c.scope(), next)
-            .map_err(|_| Fail::Cursor(rpc_error(CODE_INTERNAL, "Portcullis is busy; try again")))
+        self.wrap_scoped(&c.scope(), next).map_err(Fail::Cursor)
     }
 }
 

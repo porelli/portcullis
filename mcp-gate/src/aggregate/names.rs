@@ -3,8 +3,12 @@
 //! bytes, `_` and the first 8 hex digits of sha256(the full name). Go cuts
 //! bytes, so a prompt name with a multi-byte rune at byte 55 gives a name
 //! that isn't UTF-8: the table here is Go's, in bytes
-//! ([`tool_name`], [`build_table`]); the refresh drops such a name from
-//! what it registers (PORTING "aggregate: a cut name that isn't UTF-8").
+//! ([`tool_name`], [`build_table`]). The refresh registers such a prompt
+//! under its bytes, listed with encoding/json's U+FFFD per invalid byte
+//! (`Server::add_prompt_as`), and keeps it in the byte-keyed prompt
+//! table, where no client name can reach it: Go's `deny:unknown` (PORTING,
+//! the aggregate row: "cut prompt names"; oracle vector
+//! `aggregate_prompts.json`).
 
 use std::collections::BTreeMap;
 

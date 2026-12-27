@@ -34,16 +34,23 @@ impl<T> Default for FeatureSet<T> {
 }
 
 impl<T> FeatureSet<T> {
-    /// `add` (a feature with an existing id replaces it).
-    pub fn add(&mut self, uid: &str, f: T) {
-        self.features.insert(uid.as_bytes().to_vec(), f);
+    /// `add` (a feature with an existing id replaces it). The id is a Go
+    /// string: any bytes.
+    pub fn add<U: AsRef<[u8]> + ?Sized>(&mut self, uid: &U, f: T) {
+        self.features.insert(uid.as_ref().to_vec(), f);
     }
 
     /// `remove`: whether anything was removed.
     pub fn remove<S: AsRef<str>>(&mut self, uids: &[S]) -> bool {
+        let ids: Vec<&[u8]> = uids.iter().map(|u| u.as_ref().as_bytes()).collect();
+        self.remove_bytes(&ids)
+    }
+
+    /// `remove` of ids given as bytes (a Go string: any bytes).
+    pub fn remove_bytes<S: AsRef<[u8]>>(&mut self, uids: &[S]) -> bool {
         let mut changed = false;
         for uid in uids {
-            if self.features.remove(uid.as_ref().as_bytes()).is_some() {
+            if self.features.remove(uid.as_ref()).is_some() {
                 changed = true;
             }
         }
@@ -80,7 +87,7 @@ impl<T> FeatureSet<T> {
 
 /// `encodeCursor(uid)`: the one place the server makes a `nextCursor`
 /// (the R8 seam).
-pub fn encode_next_cursor(uid: &str) -> String {
+pub fn encode_next_cursor(uid: &[u8]) -> String {
     cursor::encode(uid)
 }
 
@@ -126,10 +133,11 @@ pub fn paginate<'s, T>(
         items.push(f);
         last = uid;
     }
-    // `count == pageSize+1`: a feature past the page exists.
-    // Every id was added as a `&str`.
+    // `count == pageSize+1`: a feature past the page exists. The id's
+    // bytes as they are (Go's string: [`Server::add_prompt_as`] may add
+    // one that isn't UTF-8).
     let next_cursor = if more {
-        encode_next_cursor(std::str::from_utf8(last).unwrap_or_default())
+        encode_next_cursor(last)
     } else {
         String::new()
     };

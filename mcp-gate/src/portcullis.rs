@@ -860,7 +860,7 @@ impl RoundTrip for PeopleRt {
             let mut body: Box<dyn RtBody> = Box::new(LimitedBody {
                 body: Box::new(resp.body),
                 left: u64::try_from(max).unwrap_or(0),
-                pending: None,
+                cut: false,
             });
             if let Some(p) = &pool {
                 body = crate::bridge::identity::pool_charge(body, p, sse, &user);
@@ -874,14 +874,15 @@ impl RoundTrip for PeopleRt {
     }
 }
 
-/// `limitedBody`: at most `left` bytes in total; past them (a read that
-/// finds nothing left) "result too large". Go's `Read` shortens the
-/// buffer to what is left, so the bytes up to the bound are handed on
-/// first (`pending` holds a chunk's tail past them, never returned).
+/// `limitedBody`: at most `left` bytes in total; once they are used up
+/// (even at exactly the bound) the next read errors with "result too
+/// large". Go's `Read` shortens the buffer to what is left, so the bytes
+/// up to the bound are handed on first (`cut`: a chunk's tail past them
+/// was dropped, never returned).
 struct LimitedBody {
     body: Box<dyn RtBody>,
     left: u64,
-    pending: Option<()>,
+    cut: bool,
 }
 
 impl RtBody for LimitedBody {
@@ -890,7 +891,7 @@ impl RtBody for LimitedBody {
         deadline: Option<Instant>,
     ) -> RtFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, ClientError>> {
         Box::pin(async move {
-            if self.left == 0 || self.pending.is_some() {
+            if self.left == 0 || self.cut {
                 return Err(ClientError::Text(b"result too large".to_vec()));
             }
             let Some(mut c) = self.body.next_chunk(deadline).await? else {
@@ -899,7 +900,7 @@ impl RtBody for LimitedBody {
             let n = u64::try_from(c.len()).unwrap_or(u64::MAX);
             if n > self.left {
                 c.truncate(usize::try_from(self.left).unwrap_or(0));
-                self.pending = Some(());
+                self.cut = true;
             }
             self.left = self
                 .left
