@@ -362,6 +362,8 @@ impl Transport {
             channel: Mutex::new(Channel::None),
             channel_hook: Mutex::new(None),
             own_end: std::sync::atomic::AtomicBool::new(false),
+            listen_heard: std::sync::atomic::AtomicBool::new(false),
+            stream_budget: Mutex::new(None),
             url: self.endpoint.clone(),
             rt: self.rt.clone(),
             max_retries,
@@ -432,8 +434,15 @@ pub type ChannelHook = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct StreamConn {
     channel: Mutex<Channel>,
     channel_hook: Mutex<Option<ChannelHook>>,
-    /// The standalone stream failed the connection itself.
+    /// The standalone stream failed the connection itself (set before
+    /// the failure).
     own_end: std::sync::atomic::AtomicBool,
+    /// Fix round 4 (I2): a message (the acknowledgement or a
+    /// list_changed) arrived on the 2026-07-28 listen.
+    listen_heard: std::sync::atomic::AtomicBool,
+    /// Fix round 4 (m9): the channel's stream budget (the standalone GET
+    /// or the listen), refused before the stream unwinds.
+    stream_budget: Mutex<Option<Budget>>,
     url: String,
     rt: Arc<dyn RoundTrip>,
     max_retries: u64,
@@ -578,10 +587,37 @@ impl StreamConn {
 
     /// The listen's acknowledgement read: an `Opening` channel is live.
     pub(crate) fn channel_acked(&self) {
+        self.listen_heard();
         let mut c = lock(&self.channel);
         if *c == Channel::Opening {
             *c = Channel::Live;
         }
+    }
+
+    /// Fix round 4 (I2): a message arrived on the listen (its
+    /// acknowledgement or a list_changed, which go-sdk handles before the
+    /// acknowledgement too): Go had a channel from then on.
+    pub(crate) fn listen_heard(&self) {
+        self.listen_heard
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Fix round 4 (m9): the channel's stream budget.
+    pub(crate) fn set_stream_budget(&self, b: Option<Budget>) {
+        *lock(&self.stream_budget) = b;
+    }
+
+    /// Fix round 4 (I1, m9): the channel has ended or is ending: `Ended`,
+    /// the standalone stream failing the connection itself (`own_end`,
+    /// set before `failConnection`, so a call failing with it sees the
+    /// end), or the channel's stream refused for room (before the stream
+    /// unwinds to `Ended`). The send gate refuses on it.
+    pub(crate) fn channel_ending(&self) -> bool {
+        self.channel() == Channel::Ended
+            || self.own_end.load(std::sync::atomic::Ordering::SeqCst)
+            || lock(&self.stream_budget)
+                .as_ref()
+                .is_some_and(Budget::is_refused)
     }
 
     /// The standalone stream fails the connection itself (call `None`):
@@ -610,17 +646,22 @@ impl StreamConn {
         }
     }
 
-    /// A listen that ended: `Ended` when it was live (or refused for room,
-    /// Rust's own end), else back to `None` (Go is as blind: never live).
-    pub(crate) fn listen_ended(&self, refused: bool) {
-        let live = matches!(self.channel(), Channel::Live);
-        if live || refused {
-            self.channel_ended();
-        } else {
+    /// A listen that ended (not by Close). Fix round 4 (main's ruling on
+    /// I2): back to `None` (Go's "never had a channel", the 405 analogue)
+    /// only when the companion answered the listen with a JSON-RPC error
+    /// before any message on it; every other end (live, refused for room,
+    /// an EOF, a decode error or a result before the acknowledgement) is
+    /// `Ended`.
+    pub(crate) fn listen_ended(&self, refused: bool, error_answer: bool) {
+        let heard = self.listen_heard.load(std::sync::atomic::Ordering::SeqCst);
+        let blind = !refused && error_answer && !heard && self.channel() == Channel::Opening;
+        if blind {
             let mut c = lock(&self.channel);
             if *c == Channel::Opening {
                 *c = Channel::None;
             }
+        } else {
+            self.channel_ended();
         }
     }
 
@@ -685,10 +726,14 @@ impl StreamConn {
         // I3 fix round 2: its own budget; a refused event closes this
         // stream alone (the connection's context lives on).
         let ctx = Ctx::from_cancel(self.ctx.clone()).with_stream_budget();
+        self.set_stream_budget(ctx.budget().cloned());
         let resp = match self.connect_sse(&ctx, &[], 0, true).await {
             Ok(r) => r,
             Err(e) => {
                 if !self.ctx.is_done() {
+                    // Fix round 4 (I1): the end is recorded before the
+                    // failure, as on the stream's own paths.
+                    self.standalone_fails(None);
                     let text = format!(
                         "standalone SSE request failed (session ID: {}): {}",
                         self.session(),
@@ -722,6 +767,7 @@ impl StreamConn {
         let resp = match self.check_response(&ctx, &summary, resp).await {
             Ok(r) => r,
             Err(e) => {
+                self.standalone_fails(None);
                 self.fail_connection(e);
                 self.channel_ended();
                 return;
@@ -1576,4 +1622,74 @@ fn unmarshal_primitive(raw: &[u8]) -> Option<String> {
 fn safe_int(f: f64) -> Option<i64> {
     let s = format!("{f:.0}");
     s.parse::<i64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn conn() -> Arc<StreamConn> {
+        let http = goclient::Client::new(goclient::ClientConfig::default());
+        Transport::new("http://127.0.0.1:9/mcp", http, 0).connect()
+    }
+
+    /// m9 (fix round 4): the channel is ending — and the send gate
+    /// refuses (`channel_send_gate` reads `channel_ending`) — the moment
+    /// its stream budget is refused, while the stream is still `Live`
+    /// (before it unwinds to `Ended`).
+    #[tokio::test]
+    async fn refused_stream_budget_ends_the_channel_at_once() {
+        let t = conn();
+        let ctx = Ctx::from_cancel(CancelCtx::new()).with_stream_budget();
+        t.set_stream_budget(ctx.budget().cloned());
+        t.channel_open(Channel::Live);
+        assert!(!t.channel_ending());
+        ctx.budget().unwrap().refuse();
+        assert_eq!(t.channel(), Channel::Live);
+        assert!(t.channel_ending());
+        assert!(t.failure().is_none());
+    }
+
+    /// I1 (fix round 4): the standalone stream failing the connection
+    /// itself is an end from before the failure (a call failing with it
+    /// sees the channel ending); a call's own failure isn't.
+    #[tokio::test]
+    async fn own_failure_ends_the_channel_before_ended() {
+        let t = conn();
+        t.channel_open(Channel::Live);
+        t.standalone_fails(Some(&ForCall {
+            id: Id::Str("1".to_string()),
+            meta_version: None,
+        }));
+        assert!(!t.channel_ending());
+        t.standalone_fails(None);
+        assert_eq!(t.channel(), Channel::Live);
+        assert!(t.channel_ending());
+    }
+
+    /// I2 (fix round 4, main's ruling): a listen back to `None` only for
+    /// an error answer before any message on it; every other end, and an
+    /// error after a message, is `Ended`.
+    #[tokio::test]
+    async fn listen_end_before_the_acknowledgement() {
+        let t = conn();
+        t.channel_open(Channel::Opening);
+        t.listen_ended(false, true);
+        assert_eq!(t.channel(), Channel::None);
+        for (heard, error) in [(false, false), (true, true), (true, false)] {
+            let t = conn();
+            t.channel_open(Channel::Opening);
+            if heard {
+                t.listen_heard();
+            }
+            t.listen_ended(false, error);
+            assert_eq!(t.channel(), Channel::Ended, "heard {heard} error {error}");
+        }
+        let t = conn();
+        t.channel_open(Channel::Opening);
+        t.listen_ended(true, true);
+        assert_eq!(t.channel(), Channel::Ended);
+    }
 }

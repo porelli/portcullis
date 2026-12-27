@@ -69,6 +69,12 @@ pub enum Chan {
     Eof,
     /// 2026-07-28: the listen is answered (the companion ends it).
     Result,
+    /// Fix round 4 (I2): 2026-07-28, the listen never acknowledged; its
+    /// stream ends without an answer.
+    EofNoAck,
+    /// Fix round 4 (I2): 2026-07-28, the listen never acknowledged; it is
+    /// answered with a JSON-RPC error (Go's "never had a channel").
+    ErrorNoAck,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -281,7 +287,7 @@ impl HttpHandler for Front {
                 let mut w = body.writer();
                 w.header().set(b"Content-Type", b"text/event-stream");
                 w.write_header(200).await;
-                if listen {
+                if listen && !matches!(chan, Chan::EofNoAck | Chan::ErrorNoAck) {
                     let ack = r#"{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true}}}"#;
                     let _ = w.write(format!("data: {ack}\n\n").as_bytes()).await;
                 }
@@ -309,7 +315,11 @@ impl HttpHandler for Front {
                         "data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}\n\n",
                         v["id"]
                     ),
-                    Chan::Eof | Chan::Proxy => String::new(),
+                    Chan::ErrorNoAck => format!(
+                        "data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32601,\"message\":\"no listen here\"}}}}\n\n",
+                        v["id"]
+                    ),
+                    Chan::Eof | Chan::EofNoAck | Chan::Proxy => String::new(),
                 };
                 let _ = w.write(out.as_bytes()).await;
                 let _ = w.flush().await;

@@ -1378,9 +1378,11 @@ impl ClientSession {
         self.inner.conn.t.channel()
     }
 
-    /// The list_changed channel ended without reconnecting.
+    /// The list_changed channel ended without reconnecting, or is ending
+    /// (fix round 4: the standalone stream failing the connection itself,
+    /// or the channel's stream refused for room, before `Ended`).
     pub fn channel_ended(&self) -> bool {
-        self.channel() == Channel::Ended
+        self.inner.conn.t.channel_ending()
     }
 
     /// go-sdk failed the connection (`failConnection`): every call on it
@@ -1394,7 +1396,7 @@ impl ClientSession {
     /// connection healthy). A failed connection is left to fail its calls
     /// as Go's does (nothing is sent on it).
     pub fn deaf(&self) -> bool {
-        self.channel_ended() && !self.failed()
+        self.channel() == Channel::Ended && !self.failed()
     }
 
     /// `Close`: the listen call cancelled, then the connection (DELETE).
@@ -1471,20 +1473,27 @@ impl ClientSession {
         tokio::spawn(async move {
             // I3 fix round 2: a refused event ends this call alone.
             let ctx = Ctx::from_cancel(c.clone()).with_stream_budget();
+            inner.conn.t.set_stream_budget(ctx.budget().cloned());
             let mut o = Obj::new();
             if let Some(m) = meta_bytes(&Meta::default(), inner.inject().as_deref()) {
                 o.raw("_meta", &m);
             }
             o.raw("notifications", b"{\"toolsListChanged\":true}");
-            let _: Result<Ignored, ClientError> = inner
+            let r: Result<Ignored, ClientError> = inner
                 .call(&ctx, "subscriptions/listen", o.finish(), plain_decode)
                 .await;
             // Fix round 3: go-sdk never listens again (client.go:1449-1463)
             // and serves on; here an end that isn't Close's ends the
-            // channel (a refusal for room, or a listen that was live).
+            // channel. Fix round 4 (I2): only a JSON-RPC error answer
+            // before any message on the listen leaves it `None`.
             let refused = ctx.budget().is_some_and(Budget::is_refused);
             if refused || !c.is_done() {
-                inner.conn.t.listen_ended(refused);
+                // The companion's own error answer: not go-sdk's local
+                // ErrConnClosing / ErrRejected.
+                let error_answer = matches!(&r, Err(e) if e.rpc_error().is_some_and(|w| {
+                    w.code != CODE_CONN_CLOSING && w.code != CODE_REJECTED
+                }));
+                inner.conn.t.listen_ended(refused, error_answer);
             }
         });
     }
@@ -1860,9 +1869,14 @@ impl SessionInner {
     /// connection refuses with nothing sent (the bridge then drops the
     /// session, `deny:upstream`); on a failed connection go-sdk's own
     /// failure answers, as in Go (nothing is sent either).
+    ///
+    /// Fix round 4 (I1, m9): it refuses as soon as the channel is ending
+    /// (`StreamConn::channel_ending`: the standalone stream failing the
+    /// connection itself, or the channel's stream budget refused), before
+    /// the stream unwinds to `Ended`.
     fn channel_send_gate(&self) -> Result<(), ClientError> {
         let t = &self.conn.t;
-        if t.channel() == Channel::Ended && t.failure().is_none() {
+        if t.channel_ending() && t.failure().is_none() {
             return Err(ClientError::leaf(CHANNEL_ENDED));
         }
         Ok(())
@@ -2181,6 +2195,10 @@ impl SessionInner {
                     // answer: the listen is live from its acknowledgement.
                     if method == "notifications/subscriptions/acknowledged" {
                         self.conn.t.channel_acked();
+                    } else if method == "notifications/tools/list_changed" {
+                        // Fix round 4 (I2): go-sdk handles it before the
+                        // acknowledgement too.
+                        self.conn.t.listen_heard();
                     }
                     self.accept_request(id, method, params).await;
                     // I3 n1: a request (an elicitation, a notification)

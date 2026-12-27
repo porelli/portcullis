@@ -412,6 +412,24 @@ fn strs(v: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+/// The next call's list Rust must send: the pin's `rust.next_call` where
+/// fix round 4's R2 (the annotations reset on every drop: one more
+/// `tools/list`, deny-side class 13) makes it differ from Go's, else
+/// Go's.
+fn next_want(c: &serde_json::Value) -> Vec<String> {
+    if c["rust"]["next_call"].is_array() {
+        strs(&c["rust"]["next_call"])
+    } else {
+        strs(&c["go"]["next_call"])
+    }
+}
+
+/// m8 (fix round 4): an `after_cut` with a "(... closed by the gate)"
+/// mark beside a request on another connection is an outcome set.
+fn cut_unordered(c: &serde_json::Value) -> bool {
+    c["go"]["unordered"] == true
+}
+
 /// Go's racy message (go-sdk's asynchronous `notifications/cancelled`,
 /// racing the Close): 0 to `max` of them anywhere.
 const RACY: &str = "POST notifications/cancelled";
@@ -449,11 +467,17 @@ async fn budget_refusal_is_the_calls_cancel() {
             let c = pin_in("bridge_i3_budget_cancel.json", &name);
             let (cut, next, ev) = cut_case(ver, shape).await;
             let max = c["go"]["racy_max"].as_u64().unwrap();
-            go_equal(&name, &cut, &strs(&c["go"]["after_cut"]), max, false);
+            go_equal(
+                &name,
+                &cut,
+                &strs(&c["go"]["after_cut"]),
+                max,
+                cut_unordered(&c),
+            );
             go_equal(
                 &format!("{name} next"),
                 &next,
-                &strs(&c["go"]["next_call"]),
+                &next_want(&c),
                 max,
                 c["go"]["next_call_unordered"] == true,
             );
@@ -558,7 +582,7 @@ async fn budget_refusal_is_per_call() {
             go_equal(
                 ver,
                 &all[n..],
-                &strs(&c["go"]["next_call"]),
+                &next_want(&c),
                 max,
                 c["go"]["next_call_unordered"] == true,
             );
@@ -626,7 +650,7 @@ async fn json_cut_fails_the_running_call() {
     let max = c["go"]["racy_max"].as_u64().unwrap();
     let all = up.seen();
     go_equal(ver, &all[n0..n], &strs(&c["go"]["after_cut"]), max, true);
-    go_equal(ver, &all[n..], &strs(&c["go"]["next_call"]), max, false);
+    go_equal(ver, &all[n..], &next_want(&c), max, false);
 }
 
 /// The standalone stream's events wait for room up to `BUDGET_WAIT`: with
@@ -780,7 +804,11 @@ async fn standalone_stream_never_blocks_others() {
 
 /// One `channel_end_lists_again` case: (what the companion received after
 /// the end, the two danger calls' "decision status").
-async fn channel_end_case(ver: &str, chan: cut_companion::Chan) -> (Vec<String>, Vec<String>) {
+async fn channel_end_case(
+    ver: &str,
+    chan: cut_companion::Chan,
+    beside: bool,
+) -> (Vec<String>, Vec<String>, Option<String>) {
     let up = cut_companion::start_with(
         ver,
         cut_companion::Shape::Sse,
@@ -814,7 +842,18 @@ async fn channel_end_case(ver: &str, chan: cut_companion::Chan) -> (Vec<String>,
         // 4 MiB free: the 300 KiB event (8.4 MiB at 28×) can't fit.
         assert!(hog.grow(((16 << 20) - (4 << 20)) / RESULT_FACTOR as usize));
     }
-    up.push.notify_one();
+    if beside {
+        // I1 (fix round 4): `slow` (800 ms) in flight when the channel
+        // ends; it fails with the connection and its failure drops the
+        // session.
+        let push = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            up.push.notify_one();
+        };
+        let (_, ()) = tokio::join!(call(&cs, "slow", None), push);
+    } else {
+        up.push.notify_one();
+    }
     tokio::time::sleep(Duration::from_millis(if big { 2700 } else { 1500 })).await;
     drop(hog);
     up.dangerous
@@ -823,12 +862,16 @@ async fn channel_end_case(ver: &str, chan: cut_companion::Chan) -> (Vec<String>,
         let _ = call(&cs, "danger", None).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    let ev: Vec<String> = h.event_list()[n_ev..]
-        .iter()
-        .filter(|e| e.method == "tools/call")
-        .map(|e| format!("{} {}", e.decision, e.upstream_status))
-        .collect();
-    (up.seen()[n0..].to_vec(), ev)
+    let evs = h.event_list();
+    let pick = |tool: &str| -> Vec<String> {
+        evs[n_ev..]
+            .iter()
+            .filter(|e| e.method == "tools/call" && e.tool == tool)
+            .map(|e| format!("{} {}", e.decision, e.upstream_status))
+            .collect()
+    };
+    let slow = pick("slow").first().cloned();
+    (up.seen()[n0..].to_vec(), pick("danger"), slow)
 }
 
 /// C1 / I1 (fix round 3, main's ruling): a session serves tools/call only
@@ -849,25 +892,43 @@ async fn channel_end_lists_again() {
     );
     let pins: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     let cases = [
-        ("2025-11-25", Chan::Big, "budget"),
-        ("2025-11-25", Chan::Decode, "decode"),
-        ("2025-11-25", Chan::EofCap, "eof past the cap"),
-        ("2025-11-25", Chan::Refuse, "refused reconnect"),
-        ("2026-07-28", Chan::Big, "budget"),
-        ("2026-07-28", Chan::Decode, "decode"),
-        ("2026-07-28", Chan::Eof, "eof"),
-        ("2026-07-28", Chan::Result, "result"),
+        ("2025-11-25", Chan::Big, false, "budget"),
+        ("2025-11-25", Chan::Decode, false, "decode"),
+        (
+            "2025-11-25",
+            Chan::Decode,
+            true,
+            "decode beside a running call",
+        ),
+        ("2025-11-25", Chan::EofCap, false, "eof past the cap"),
+        ("2025-11-25", Chan::Refuse, false, "refused reconnect"),
+        ("2026-07-28", Chan::Big, false, "budget"),
+        ("2026-07-28", Chan::Decode, false, "decode"),
+        ("2026-07-28", Chan::Eof, false, "eof"),
+        ("2026-07-28", Chan::Result, false, "result"),
+        (
+            "2026-07-28",
+            Chan::EofNoAck,
+            false,
+            "eof before the acknowledgement",
+        ),
+        (
+            "2026-07-28",
+            Chan::ErrorNoAck,
+            false,
+            "error answer before the acknowledgement",
+        ),
     ];
     let mut set = tokio::task::JoinSet::new();
-    for (ver, chan, label) in cases {
+    for (ver, chan, beside, label) in cases {
         set.spawn(async move {
-            let (after, ev) = channel_end_case(ver, chan).await;
-            (format!("{ver} {label}"), after, ev)
+            let (after, ev, slow) = channel_end_case(ver, chan, beside).await;
+            (format!("{ver} {label}"), after, ev, slow)
         });
     }
     let mut seen = 0;
     while let Some(r) = set.join_next().await {
-        let (name, after, ev) = r.unwrap();
+        let (name, after, ev, slow) = r.unwrap();
         let c = pins["cases"]
             .as_array()
             .unwrap()
@@ -875,6 +936,24 @@ async fn channel_end_lists_again() {
             .find(|c| c["name"] == name.as_str())
             .unwrap_or_else(|| panic!("no case {name}"));
         assert_eq!(ev, strs(&c["rust"]["decisions"]), "{name}: {after:?}");
+        if let Some(want) = c["rust"]["slow"].as_str() {
+            assert_eq!(slow.as_deref(), Some(want), "{name}: {after:?}");
+        }
+        // I2 (fix round 4): Go's "never had a channel" (a JSON-RPC error
+        // answer before any message on the listen): Rust serves on as Go
+        // does; dropping would loop. Nothing to drop, nothing listed.
+        if c["go_state"] == true {
+            assert!(
+                after.iter().any(|m| m == "POST tools/call danger"),
+                "{name}: {after:?}"
+            );
+            assert!(
+                !after.iter().any(|m| m == "POST tools/list"),
+                "{name}: {after:?}"
+            );
+            seen += 1;
+            continue;
+        }
         // danger never reached the companion once it was destructive.
         assert!(
             !after.iter().any(|m| m == "POST tools/call danger"),
@@ -914,7 +993,7 @@ async fn channel_end_lists_again() {
         }
         // 2025-11-25: Go drops these sessions too (failConnection); on
         // 2026-07-28 it serves on, and Rust's end is Go's drop list.
-        if c["go_allows"] == true && name.starts_with("2025") {
+        if c["go_allows"] == true && name.starts_with("2025") && c["go"]["after"].is_array() {
             let go = strs(&c["go"]["after"]);
             let gend = go
                 .iter()
@@ -971,11 +1050,17 @@ async fn refused_connect_is_the_cancelled_connect() {
         );
         let max = c["go"]["racy_max"].as_u64().unwrap();
         let all = up.seen();
-        go_equal(ver, &all[..n], &strs(&c["go"]["after_cut"]), max, false);
+        go_equal(
+            ver,
+            &all[..n],
+            &strs(&c["go"]["after_cut"]),
+            max,
+            cut_unordered(&c),
+        );
         go_equal(
             ver,
             &all[n..],
-            &strs(&c["go"]["next_call"]),
+            &next_want(&c),
             max,
             c["go"]["next_call_unordered"] == true,
         );
@@ -1125,15 +1210,15 @@ async fn next_call_after_refusal_is_a_fresh_sessions() {
         );
         if ver == "2026-07-28" {
             assert!(warm, "the warm call carried no Mcp-Param-A");
-            // m5: the fresh session's call carries no cached header.
-            let next = refused
-                .iter()
-                .find(|s| s.line == "POST tools/call hdr")
-                .expect("the next hdr call");
+            // m5: no header from the old session's tools cache. Fix round
+            // 4 (R2): the drop reset the annotations, so the fresh session
+            // lists the tools before the call; its Mcp-Param-A is that
+            // fresh list's (go-sdk's own cache), never the old one's.
+            let list = lines.iter().position(|l| l == "POST tools/list");
+            let hdr = lines.iter().position(|l| l == "POST tools/call hdr");
             assert!(
-                !next.headers.iter().any(|(k, _)| k == "Mcp-Param-A"),
-                "{:?}",
-                next.headers
+                list.is_some() && hdr.is_some() && list < hdr,
+                "{ver}: {lines:?}"
             );
         }
     }

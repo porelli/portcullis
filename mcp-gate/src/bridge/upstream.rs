@@ -397,7 +397,9 @@ impl Link {
             }
         };
         if closed {
-            let _ = cs.close().await;
+            if let Some(h) = self.drop_session(Some(&cs), false) {
+                let _ = h.await;
+            }
             return Err(LinkError::Closed);
         }
         Ok(cs)
@@ -464,23 +466,17 @@ impl Link {
 
     /// `close`: ends the upstream session (DELETE for a stateful one).
     pub async fn close(&self) {
-        let cs = {
-            let mut st = lock(&self.0.st);
-            st.closed = true;
-            st.cs.take()
-        };
-        if let Some(cs) = cs {
-            let _ = cs.close().await;
+        if let Some(h) = self.drop_session(None, true) {
+            let _ = h.await;
         }
     }
 
     /// Fix round 3 (main's ruling, the review's C1 / I1): a session serves
     /// tools/call only while its list_changed channel is live. Once the
     /// current session's channel ends on a healthy connection, it is
-    /// dropped as a call refusal drops it ([`Link::broken`], which resets
-    /// the annotations); the next call connects and lists again. A failed
-    /// connection is left to fail its next call as Go's does (`failure()`
-    /// → `broken`, the annotations reset there).
+    /// dropped ([`Link::drop_session`]); the next call connects and lists
+    /// again. A failed connection is left to fail its next call as Go's
+    /// does (`failure()` → `broken`).
     fn channel_ended(&self) {
         let cs = lock(&self.0.st).cs.clone();
         if let Some(cs) = cs.filter(ClientSession::deaf) {
@@ -489,26 +485,47 @@ impl Link {
     }
 
     /// `broken`: drops a failed upstream session so the next call
-    /// reconnects; the old one is closed in the background. Fix round 3:
-    /// when its list_changed channel had ended (on its own: not by this
-    /// Close), the link's annotations are reset too (Go's `broken` keeps
-    /// them, upstream.go:141-150; the ruling resets them), so the next
-    /// call lists again.
+    /// reconnects; the old one is closed in the background
+    /// ([`Link::drop_session`], which also resets the annotations: Go's
+    /// `broken` keeps them, upstream.go:141-150; main's ruling R2 resets
+    /// them on every drop).
     pub fn broken(&self, cs: &ClientSession) {
-        if cs.channel_ended() {
-            lock(&self.0.ann).loaded = false;
-        }
+        let _ = self.drop_session(Some(cs), false);
+    }
+
+    /// Fix round 4 (main's rulings R2 and "one drop function"): the ONE
+    /// place a session leaves the link. Every drop, whatever caused it,
+    /// resets the link's annotations (the next call lists the tools
+    /// again), then takes the session from the link (`which`: that
+    /// session, only while it is still the current one; `None`: the
+    /// current one), marks the link closed for [`Link::close`], and
+    /// closes the session (go-sdk's Close) on its own task, whose handle
+    /// a caller may wait for. A `which` that is no longer current is
+    /// closed all the same. Nothing else takes, replaces or closes a
+    /// link's session (held by tests/bridge_drop_source.rs).
+    fn drop_session(
+        &self,
+        which: Option<&ClientSession>,
+        close_link: bool,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        lock(&self.0.ann).loaded = false;
         let old = {
             let mut st = lock(&self.0.st);
-            match &st.cs {
-                Some(c) if c.same(cs) => st.cs.take(),
-                _ => None,
+            if close_link {
+                st.closed = true;
+            }
+            match which {
+                None => st.cs.take(),
+                Some(cs) => match &st.cs {
+                    Some(c) if c.same(cs) => st.cs.take(),
+                    _ => None,
+                },
             }
         };
-        let cs = old.unwrap_or_else(|| cs.clone());
-        tokio::spawn(async move {
+        let cs = old.or_else(|| which.cloned())?;
+        Some(tokio::spawn(async move {
             let _ = cs.close().await;
-        });
+        }))
     }
 
     pub fn is_closed(&self) -> bool {
