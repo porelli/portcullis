@@ -47,6 +47,21 @@ async fn tp_read_line(c: &mut Conn, lim: i64, deadline: Option<Instant>) -> Resu
     }
 }
 
+/// textproto's private `trim` (go1.27.5 net/textproto/reader.go:108):
+/// spaces and tabs at both ends, nothing else. A CR left at a line's edge
+/// stays, so the key or value check refuses the line as Go does
+/// (`trim_string`, TrimString, also strips CR and LF: Content-Length and
+/// the request writer only).
+fn tp_trim(s: &[u8]) -> &[u8] {
+    let sp = |c: &u8| matches!(c, b' ' | b'\t');
+    let start = s.iter().position(|c| !sp(c)).unwrap_or(s.len());
+    let end = s
+        .iter()
+        .rposition(|c| !sp(c))
+        .map_or(start, |i| i.saturating_add(1));
+    s.get(start..end.max(start)).unwrap_or_default()
+}
+
 /// textproto.Reader.readContinuedLineSlice with mustHaveFieldNameColon.
 async fn tp_read_continued(c: &mut Conn, deadline: Option<Instant>) -> Result<Vec<u8>, TpErr> {
     let line = tp_read_line(c, -1, deadline).await?;
@@ -59,7 +74,7 @@ async fn tp_read_continued(c: &mut Conn, deadline: Option<Instant>) -> Result<Ve
             crate::strconv::quote_bytes(&line)
         )));
     }
-    let mut buf = trim_string(&line).to_vec();
+    let mut buf = tp_trim(&line).to_vec();
     loop {
         // skipSpace.
         let mut n = 0usize;
@@ -82,7 +97,7 @@ async fn tp_read_continued(c: &mut Conn, deadline: Option<Instant>) -> Result<Ve
         }
         buf.push(b' ');
         let l = tp_read_line(c, -1, deadline).await?;
-        buf.extend_from_slice(trim_string(&l));
+        buf.extend_from_slice(tp_trim(&l));
     }
 }
 
@@ -973,5 +988,35 @@ async fn read_trailer(c: &mut Conn, deadline: Option<Instant>) -> Result<(), Cli
         Ok(_) => Ok(()),
         Err(TpErr::Rd(RdErr::Eof)) => Err(ClientError::text_of(TRAILER_EOF)),
         Err(e) => Err(e.into_err()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// textproto's `trim` (header lines) strips SP and HT only;
+    /// TrimString (Content-Length, the request writer) strips SP, HT, LF
+    /// and CR. No response brings TrimString a CR or LF
+    /// (validHeaderValueByte refuses both first), so its CR / LF half is
+    /// pinned here (the cases of enroll's `goclient::tests::trims_are_gos`
+    /// on main).
+    #[test]
+    fn trims_are_gos() {
+        let cases: [(&[u8], &[u8], &[u8]); 9] = [
+            (b"", b"", b""),
+            (b" \t ", b"", b""),
+            (b" \tx: y\t ", b"x: y", b"x: y"),
+            (b"\rX: y", b"\rX: y", b"X: y"),
+            (b"84\r", b"84\r", b"84"),
+            (b"\r\n 84 \t\n\r", b"\r\n 84 \t\n\r", b"84"),
+            (b" \r84\r ", b"\r84\r", b"84"),
+            (b"8\r4", b"8\r4", b"8\r4"),
+            (b"\x0b84\x0c", b"\x0b84\x0c", b"\x0b84\x0c"),
+        ];
+        for (input, trim, trim_str) in cases {
+            assert_eq!(tp_trim(input), trim, "trim {input:?}");
+            assert_eq!(trim_string(input), trim_str, "TrimString {input:?}");
+        }
     }
 }

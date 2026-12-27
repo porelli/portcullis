@@ -49,6 +49,7 @@ import (
 	"io"
 	"math/big"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -577,6 +578,102 @@ func TestOracleJOSE(t *testing.T) {
 	writeVectors(t, "jws", joseJWSVectors(t, f, rng))
 	writeVectors(t, "claims", joseClaimsVectors(t))
 	writeVectors(t, "keyset", joseKeysetVectors(t, f, rng))
+}
+
+// ---- keyset heads ----
+
+// joseHead: one raw JWKS answer through the gate's own client
+// (jwksClient(nil): the real net/http transport) on a loopback listener,
+// then VerifySignature of a token the set verifies. Task 20 fix round
+// (CI run 52155347613): header lines with a CR at a line edge, which
+// textproto's private trim keeps (SP and HT only), so Go refuses the
+// answer; the clean and OWS-only shapes are read, a CR inside a key or
+// value is refused. The listener's address is "HOST" in the texts.
+type joseHead struct {
+	Name   string      `json:"name"`
+	Answer string      `json:"answer"` // hex
+	Out    joseVerdict `json:"out"`
+	Logs   []string    `json:"logs"`
+}
+
+func joseKeysetHeads(t *testing.T, tok, set string) []joseHead {
+	st := "HTTP/1.1 200 OK\r\n"
+	lf := "HTTP/1.1 200 OK\n"
+	cl := fmt.Sprintf("Content-Length: %d", len(set))
+	variants := []struct{ name, head string }{
+		{"lead_cr_key", st + "\rX: y\r\n" + cl + "\r\n\r\n"},
+		{"lead_cr_cl_key", st + "X: y\r\n\r" + cl + "\r\n\r\n"},
+		{"trail_cr_value", st + "X: 1\r\r\n" + cl + "\r\n\r\n"},
+		{"trail_cr_cl", st + cl + "\r\r\n\r\n"},
+		{"trail_cr_te", st + "Transfer-Encoding: chunked\r\r\n\r\n"},
+		{"fold_trail_cr", st + "X: a\r\n b\r\r\n" + cl + "\r\n\r\n"},
+		{"fold_lead_cr", st + "X: a\r\n \rb\r\n" + cl + "\r\n\r\n"},
+		{"lf_only_lead_cr_key", lf + "\rX: y\n" + cl + "\n\n"},
+		{"lf_only_trail_cr", lf + "X: 1\r\r\n" + cl + "\n\n"},
+		{"ok_clean", st + "X: y\r\n" + cl + "\r\n\r\n"},
+		{"ok_chunked", st + "Transfer-Encoding: chunked\r\n\r\n"},
+		{"ok_ows_edges", st + "X: \t y \t\r\n" + cl + " \t\r\n\r\n"},
+		{"mid_cr_key", st + "X-Pr\robe: y\r\n" + cl + "\r\n\r\n"},
+		{"mid_cr_value", st + "X: a\rb\r\n" + cl + "\r\n\r\n"},
+	}
+	clock := &joseClock{now: joseEpoch}
+	var out []joseHead
+	for _, v := range variants {
+		body := set
+		if strings.Contains(v.head, "chunked") {
+			body = fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(set), set)
+		}
+		answer := v.head + body
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			// The request head, then the answer, then close.
+			var head []byte
+			b := make([]byte, 1)
+			for !bytes.HasSuffix(head, []byte("\r\n\r\n")) {
+				if _, err := c.Read(b); err != nil {
+					return
+				}
+				head = append(head, b[0])
+			}
+			_, _ = io.WriteString(c, answer)
+		}()
+		addr := ln.Addr().String()
+		ks := &keySet{url: "http://" + addr + "/certs", hc: jwksClient(nil), now: clock.Now}
+		var logs []string
+		var logMu sync.Mutex
+		old := logf
+		logf = func(format string, args ...any) {
+			logMu.Lock()
+			logs = append(logs, strings.ReplaceAll(fmt.Sprintf(format, args...), addr, "HOST"))
+			logMu.Unlock()
+		}
+		p, verr := ks.VerifySignature(context.Background(), tok)
+		logf = old
+		_ = ln.Close()
+		<-done
+		res := joseResult(p, verr)
+		if res.Err != nil {
+			s := strings.ReplaceAll(*res.Err, addr, "HOST")
+			res.Err = &s
+		}
+		logMu.Lock()
+		if logs == nil {
+			logs = []string{}
+		}
+		out = append(out, joseHead{Name: v.name, Answer: hex.EncodeToString([]byte(answer)), Out: res, Logs: logs})
+		logMu.Unlock()
+	}
+	return out
 }
 
 // ---- jwks ----
@@ -1633,7 +1730,8 @@ func joseKeysetVectors(t *testing.T, f *joseFixtures, rng *rand.Rand) map[string
 			t.Fatalf("jose: %s: %d of %d answers used", sc.Name, rt.next, len(rt.answers))
 		}
 	}
-	return map[string]any{"url": joseJWKSURL, "tokens": tokens, "scenarios": scenarios,
+	heads := joseKeysetHeads(t, tokens["r1"], joseJSON(t, map[string]any{"keys": []any{j1}}))
+	return map[string]any{"url": joseJWKSURL, "tokens": tokens, "scenarios": scenarios, "heads": heads,
 		"limits": map[string]any{"refresh_every_ms": refreshEvery.Milliseconds(), "refresh_empty_ms": refreshEmpty.Milliseconds(),
 			"key_max_age_ms": keyMaxAge.Milliseconds(), "max_bytes": jwksMaxBytes, "timeout_ms": jwksTimeout.Milliseconds()}}
 }

@@ -605,6 +605,57 @@ func hcCases() []hcCase {
 		get("resp_te_identity", "HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\nContent-Length: 2\r\n\r\nok"),
 		hcCase{name: "dial_closed_port", transport: "proxy", method: "GET", path: "/", response: hcOK, dialClosed: true},
 	)
+	// Header lines with a CR at a line edge (Task 20 fix round: CI run
+	// 52155347613's hubapi_answers inputs, without the harness's selector
+	// byte, and the malformed-200 family of main's enroll
+	// vault_header_trim.json): textproto's private trim strips SP and HT
+	// only, so Go refuses each with "malformed MIME header line"; the
+	// well-formed controls are read, a CR inside a key, a value or the
+	// Content-Length is refused by both.
+	for i, h := range []string{
+		"485454502f312e3120333031204d6f76e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e582e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e50a436f6e2d4c656e6774683a20e5e5e5e5e59090909090e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5c1e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e50a436f6e74656e742d44656e6774683a2032300d0a0d742d4c656e6774683a2032300d0a0d0a7b226964223a2237227d",
+		"485454502f312e3120333031204d6f76e5e5e5e5e5ffffffffffffff00e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e50a436f2a2a2a6e74656e742d44656e6774683a2032300d0a0d742d4c656e6774683a20e5e5e5e5e59090909090e5e5e5e5e5e5e5e56f6e74656e742d44656e6774683a2034300d0a0d742d4c656e6776683a2032300d0a0d0a7b226964223a2237227d",
+		"485454502f312e3120333031204d6f76e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e50a436f6e74656e742d44656e6774683a2032300d0a0d742d4c656e6774683a20e5e5e5e5e59090909090e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e50a436f6e74656e742d44656e6774683a2032300d0a0d742d4c656e6774683a2032300d0a0d0a7b226964223a2237227d",
+		"485454502f312e312034303920436f6e6674656e2d7469d9000000000000000000000000000000000000000000000000000000000000000000000000000000006f6e0a0d683a2031380d0a0d0a7b2273747465223a225c70656e64696e67227d",
+		"485454502f312e3120333031204d6f76e5e5e5e5e5745454502f312e3120333031204d6f76e5e5e5e5e5742d44656e6774683a2032300d0a0d742d4c656e6774683a20e5e5e5e5e59090909090e5e5e5e5e5e5fbffffff74656e742d44656e6774683a2034300d0a0d742d44656e6774683a2032300d0a0d742d4c656e6774683a20e5e5e5e5e59090909090e5e5e5e5e5e5fbffffff74656e742d44656e6774683a2034300d0a0d742d4c656e6776683a2032300d0a0d0a7b226964223a2237227d",
+	} {
+		raw, err := hex.DecodeString(h)
+		if err != nil {
+			panic(err)
+		}
+		cs = append(cs, hcCase{name: fmt.Sprintf("resp_trim_fuzz_%d", i), transport: "hubapi", method: "POST", path: "/internal/confirmations/consume", body: `{"x":1}`, bodyMode: "sized", response: string(raw), close: true})
+	}
+	const tb = `{"id":"7"}`
+	cl := "Content-Length: 10"
+	for _, tc := range []struct{ name, head string }{
+		{"lead_cr_key", "HTTP/1.1 200 OK\r\n\rX: y\r\n" + cl + "\r\n\r\n"},
+		{"lead_cr_cl_key", "HTTP/1.1 200 OK\r\nX: y\r\n\r" + cl + "\r\n\r\n"},
+		{"trail_cr_value", "HTTP/1.1 200 OK\r\nX: 1\r\r\n" + cl + "\r\n\r\n"},
+		{"trail_cr_cl", "HTTP/1.1 200 OK\r\n" + cl + "\r\r\n\r\n"},
+		{"trail_cr_te", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\r\n\r\n"},
+		{"fold_trail_cr", "HTTP/1.1 200 OK\r\nX: a\r\n b\r\r\n" + cl + "\r\n\r\n"},
+		{"fold_lead_cr", "HTTP/1.1 200 OK\r\nX: a\r\n \rb\r\n" + cl + "\r\n\r\n"},
+		{"fold_trail_cr_cl", "HTTP/1.1 200 OK\r\nContent-Length:\r\n 10\r\r\n\r\n"},
+		{"lf_only_lead_cr_key", "HTTP/1.1 200 OK\n\rX: y\n" + cl + "\n\n"},
+		{"lf_only_lead_cr_cl_key", "HTTP/1.1 200 OK\nX: y\n\r" + cl + "\n\n"},
+		{"lf_only_fold_lead_cr", "HTTP/1.1 200 OK\nX: a\n \rb\n" + cl + "\n\n"},
+		{"lf_only_trail_cr_cr", "HTTP/1.1 200 OK\nX: 1\r\r\n" + cl + "\n\n"},
+		{"ok_crlf", "HTTP/1.1 200 OK\r\n" + cl + "\r\n\r\n"},
+		{"ok_lf_only", "HTTP/1.1 200 OK\n" + cl + "\n\n"},
+		{"ok_fold", "HTTP/1.1 200 OK\r\nX: a\r\n b\r\n" + cl + "\r\n\r\n"},
+		{"ok_ows_edges", "HTTP/1.1 200 OK\r\nX: \t y \t\r\n" + cl + " \t\r\n\r\n"},
+		{"ok_fold_ows_cl", "HTTP/1.1 200 OK\r\nContent-Length:\r\n \t10 \t\r\n\r\n"},
+		{"cl_fold_trailing_sp", "HTTP/1.1 200 OK\r\n" + cl + "\r\n \t\r\n\r\n"},
+		{"mid_cr_key", "HTTP/1.1 200 OK\r\nX-Pr\robe: y\r\n" + cl + "\r\n\r\n"},
+		{"mid_cr_value", "HTTP/1.1 200 OK\r\nX: a\rb\r\n" + cl + "\r\n\r\n"},
+		{"mid_cr_cl", "HTTP/1.1 200 OK\r\nContent-Length: 1\r0\r\n\r\n"},
+	} {
+		body := tb
+		if strings.Contains(tc.head, "chunked") {
+			body = chunk(tb) + "0\r\n\r\n"
+		}
+		cs = append(cs, hcCase{name: "resp_trim_" + tc.name, transport: "hubapi", method: "POST", path: "/internal/confirmations/consume", body: `{"x":1}`, bodyMode: "sized", response: tc.head + body, close: true})
+	}
 	return cs
 }
 

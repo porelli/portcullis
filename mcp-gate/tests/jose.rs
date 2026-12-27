@@ -748,6 +748,51 @@ async fn serve_once(answers: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>)
     (format!("http://{addr}/certs"), seen)
 }
 
+/// The JWKS answer heads Go's textproto refuses or accepts (a CR at a
+/// line edge, obs-fold, LF-only heads): the gate's own fetcher over a
+/// local listener gives Go's verdict and log lines, the listener's
+/// address written HOST (keyset.json `heads`, joseKeysetHeads).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyset_heads_match_go() {
+    let v = load("keyset.json");
+    let tok = s(&v["tokens"], "r1").to_string();
+    let heads = v["heads"].as_array().unwrap();
+    assert_eq!(heads.len(), 14);
+    let mut failed = Vec::new();
+    for h in heads {
+        let name = s(h, "name");
+        let (url, _seen) = serve_once(vec![hex::decode(s(h, "answer")).unwrap()]).await;
+        let host = url
+            .trim_start_matches("http://")
+            .trim_end_matches("/certs")
+            .to_string();
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let logs = logs.clone();
+            Arc::new(move |line: &str| logs.lock().unwrap().push(line.to_string()))
+        };
+        let ks = KeySet::new(&url, keyset::http_fetch(), Arc::new(Instant::now), sink);
+        let out = verdict(&ks.verify(&tok).await);
+        let want_logs = h["logs"].as_array().map_or(0, Vec::len);
+        let got_logs: Vec<String> = take_logs(&logs, want_logs)
+            .await
+            .into_iter()
+            .map(|l| l.replace(&host, "HOST"))
+            .collect();
+        let got = serde_json::json!({"out": out, "logs": got_logs});
+        let want = serde_json::json!({"out": h["out"], "logs": h["logs"]});
+        if got != want {
+            failed.push(format!("{name}: got {got}\n want {want}"));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failures:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
 fn http_answer(status: &str, extra: &str, body: &[u8]) -> Vec<u8> {
     let mut a = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",

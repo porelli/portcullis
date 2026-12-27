@@ -2,7 +2,8 @@
 #
 # mcp-gate-fuzz-diff.sh [<corpus root>...] — mcp-gate's fuzz differential
 # (design "Fuzz targets", the ⇄ targets; plan Task 20), while the Go gate
-# exists. Every input of each ⇄ target — mcp-gate/fuzz/seeds/<target>/
+# exists. Every input of each ⇄ target — mcp-gate/fuzz/seeds/<target>/,
+# mcp-gate/fuzz/regressions/<target>/
 # and <corpus root>/<target>/ (CI: the corpus `rust-hardening.sh fuzz`
 # grew, kept by FUZZ_CORPUS) — goes through the Go oracle
 # (the TestFuzzDiff* tests of mcp-gate/**/oracle_fuzzdiff_test.go: the
@@ -34,6 +35,9 @@ root="$(cd "$here/../.." && pwd)"
 gate="$root/mcp-gate"
 
 roots="$gate/fuzz/seeds"
+# The kept regression inputs (an earlier run's differences, fixed) go
+# through the differential too, not only the no-panic replay.
+[ -d "$gate/fuzz/regressions" ] && roots="$roots:$gate/fuzz/regressions"
 for d in "$@"; do
   [ -d "$d" ] || { echo "::error::mcp-gate-fuzz-diff.sh: no corpus directory $d" >&2; exit 2; }
   roots="$roots:$(cd "$d" && pwd)"

@@ -844,6 +844,45 @@ func haCases(rng *rand.Rand) []*haCase {
 			body(fmt.Sprintf("%s %d seeded %d", base.op, base.code, i), base.op, base.code, string(b))
 		}
 	}
+
+	// Task 20 fix round (CI run 52155347613, hubapi_answers): each op's
+	// success answer with a CR at a header line's edge. textproto's
+	// private trim strips SP and HT only, so Go refuses every one
+	// (transport); a CR inside a key or value is refused by both, the
+	// clean and OWS-only shapes are read.
+	for _, ok := range []struct {
+		op, body string
+		code     int
+	}{
+		{"mint", `{"id":"7"}`, 200},
+		{"create", haCreated(haCid, cu, haExp), 201},
+		{"consume", `{"id":"` + haCid + `"}`, 200},
+	} {
+		st := haStatusLine(ok.code)
+		cl := fmt.Sprintf("Content-Length: %d", len(ok.body))
+		lf := strings.ReplaceAll(st, "\r\n", "\n")
+		for _, v := range []struct{ name, head string }{
+			{"lead cr key", st + "\rX: y\r\n" + cl + "\r\n\r\n"},
+			{"lead cr cl key", st + "X: y\r\n\r" + cl + "\r\n\r\n"},
+			{"trail cr value", st + "X: 1\r\r\n" + cl + "\r\n\r\n"},
+			{"trail cr cl", st + cl + "\r\r\n\r\n"},
+			{"trail cr te", st + "Transfer-Encoding: chunked\r\r\n\r\n"},
+			{"fold trail cr", st + "X: a\r\n b\r\r\n" + cl + "\r\n\r\n"},
+			{"fold lead cr", st + "X: a\r\n \rb\r\n" + cl + "\r\n\r\n"},
+			{"lf only lead cr key", lf + "\rX: y\n" + cl + "\n\n"},
+			{"lf only trail cr", lf + "X: 1\r\r\n" + cl + "\n\n"},
+			{"ok clean", st + "X: y\r\n" + cl + "\r\n\r\n"},
+			{"ok ows edges", st + "X: \t y \t\r\n" + cl + " \t\r\n\r\n"},
+			{"mid cr key", st + "X-Pr\robe: y\r\n" + cl + "\r\n\r\n"},
+			{"mid cr value", st + "X: a\rb\r\n" + cl + "\r\n\r\n"},
+		} {
+			b := ok.body
+			if strings.Contains(v.head, "chunked") {
+				b = fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(ok.body), ok.body)
+			}
+			add(fmt.Sprintf("%s %d head %s", ok.op, ok.code, v.name), ok.op, haHex(v.head+b), "")
+		}
+	}
 	return cases
 }
 
