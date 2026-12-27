@@ -108,7 +108,7 @@ Host care is an **opt-in** part of core that keeps each Portcullis host patched 
 ## Approaches (decided: 1)
 
 1. **A host timer that `./portcullis host enable` installs** (chosen).
-   - A systemd service and timer run `./portcullis host run` as root, using the distro's tools. This is the backup timer's pattern; the repo has no standalone scripts.
+   - A systemd service and timer run the root-owned `/usr/local/lib/portcullis/hostcare run` as root, using the distro's tools. They never run `./portcullis host run`: root never runs the operator-writable checkout. This is main's ruling of 2026-12-27; the plan README's "Rulings" section records it. The units are generated the way the backup timer's are, and the repo still has no standalone scripts.
    - Status goes to a file that the Hub reads read-only. Settings and requests from the Hub go to a file the script validates (a bad or missing file = do nothing).
    - `disable` removes it all.
    - Chosen because no container gets host root, it follows existing patterns, and off really means off.
@@ -139,9 +139,9 @@ The user accepted that host care is an opt-in part of core, not a Marketplace ap
 - **`./portcullis host clear-hold`:** clears a boot-loop hold.
 - **`./portcullis status`:** gains a "Host" block, or one "· host care off" line.
 
-### The timer's run: `./portcullis host run` (hourly; main's call)
+### The timer's run: `hostcare run` (hourly; main's call)
 
-`scripts/lib/host.sh` (`cmd_host` + `help_host`, listed in `help_main`, extended in `tests/test_cli.sh`) does the lifecycle (enable / disable / status) and runs the `hostcare` binary. The steps below are the binary's, see "One implementation, three carriers".
+`scripts/lib/host.sh` (`cmd_host` + `help_host`, listed in `help_main`, extended in `tests/test_cli.sh`) does the lifecycle (enable / disable / status) and installs the root-owned `hostcare` binary that the timer runs. `./portcullis host run` runs the same binary at once, by hand, through sudo. The steps below are the binary's, see "One implementation, three carriers".
 
 1. Read and validate the settings file. Invalid → keep the last good settings. If there were never any valid settings → report only, never reboot.
 2. Read the update state: updates pending (security / other), reboot required since when, the running kernel vs the newest installed.
@@ -195,7 +195,7 @@ How it is installed and how its files travel differs by host:
 
 | Host | Installed by | Runs it | Settings and requests come from | Status goes to |
 |---|---|---|---|---|
-| Single server (Docker/Podman) | `./portcullis host enable` | the `portcullis-host.timer` system unit (`./portcullis host run`) | the Hub writes a bounded settings/request file into a volume the host reads | a status file the Hub reads read-only via `/project`, plus textfile metrics |
+| Single server (Docker/Podman) | `./portcullis host enable` | the `portcullis-host.timer` system unit (the root-owned `/usr/local/lib/portcullis/hostcare run`) | the Hub writes a bounded settings/request file into a volume the host reads | a status file the Hub reads read-only via `/project`, plus textfile metrics |
 | Multi-server worker | `./portcullis host enable` on the worker (`worker_role_guard` allows `host …` there) | the same timer | the primary's Hub → the worker agent (contract §17.7 gains host-care messages) → `worker-data/hostcare/settings.json`, which the root run validates | `worker-data/hostcare/status.json` (read by the agent, read-only) → the agent's report to the primary |
 | Kubernetes node | `nodeadm/join.sh` (and the node upgrade path) installs `hostcare` next to `nodeagent`; enabled cluster-wide by `./portcullis host enable` on the install host, which sets it in nodeadm; per-node off possible | `nodeagent` runs it hourly (a host unit, root) | the Hub → nodeadm (the Hub's existing client certificate) → the node's own nodeagent | nodeagent → nodeadm (a new route for the node's own identity, about its own node only) → the Hub |
 

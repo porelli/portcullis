@@ -33,7 +33,8 @@
 
 - **A node speaks only for itself.** Every public host-care route takes the node id only from `verifySignedAs` (the verified `node-cluster` certificate's CN and recorded serial). A body naming another node is `403`. No route lets a node name another node, read another node's status, or start another node's window.
 - **nodeadm's existing rules stay as they are** (quorum, the DB-upgrade hold, drains, `maintMax` 2 h, the operation lock). The host-care maintenance route only adds refusals. The existing `hub.control` maintenance route is unchanged.
-- **Router `portcullis-node`** gets exactly the five new paths of §21.17 (fourteen in all). `tests/k8s_hardening.py` / `k8s_parity.py` pin the list.
+- **Router `portcullis-node`** gets exactly the five new paths of §21.17 (fourteen in all). `tests/k8s_hardening.py` / `k8s_parity.py` pin the list. **User ruling 2026-12-27:** this growth from 9 to 14 public paths (the two hostcare binary downloads and the three signed node routes) is accepted as planned. Any other path still needs the user.
+- **The HA test VMs are never left changed for the HA drills** (user ruling 2026-12-27). The host-care scenarios use plan 02 Task 7's `freeze` / `putback` / prior-check on all four VMs (Task 7 below).
 - **Bodies** are strict, ≤ 64 KiB (`readBody`, `decodeStrict`). Errors use `{"error", "kind"}` per §20.2. Never a certificate, token or key in a log line.
 - **nodeagent runs `hostcare` as root** (it is root already). It never passes it an argument built from nodeadm's answer, only fixed subcommands. Everything it writes into the hostcare dir is a typed re-encoding (`internal/hostcare.Encode*`).
 - **A node without host care runs nothing:** with the cluster setting off, or the node in `nodes_off`, nodeagent runs no `hostcare` subcommand but `disable` (only when `prior.json` exists), and writes no file.
@@ -259,8 +260,12 @@
       - one node's status showed `maintenance_refused` with nodeadm's `another_window` text while the other held the window.
     - `ha_vm_hostcare_install_host`: vm1 needs a reboot. Assert a core backup before its window was asked, vm1 rebooted, sign-in back, `healthy`.
     - `ha_vm_hostcare_disable`: `./portcullis host disable` on vm1. Every node's prior compare passes (`.github/ci/hostcare-prior-check.sh` over the inventory's VMs), and no hostcare state is left.
-  - `.github/ci/e2e-ha-vm-setup.sh`: the hostcare test build for the nodeadm image; the prior snapshot of each VM before `ha_vm_hostcare_enable`.
-  - The scenarios go last in `main()` (they reboot nodes). `keep=true` runs invalidate the keep stamp first (`keep-invalidate`), as the drills do.
+  - `.github/ci/e2e-ha-vm-setup.sh`, for the host-care scenarios:
+    - the hostcare test build goes into the nodeadm image;
+    - before `ha_vm_hostcare_enable`, `hostcare-prior-check.sh snapshot <vm> before` on every VM, then plan 02's `freeze` (every real archive pinned at -1, the `pc-hc-e2e` fixture repo), so host care upgrades only the fixture;
+    - after `ha_vm_hostcare_disable` (and in the job's `always()` collect when a host-care scenario ran), plan 02's `putback`, then `compare <vm> before final`. A difference fails the job, is shown in the summary, and leaves `/var/lib/e2e-hostcare-dirty` (`access` refuses the next run until a golden restore or a hand reset).
+  - The scenarios go last in `main()` (they reboot nodes). They invalidate the keep stamp first (`keep-invalidate`), and `keep-save` refuses after a run that selected one, so a kept install never carries host-care state.
+  - Main's ruling 2026-12-27: no k3d-side test of nodeagent's loop. k3d has no systemd and runs nodeagent `--probes-only`, so the loop is covered by Task 4's unit tests and these HA VM scenarios. `ha_hostcare_settings_roundtrip` stays: it tests only Hub ↔ nodeadm.
 
 - [ ] **Step 1: k3d**
 
@@ -270,9 +275,11 @@ Expected: green.
 - [ ] **Step 2: HA VMs, fresh**
 
 Run: `gh workflow run ci.yml --ref feat/host-care-kubernetes -f runner=builder -f jobs=e2e-ha-vm -f vm_base=fresh -f scenarios=ha_vm_hostcare_enable,ha_vm_hostcare_reboot_one_at_a_time,ha_vm_hostcare_install_host,ha_vm_hostcare_disable`
-Expected: green.
+Expected: green, and the put-back reports identical on all four VMs.
 
-- [ ] **Step 3: Commit (core)** — `git commit -m "test(e2e): host care on Kubernetes (k3d round trip; HA VMs: one node at a time, install host, disable)"`
+- [ ] **Step 3: Prove the drills are unharmed.** Run `gh workflow run ci.yml --ref feat/host-care-kubernetes -f runner=builder -f jobs=e2e-ha-vm -f vm_base=fresh`. Expected: green, all scenarios.
+
+- [ ] **Step 4: Commit (core)** — `git commit -m "test(e2e): host care on Kubernetes (k3d round trip; HA VMs: one node at a time, install host, disable)"`
 
 ### Task 8: Contract §20 vectors, CLAUDE.md, CHANGELOG, PRs
 
@@ -302,3 +309,7 @@ Expected: green.
   - nodeagent writes `config.json` only when missing;
   - k3d tests only the Hub ↔ nodeadm round trip;
   - the unhealthy-node branch is unit-tested only, not on the shared HA VMs.
+- **Rulings recorded (2026-12-27):**
+  - the router's 14 paths: user ruling, accepted;
+  - no k3d-side nodeagent test: main's ruling;
+  - the HA VMs put back exactly: user ruling.

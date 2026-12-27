@@ -8,7 +8,7 @@
 - the "Host" block in `./portcullis status`;
 - the alerts with promtool tests;
 - `worker_role_guard`;
-- the e2e on real Debian and Fedora VMs, proving the whole primary carrier: enable, restore, reboot, backup gate, post-boot, hold.
+- the e2e on the existing HA test VMs (`pc-ha-vm*`, Ubuntu 24.04, Docker), proving the whole primary carrier: enable, restore, reboot, backup gate, post-boot, hold. The VMs are put back exactly for the HA drills afterwards. Fedora with SELinux enforcing (rootless Podman) is a manual release-gate check (user ruling 2026-12-27: no new VMs, no Fedora run in CI).
 
 **Architecture:**
 - **`scripts/lib/host.sh`** is a thin orchestrator. It:
@@ -20,7 +20,7 @@
 - **The units run the root-owned binary**, never the checkout.
 - **Status** reads `hostcare-data/host/status.json` with jq.
 
-**Tech Stack:** bash (`set -euo pipefail`), jq, systemd, Prometheus rules (`promtool`), Python 3 stdlib e2e (`tests/e2e/e2e_hostcare.py`), EC2 VMs (an admin script modelled on `.github/ci/ec2-runner/ha-vms.sh`).
+**Tech Stack:** bash (`set -euo pipefail`), jq, systemd, Prometheus rules (`promtool`), Python 3 stdlib e2e (`tests/e2e/e2e_hostcare.py`), the existing HA test VMs through `.github/ci/e2e-ha-vm-setup.sh` (no new VM, no new IAM policy).
 
 **Spec:** `docs/superpowers/specs/2026-12-27-host-care-design.md`. **Contract:** plan 00 §21 (docs `integration-contracts.md` §21), mainly §21.1, 21.2, 21.10, 21.13, 21.15. **Binary:** plan 01 (merged): `hostcare` subcommands and exit codes (§21.14), image `portcullis-hostcare` with `/hostcare-linux-{amd64,arm64}`, build arg `HOSTCARE_TEST_BUILD`.
 
@@ -49,7 +49,8 @@
 - **The checkout moved after enable** (`config.json`'s `checkout` points nowhere). The backup and post-boot would fail. `host status` must say "the checkout moved: run ./portcullis host enable again from the new place", and the status block shows it as a warning. Test `host_status_checkout_moved` (Task 5).
 - **A second `enable` with other options while enabled.** It must update the settings (seq + 1) and reinstall the binary when the checkout's version differs, without touching `prior.json`. Test `host_enable_again_updates` (Task 3) plus the e2e `hc_enable_restore`.
 - **`./portcullis upgrade` leaves an older root binary installed.** `status` warns "host care binary <old> is older than this checkout's <new>: ./portcullis host enable". It never upgrades as root on its own. Test `host_status_binary_outdated` (Task 5).
-- **A rootless Podman host whose user manager isn't up at boot when the post-boot check runs.** The boot unit orders `After=user@<uid>.service`, and `hostcare post-boot` waits its 15 min. e2e `hc_reboot_window` on the Fedora VM covers it.
+- **A rootless Podman host whose user manager isn't up at boot when the post-boot check runs.** The boot unit orders `After=user@<uid>.service`, and `hostcare post-boot` waits its 15 min. Test `host_units_docker_vs_podman` (Task 3, the unit text), plus the manual Fedora release-gate check (Task 9); CI has no Podman VM.
+- **The host-care e2e leaves an HA test VM changed** (a package upgraded, an apt or needrestart file, a unit state, an extra kernel). The next HA drill would run on a host that is not the one its golden set and fresh install assume. Task 7's put-back compares every VM with its `before` snapshot and fails closed with a marker that `access` refuses; tests `reset_disables_hostcare_first`, `access_refuses_hostcare_dirty` (Task 7).
 
 ---
 
@@ -69,12 +70,13 @@
 | `monitoring/prometheus/alerts.yml`, `monitoring/prometheus/tests/alerts_test.yml` | the 13 alerts of §21.10 and their tests |
 | `tests/test_cli.sh` | host command tests (stub `docker` / `sudo` / `systemctl`) |
 | `tests/test_shell_libs.sh` | window SPEC parser, unit text, config JSON |
-| `.github/ci/ec2-runner/hostcare-vms.sh` (new) | admin-only: create / access / reset / delete the two host-care VMs |
-| `.github/ci/ec2-runner/aws/policy-hostcare-vm.json` (new) | the CI role's tag-scoped policy for those VMs |
-| `.github/ci/e2e-hostcare-vm.sh` (new) | the job's phases: reset, prep, install, scenarios, collect |
+| `.github/ci/e2e-ha-vm-setup.sh` | `reset_one` puts host care back first; `access` refuses a VM marked host-care-dirty |
+| `.github/ci/e2e-hostcare-vm.sh` (new) | the job's phases on vm1 / vm2: freeze, install, scenarios, put-back, collect |
+| `tests/e2e/hostcare/fixture-repo.sh` (new) | the local apt fixture repo (one package `pc-hc-e2e`, 1.0 installed, 1.1 offered) |
 | `.github/ci/hostcare-prior-check.sh` (new) | snapshot / compare of package-manager files, unit states and package sets |
 | `tests/e2e/e2e_hostcare.py` (new) | the scenarios (stdlib, ssh to the VM through `e2e-hostcare-vm.sh exec`) |
-| `.github/workflows/ci.yml` | job `e2e-hostcare-vm` (workflow_dispatch, runner=builder) |
+| `.github/workflows/ci.yml` | job `e2e-hostcare-vm` (workflow_dispatch, runner=builder, job concurrency group `e2e-ha-vm-test-vms`) |
+| `tests/test_ha_vm_keep.sh` | the fake-ssh tests of the reset and access changes |
 | `CLAUDE.md`, `CHANGELOG.md` | rows and the Unreleased entry |
 
 ---
@@ -322,85 +324,116 @@ Expected: FAIL (no such alert).
 - [ ] **Step 4: Run them and see them pass** — the same command — `SUCCESS`.
 - [ ] **Step 5: Commit** — `git commit -m "feat(monitoring): host-care alerts (§21.10) with promtool tests"`
 
-### Task 7: The host-care VMs (admin script and CI role)
+### Task 7: The HA test VMs as host-care VMs (put back, guard)
+
+User ruling 2026-12-27: no new VMs and no new IAM policy. The host-care VM e2e reuses the HA test VMs (`pc-ha-vm*`, Ubuntu 24.04), and must never leave them changed for the HA drills. Fedora is not run in CI (Task 9: manual release gate).
 
 **Files:**
-- Create: `.github/ci/ec2-runner/hostcare-vms.sh` (subcommands `create|firewall|access|delete`, the `ha-vms.sh` shape)
-- Create: `.github/ci/ec2-runner/aws/policy-hostcare-vm.json`
-- Modify: `.github/ci/ec2-runner/aws-setup.sh` (attach the policy to the existing HA VM role, or a role `portcullis-ci-hostcare-vm`, `AWS_CI_HOSTCARE_VM_ROLE_ARN`)
-- Modify: `tests/test_ci_ec2.py` (pins the new statements like the HA ones)
+- Create: `.github/ci/hostcare-prior-check.sh`:
+  - `snapshot <vm> <name>` and `compare <vm> <a> <b>`;
+  - the snapshot holds sha256 / mode / owner of every file under `/etc/apt/apt.conf.d`, `/etc/apt/preferences.d`, `/etc/apt/sources.list.d`, `/etc/needrestart`, `/etc/systemd/system`, plus `/etc/portcullis-hostcare`, `/var/lib/portcullis-hostcare` and `/usr/local/lib/portcullis/hostcare`;
+  - also the `systemctl is-enabled` / `is-active` words of `apt-daily.timer`, `apt-daily-upgrade.timer`, `unattended-upgrades.service` and `portcullis-host*`;
+  - also `dpkg-query -W -f '${Package} ${Version}\n'` (every package and version, kernels included) and the running kernel (`uname -r`);
+  - it writes into `~/e2e-hostcare/` on the VM.
+- Modify `.github/ci/e2e-ha-vm-setup.sh`:
+  - **`reset_one`**, before anything else: when `/var/lib/portcullis-hostcare/prior.json` exists, run `sudo /usr/local/lib/portcullis/hostcare disable` (the exact restore). Then fail the reset, naming the VM, if any host-care path above is still there. A leftover is never silently deleted: it would hide a broken restore.
+  - **`access`**: refuse to start (exit 1) while any VM has `/var/lib/e2e-hostcare-dirty`, with the text "<vm> was changed by a host-care run that couldn't put it back: run e2e-ha-vm with vm_base=golden or reset it by hand". The marker lives outside `/var/lib/e2e-ha` so `reset` never removes it. A golden restore replaces the root volume, and so removes it.
+- Test: `tests/test_ha_vm_keep.sh` (fake ssh): `reset_disables_hostcare_first`, `reset_fails_on_hostcare_leftover`, `access_refuses_hostcare_dirty`.
 
 **Interfaces:**
-- Produces two instances, tagged at creation `portcullis-ci=hostcare-vm` + `pc-hostcare-vm=<deb|fed>`:
-  - **`pc-hc-deb`:** Debian 13, the official Debian AMI by SSM parameter; Docker CE from Docker's apt repo, pinned at prep.
-  - **`pc-hc-fed`:** Fedora, the newest of the two current releases, by the Fedora project's published AMI; rootless Podman, SELinux enforcing.
+- Produces `snapshot` / `compare` for Task 8, plus the marker contract: written by Task 8's put-back only, read by `access`.
+- Planner's call: put back by an exact compare, plus the existing reset. The golden restore is used only as the fallback when the compare fails and a matching golden set exists, through the existing HA VM role (no new policy). Without a golden set the marker stays, and the HA job refuses until it is cleared by hand.
 
-  Both are t3.large, us-west-2, with an Elastic IP and security group `portcullis-ci-hostcare-vm` (SSH from the admin and the builder only; 80/443 from each other and the builder). They have the HA VMs' SSM-agent-disabled prep (`bootstrap.sh`'s lines) **without** the reboot masking: these VMs must reboot.
-- `access` writes `$E2E_HOSTCARE_VM_DIR/inventory.json` + `known_hosts`, checking the host keys over two paths (as `ha-vms.sh access`).
-- **The policy:** `ec2:CreateReplaceRootVolumeTask` with `ImageId` (reset to launch state, the root volume replaced in place: the same instance, address and host keys) and `ec2:DescribeReplaceRootVolumeTasks`, tag-scoped to `portcullis-ci=hostcare-vm`; `ec2:RebootInstances` not needed (the VM reboots itself).
-- Planner's call: the reset uses `CreateReplaceRootVolumeTask` from the launch AMI. There are no golden snapshots: a host-care e2e must start from a distribution's stock state, which is what "prior state restored exactly" is about.
-- **This needs the admin (the user) to run `aws-setup.sh` and `hostcare-vms.sh create` once.** The plan's implementer writes the scripts and tests only and never runs them against AWS. The main session asks the user.
-
-- [ ] **Step 1: Write the failing test.** In `tests/test_ci_ec2.py`, `test_hostcare_policy_tag_scoped`: every `Resource` is pinned to the region and the tag condition; no `ec2:*`.
-- [ ] **Step 2: Fail, implement, pass** — `python3 tests/test_ci_ec2.py`.
-- [ ] **Step 3: shellcheck and commit** — `git commit -m "ci(ec2): host-care test VMs (Debian 13, Fedora) — admin script and tag-scoped policy"`
+- [ ] **Step 1: Write the failing tests.** Run `bash tests/test_ha_vm_keep.sh`. Expected: the three new cases FAIL.
+- [ ] **Step 2: Implement, then pass.** Run the same command, then `shellcheck -S warning .github/ci/*.sh`.
+- [ ] **Step 3: Commit.** `git commit -m "ci(ha-vm): put host care back in the reset; refuse host-care-dirty VMs"`
 
 ### Task 8: The VM e2e — `e2e-hostcare-vm`
 
 **Files:**
-- Create: `.github/ci/e2e-hostcare-vm.sh` (phases `reset`, `prep`, `install`, `run`, `collect`, `exec <vm> <cmd>`), `.github/ci/hostcare-prior-check.sh` (`snapshot <vm> <name>` / `compare <vm> <a> <b>`), `tests/e2e/e2e_hostcare.py`
+- Create:
+  - `.github/ci/e2e-hostcare-vm.sh` (phases `freeze`, `install`, `run`, `putback`, `collect`, `exec <vm> <cmd>`);
+  - `tests/e2e/hostcare/fixture-repo.sh`;
+  - `tests/e2e/e2e_hostcare.py`.
 - Modify:
-  - `.github/workflows/ci.yml`: job `e2e-hostcare-vm`, `if:` workflow_dispatch + `inputs.runner == 'builder'`, `runs-on` the builder, concurrency group `e2e-hostcare-vm-test-vms` (constant, `cancel-in-progress: false`), `timeout-minutes: 120`, a matrix over `vm: [deb, fed]`, max-parallel 2;
-  - `tests/test_ci_concurrency.py` (the group);
-  - `tests/e2e/scenarios.py` names via the `check()` gate.
-- Test: the job itself; `tests/test_e2e_scenarios.py` picks up the new names
+  - `.github/workflows/ci.yml`, job `e2e-hostcare-vm`:
+    - `if:` workflow_dispatch + `inputs.runner == 'builder'`, `runs-on` the builder;
+    - **job concurrency group `e2e-ha-vm-test-vms`**, the HA job's own constant group, `cancel-in-progress: false`. One set of VMs, so host-care and HA runs queue behind each other. GitHub keeps one pending job per group, as for e2e-ha-vm;
+    - `timeout-minutes: 150`;
+    - `id-token: write` (only for the golden fallback);
+    - the steps: access → reset vm1 vm2 → prep vm1 vm2 → snapshot → freeze → install → run → putback (`if: always()`) → collect (`if: always()`).
+  - `tests/test_ci_concurrency.py`: both jobs evaluate to the same group.
+  - `tests/e2e/scenarios.py`: the names, through the `check()` gate.
+- Test: the job itself; `tests/test_e2e_scenarios.py` picks up the new names.
 
 **Interfaces:**
 - Consumes:
-  - `hostcare-vms.sh`'s inventory;
-  - the HA VM job's install shape for a single server: `testprovider` domains with fake DNS, Pebble as the ACME CA (`E2E_HA_VM_ACME_CA`-style), so no public DNS or Let's Encrypt is touched; the CI override as in `e2e-ha-vm-setup.sh` `install`;
-  - the `portcullis-hostcare` image built with `--build-arg HOSTCARE_TEST_BUILD=1` (the clock offset file only; real reboots).
+  - `e2e-ha-vm-setup.sh access|reset|prep` and its inventory. Only vm1 and vm2 are used, and vm3 / vm4 are not touched. vm1's `keep.json` is invalidated first (`keep-invalidate`), so a kept HA install is never reused after a host-care run.
+  - The HA VM job's install shape for a single server: `testprovider` domains with fake DNS, Pebble as the ACME CA (`E2E_HA_VM_ACME_CA`), so no public DNS or Let's Encrypt is touched, and the CI override as in `e2e-ha-vm-setup.sh` `install`. vm1 runs a single Docker server; plan 04 joins vm2 as a Docker worker.
+  - The `portcullis-hostcare` image built with `--build-arg HOSTCARE_TEST_BUILD=1`: the clock offset file only, and real reboots.
 - Produces:
-  - **`prep`:**
-    - Debian: Docker, jq, the CI user as operator.
-    - Fedora: podman, passt, subuid, linger, `podman.socket`, `podman-restart.service`, the `runtime_host_checks` items, SELinux left enforcing.
-    - Both: `hostcare-prior-check.sh snapshot <vm> before`.
-  - **`install`:** `./portcullis init` (docker on deb, podman on fed), healthy `./portcullis status`.
+  - **The snapshot.** After `prep` (the HA prep's state, apt timers off included), `hostcare-prior-check.sh snapshot <vm> before` on vm1 and vm2.
+  - **`freeze`**, so that host care can upgrade nothing real:
+    1. download the kernel `.deb`s `hc_old_kernels` needs (`apt-get download`, into `~/e2e-hostcare/debs`);
+    2. write `/etc/apt/preferences.d/90-e2e-hostcare`, which pins every configured Ubuntu archive site (from `ubuntu.sources`) at `-1`;
+    3. add the fixture repo (`fixture-repo.sh`): a `file://` repo signed with a throwaway key (`signed-by`, this source only), whose Release says `Origin: Ubuntu`, `Suite: noble-security`, so the production drop-in's security pattern matches it unchanged;
+    4. install `pc-hc-e2e` 1.0 from it; the repo offers 1.1.
+    - Planner's call: a test-only fixture shaped like the security pocket, instead of a test hook in the binary. The production Origins-Pattern is exercised as shipped, and the only package host care can upgrade is `pc-hc-e2e`.
+  - **`install`:** `./portcullis init --runtime docker` on vm1, then a healthy `./portcullis status`.
+  - **`putback`** (always), on vm1 and vm2:
+    1. `./portcullis host disable` (or `hostcare disable` directly when the CLI is gone);
+    2. purge `pc-hc-e2e`, then remove the fixture source, its key and the pin;
+    3. purge every kernel package not in `before`;
+    4. reboot when the running kernel differs from `before`;
+    5. `./portcullis down -v`, then `e2e-ha-vm-setup.sh reset` for vm1 and vm2;
+    6. `hostcare-prior-check.sh compare <vm> before final`.
+    - Identical: done.
+    - Different: the diff goes in the job summary, the job fails, and the golden fallback runs (`e2e-ha-vm-golden.sh restore`, when a matching set exists). With no set, the VM gets `/var/lib/e2e-hostcare-dirty`.
   - **Scenarios** in `e2e_hostcare.py`, each `check("<name>: …", fn)`:
     - `hc_enable_restore`:
-      1. `./portcullis host enable` (sudo -n configured for the CI user only on these VMs);
+      1. `./portcullis host enable` (the VMs' `ubuntu` user already has passwordless sudo);
       2. assert the four units, the binary `0755 0:0`, `status.json` present, `./portcullis status` shows the Host block and exits 0;
       3. `host enable --mode B` again → seq + 1;
-      4. `host disable` → `hostcare-prior-check.sh compare <vm> before after_disable` reports identical files (sha256, mode, owner), the same `systemctl is-enabled` / `is-active` words, and the same `dpkg-query -W` / `rpm -qa` set;
-      5. the four paths are gone.
+      4. a run upgrades `pc-hc-e2e` to 1.1, and nothing else changes in `dpkg-query -W`; `status.json`'s `held` lists the runtime packages (docker-ce, containerd.io);
+      5. `host disable` → `hostcare-prior-check.sh compare vm1 frozen after_disable` (`frozen` = a snapshot taken right after `freeze`, with the `pc-hc-e2e` line ignored) reports identical files (sha256, mode, owner), the same `systemctl is-enabled` / `is-active` words, and the same package set;
+      6. the four paths are gone.
     - `hc_reboot_window`:
       1. enable mode C, grace 1, a window starting at the VM's local time + 2 min for 60 min;
-      2. touch `/var/run/reboot-required` (Debian) or install a newer kernel-core from the repo (Fedora; the VM's AMI is older than the repo, which `prep` checks and fails on if not);
+      2. touch `/var/run/reboot-required` (the running kernel stays the same);
       3. set the clock offset file to grace + 24 h;
       4. wait for the run (start `portcullis-host.service`);
       5. assert a new backup in `backups/`, the boot id changed within 15 min, after boot `reboot.last.result` `healthy`, no hold, `./portcullis status` exit 0.
     - `hc_backup_failed_postponed`: make the backup fail (`chmod 000` on `backups/`; the operator's backup then fails) → status `postponed.reason` `backup_failed`, no reboot (boot id unchanged after 10 min), `PortcullisHostRebootPostponed`'s metric line in `monitoring/textfile/host.prom`; then restore the mode.
     - `hc_ops_running_postponed`: write a `running-ops.json` with one op (as the Hub's uid via `ct_own`) → `operation_running`; an mtime 11 min old → `ops_file_stale`.
     - `hc_boot_hold`: before the reboot, a CI override (`docker-compose.override.yml` on that VM only) sets the Hub's `restart: "no"`. After the boot the Hub isn't running and `./portcullis status` exits 1. Assert `reboot.last.result` `unhealthy`, the hold set, the next window not rebooting, and `host clear-hold` clearing it; then remove the override and `./portcullis up`.
-    - `hc_old_kernels` (Fedora and Debian): install 3 extra kernel packages older than the running one (from the repo) → after a run, only the keep set is installed.
+    - `hc_old_kernels`: `dpkg -i` 3 kernel packages older than the running one (the `.deb`s `freeze` downloaded) → after a run, only the keep set is installed; `putback` purges what is left of them.
     - Plan 03 adds `hc_hub_settings` and `hc_hub_reboot_request` to this file when the Hub section lands. They drive the Hub API with the admin's session as the other e2e jobs do.
   - **`collect`:** `journalctl -u portcullis-host*`, `status.json`, `host.prom`, the prior-check reports. Never `.env` or `secrets/`.
 
-- [ ] **Step 1: Write the scenarios and the scripts.** Start with `hc_enable_restore` only, run it on `deb`.
+- [ ] **Step 1: Write the scenarios and the scripts.** Start with `hc_enable_restore` only.
 
 Run: `gh workflow run ci.yml --ref feat/host-care-cli -f runner=builder -f jobs=e2e-hostcare-vm -f scenarios=hc_enable_restore`
-Expected: green on both VMs.
+Expected: green, and `putback`'s compare reports identical on vm1 and vm2.
 
-- [ ] **Step 2: Add the remaining scenarios one by one, each run alone first** (`-f scenarios=<name>`). Expected: each green on both VMs.
-- [ ] **Step 3: A full run.** Expected: green, all scenarios on both VMs.
-- [ ] **Step 4: Commit** — `git commit -m "test(e2e): host care on real Debian 13 (Docker) and Fedora (rootless Podman, SELinux) VMs"`
+- [ ] **Step 2: Add the remaining scenarios one by one, each run alone first** (`-f scenarios=<name>`). Expected: each green, and `putback` identical.
+- [ ] **Step 3: A full run, then prove the HA VMs are unharmed.**
+  - Run the full set. Expected: green, and `putback` identical.
+  - Then `gh workflow run ci.yml --ref feat/host-care-cli -f runner=builder -f jobs=e2e-ha-vm -f vm_base=fresh`. Expected: green, as on main.
+- [ ] **Step 4: Commit** — `git commit -m "test(e2e): host care on the HA test VMs (Ubuntu 24.04, Docker), put back exactly"`
 
 ### Task 9: Docs pointers in core, CLAUDE.md, CHANGELOG
 
 **Files:**
 - Modify: `CLAUDE.md`:
   - an "Admin CLI" bullet for `./portcullis host …` (root through sudo, the units run the root-owned binary, `hostcare-data/`, status never fails for host care);
-  - a "Testing" bullet for `e2e-hostcare-vm`;
+  - a "Testing" bullet for `e2e-hostcare-vm`: the HA test VMs, the shared group `e2e-ha-vm-test-vms`, freeze / putback, and the dirty marker;
+  - **the release gate** (the "Release gate (until a CI runner with SELinux exists)" bullet under Deployment) gains host care on Fedora with SELinux enforcing and rootless Podman:
+    - `./portcullis host enable` then `disable`, with `hostcare-prior-check.sh`-equivalent before/after lists (`rpm -qa`, the dnf5 automatic file, unit states), identical;
+    - a window reboot whose backup runs through `runuser` as the operator;
+    - post-boot `healthy` after the user manager comes up;
+    - the hold after a forced unhealthy boot, and `clear-hold`;
+    - `hc_old_kernels`' keep set with `kernel-core`;
+    - user ruling 2026-12-27: no Fedora run in CI;
   - Key Files rows for `scripts/lib/host.sh` and `hostcare-data/`.
 - Modify: `CHANGELOG.md` (`Unreleased` → Added: host care).
 - The docs repo pages are plan 06's.
@@ -419,13 +452,14 @@ Expected: all exit 0.
   - Prior-state record and exact restore: plan 01 Task 11 does it, wired in Tasks 3–4 and proven by Task 8 `hc_enable_restore`.
   - The package install record: `packages_installed` (plan 01), proven by the package-set compare.
   - Systemd units, the post-boot unit included: Task 3.
-  - The runtime-package hold: plan 01 Task 7 (blacklist / excludepkgs), shown in the Host block (Task 5) and covered on the VMs by the held-package check in `hc_enable_restore`. `prep` installs Docker / Podman from repos with pending updates where available, and asserts `held` lists them.
-  - The backup gate with rootless Podman `runuser`: plan 01 Task 12, proven on the Fedora VM by `hc_reboot_window` and `hc_backup_failed_postponed`.
-  - `status` integration: Task 5. Textfile and alerts: plan 01 Task 12 and Task 6. `worker_role_guard`: Task 1. e2e on both families: Task 8.
+  - The runtime-package hold: plan 01 Task 7 (blacklist / excludepkgs), shown in the Host block (Task 5) and covered on the VMs by the held-package check in `hc_enable_restore` (`held` lists docker-ce / containerd.io).
+  - The backup gate with rootless Podman `runuser`: plan 01 Task 12 (unit tests), then the manual Fedora release gate (Task 9). On Docker it is proven by `hc_reboot_window` and `hc_backup_failed_postponed`.
+  - `status` integration: Task 5. Textfile and alerts: plan 01 Task 12 and Task 6. `worker_role_guard`: Task 1. e2e: Task 8 on Ubuntu 24.04 (the HA VMs). The dnf family is covered by plan 01's fixture tests and the manual Fedora gate.
 - **Planner's calls in this plan:**
   - the root steps go via `sudo -n` / tty `sudo`, else printed (the `kube_check_timer_install` pattern, matching the spec's "install directly … otherwise print");
   - `hostcare-data/` exists while off;
   - the request `.path` unit;
   - host-care findings never change `./portcullis status`'s exit code;
-  - the VM reset from the launch AMI (no golden snapshots);
+  - the HA test VMs are put back by an exact compare plus the existing reset, with the golden restore as the fallback, else a dirty marker (user ruling: reuse the HA VMs, never leave them changed);
+  - a `file://` fixture repo shaped like the security pocket, and every real archive pinned at -1 for the run;
   - the hold scenario made unhealthy through a CI override.

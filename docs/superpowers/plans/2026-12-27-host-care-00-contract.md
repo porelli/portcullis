@@ -558,7 +558,7 @@ The decision is a pure function `decide(state, settings, facts, now) → Plan`, 
     - `hostcare_off` while host care is off for the node.
   - **Planner's call:** "one node at a time" is new in this route only. nodeadm has no such rule today, and the spec relies on it.
   - **Single-node cluster** (`solo`): no drain and no quorum check, under the operation lock, with `maintMax`. It behaves like a single server, with sign-in down during the reboot.
-  - **Router `portcullis-node`** gains exactly `/node/hostcare-amd64`, `/node/hostcare-arm64`, `/node/v1/hostcare`, `/node/v1/hostcare/status` and `/node/v1/hostcare/maintenance` (fourteen paths).
+  - **Router `portcullis-node`** gains exactly `/node/hostcare-amd64`, `/node/hostcare-arm64`, `/node/v1/hostcare`, `/node/v1/hostcare/status` and `/node/v1/hostcare/maintenance` (fourteen paths). **User ruling 2026-12-27:** the growth from 9 to 14 public paths is accepted as listed. Any further path needs the user again.
 - **§20.3 join code v2** gains `"hostcare_sha256": {"amd64": "<hex>", "arm64": "<hex>"}`. `join.sh` downloads `/node/hostcare-<arch>`, checks it and installs it as `/usr/local/lib/portcullis/hostcare` (`0755` `0:0`). nodeagent's `POST /v1/agent/upgrade` body gains `hostcare_amd64` and `hostcare_arm64` (sha256), and the upgrade replaces the hostcare binary the same way it replaces its own.
 
 ---
@@ -704,7 +704,7 @@ Expected: green, with the step "Shared host-care vectors match the Hub and nodea
   - `hostcare` holding the CLI lock through the backup and reboot;
   - the post-boot wait of 15 min;
   - the Debian EOL date = LTS end (plan 01);
-  - **the root timer runs the root-owned `/usr/local/lib/portcullis/hostcare run`, not the checkout's `./portcullis host run`.** The spec words it "a systemd service and timer run `./portcullis host run` as root". But the checkout is operator-writable, so root running it would hand the operator root on a rootless-Podman host. `./portcullis host run` still exists, and runs the installed binary through `sudo`. This is stricter than the spec, never looser;
+  - **the root timer runs the root-owned `/usr/local/lib/portcullis/hostcare run`, not the checkout's `./portcullis host run`.** The spec words it "a systemd service and timer run `./portcullis host run` as root". But the checkout is operator-writable, so root running it would hand the operator root on a rootless-Podman host. `./portcullis host run` still exists, and runs the installed binary through `sudo`. This is stricter than the spec, never looser. **Accepted by main 2026-12-27**, and the spec's text was updated to match;
   - the host-side runtime directory is `<root>/hostcare-data/`, because `<root>/hostcare/` is the crate's source directory in the checkout;
   - the Hub's inputs go through a bind directory (`hostcare-data/hub`, the `appfiles/` pattern), not a named volume, because root needs a stable host path and rootless Podman keeps named volumes in the operator's home;
   - a `reboot_window` request expires at the end of the first window after it, and a `reboot_now` after 6 h;

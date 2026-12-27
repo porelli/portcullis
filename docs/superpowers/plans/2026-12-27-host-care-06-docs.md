@@ -124,7 +124,8 @@ Other pages link to those homes.
   - `docs/operations/testing.md`, under `## Core CI`, covering:
     - the `hostcare-rust` job;
     - the vectors-match check;
-    - `e2e-hostcare-vm` (the EC2 hostcare VMs, reset from the AMI; the scenarios; `hostcare_swap`);
+    - `e2e-hostcare-vm`: the HA test VMs vm1 / vm2, the shared group `e2e-ha-vm-test-vms`, freeze (the archive pin and the `pc-hc-e2e` fixture repo), putback and the prior-check compare, the dirty marker, and the scenarios;
+    - the manual Fedora / SELinux release-gate items for host care (no Fedora run in CI);
     - the new e2e-ha-k3d and e2e-ha-vm scenarios;
     - the e2e-servers-podman `hostcare_worker_carrier`.
     - Under `## Hub CI`: the Playwright `host-care.spec.ts`.

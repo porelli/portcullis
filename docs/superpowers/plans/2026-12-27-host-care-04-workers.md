@@ -32,7 +32,7 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 - **The worker goes offline mid-window, then comes back after the window.** Its running-ops file then goes stale (no push) and hostcare postpones with `ops_file_stale`. That is right, but the Hub must not show a misleading "postponed because an operation is running". The UI text for `ops_file_stale` on a worker reads "the primary's Hub hasn't reached this server for over 10 minutes". Test in `model.test.ts` (Task 4).
 - **A move of an instance onto the worker during its window.** The move's op key is the instance id, and the instance is not on the worker yet. §21.5's filter must also include ops whose target server is the worker (the Hub's move records name the destination). Test `running_ops_for_worker_includes_incoming_move` (Task 2).
 - **An agent returning a 64 KiB + 1 status.** It must be refused by both the agent's reader and the Hub's reader. Tests `agent_status_too_large_refused` (Task 1) and `worker_source_status_cap` (Task 2).
-- **Rootless Podman worker: the agent's uid 10008 maps to a subuid.** `writer_uid` must be the mapped id, or hostcare refuses every file. e2e `hc_worker_enable_settings` runs on the Fedora (Podman) worker, and a unit test pins `host_config_json worker` with a stubbed map (Task 3).
+- **Rootless Podman worker: the agent's uid 10008 maps to a subuid.** `writer_uid` must be the mapped id, or hostcare refuses every file. CI has no Podman VM (user ruling 2026-12-27). The mapping is covered by e2e `hostcare_worker_carrier` in the rootless Podman worker container (the real `ct_own` and subuid map), by the manual Fedora release gate (plan 02 Task 9), and by a unit test that pins `host_config_json worker` with a stubbed map (Task 3).
 - **Two Hubs.** A restored primary may hold a stale seq for the worker. The seq rule (status `seq` + 1) makes its first write newer. Covered by plan 03's seq tests. The worker case is `worker_settings_seq_from_worker_status` (Task 2).
 
 ---
@@ -141,8 +141,8 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 ### Task 5: e2e — the carrier in `e2e-servers-podman`, the reboot on the VMs
 
 **Files:**
-- Modify (core): `tests/e2e/e2e_servers.py` (scenario `hostcare_worker_carrier`), `.github/ci/e2e-servers-asserts.sh` if a shell assertion fits better, `tests/e2e/e2e_hostcare.py` (scenarios `hc_worker_enable_settings`, `hc_worker_reboot_window`, `hc_worker_ops_block`, `hc_worker_metrics`), `.github/ci/e2e-hostcare-vm.sh` (phase `join`: the second VM joins the first as a worker with `./portcullis worker join`, the code on stdin from the Hub API, as `e2e-servers-worker.sh` does)
-- Modify (core): `.github/workflows/ci.yml`. Add input `hostcare_swap` (default `false`) for `e2e-hostcare-vm`: false = Debian primary + Fedora worker, true = the reverse. The worker scenarios run in a single non-matrix leg named `pair`.
+- Modify (core): `tests/e2e/e2e_servers.py` (scenario `hostcare_worker_carrier`), `.github/ci/e2e-servers-asserts.sh` if a shell assertion fits better, `tests/e2e/e2e_hostcare.py` (scenarios `hc_worker_enable_settings`, `hc_worker_reboot_window`, `hc_worker_ops_block`, `hc_worker_metrics`), `.github/ci/e2e-hostcare-vm.sh` (phase `join`: vm2 joins vm1 as a Docker worker with `./portcullis link init` on vm1 and `./portcullis worker join` on vm2, the code on stdin from the Hub API, as `e2e-servers-worker.sh` does; `putback` runs `worker leave --yes` on vm2 before its disable)
+- No new workflow input: the HA test VMs are all Ubuntu 24.04, so there is no family swap (user ruling 2026-12-27).
 
 **Interfaces:**
 - **`hostcare_worker_carrier`** (no real hostcare: dind / container workers have no host to care for; planner's call). In the Podman worker container:
@@ -162,10 +162,10 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 Run: `gh workflow run ci.yml --ref feat/host-care-workers -f jobs=e2e-servers-podman -f scenarios=hostcare_worker_carrier` (core)
 Expected: green.
 
-- [ ] **Step 2: Run the VM pair both ways**
+- [ ] **Step 2: Run the VM pair**
 
-Run: `gh workflow run ci.yml --ref feat/host-care-workers -f runner=builder -f jobs=e2e-hostcare-vm -f scenarios=hc_worker_enable_settings,hc_worker_reboot_window,hc_worker_ops_block,hc_worker_metrics`, then the same with `-f hostcare_swap=true`.
-Expected: green both times.
+Run: `gh workflow run ci.yml --ref feat/host-care-workers -f runner=builder -f jobs=e2e-hostcare-vm -f scenarios=hc_worker_enable_settings,hc_worker_reboot_window,hc_worker_ops_block,hc_worker_metrics`
+Expected: green, and `putback` reports identical on vm1 and vm2.
 
 - [ ] **Step 3: Commit (core)** — `git commit -m "test(e2e): host care on worker servers (agent carrier; real reboot on the VM pair)"`
 
