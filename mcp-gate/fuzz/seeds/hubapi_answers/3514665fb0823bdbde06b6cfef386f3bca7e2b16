@@ -1,5 +1,0 @@
-HTTP/1.1 201 Created
-Content-Type: application/json
-Content-Length: 141
-
-{"id":"7Q2MK7WXABCDEFGHIJKLMNOPQR","url":"https://people.example.com/confirm/7Q2MK7WXABCDEFGHIJKLMNOPQR","expires_at":"2026-11-05T10:26:02Z"}
