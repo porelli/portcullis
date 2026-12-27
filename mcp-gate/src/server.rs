@@ -435,9 +435,13 @@ struct SlotSt {
     /// (`deny:write_timeout` with what it knows: forwarded or not), which
     /// [`Activity::settle`] writes instead of the request-info line.
     cut_line: Option<Line>,
-    /// Task 21G (main's ruling): the request's own line, written, was
-    /// `allow`, so its extra `deny:write_timeout` says `after: allow`.
+    /// Task 21G (main's ruling; the controller's: any of them): an own
+    /// line of the request, queued, was `allow`, so its extra
+    /// `deny:write_timeout` says `after: allow`. Never cleared.
     own_allow: bool,
+    /// Task 21G fix (m-2): own lines still waiting for room in the log
+    /// ([`Activity::write_own`]); the timeout's line waits for them.
+    writing: usize,
 }
 
 impl Slot {
@@ -462,18 +466,29 @@ impl Slot {
         match st.res.take() {
             Some(r) => {
                 st.own = true;
-                st.own_allow = l.decision == accesslog::wire::AFTER_ALLOW;
+                // A reservation's line is always queued.
+                st.own_allow |= l.decision == accesslog::wire::AFTER_ALLOW;
                 r.write(l);
                 true
             }
             None => false,
         }
     }
+}
 
-    /// Task 21G: the request's own line `decision` was written outside
-    /// its slot (it had none: the Portcullis route's unreserved lines).
-    fn wrote_own(&self, decision: &str) {
-        self.st().own_allow = decision == accesslog::wire::AFTER_ALLOW;
+/// Tests only (Task 21G): [`Activity::begin_open_for_tests`]'s request.
+#[cfg(feature = "test-hooks")]
+pub struct TestRequest {
+    act: Arc<Activity>,
+    slot: Arc<Slot>,
+    pub id: String,
+}
+
+#[cfg(feature = "test-hooks")]
+impl TestRequest {
+    /// The request's pipeline ended ([`Activity::end`]; no fallback line).
+    pub fn end(self) {
+        let _ = self.act.end(&self.slot);
     }
 }
 
@@ -610,12 +625,16 @@ impl Activity {
         let own = !ev.link && (!st.reserved || ev.method == "tools/call");
         let allow = l.decision == accesslog::wire::AFTER_ALLOW;
         match res {
-            Some(r) => r.write(l),
+            Some(r) => {
+                // A reservation's line is always queued.
+                st.own_allow |= own && allow;
+                r.write(l);
+            }
+            None if own => self.write_own(&mut st, &slot, l),
             None => self.write(l),
         }
         if own {
             st.own = true;
-            st.own_allow = allow;
             // Task 17W fix 1 (I-2): a timed-out request's own line came
             // (Go's line, as Go writes it): its `deny:write_timeout`
             // follows it.
@@ -694,6 +713,24 @@ impl Activity {
         Some(id)
     }
 
+    /// Tests only (Task 21G): a request registered without a reserved
+    /// slot (as an aggregate list is), method `method`, still running:
+    /// its id, and [`TestRequest::end`] to end it.
+    #[cfg(feature = "test-hooks")]
+    pub fn begin_open_for_tests(self: &Arc<Self>, method: &str) -> Option<TestRequest> {
+        let slot = Arc::new(Slot::default());
+        let mut ri = ReqInfo::new();
+        ri.user = "alice".to_string();
+        ri.method = method.to_string();
+        slot.set_info(&ri);
+        let id = self.begin(&slot)?;
+        Some(TestRequest {
+            act: Arc::clone(self),
+            slot,
+            id,
+        })
+    }
+
     /// Task 17W fix 1 (I-2): a handler of the request registered as `rid`
     /// started; until every hold is dropped its own line may still come,
     /// and a write timeout's `deny:write_timeout` waits for it (None =
@@ -739,34 +776,73 @@ impl Activity {
     /// line (into its reserved slot when it has one). Not timed out, or
     /// written already: nothing.
     fn settle(&self, st: &mut SlotSt) {
-        if !st.timed_out || st.denied {
-            return;
-        }
-        st.denied = true;
-        let Some(ri) = st.ri.as_ref() else {
-            // Unreachable (begin refuses such a slot; via_hub sets it
-            // first): never an empty line.
-            gocompat::log::printf("mcp-gate: a write timeout without its request: no line written");
-            return;
-        };
-        let mut l = st
-            .cut_line
-            .take()
-            .unwrap_or_else(|| line(ri, DENY_WRITE_TIMEOUT));
-        if !st.own {
-            if let Some(r) = st.res.take() {
-                r.write(l);
-                return;
-            }
-        }
-        // Task 21G (main's ruling): the extra line of a request whose own
-        // `allow` came first says so; every other line is Go's shape.
-        if st.own_allow {
-            l.after = accesslog::wire::AFTER_ALLOW.to_string();
-        }
-        let _ = self.log.write_low(l);
+        settle_on(&self.log, st);
     }
 
+    /// Task 21G fix (m-1, m-2): the request's own line `l`, written
+    /// outside a reserved slot. Queued now: an `allow` counts for the
+    /// extra line's `after` at once. Else the log's 50 ms wait runs on its
+    /// own task with the request's `writing` count held, so its
+    /// `deny:write_timeout` waits for it (never ahead of it), and an
+    /// `allow` counts only once queued (a dropped one never does). Any
+    /// own `allow` counts (the controller's ruling: an aggregate list's
+    /// several upstream lines), never the last one only.
+    fn write_own(&self, st: &mut SlotSt, slot: &Arc<Slot>, l: Line) {
+        let allow = l.decision == accesslog::wire::AFTER_ALLOW;
+        if self.log.try_write(&l) {
+            st.own_allow |= allow;
+            return;
+        }
+        st.writing = st.writing.saturating_add(1);
+        let log = Arc::clone(&self.log);
+        let slot = Arc::clone(slot);
+        tokio::spawn(async move {
+            // Counted by the log; Healthy() turns false when it matters.
+            let queued = log.write(l).await.is_ok();
+            let mut st = slot.st();
+            st.writing = st.writing.saturating_sub(1);
+            st.own_allow |= allow && queued;
+            if st.own || st.holds == 0 {
+                settle_on(&log, &mut st);
+            }
+        });
+    }
+}
+
+/// [`Activity::settle`]: Task 21G fix (m-2): waits (writes nothing) while
+/// an own line of the request is still on its way to the log
+/// ([`Activity::write_own`]); that write settles it when it ends.
+fn settle_on(log: &Log, st: &mut SlotSt) {
+    if !st.timed_out || st.denied || st.writing > 0 {
+        return;
+    }
+    st.denied = true;
+    let Some(ri) = st.ri.as_ref() else {
+        // Unreachable (begin refuses such a slot; via_hub sets it
+        // first): never an empty line.
+        gocompat::log::printf("mcp-gate: a write timeout without its request: no line written");
+        return;
+    };
+    let mut l = st
+        .cut_line
+        .take()
+        .unwrap_or_else(|| line(ri, DENY_WRITE_TIMEOUT));
+    if !st.own {
+        if let Some(r) = st.res.take() {
+            r.write(l);
+            return;
+        }
+    }
+    // Task 21G (main's ruling): the extra line of a request one of whose
+    // own lines, queued before it, was `allow` says so; every other line
+    // is Go's shape.
+    if st.own_allow {
+        l.after = accesslog::wire::AFTER_ALLOW.to_string();
+    }
+    let _ = log.write_low(l);
+}
+
+impl Activity {
     /// `done()`: whether an event wrote the line, and the slot no event
     /// used.
     /// Task 17W fix 1 (I-2): a timed-out request whose handlers still run
@@ -1472,9 +1548,10 @@ impl GateHandler {
         ri.upstream_status = i64::from(out.upstream_status);
         let dec = out.decision;
         if !slot.write(line(ri, dec)) {
-            slot.wrote_own(dec);
             if dec == "allow" {
-                self.d.act.write(line(ri, dec));
+                // Task 21G fix (m-2): counts for `after` once queued.
+                let mut st = slot.st();
+                self.d.act.write_own(&mut st, slot, line(ri, dec));
             } else {
                 self.d.act.refused(ri, dec);
             }

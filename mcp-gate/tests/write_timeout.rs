@@ -968,6 +968,237 @@ async fn relayed_elicitation_of_a_refused_request_never_answered() {
     reader.abort();
 }
 
+/// The tools/list lines of `lines` from index `from`: (resource, the
+/// decision with its `after` key).
+fn list_lines(lines: &[Value], from: usize) -> Vec<(String, String)> {
+    lines
+        .iter()
+        .skip(from)
+        .filter(|l| l["method"] == "tools/list")
+        .map(|l| {
+            (
+                l["resource"].as_str().unwrap_or_default().to_string(),
+                decision(l),
+            )
+        })
+        .collect()
+}
+
+/// Task 21G fix (m-1, the controller's ruling), end to end: an aggregate
+/// tools/list (2 MiB, its client not reading) that refreshes writes one
+/// own line per upstream it lists, and its extra line says `after:
+/// allow`; the same list answered from the cache writes no own line, so
+/// its cut line is its one line, without the key (main's ruling,
+/// literally: no allow line of this request was written).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn aggregate_list_refreshed_then_cached() {
+    let e = env(|_| {}, Some(STALL)).await;
+    let mut t = tool("wide");
+    t.description = "w".repeat(2 << 20);
+    e.hub.people.add_tool(t, Some(big_tool(1))).unwrap();
+    let tok = e.token("alice", MCP_URL, "mcp:all");
+    let sid = agg_session(&e, &tok).await;
+    // A new snapshot: the next tools/list refreshes under its own id.
+    *e.sn.lock().unwrap() = Arc::new(support::snapshot(|_| {}, false));
+    let list = r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}"#;
+    let h = head(
+        "mcp.example.com",
+        &tok,
+        "2025-11-25",
+        &format!("Mcp-Session-Id: {sid}\r\n"),
+        list.len(),
+    );
+    let cut = |l: &[Value], from: usize| {
+        list_lines(l, from)
+            .iter()
+            .filter(|(r, _)| r == MCP_URL)
+            .count()
+    };
+    let from = read_lines(&e.log_path).len();
+    let mut c = stalled(&e, &h, list).await;
+    tokio::time::sleep(STALL + SLACK).await;
+    assert!(closed(&mut c).await, "the connection stayed open");
+    let lines = lines_when(&e, |l| cut(l, from) >= 1).await;
+    let got = list_lines(&lines, from);
+    let (own, mine): (Vec<_>, Vec<_>) = got.iter().partition(|(r, _)| r != MCP_URL);
+    assert!(own.len() >= 2, "no refresh under the request: {got:?}");
+    assert!(own.iter().any(|(_, d)| d == "allow"), "{got:?}");
+    assert_eq!(
+        mine.iter().map(|(_, d)| d.as_str()).collect::<Vec<_>>(),
+        [CUT_AFTER_ALLOW],
+        "{got:?}"
+    );
+    // The same list again, from the cache: no own line, no key.
+    let from = lines.len();
+    let mut c = stalled(&e, &h, list).await;
+    tokio::time::sleep(STALL + SLACK).await;
+    assert!(closed(&mut c).await, "the connection stayed open");
+    let lines = lines_when(&e, |l| cut(l, from) >= 1).await;
+    assert_eq!(
+        list_lines(&lines, from),
+        [(MCP_URL.to_string(), "deny:write_timeout".to_string())],
+        "{lines:?}"
+    );
+}
+
+/// An unreserved request registered on a fresh access log (`queue`
+/// slots; writes held by `gate` when set): the deps and the request.
+async fn open_request(
+    queue: usize,
+    gate: Option<mcp_gate::accesslog::log::WriteHook>,
+) -> (Deps, mcp_gate::server::TestRequest) {
+    let snap = snap_source(support::snapshot(|_| {}, false));
+    let d = deps_with(
+        &snap,
+        mcp_gate::accesslog::Options {
+            queue_size: queue,
+            write_hook: gate,
+            ..mcp_gate::accesslog::Options::default()
+        },
+    )
+    .await;
+    let r = d.act.begin_open_for_tests("tools/list").unwrap();
+    (d, r)
+}
+
+fn own_event(rid: &str, resource: &str, decision: &str) -> mcp_gate::bridge::Event {
+    mcp_gate::bridge::Event {
+        user: "alice".to_string(),
+        resource: resource.to_string(),
+        via: "aggregate".to_string(),
+        method: "tools/list".to_string(),
+        decision: decision.to_string(),
+        request_id: rid.to_string(),
+        ..Default::default()
+    }
+}
+
+/// The log's lines once `n` are written (5 s at most).
+async fn log_lines(d: &Deps, n: usize) -> Vec<Value> {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let l = read_lines(&d.path);
+        if l.len() >= n || Instant::now() > end {
+            return l;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Task 21G fix (m-1, the controller's ruling): ANY own `allow` line of
+/// the request counts, in either order: `allow` then a refusal (the
+/// last-wins rule gave no key) and a refusal then `allow`; no own line at
+/// all (a list from the cache): no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn any_own_allow_counts_in_either_order() {
+    for order in [["allow", "deny:upstream"], ["deny:upstream", "allow"]] {
+        let (d, r) = open_request(0, None).await;
+        d.act
+            .event(own_event(&r.id, "https://a.example.com/mcp", order[0]));
+        d.act
+            .event(own_event(&r.id, "https://b.example.com/mcp", order[1]));
+        d.act.write_timeout(&r.id);
+        r.end();
+        let got: Vec<String> = log_lines(&d, 3).await.iter().map(decision).collect();
+        assert_eq!(got, [order[0], order[1], CUT_AFTER_ALLOW], "{order:?}");
+    }
+    let (d, r) = open_request(0, None).await;
+    d.act.write_timeout(&r.id);
+    r.end();
+    let got: Vec<String> = log_lines(&d, 1).await.iter().map(decision).collect();
+    assert_eq!(got, ["deny:write_timeout"]);
+}
+
+/// A write hook that blocks until opened (opened on drop).
+#[derive(Clone, Default)]
+struct Held(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl Held {
+    fn hook(&self) -> mcp_gate::accesslog::log::WriteHook {
+        let g = self.clone();
+        Arc::new(move || {
+            let (m, c) = &*g.0;
+            let mut open = m.lock().unwrap();
+            while !*open {
+                open = c.wait(open).unwrap();
+            }
+            Ok(())
+        })
+    }
+    fn open(&self) {
+        let (m, c) = &*self.0;
+        *m.lock().unwrap() = true;
+        c.notify_all();
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.0) == 1 {
+            self.open();
+        }
+    }
+}
+
+/// Task 21G fix (m-2): an own `allow` that finds the log full waits for
+/// room on its own task, and the timeout's extra line waits for it: it
+/// never comes ahead of the allow, and says `after: allow` only once the
+/// allow is queued. The log opens within the wait: the allow is written,
+/// and the extra line, if any, follows it with the key (low priority: at
+/// the moment the allow got its slot the queue may still be over half
+/// full, and then it is dropped, M-1). Or the log stays full: the allow
+/// is dropped after 50 ms, and no line claims it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_allow_counts_only_once_queued() {
+    for opens in [true, false] {
+        let held = Held::default();
+        let (d, r) = open_request(8, Some(held.hook())).await;
+        let filler = |i: usize| mcp_gate::accesslog::Line {
+            decision: format!("filler-{i}"),
+            ..Default::default()
+        };
+        // The writer takes the first and blocks on it; the rest fill the
+        // queue.
+        assert!(d.log.try_write(&filler(0)));
+        assert!(within(Duration::from_secs(5), || d.log.slots_len_for_tests() == 0).await);
+        let mut i = 1;
+        while d.log.try_write(&filler(i)) {
+            i += 1;
+        }
+        d.act
+            .event(own_event(&r.id, "https://a.example.com/mcp", "allow"));
+        d.act.write_timeout(&r.id);
+        r.end();
+        let got: Vec<String> = if opens {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            held.open();
+            log_lines(&d, i + 1).await.iter().map(decision).collect()
+        } else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            held.open();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            read_lines(&d.path).iter().map(decision).collect()
+        };
+        let allow = got.iter().position(|g| g == "allow");
+        let cut: Vec<usize> = (0..got.len())
+            .filter(|&k| got[k].starts_with("deny:write_timeout"))
+            .collect();
+        assert!(cut.len() <= 1, "{got:?}");
+        match allow {
+            Some(a) => {
+                assert!(opens, "an allow written past its wait: {got:?}");
+                for &k in &cut {
+                    assert!(k > a && got[k] == CUT_AFTER_ALLOW, "{got:?}");
+                }
+            }
+            None => {
+                assert!(!opens, "the allow lost although the log opened: {got:?}");
+                assert!(!got.iter().any(|g| g.contains("after")), "{got:?}");
+            }
+        }
+    }
+}
+
 /// A 2025-11-25 session on the aggregate (mcp.example.com): its id.
 async fn agg_session(e: &Env, tok: &str) -> String {
     session_on(e, "mcp.example.com", tok, "{}").await

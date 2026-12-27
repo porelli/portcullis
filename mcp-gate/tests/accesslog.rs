@@ -273,6 +273,27 @@ fn line_encode_vectors() {
 /// byte-equal to Go's. `parse_line` reads it back only as the Hub's
 /// `afterAllow` does.
 #[test]
+fn after_never_redacted() {
+    // Task 21G fix (m-3): a credential that is a substring of "allow"
+    // redacts the other fields (Go's rule) but never the constant.
+    let mut ln = full();
+    ln.decision = "deny:write_timeout".into();
+    ln.tool = "hello".into();
+    ln.after = "allow".into();
+    let got = String::from_utf8(encode(&ln, &[secret("llo")], t0())).unwrap();
+    assert!(got.contains("\"tool\":\"he[redacted]\""), "{got}");
+    assert!(got.ends_with(",\"after\":\"allow\"}\n"), "{got}");
+    assert_eq!(
+        parse_line(got.trim_end().as_bytes()).unwrap().after,
+        "allow"
+    );
+    // Anything but the constant is never written.
+    ln.after = "allowllo".into();
+    let got = String::from_utf8(encode(&ln, &[], t0())).unwrap();
+    assert!(!got.contains("after"), "{got}");
+}
+
+#[test]
 fn after_key_last_and_read_as_the_hub() {
     let mut ln = full();
     ln.decision = "deny:write_timeout".into();

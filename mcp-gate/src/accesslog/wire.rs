@@ -183,7 +183,14 @@ pub fn encode(ln: &Line, secrets: &[Secret], now: Time) -> Vec<u8> {
         upstream_status: ln.upstream_status,
         duration_ms: ln.duration_ms,
         confirmation_id: c(&ln.confirmation_id),
-        after: c(&ln.after),
+        // Task 21G fix (m-3): the constant, never redacted (a credential
+        // that is a substring of "allow" can't rewrite it); any other
+        // value is never written.
+        after: if ln.after == AFTER_ALLOW {
+            AFTER_ALLOW.to_string()
+        } else {
+            String::new()
+        },
     };
     let mut b = json::marshal(&w);
     b.push(b'\n');
