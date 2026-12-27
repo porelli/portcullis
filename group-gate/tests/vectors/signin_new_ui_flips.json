@@ -1,0 +1,11 @@
+{
+  "ruling": "contract §4 new-UI Sign-in paths, plan 11 Task 2",
+  "flips": [
+    {"raw": "/signin/%2e/", "was": [false, false], "now": [true, true]},
+    {"raw": "/signin/", "was": [false, false], "now": [true, true]},
+    {"raw": "/signin/.", "was": [false, false], "now": [true, true]},
+    {"raw": "/impersonation/stop/", "was": [false, false], "now": [false, true]},
+    {"raw": "/impersonation/stop////", "was": [false, false], "now": [false, true]},
+    {"raw": "/impersonation/stop//", "was": [false, false], "now": [false, true]}
+  ]
+}
