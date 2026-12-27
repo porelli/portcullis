@@ -191,6 +191,20 @@ func TestOracleAccessLog(t *testing.T) {
 		[]byte(`{"time":"2026-11-05T10:16:02Z",}`), []byte(`{"time":"2026-11-05T10:16:02Z"`), []byte("\xef\xbb\xbf"+good),
 		[]byte(`{"time":"2026-11-05T10:16:02Z","confirmation_id":""}`), []byte(`{"time":"2026-11-05T10:16:02Z","ſuser":"x"}`),
 		[]byte(`{"time":"2026-11-05T10:16:02Z","upstream_status":-0}`), []byte(`{"time":"2026-11-05T10:16:02Z","upstream_status":01}`))
+	// Task 21G: the Rust gate's optional "after" key (main's ruling: only
+	// "allow", only on deny:write_timeout; the Hub's afterAllow). Go's
+	// ParseLine refuses every after key (unknown field); these are the
+	// ones the Rust gate and the Hub refuse too. The one the Rust gate and
+	// the Hub accept (after "allow" on deny:write_timeout) is Rust only, so
+	// it isn't here (Go refuses it): mcp-gate/tests/accesslog.rs pins it.
+	wt := strings.Replace(good, `"decision":"allow"`, `"decision":"deny:write_timeout"`, 1)
+	for _, a := range []string{`null`, `""`, `"Allow"`, `"allow "`, `"deny"`, `1`, `true`, `["allow"]`, `{}`} {
+		pin = append(pin, []byte(strings.TrimSuffix(wt, "}")+`,"after":`+a+`}`))
+	}
+	for _, d := range []string{"allow", "deny:timeout", "deny:write_timeout ", "Deny:write_timeout", ""} {
+		ln := strings.Replace(good, `"decision":"allow"`, `"decision":"`+d+`"`, 1)
+		pin = append(pin, []byte(strings.TrimSuffix(ln, "}")+`,"after":"allow"}`))
+	}
 	var parses []parseCase
 	parse := func(in []byte) parseCase {
 		c := parseCase{Input: alB(in)}

@@ -85,7 +85,7 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// about 15.5 KiB/s (PORTING.md class 14).
 pub const WRITE_STALL: Duration = Duration::from_secs(60);
 /// The decision of [`WRITE_STALL`].
-pub const DENY_WRITE_TIMEOUT: &str = "deny:write_timeout";
+pub const DENY_WRITE_TIMEOUT: &str = crate::accesslog::wire::WRITE_TIMEOUT_DECISION;
 /// E6: the main listener's connection cap (Go: none).
 pub const MAX_CONNS: usize = 8192;
 /// The route E1's line names for the main listener.
@@ -435,6 +435,9 @@ struct SlotSt {
     /// (`deny:write_timeout` with what it knows: forwarded or not), which
     /// [`Activity::settle`] writes instead of the request-info line.
     cut_line: Option<Line>,
+    /// Task 21G (main's ruling): the request's own line, written, was
+    /// `allow`, so its extra `deny:write_timeout` says `after: allow`.
+    own_allow: bool,
 }
 
 impl Slot {
@@ -459,11 +462,18 @@ impl Slot {
         match st.res.take() {
             Some(r) => {
                 st.own = true;
+                st.own_allow = l.decision == accesslog::wire::AFTER_ALLOW;
                 r.write(l);
                 true
             }
             None => false,
         }
+    }
+
+    /// Task 21G: the request's own line `decision` was written outside
+    /// its slot (it had none: the Portcullis route's unreserved lines).
+    fn wrote_own(&self, decision: &str) {
+        self.st().own_allow = decision == accesslog::wire::AFTER_ALLOW;
     }
 }
 
@@ -598,12 +608,14 @@ impl Activity {
         // elicitation request of the companion's) is its own line, never
         // the request's.
         let own = !ev.link && (!st.reserved || ev.method == "tools/call");
+        let allow = l.decision == accesslog::wire::AFTER_ALLOW;
         match res {
             Some(r) => r.write(l),
             None => self.write(l),
         }
         if own {
             st.own = true;
+            st.own_allow = allow;
             // Task 17W fix 1 (I-2): a timed-out request's own line came
             // (Go's line, as Go writes it): its `deny:write_timeout`
             // follows it.
@@ -737,7 +749,7 @@ impl Activity {
             gocompat::log::printf("mcp-gate: a write timeout without its request: no line written");
             return;
         };
-        let l = st
+        let mut l = st
             .cut_line
             .take()
             .unwrap_or_else(|| line(ri, DENY_WRITE_TIMEOUT));
@@ -746,6 +758,11 @@ impl Activity {
                 r.write(l);
                 return;
             }
+        }
+        // Task 21G (main's ruling): the extra line of a request whose own
+        // `allow` came first says so; every other line is Go's shape.
+        if st.own_allow {
+            l.after = accesslog::wire::AFTER_ALLOW.to_string();
         }
         let _ = self.log.write_low(l);
     }
@@ -1455,6 +1472,7 @@ impl GateHandler {
         ri.upstream_status = i64::from(out.upstream_status);
         let dec = out.decision;
         if !slot.write(line(ri, dec)) {
+            slot.wrote_own(dec);
             if dec == "allow" {
                 self.d.act.write(line(ri, dec));
             } else {

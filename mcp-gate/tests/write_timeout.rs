@@ -64,13 +64,26 @@ fn pool(e: &Env) -> Pool {
     e.gate.handler.deps().inflight.as_ref().unwrap().pool()
 }
 
+/// Each line's decision, and (Task 21G) its `after` key when present:
+/// `deny:write_timeout after:"allow"`.
 fn decisions(lines: &[Value], method: &str) -> Vec<String> {
     lines
         .iter()
         .filter(|l| l["method"] == method)
-        .map(|l| l["decision"].as_str().unwrap_or_default().to_string())
+        .map(decision)
         .collect()
 }
+
+fn decision(l: &Value) -> String {
+    let d = l["decision"].as_str().unwrap_or_default().to_string();
+    match l.get("after") {
+        Some(a) => format!("{d} after:{a}"),
+        None => d,
+    }
+}
+
+/// Task 21G: the extra line of a request answered `allow` first.
+const CUT_AFTER_ALLOW: &str = "deny:write_timeout after:\"allow\"";
 
 /// A client socket whose receive window is 4 KiB: the gate's writes stall
 /// as soon as the kernel buffers fill.
@@ -226,7 +239,7 @@ async fn slow_reader_released_after_stall() {
         let lines = e.lines().await;
         assert_eq!(
             decisions(&lines, "tools/call"),
-            ["allow", "deny:write_timeout"],
+            ["allow", CUT_AFTER_ALLOW],
             "{ver}: {lines:?}"
         );
         let cut = lines
@@ -309,12 +322,65 @@ async fn slow_sse_reader_released() {
     let hub: Vec<_> = lines
         .iter()
         .filter(|l| l["resource"] == HUB_URL && l["method"] == "tools/call")
-        .map(|l| l["decision"].as_str().unwrap().to_string())
+        .map(decision)
         .collect();
-    assert_eq!(hub, ["allow", "deny:write_timeout"], "{lines:?}");
+    assert_eq!(hub, ["allow", CUT_AFTER_ALLOW], "{lines:?}");
     // The idle stream is still open.
     let idle = tokio::time::timeout(Duration::from_millis(200), g.read(&mut buf)).await;
     assert!(idle.is_err(), "the idle stream ended: {idle:?}");
+}
+
+/// Task 21G: a request with no reserved slot through the Portcullis route
+/// (a prompts/get, 12 MiB, whose client stops reading): its own line,
+/// `allow`, is written outside a slot, and its extra `deny:write_timeout`
+/// still says `after: allow`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_prompt_answered_then_cut_says_after_allow() {
+    let e = env(|_| {}, Some(STALL)).await;
+    let h: mcp_gate::mcpsdk::server::PromptHandler = Arc::new(|_ctx, _req| {
+        Box::pin(async move {
+            Ok(mcp_gate::mcpsdk::protocol::GetPromptResult {
+                messages: gocompat::json::Slice::from_vec(vec![Some(
+                    mcp_gate::mcpsdk::protocol::PromptMessage {
+                        content: mcp_gate::mcpsdk::protocol::Content::Text {
+                            text: "p".repeat(BIG),
+                            meta: gocompat::json::GoMap(None),
+                            annotations: None,
+                        },
+                        role: "user".to_string(),
+                    },
+                )]),
+                ..Default::default()
+            })
+        })
+    });
+    e.hub.admin.add_prompt(
+        mcp_gate::mcpsdk::protocol::Prompt {
+            name: "p".to_string(),
+            ..Default::default()
+        },
+        Some(h),
+    );
+    let tok = e.token("root", HUB_URL, "mcp:portcullis.admin");
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{{"name":"p",{META26}}}}}"#
+    );
+    let h = head(
+        "hub.example.com",
+        &tok,
+        "2026-07-28",
+        "Mcp-Method: prompts/get\r\nMcp-Name: p\r\n",
+        body.len(),
+    );
+    let mut c = stalled(&e, &h, &body).await;
+    tokio::time::sleep(STALL + SLACK).await;
+    assert!(closed(&mut c).await, "the connection stayed open");
+    let lines = lines_when(&e, |l| decisions(l, "prompts/get").len() >= 2).await;
+    assert_eq!(
+        decisions(&lines, "prompts/get"),
+        ["allow", CUT_AFTER_ALLOW],
+        "{lines:?}"
+    );
 }
 
 /// Reads `c` to its end: everything.
@@ -469,7 +535,7 @@ async fn no_upstream_after_write_timeout() {
     let lines = e.lines().await;
     assert_eq!(
         decisions(&lines, "tools/call"),
-        ["allow", "deny:write_timeout"],
+        ["allow", CUT_AFTER_ALLOW],
         "{lines:?}"
     );
     let sent = comp_since(&e, n);
@@ -667,6 +733,8 @@ async fn forwarded_call_cut_before_its_answer_marked() {
     assert_eq!(mine.len(), 1, "{lines:?}");
     let l = mine[0];
     assert_eq!(l["decision"], "deny:write_timeout", "{l}");
+    // Task 21G: the request's one line: no `after`.
+    assert!(l.get("after").is_none(), "{l}");
     assert_eq!(l["instance"], "gitea", "{l}");
     assert_eq!(l["companion"], "gitea", "{l}");
     assert_eq!(l["via"], "direct", "{l}");
@@ -722,6 +790,8 @@ async fn annotation_list_never_marks_the_call_forwarded() {
     assert_eq!(mine.len(), 1, "{lines:?}");
     let l = mine[0];
     assert_eq!(l["decision"], "deny:write_timeout", "{l}");
+    // Task 21G: the request's one line: no `after`.
+    assert!(l.get("after").is_none(), "{l}");
     assert_eq!(l["instance"], "", "{l}");
     assert_eq!(l["companion"], "", "{l}");
     assert_eq!(l["upstream_status"], 0, "{l}");
@@ -755,7 +825,7 @@ async fn link_event_never_the_requests_own_line() {
         .map(|l| {
             (
                 l["method"].as_str().unwrap_or_default().to_string(),
-                l["decision"].as_str().unwrap_or_default().to_string(),
+                decision(l),
             )
         })
         .collect();
@@ -930,7 +1000,7 @@ async fn people_call_answered_then_cut() {
     let lines = e.lines().await;
     assert_eq!(
         decisions(&lines, "tools/call"),
-        ["allow", "deny:write_timeout"],
+        ["allow", CUT_AFTER_ALLOW],
         "{lines:?}"
     );
 }
@@ -998,7 +1068,7 @@ async fn people_call_cut_before_its_answer() {
     let lines = e.lines().await;
     assert_eq!(
         decisions(&lines, "tools/call"),
-        ["allow", "deny:write_timeout"],
+        ["allow", CUT_AFTER_ALLOW],
         "{lines:?}"
     );
 }

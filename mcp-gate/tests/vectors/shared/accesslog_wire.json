@@ -1465,6 +1465,90 @@
     },
     {
       "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":null}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"Allow\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"allow \"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"deny\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":1}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":true}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":[\"allow\"]}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":{}}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"allow\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"allow\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"deny:write_timeout \",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"allow\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"Deny:write_timeout\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"allow\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"\",\"upstream_status\":200,\"duration_ms\":184,\"after\":\"allow\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
         "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"portcullis-ai-claude\",\"resource\":\"https://gitea.example.com/mcp\",\"instance\":\"gitea\",\"companion\":\"gitea\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"list_issues\",\"args_sha256\":\"abababababababababababababababababababababababababababababababab\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}"
       },
       "ok": true,

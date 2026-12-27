@@ -306,6 +306,7 @@ async fn result_budget_refusal_through_bridge() {
         upstream_status: e.upstream_status,
         duration_ms: 0,
         confirmation_id: e.confirmation.clone(),
+        after: String::new(),
     };
     let got = mcp_gate::accesslog::encode(&ln, &[], gocompat::gotime::Time::from_unix(0, 0));
     assert_eq!(

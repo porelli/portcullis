@@ -4,9 +4,15 @@
 //! every key known, one document, the time RFC 3339). Pinned by
 //! `tests/vectors/oracle/line_encode.json.gz` and the shared
 //! `tests/vectors/shared/accesslog_wire.json` (MG8).
+//!
+//! Task 21G (main's ruling; Rust only, audit-only): one optional key Go
+//! never writes, `after` ([`AFTER_ALLOW`]), last, only on the extra
+//! `deny:write_timeout` line of a request whose own `allow` line came
+//! first. `parse_line` reads it as the Hub's `afterAllow` does
+//! ([`after_allow`]).
 
 use gocompat::gotime::{self, Time};
-use gocompat::json::{self, DecodeOpts, Decoder, Encoder, GoEncode, Int64};
+use gocompat::json::{self, DecodeOpts, Decoder, Encoder, GoEncode, Int64, RawMessage};
 
 use crate::secret::Secret;
 
@@ -14,9 +20,15 @@ use crate::secret::Secret;
 pub const MAX_FIELD: usize = 512;
 /// `redacted`.
 pub const REDACTED: &str = "[redacted]";
+/// The one decision that may carry `after` (Task 21G).
+pub const WRITE_TIMEOUT_DECISION: &str = "deny:write_timeout";
+/// `after`'s one value: the request's own `allow` line came first.
+pub const AFTER_ALLOW: &str = "allow";
 
 /// One access-log line. Every key is always written but
-/// `confirmation_id` (empty = absent). `time` = [`Time::ZERO`] means the
+/// `confirmation_id` and `after` (empty = absent; `after` is Rust only,
+/// Task 21G: [`AFTER_ALLOW`] on the extra `deny:write_timeout` line of a
+/// request answered `allow` first). `time` = [`Time::ZERO`] means the
 /// log's clock at encode. Callers pass only the §15.8 fields: never
 /// arguments, results, tokens or credentials.
 ///
@@ -39,6 +51,7 @@ pub struct Line {
     pub upstream_status: i64,
     pub duration_ms: i64,
     pub confirmation_id: String,
+    pub after: String,
 }
 
 impl std::fmt::Debug for Line {
@@ -64,6 +77,7 @@ impl std::fmt::Debug for Line {
             .field("upstream_status", &self.upstream_status)
             .field("duration_ms", &self.duration_ms)
             .field("confirmation_id", &Len(self.confirmation_id.len()))
+            .field("after", &Len(self.after.len()))
             .finish()
     }
 }
@@ -85,6 +99,7 @@ impl Default for Line {
             upstream_status: 0,
             duration_ms: 0,
             confirmation_id: String::new(),
+            after: String::new(),
         }
     }
 }
@@ -122,6 +137,7 @@ struct Wire {
     upstream_status: i64,
     duration_ms: i64,
     confirmation_id: String,
+    after: String,
 }
 
 impl GoEncode for Wire {
@@ -139,6 +155,8 @@ impl GoEncode for Wire {
             "confirmation_id,omitempty",
             &self.confirmation_id,
         );
+        // Task 21G: last, after Go's keys (Go never writes it).
+        e.field(&mut first, "after,omitempty", &self.after);
         e.end_object();
     }
 }
@@ -165,6 +183,7 @@ pub fn encode(ln: &Line, secrets: &[Secret], now: Time) -> Vec<u8> {
         upstream_status: ln.upstream_status,
         duration_ms: ln.duration_ms,
         confirmation_id: c(&ln.confirmation_id),
+        after: c(&ln.after),
     };
     let mut b = json::marshal(&w);
     b.push(b'\n');
@@ -191,7 +210,27 @@ gocompat::go_struct! {
         upstream_status: i64 => "upstream_status",
         duration_ms: Int64 => "duration_ms",
         confirmation_id: String => "confirmation_id,omitempty",
+        // Task 21G: raw, so that a null is refused, not read as absent.
+        after: RawMessage => "after,omitempty",
     }
+}
+
+/// Task 21G, the Hub's `afterAllow` (internal/hub/ai_accesslog.go): a
+/// line's `after` is absent (empty), or exactly the JSON string
+/// [`AFTER_ALLOW`] on a [`WRITE_TIMEOUT_DECISION`] line; anything else
+/// (null, another type or value, another decision) refuses the line.
+pub fn after_allow(raw: &RawMessage, decision: &str) -> Result<String, String> {
+    let Some(b) = raw.0.as_deref() else {
+        return Ok(String::new());
+    };
+    let mut s = String::new();
+    if b == b"null" || json::unmarshal_bytes(b, &mut s).is_err() || s != AFTER_ALLOW {
+        return Err(format!("after: only \"{AFTER_ALLOW}\""));
+    }
+    if decision != WRITE_TIMEOUT_DECISION {
+        return Err(format!("after: only on {WRITE_TIMEOUT_DECISION}"));
+    }
+    Ok(s)
 }
 
 /// `ParseLine`: one line decoded strictly (every key known, nothing after
@@ -211,6 +250,7 @@ pub fn parse_line(b: &[u8]) -> Result<Line, String> {
         return Err("trailing data".to_string());
     }
     let t = gotime::parse_rfc3339(w.time.as_bytes()).map_err(|e| e.to_string())?;
+    let after = after_allow(&w.after, &w.decision)?;
     Ok(Line {
         time: Time { offset: 0, ..t },
         user: w.user,
@@ -226,5 +266,6 @@ pub fn parse_line(b: &[u8]) -> Result<Line, String> {
         upstream_status: w.upstream_status,
         duration_ms: w.duration_ms.0,
         confirmation_id: w.confirmation_id,
+        after,
     })
 }

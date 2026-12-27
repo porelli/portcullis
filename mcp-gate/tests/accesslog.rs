@@ -160,6 +160,7 @@ fn full() -> Line {
         upstream_status: 200,
         duration_ms: 184,
         confirmation_id: String::new(),
+        after: String::new(),
     }
 }
 
@@ -203,6 +204,9 @@ fn line_of(v: &Value) -> Line {
         upstream_status: v["upstream_status"].as_i64().unwrap(),
         duration_ms: v["duration_ms"].as_i64().unwrap(),
         confirmation_id: s("confirmation_id"),
+        // Go's vectors: Go never writes `after` and its ParseLine refuses
+        // one (Task 21G's key is Rust only), so no accepted line has it.
+        after: String::new(),
     }
 }
 
@@ -262,6 +266,70 @@ fn line_encode_vectors() {
         &common::load_obj_gz("oracle/line_encode.json.gz"),
         "line_encode",
     );
+}
+
+/// Task 21G (main's ruling): `after` is written last, after Go's keys
+/// (`confirmation_id` included), only when set; a line without it is
+/// byte-equal to Go's. `parse_line` reads it back only as the Hub's
+/// `afterAllow` does.
+#[test]
+fn after_key_last_and_read_as_the_hub() {
+    let mut ln = full();
+    ln.decision = "deny:write_timeout".into();
+    ln.confirmation_id = "c1".into();
+    let plain = String::from_utf8(encode(&ln, &[], t0())).unwrap();
+    assert!(!plain.contains("after"), "{plain}");
+    ln.after = "allow".into();
+    let got = String::from_utf8(encode(&ln, &[], t0())).unwrap();
+    assert_eq!(
+        got,
+        plain.replacen("\"}\n", "\",\"after\":\"allow\"}\n", 1),
+        "after is the last key"
+    );
+    assert!(
+        got.ends_with(",\"confirmation_id\":\"c1\",\"after\":\"allow\"}\n"),
+        "{got}"
+    );
+    let back = parse_line(got.trim_end().as_bytes()).unwrap();
+    assert_eq!(
+        back,
+        Line {
+            time: back.time,
+            ..ln.clone()
+        }
+    );
+    let base = plain.trim_end().trim_end_matches('}').to_string();
+    let with = |after: &str| format!("{base},\"after\":{after}}}");
+    assert_eq!(
+        parse_line(with(r#""\u0061llow""#).as_bytes())
+            .unwrap()
+            .after,
+        "allow"
+    );
+    for bad in [
+        "null",
+        r#""""#,
+        r#""Allow""#,
+        r#""deny""#,
+        "1",
+        "true",
+        r#"["allow"]"#,
+        "{}",
+    ] {
+        assert!(
+            parse_line(with(bad).as_bytes()).is_err(),
+            "after {bad} accepted"
+        );
+    }
+    for dec in [
+        "allow",
+        "deny:timeout",
+        "deny:write_timeout ",
+        "Deny:write_timeout",
+    ] {
+        let l = with(r#""allow""#).replace("\"deny:write_timeout\"", &format!("{dec:?}"));
+        assert!(parse_line(l.as_bytes()).is_err(), "after on {dec} accepted");
+    }
 }
 
 /// MG8: the shared wire vector (plain JSON; no Hub copy yet: deferred).
