@@ -8,7 +8,9 @@
 //!
 //! The syntax pass is iterative (Go recurses): nesting is bounded by Go's
 //! 10000 (`maxNestingDepth`, jsontext/state.go:53) without using the
-//! stack. The read buffer follows Go's growth (`fetch`, jsontext/decode.go:175)
+//! stack. [`unmarshal_bytes`] and [`valid`] hold the whole input as the
+//! buffer from the start (Go's `GetBufferedDecoder`); a [`Decoder`]'s
+//! read buffer follows Go's growth (`fetch`, jsontext/decode.go:175)
 //! for a reader that fills every read (a `bytes.Reader`, [`Decoder::new`])
 //! or for a real reader read as Go reads it, one `Read` per fetch with
 //! the fetch's room ([`ReaderDecoder`]), so the error texts that quote
@@ -269,6 +271,10 @@ struct Stream<S> {
     /// The token state machine (`Tokens`, jsontext/state.go:140): what
     /// `Token` has opened so far.
     toks: Toks,
+    /// `GetBufferedDecoder(b)` (no reader): the whole input is the buffer
+    /// from the start and a fetch only ends it (`fetch`, go1.27.5
+    /// jsontext/decode.go:182: `d.rd == nil` → `io.ErrUnexpectedEOF`).
+    buffered: bool,
 }
 
 /// One level of Go's `stateMachine` (`stateEntry`, jsontext/state.go):
@@ -380,6 +386,19 @@ fn now<F: std::future::Future>(f: F) -> Option<F::Output> {
     }
 }
 
+impl<'a> Stream<Mem<'a>> {
+    /// `GetBufferedDecoder(data)` (`json.Unmarshal`, `json.Valid`): every
+    /// byte buffered at once, so a text that quotes the buffer's tail
+    /// (`invalid_escape(tail(..))`) sees the whole input, never a 64·2^k
+    /// fetch's edge.
+    fn buffered(data: &'a [u8]) -> Stream<Mem<'a>> {
+        let mut s = Stream::new(Mem { data, err: None }, None);
+        s.fetched = data.len();
+        s.buffered = true;
+        s
+    }
+}
+
 impl<S: Src> Stream<S> {
     fn new(src: S, read_err: Option<String>) -> Stream<S> {
         Stream {
@@ -392,6 +411,7 @@ impl<S: Src> Stream<S> {
             prev_end: 0,
             work: 0,
             toks: Toks::default(),
+            buffered: false,
         }
     }
 
@@ -417,6 +437,10 @@ impl<S: Src> Stream<S> {
     /// Go `decoderState.fetch` (jsontext/decode.go:175): grow or keep the
     /// buffer, then read into its room until a read gives bytes.
     async fn fetch(&mut self) -> Result<(), ReadErr> {
+        if self.buffered {
+            self.tick(0);
+            return Err(ReadErr::Wire(WireError::UnexpectedEof));
+        }
         if self.cap == 0 {
             self.cap = 64;
         }
@@ -1183,7 +1207,7 @@ fn unmarshal_bytes_with<T: GoDecode>(
         msg: "unexpected end of JSON input".to_string(),
         offset: u64::try_from(data.len()).unwrap_or(u64::MAX),
     };
-    let mut s = Stream::new(Mem { data, err: None }, None);
+    let mut s = Stream::buffered(data);
     let (start, end) = match now(s.read_value()).unwrap_or(Err(StreamErr::Eof)) {
         Ok(span) => span,
         Err(StreamErr::Eof) | Err(StreamErr::Syntax(WireError::UnexpectedEof, _)) => {
@@ -1213,7 +1237,7 @@ fn unmarshal_bytes_with<T: GoDecode>(
 /// AllowInvalidUTF8, so neither a repeated name nor invalid UTF-8 makes
 /// it invalid).
 pub fn valid(data: &[u8]) -> bool {
-    let mut s = Stream::new(Mem { data, err: None }, None);
+    let mut s = Stream::buffered(data);
     let Some(Ok((_, end))) = now(s.read_value()) else {
         return false;
     };

@@ -482,6 +482,34 @@ func gcCorpus(seed uint64) []gcInput {
 			plain(string(b))
 		}
 	}
+	// Errors whose text quotes the input at the decoder's buffer edges:
+	// json.Unmarshal buffers the whole input (GetBufferedDecoder), a
+	// json.Decoder fetches 64·2^k bytes, so a bad token straddling such an
+	// offset tells the two apart (the Task 20 CI run's jwt_claims inputs:
+	// a bad \u escape across byte 64). Each token starts at every offset
+	// from b-len(token) to b, inside a string, after whitespace, or as an
+	// object value.
+	edgeTokens := []string{`\u12x4`, `\uZZZZ`, `\uD83D\uDE0x`, `\x`, "\x01", "\\\x00"}
+	edgeValues := []string{`truX`, `nulx`, `-x`, `1.e`, `0x1`, `"\u00g0"`}
+	for _, b := range []int{64, 128, 256, 512, 1024, 2048, 4096} {
+		for _, tok := range edgeTokens {
+			pre := []byte(`{"x":"`)
+			for k := 0; k <= len(tok); k++ {
+				if n := b - k - len(pre); n >= 0 {
+					add(gcInput{Pre: pre, Unit: []byte("a"), N: n, Post: []byte(tok + `"}`)})
+				}
+			}
+		}
+		for _, val := range edgeValues {
+			for _, pre := range [][]byte{[]byte(`[`), []byte(`{"x":`)} {
+				for k := 0; k <= len(val); k++ {
+					if n := b - k - len(pre); n >= 0 {
+						add(gcInput{Pre: pre, Unit: []byte(" "), N: n, Post: []byte(val + `]`)})
+					}
+				}
+			}
+		}
+	}
 	return out
 }
 
