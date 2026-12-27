@@ -8,9 +8,9 @@ package main
 //   - gob_cursor: go-sdk's decodeCursor (go:linkname, gobDecode) on the
 //     padded URL base64 of the gob bytes, each input in its own child run
 //     of the test binary (TestFuzzDiffGobChild, fdGobChild): one still
-//     decoding after fdGobWait is killed and recorded as "spins" (R6's
-//     empty map pairs), a Go fatal error (deep nesting's stack overflow)
-//     as "fatal";
+//     decoding fdGobWait after the child's ready line is killed and
+//     recorded as "spins" (R6's empty map pairs), a Go fatal error (deep
+//     nesting's stack overflow) as "fatal";
 //   - logport_query: logQuery (lqOutcome), every distinct outcome of
 //     fdRuns runs (Go's map order picks the error, D3).
 //
@@ -22,6 +22,7 @@ package main
 // Only run by the script (MCP_GATE_FUZZDIFF_IN / _OUT); skipped otherwise.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/hex"
@@ -42,8 +43,12 @@ import (
 )
 
 const (
-	fdRuns    = 256
-	fdGobWait = 3 * time.Second
+	fdRuns = 256
+	// fdGobWait bounds one gob decode, timed from the child's ready line;
+	// fdGobStart bounds the child's start-up before it (a backstop: a
+	// child not ready by then fails the run, never counts as "spins").
+	fdGobWait  = 3 * time.Second
+	fdGobStart = 60 * time.Second
 )
 
 type fdInput struct {
@@ -121,51 +126,105 @@ func fdBody(b []byte) []byte {
 }
 
 // fdGobChildEnv names the one gob_cursor input TestFuzzDiffGobChild
-// decodes; fdGobMark starts its outcome line on stdout.
+// decodes; fdGobReady is its stdout line just before the decode,
+// fdGobMark starts its outcome line.
 const (
 	fdGobChildEnv = "MCP_GATE_FUZZDIFF_GOB_CHILD"
+	fdGobReady    = "fuzzdiff-gob-ready"
 	fdGobMark     = "fuzzdiff-gob-outcome: "
 )
 
 // fdGobChild decodes one gob_cursor input (the file p) in a child run of
-// this test binary, bounded by fdGobWait: still decoding then is "spins"
-// (the child is killed: R6's empty map pairs), a Go fatal error (the
-// runtime's stack overflow on deep nesting, which no recover catches) is
-// "fatal" with its first line. Anything else the child does — a t.Fatalf,
-// another exit — is "child_failed" (the parent fails on it, on its own
-// goroutine). So no spinning goroutine outlives its input, and nothing
-// but the test goroutine calls t.Fatalf.
+// this test binary. The decode is timed from the child's ready line, so
+// start-up on a loaded runner never counts: still decoding fdGobWait
+// after it is "spins" (the child is killed: R6's empty map pairs). A Go
+// fatal error (the runtime's stack overflow on deep nesting, which no
+// recover catches) is "fatal" with its first line. Anything else — no
+// ready line within fdGobStart, a t.Fatalf, another exit — is
+// "child_failed", which fails the run (on the parent's test goroutine).
+// So no spinning goroutine outlives its input, and nothing but the test
+// goroutine calls t.Fatalf.
 func fdGobChild(p string) map[string]any {
-	ctx, cancel := context.WithTimeout(context.Background(), fdGobWait)
+	ctx, cancel := context.WithTimeout(context.Background(), fdGobStart+fdGobWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFuzzDiffGobChild$", "-test.count=1")
 	cmd.Env = append(os.Environ(), fdGobChildEnv+"="+p)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		return map[string]any{"spins": true}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return map[string]any{"child_failed": "stdout pipe: " + err.Error()}
 	}
-	for _, line := range strings.Split(stdout.String(), "\n") {
-		if j, ok := strings.CutPrefix(line, fdGobMark); ok && err == nil {
-			var o map[string]any
-			if uerr := json.Unmarshal([]byte(j), &o); uerr != nil {
-				return map[string]any{"child_failed": "outcome line: " + uerr.Error()}
+	if err := cmd.Start(); err != nil {
+		return map[string]any{"child_failed": "start: " + err.Error()}
+	}
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+	startUp := time.NewTimer(fdGobStart)
+	defer startUp.Stop()
+	var decode <-chan time.Time // armed by the ready line
+	ready, spun, late := false, false, false
+	outcome := ""
+read:
+	for {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				break read
 			}
-			return o
+			if l == fdGobReady && !ready {
+				ready = true
+				startUp.Stop()
+				decode = time.After(fdGobWait)
+			} else if j, found := strings.CutPrefix(l, fdGobMark); found && outcome == "" {
+				outcome, decode = j, nil
+			}
+		case <-decode:
+			spun = true
+			break read
+		case <-startUp.C:
+			late = true
+			break read
 		}
 	}
+	if spun || late {
+		cancel() // kills the child
+		go func() {
+			for range lines {
+			}
+		}()
+	}
+	werr := cmd.Wait()
+	switch {
+	case spun:
+		return map[string]any{"spins": true}
+	case late:
+		return map[string]any{"child_failed": fmt.Sprintf("no ready line within %v", fdGobStart)}
+	case outcome != "" && werr == nil:
+		var o map[string]any
+		if uerr := json.Unmarshal([]byte(outcome), &o); uerr != nil {
+			return map[string]any{"child_failed": "outcome line: " + uerr.Error()}
+		}
+		return o
+	}
 	for _, line := range strings.Split(stderr.String(), "\n") {
-		if f, ok := strings.CutPrefix(line, "fatal error: "); ok {
+		if f, ok := strings.CutPrefix(line, "fatal error: "); ok && ready {
 			return map[string]any{"fatal": f}
 		}
 	}
-	return map[string]any{"child_failed": fmt.Sprintf("%v (stdout %d bytes, stderr %d bytes)", err, stdout.Len(), stderr.Len())}
+	return map[string]any{"child_failed": fmt.Sprintf("%v (ready %v, stderr %d bytes)", werr, ready, stderr.Len())}
 }
 
 // TestFuzzDiffGobChild is fdGobChild's child: gobDecode on the input
-// fdGobChildEnv names, its outcome on one stdout line. Skipped unless the
-// parent set the variable.
+// fdGobChildEnv names, the ready line just before it and its outcome on
+// one stdout line after. Skipped unless the parent set the variable.
 func TestFuzzDiffGobChild(t *testing.T) {
 	p := os.Getenv(fdGobChildEnv)
 	if p == "" {
@@ -175,6 +234,7 @@ func TestFuzzDiffGobChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fmt.Println(fdGobReady)
 	j, err := json.Marshal(gobDecode(t, b))
 	if err != nil {
 		t.Fatal(err)

@@ -19,7 +19,7 @@
 #                            mark, Rust DecoyKey / DuplicateKey)
 #   gob_cursor               R6 (Rust refuses on a budget whose text a pin
 #                            holds; Go, per budget: accepts, is killed
-#                            still spinning after 3 s, or — nesting — dies
+#                            still spinning 3 s into the decode, or — nesting — dies
 #                            of a stack overflow), E1 (a Go runtime panic,
 #                            Rust refuses with go_panic)
 #   jwks_set                 R7 (a parsed keys[] member with kty AKP and a
@@ -34,8 +34,9 @@
 # Rust must refuse it too.
 #
 # Anything else — Go accepts and Rust refuses or gives other bytes, Rust
-# accepts what Go refuses — fails, printing every such input (a corpus
-# input as hex, a repo seed / regression by its path) and both outcomes.
+# accepts what Go refuses — fails, printing every such input: a corpus
+# input as hex with both outcomes, a repo seed / regression by its path
+# with only the outcome keys that differ and each side's sha256.
 # Never an input's text: a corpus input can hold fixture tokens. With
 # $MCP_GATE_FUZZDIFF_ARTIFACT set, a failing run also writes there both
 # sides' lines for the corpus inputs (never a repo input's) and new.jsonl
@@ -77,6 +78,7 @@ echo "::endgroup::"
 
 python3 -I - "$DIFF_OUT" "$gate/tests/vectors/accepted" "$roots" "$gate/fuzz" "${MCP_GATE_FUZZDIFF_ARTIFACT:-}" <<'PY'
 import glob
+import hashlib
 import json
 import os
 import sys
@@ -165,6 +167,20 @@ def source_of(target, name):
 
 def from_repo(target, name):
     return source_of(target, name)[0] in REPO_ROOTS
+
+
+def digest(o):
+    """sha256 of an outcome's canonical JSON: how a repo input's outcome
+    is named (never printed or stored itself)."""
+    return hashlib.sha256(json.dumps(o, sort_keys=True).encode()).hexdigest()
+
+
+def differing_keys(outs, rust):
+    """The outcome keys whose values differ between Rust and any of Go's."""
+    keys = set()
+    for g in outs:
+        keys |= {k for k in set(g) | set(rust) if g.get(k) != rust.get(k)}
+    return sorted(keys)
 
 
 def load(path):
@@ -271,15 +287,22 @@ for stem in STEMS:
         failed += 1
         root, data = source_of(target, name)
         print(f"::error::{stem}: NEW difference on {target}/{name}")
+        row = {"stem": stem, "target": target, "name": name}
         if root in REPO_ROOTS:
-            print(f"  input: mcp-gate/fuzz/{os.path.basename(root)}/{target}/{name} (in the checkout)")
+            # A repo input's outcomes can carry its fixture contents:
+            # only its path, the keys that differ and each side's digest.
+            path = f"mcp-gate/fuzz/{os.path.basename(root)}/{target}/{name}"
+            row.update({"path": path, "keys": differing_keys(outs, rust),
+                        "go_sha256": [digest(g) for g in outs], "rust_sha256": digest(rust)})
+            print(f"  input: {path} (in the checkout)")
+            print(f"  differing keys: {row['keys']}")
+            print(f"  go sha256:   {row['go_sha256']}")
+            print(f"  rust sha256: {row['rust_sha256']}")
         else:
+            row.update({"input_hex": data.hex(), "go": outs, "rust": rust, "info": info})
             print(f"  input (hex): {data.hex()}")
-        print(f"  go:   {json.dumps(outs)[:4000]}")
-        print(f"  rust: {json.dumps(rust)[:4000]}")
-        row = {"stem": stem, "target": target, "name": name, "go": outs, "rust": rust, "info": info}
-        if root not in REPO_ROOTS:
-            row["input_hex"] = data.hex()
+            print(f"  go:   {json.dumps(outs)[:4000]}")
+            print(f"  rust: {json.dumps(rust)[:4000]}")
         new_rows.append(row)
     cls_text = ", ".join(f"{k} {v}" for k, v in sorted(classes.items())) or "none"
     line = f"{stem}: {len(go)} inputs, {same} equal, classified {cls_text}"
