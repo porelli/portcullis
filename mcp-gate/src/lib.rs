@@ -17,6 +17,7 @@ pub mod cli;
 pub mod server {}
 pub mod accesslog;
 pub mod age;
+pub mod aggregate;
 pub mod authz;
 pub mod bridge;
 pub mod canon;
@@ -26,12 +27,10 @@ pub mod hubapi;
 pub mod jose;
 pub mod limits;
 pub mod logport;
+pub mod mcpsdk;
 pub mod meta;
 pub mod portcullis;
 pub mod signin;
-/// internal/aggregate: "All my apps".
-pub mod aggregate {}
-pub mod mcpsdk;
 pub mod singleflight;
 /// Supervised long-lived tasks (design E1).
 pub mod supervise {}

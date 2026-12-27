@@ -1,0 +1,2582 @@
+{
+  "names": [
+    {
+      "instance": "gitea",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "gitea",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "gitea",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "gitea",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f6662623034666566"
+    },
+    {
+      "instance": "gitea",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f6230613632353864"
+    },
+    {
+      "instance": "gitea",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f6138656135396535"
+    },
+    {
+      "instance": "gitea",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67697465615f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f3636383164303532"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f3765316336663235"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f3532666630663464"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f3561393331636437"
+    },
+    {
+      "instance": "grafana-b",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "67726166616e612d625f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f3631306133383739"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f7474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f74747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "ttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f3031346361616664"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f6662646136386466"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f6533373132613662"
+    },
+    {
+      "instance": "portcullis",
+      "tool": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "want_hex": "706f727463756c6c69735f5f747474747474747474747474747474747474747474747474747474747474747474747474747474747474745f6138386433366137"
+    },
+    {
+      "instance": "gitea",
+      "tool": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxéyyyyyyyyyyyyyyyyyyyy",
+      "want_hex": "67697465615f5f7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878c35f3663303832653462"
+    },
+    {
+      "instance": "gitea",
+      "tool": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx世yyyyyyyyyyyyyyyyyyyy",
+      "want_hex": "67697465615f5f7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878e45f6361313730323337"
+    },
+    {
+      "instance": "gitea",
+      "tool": "",
+      "want_hex": "67697465615f5f"
+    },
+    {
+      "instance": "",
+      "tool": "tool",
+      "want_hex": "5f5f746f6f6c"
+    },
+    {
+      "instance": "a",
+      "tool": "b",
+      "want_hex": "615f5f62"
+    },
+    {
+      "instance": "K0-İ",
+      "tool": "é0İİébK世aaissuesissuesİi世KaiK0Kk",
+      "want_hex": "e284aa302dc4b05f5fc3a930c4b0c4b0c3a9624be4b8966161697373756573697373756573c4b069e4b8964b6169e284aa304b6b"
+    },
+    {
+      "instance": "Kkİa",
+      "tool": "éZzk世",
+      "want_hex": "e284aa6bc4b0615f5fc3a95a7a6be4b896"
+    },
+    {
+      "instance": "_ééZ",
+      "tool": "İ_listZ_İßissuesKb-éé-zkbßiaéissuesaßK",
+      "want_hex": "5fc3a9c3a95a5f5fc4b05f6c6973745a5fc4b0c39f6973737565734b622dc3a9c3a92d7a6b62c39f6961c3a969737375657361c39f4b"
+    },
+    {
+      "instance": "İ-",
+      "tool": "ßi-issuesKa_Kbz世Kİ世世iKk-_iza",
+      "want_hex": "c4b02d5f5fc39f692d697373756573e284aa615fe284aa627ae4b8964bc4b0e4b896e4b89669e284aa6b2d5f697a61"
+    },
+    {
+      "instance": "世Kzz",
+      "tool": "iKziİzk0",
+      "want_hex": "e4b8964b7a7a5f5f694b7a69c4b07a6b30"
+    },
+    {
+      "instance": "bzlistk",
+      "tool": "kzakkKK0_-listz_listilist_KßkKék_éza",
+      "want_hex": "627a6c6973746b5f5f6b7a616b6b4be284aa305f2d6c6973747a5f6c697374696c6973745fe284aac39f6be284aac3a96b5fc3a97a61"
+    },
+    {
+      "instance": "zİa",
+      "tool": "aazéß0İ世",
+      "want_hex": "7ac4b0615f5f61617ac3a9c39f30c4b0e4b896"
+    },
+    {
+      "instance": "issues_İ-",
+      "tool": "ZiK世Zé",
+      "want_hex": "6973737565735fc4b02d5f5f5a694be4b8965ac3a9"
+    },
+    {
+      "instance": "世issueslistZ",
+      "tool": "bblist-ß_zZ_0Kkia0_世ééK_listZabk",
+      "want_hex": "e4b8966973737565736c6973745a5f5f62626c6973742dc39f5f7a5a5f30e284aa6b6961305fe4b896c3a9c3a94b5f6c6973745a61626b"
+    },
+    {
+      "instance": "alist",
+      "tool": "0k_",
+      "want_hex": "616c6973745f5f306b5f"
+    },
+    {
+      "instance": "issues世z0",
+      "tool": "ßaK0zblisti_i0世KéßaZKßKZ_zzZKlist世ilist",
+      "want_hex": "697373756573e4b8967a305f5fc39f61e284aa307a626c697374695f6930e4b896e284aac3a9c39f615a4bc39f4b5a5f7a7a5a4b6c697374e4b896696c697374"
+    },
+    {
+      "instance": "i_K",
+      "tool": "_0issuesßa-KZk0aZß-Zéz-",
+      "want_hex": "695fe284aa5f5f5f30697373756573c39f612d4b5a6b30615ac39f2d5ac3a97a2d"
+    },
+    {
+      "instance": "K世issues",
+      "tool": "z-_issues_issuesz-_ZZİ",
+      "want_hex": "4be4b8966973737565735f5f7a2d5f6973737565735f6973737565737a2d5f5a5ac4b0"
+    },
+    {
+      "instance": "世KbZ",
+      "tool": "b_élistKz世K世bZissues_KékKibalist世a",
+      "want_hex": "e4b896e284aa625a5f5f625fc3a96c6973744b7ae4b8964be4b896625a6973737565735f4bc3a96be284aa6962616c697374e4b89661"
+    },
+    {
+      "instance": "İ",
+      "tool": "ßé-listissuesz",
+      "want_hex": "c4b05f5fc39fc3a92d6c6973746973737565737a"
+    },
+    {
+      "instance": "Kk",
+      "tool": "Klist0_bZK-list_ßabİa0listKissues0aİz世_ba",
+      "want_hex": "4b6b5f5f4b6c697374305f625a4b2d6c6973745fc39f6162c4b061306c697374e284aa6973737565733061c4b07ae4b8965f6261"
+    },
+    {
+      "instance": "ßblistlist",
+      "tool": "k-issues世Kİ世Zézéb",
+      "want_hex": "c39f626c6973746c6973745f5f6b2d697373756573e4b8964bc4b0e4b8965ac3a97ac3a962"
+    },
+    {
+      "instance": "Klista",
+      "tool": "ßlistZ_issues-listlistaiizKKiZilistK_iissuesz-KKkia",
+      "want_hex": "e284aa6c697374615f5fc39f6c6973745a5f6973737565732d6c6973746c6973746169697ae284aae284aa695a696c6973744b5f6969735f6130643739633530"
+    },
+    {
+      "instance": "b",
+      "tool": "世zkZk-kK-éé",
+      "want_hex": "625f5fe4b8967a6b5a6b2d6b4b2dc3a9c3a9"
+    },
+    {
+      "instance": "list",
+      "tool": "ßßßKKz-k世ß0listilistZlistß-Kkİk-b",
+      "want_hex": "6c6973745f5fc39fc39fc39fe284aae284aa7a2d6be4b896c39f306c697374696c6973745a6c697374c39f2d4b6bc4b06b2d62"
+    },
+    {
+      "instance": "listlist",
+      "tool": "_-issueszK0K0ké世listissuesb_Ki_",
+      "want_hex": "6c6973746c6973745f5f5f2d6973737565737a4b304b306bc3a9e4b8966c697374697373756573625fe284aa695f"
+    },
+    {
+      "instance": "k",
+      "tool": "bk",
+      "want_hex": "6b5f5f626b"
+    },
+    {
+      "instance": "aiZ",
+      "tool": "--kißbibissues-kéklistlist",
+      "want_hex": "61695a5f5f2d2d6b69c39f6269626973737565732d6bc3a96b6c6973746c697374"
+    },
+    {
+      "instance": "_ßissues",
+      "tool": "ik-issues世kkilist-éz_KKzzi",
+      "want_hex": "5fc39f6973737565735f5f696b2d697373756573e4b8966b6b696c6973742dc3a97a5f4be284aa7a7a69"
+    },
+    {
+      "instance": "a",
+      "tool": "-k-i-bißéKlistKké世0_kßikissues",
+      "want_hex": "615f5f2d6b2d692d6269c39fc3a94b6c6973744b6bc3a9e4b896305f6bc39f696b697373756573"
+    },
+    {
+      "instance": "ßb",
+      "tool": "世İZzzzzZzissuesz",
+      "want_hex": "c39f625f5fe4b896c4b05a7a7a7a7a5a7a6973737565737a"
+    },
+    {
+      "instance": "-ia",
+      "tool": "KZ-_Kßz世",
+      "want_hex": "2d69615f5f4b5a2d5f4bc39f7ae4b896"
+    },
+    {
+      "instance": "Zkz",
+      "tool": "0bé-KéK",
+      "want_hex": "5a6b7a5f5f3062c3a92d4bc3a9e284aa"
+    },
+    {
+      "instance": "listz",
+      "tool": "0ibKka",
+      "want_hex": "6c6973747a5f5f306962e284aa6b61"
+    },
+    {
+      "instance": "ZK_0",
+      "tool": "ii-ß世éiKßé-_İéKkb_KKissuesZé世iiZK0a",
+      "want_hex": "5ae284aa5f305f5f69692dc39fe4b896c3a969e284aac39fc3a92d5fc4b0c3a9e284aa6b625f4be284aa6973737565735ac3a9e4b89669695ae284aa3061"
+    },
+    {
+      "instance": "ka",
+      "tool": "İKlistZlistKßz",
+      "want_hex": "6b615f5fc4b04b6c6973745a6c6973744bc39f7a"
+    },
+    {
+      "instance": "Zz",
+      "tool": "KZissuesKlist__é-éaZkbK0世0ßlistissues",
+      "want_hex": "5a7a5f5fe284aa5a697373756573e284aa6c6973745f5fc3a92dc3a9615a6b624b30e4b89630c39f6c697374697373756573"
+    },
+    {
+      "instance": "aKß",
+      "tool": "ßk-zaİé-issuesbiissuesiKßa_-ßlistbissuesKİlistk-ßİé",
+      "want_hex": "61e284aac39f5f5fc39f6b2d7a61c4b0c3a92d697373756573626969737375657369e284aac39f615f2dc39f6c697374626973737565735f3763316433633834"
+    },
+    {
+      "instance": "iéZa",
+      "tool": "iz0é_",
+      "want_hex": "69c3a95a615f5f697a30c3a95f"
+    },
+    {
+      "instance": "éİß",
+      "tool": "zblistKbİzaßlistbİaİi_kKKZ-İbKb",
+      "want_hex": "c3a9c4b0c39f5f5f7a626c6973744b62c4b07a61c39f6c69737462c4b061c4b0695f6b4b4b5a2dc4b0624b62"
+    },
+    {
+      "instance": "kkß",
+      "tool": "İkzézlist",
+      "want_hex": "6b6bc39f5f5fc4b06b7ac3a97a6c697374"
+    },
+    {
+      "instance": "İ_Z",
+      "tool": "K-0éİZ",
+      "want_hex": "c4b05f5a5f5f4b2d30c3a9c4b05a"
+    },
+    {
+      "instance": "aéa",
+      "tool": "0Z0é_b-_é_ß--éissuesKkK_bKizalistßZkß",
+      "want_hex": "61c3a9615f5f305a30c3a95f622d5fc3a95fc39f2d2dc3a9697373756573e284aa6b4b5f62e284aa697a616c697374c39f5a6bc39f"
+    },
+    {
+      "instance": "ié",
+      "tool": "ßazlist_ßiİé_bKzlistkß0ßaaZklistzikİ世list",
+      "want_hex": "69c3a95f5fc39f617a6c6973745fc39f69c4b0c3a95f624b7a6c6973746bc39f30c39f61615a6b6c6973747a696bc4b0e4b8966c697374"
+    },
+    {
+      "instance": "Zlist",
+      "tool": "KKzßiZ-ZK0zka世KlistéiKZz",
+      "want_hex": "5a6c6973745f5f4b4b7ac39f695a2d5a4b307a6b61e4b896e284aa6c697374c3a9694b5a7a"
+    },
+    {
+      "instance": "a",
+      "tool": "Kissues-zissuesb",
+      "want_hex": "615f5f4b6973737565732d7a69737375657362"
+    },
+    {
+      "instance": "İii",
+      "tool": "z0İZiZZß0biissuesKßlistaİ-世_-KZZissueszKKéK",
+      "want_hex": "c4b069695f5f7a30c4b05a695a5ac39f3062696973737565734bc39f6c69737461c4b02de4b8965f2de284aa5a5a6973737565737a4be284aac3a94b"
+    },
+    {
+      "instance": "Kéİ_",
+      "tool": "list_zzKalistß0_é世ZéKb0ébKßbéZ-",
+      "want_hex": "4bc3a9c4b05f5f5f6c6973745f7a7ae284aa616c697374c39f305fc3a9e4b8965ac3a94b6230c3a962e284aac39f62c3a95a2d"
+    },
+    {
+      "instance": "zaélist",
+      "tool": "0a",
+      "want_hex": "7a61c3a96c6973745f5f3061"
+    },
+    {
+      "instance": "k-",
+      "tool": "ZziKkizKbazk--世-K世",
+      "want_hex": "6b2d5f5f5a7a694b6b697a4b62617a6b2d2de4b8962de284aae4b896"
+    },
+    {
+      "instance": "iİé",
+      "tool": "-İİ_ilistzzßiklista--ß-issuesZßİKi",
+      "want_hex": "69c4b0c3a95f5f2dc4b0c4b05f696c6973747a7ac39f696b6c697374612d2dc39f2d6973737565735ac39fc4b0e284aa69"
+    },
+    {
+      "instance": "KKk",
+      "tool": "0aK-_ßiZ_K0ééaßbaéKissueskiKKK_é0İ",
+      "want_hex": "e284aa4b6b5f5f30614b2d5fc39f695a5fe284aa30c3a9c3a961c39f6261c3a9e284aa6973737565736b694be284aa4b5fc3a930c4b0"
+    },
+    {
+      "instance": "za_",
+      "tool": "_K-éaissuesZİlistzi世éiissuesbzK世_世ßİ-",
+      "want_hex": "7a615f5f5f5f4b2dc3a9616973737565735ac4b06c6973747a69e4b896c3a969697373756573627ae284aae4b8965fe4b896c39fc4b02d"
+    },
+    {
+      "instance": "ilist",
+      "tool": "KKß_世世-世list0ß0kßabKKKk0",
+      "want_hex": "696c6973745f5f4be284aac39f5fe4b896e4b8962de4b8966c69737430c39f306bc39f61624b4be284aa6b30"
+    },
+    {
+      "instance": "世KK",
+      "tool": "K-ßKaa_世ézé0Z",
+      "want_hex": "e4b8964b4b5f5f4b2dc39f4b61615fe4b896c3a97ac3a9305a"
+    },
+    {
+      "instance": "0",
+      "tool": "ßlistİ_-z0K_ßlistİiKbbzßéİbé",
+      "want_hex": "305f5fc39f6c697374c4b05f2d7a30e284aa5fc39f6c697374c4b0694b62627ac39fc3a9c4b062c3a9"
+    },
+    {
+      "instance": "Z",
+      "tool": "ß00issueskikiblistß-issuesßiKKbZ",
+      "want_hex": "5a5f5fc39f30306973737565736b696b69626c697374c39f2d697373756573c39f69e284aae284aa625a"
+    },
+    {
+      "instance": "ZkK",
+      "tool": "世listß世ZK",
+      "want_hex": "5a6b4b5f5fe4b8966c697374c39fe4b8965a4b"
+    },
+    {
+      "instance": "KzK",
+      "tool": "ßé世é0Kzi_ß-ßKß--zKissuesé",
+      "want_hex": "e284aa7ae284aa5f5fc39fc3a9e4b896c3a930e284aa7a695fc39f2dc39f4bc39f2d2d7ae284aa697373756573c3a9"
+    },
+    {
+      "instance": "ZZk",
+      "tool": "bilistaKéissuesßlistZİkzİ",
+      "want_hex": "5a5a6b5f5f62696c69737461e284aac3a9697373756573c39f6c6973745ac4b06b7ac4b0"
+    },
+    {
+      "instance": "kK_K",
+      "tool": "ß-0aK_kk0listKissues",
+      "want_hex": "6b4b5fe284aa5f5fc39f2d30614b5f6b6b306c697374e284aa697373756573"
+    },
+    {
+      "instance": "_k",
+      "tool": "issuesZ_ézz_-azaaéalistZzßZ",
+      "want_hex": "5f6b5f5f6973737565735a5fc3a97a7a5f2d617a6161c3a9616c6973745a7ac39f5a"
+    },
+    {
+      "instance": "KKz",
+      "tool": "listİKK0ßissues世İlistissuesßİiKßabßéissuesissuesézß",
+      "want_hex": "e284aae284aa7a5f5f6c697374c4b0e284aae284aa30c39f697373756573e4b896c4b06c697374697373756573c39fc4b069e284aac39f5f3864626466313536"
+    },
+    {
+      "instance": "issues",
+      "tool": "ß世zbİk世a-ßKZbKa",
+      "want_hex": "6973737565735f5fc39fe4b8967a62c4b06be4b896612dc39f4b5a624b61"
+    },
+    {
+      "instance": "list",
+      "tool": "K-zzéK-aZb_issues00",
+      "want_hex": "6c6973745f5f4b2d7a7ac3a9e284aa2d615a625f6973737565733030"
+    }
+  ],
+  "tables": [
+    {
+      "dropped_hex": [],
+      "items": [],
+      "table": []
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "list_issues",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "list_issues",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "my_apps",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f6c6973745f697373756573",
+          "target": "list_issues",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6c6973745f697373756573",
+          "target": "list_issues",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6d795f61707073",
+          "target": "my_apps",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f4c6973745f497373756573",
+        "67697465615f5f6c6973745f697373756573"
+      ],
+      "items": [
+        {
+          "name": "List_Issues",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "list_issues",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "x",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f78",
+          "target": "x",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f647570",
+        "67697465615f5f647570"
+      ],
+      "items": [
+        {
+          "name": "dup",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "dup",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": []
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f6b656c76696e",
+        "67697465615f5fe284aa656c76696e"
+      ],
+      "items": [
+        {
+          "name": "Kelvin",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "kelvin",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": []
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f53545241c39f45",
+        "67697465615f5f73747261c39f65"
+      ],
+      "items": [
+        {
+          "name": "straße",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "STRAßE",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "strasse",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f73747261737365",
+          "target": "strasse",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f6964",
+        "67697465615f5fc4b064"
+      ],
+      "items": [
+        {
+          "name": "İd",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "id",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "i̇d",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f69cc8764",
+          "target": "i̇d",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f3462343162626364",
+        "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f3462343162626364"
+      ],
+      "items": [
+        {
+          "name": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": []
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f3462343162626364",
+        "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f3462343162626364"
+      ],
+      "items": [
+        {
+          "name": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "llllllllllllllllllllllllllllllllllllllllllllllll_4b41bbcd",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": []
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c5f3442343142424344",
+        "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f3462343162626364"
+      ],
+      "items": [
+        {
+          "name": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL_4B41BBCD",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": []
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllla",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllb",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f3131623034653036",
+          "target": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllb",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c5f6138656137376465",
+          "target": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllla",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "615f5f625f5f63",
+        "615f5f625f5f63"
+      ],
+      "items": [
+        {
+          "name": "b__c",
+          "prefix": "a",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "c",
+          "prefix": "a__b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": []
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f4b49",
+        "67697465615f5f4b69"
+      ],
+      "items": [
+        {
+          "name": "Ki",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ibibibibibibibibibibibibibibibibibibibibibibibibibibibibibibibibib",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "éissues",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "a",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "ZK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "KI",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f61",
+          "target": "a",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f696269626962696269626962696269626962696269626962696269626962696269626962696269626962696269625f3263633233303438",
+          "target": "ibibibibibibibibibibibibibibibibibibibibibibibibibibibibibibibibib",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f5ae284aa",
+          "target": "ZK",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc3a9697373756573",
+          "target": "éissues",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "KZ",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "İİ",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "i",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f69",
+          "target": "i",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5fc4b0c4b0",
+          "target": "İİ",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe284aa5a",
+          "target": "KZ",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "706f727463756c6c69735f5f5a42",
+        "706f727463756c6c69735f5f7a62"
+      ],
+      "items": [
+        {
+          "name": "zb",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "K",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "b",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "ZB",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5fe284aa",
+          "target": "K",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f62",
+          "target": "b",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "706f727463756c6c69735f5f415f",
+        "706f727463756c6c69735f5f615f"
+      ],
+      "items": [
+        {
+          "name": "ib",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "a_",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "-k",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "issuesßlistissuesßlistissuesßlistissuesßlistissuesßlistissuesßlist",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "ßkb",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "__",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "é",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "A_",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f2d6b",
+          "target": "-k",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6962",
+          "target": "ib",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f5f5f",
+          "target": "__",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f697373756573c39f6c697374697373756573c39f6c697374697373756573c39f6c697374697373756573c35f6337626339353931",
+          "target": "issuesßlistissuesßlistissuesßlistissuesßlistissuesßlistissuesßlist",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc39f6b62",
+          "target": "ßkb",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc3a9",
+          "target": "é",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "Zz",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "zKb",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f5a7a",
+          "target": "Zz",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f7ae284aa62",
+          "target": "zKb",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f6565316539383038",
+        "67697465615f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f6565316539383038"
+      ],
+      "items": [
+        {
+          "name": "-",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "_________________________________________________________________",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "issues",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "_________________________________________________________________",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f2d",
+          "target": "-",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f697373756573",
+          "target": "issues",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "_",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "issuesK",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f5f",
+          "target": "_",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6973737565734b",
+          "target": "issuesK",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "bissues-bissues-bissues-bissues-bissues-bissues-bissues-bissues-bissues-",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "kké",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "k",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f6b6bc3a9",
+          "target": "kké",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b5f3862626533623165",
+          "target": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b5f3666393034326661",
+          "target": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f626973737565732d626973737565732d626973737565732d626973737565732d626973737565732d6269735f3966656234376130",
+          "target": "bissues-bissues-bissues-bissues-bissues-bissues-bissues-bissues-bissues-",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6b",
+          "target": "k",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d7a7a2d5f3863616337663532",
+          "target": "zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-zz-",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [],
+      "table": []
+    },
+    {
+      "dropped_hex": [],
+      "items": [],
+      "table": []
+    },
+    {
+      "dropped_hex": [],
+      "items": [],
+      "table": []
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "issuesissuesß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "-",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f697373756573697373756573c39f",
+          "target": "issuesissuesß",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f2d",
+          "target": "-",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "İb",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "0",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "éissuesß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "issuesKİ",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "0",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f6973737565734bc4b0",
+          "target": "issuesKİ",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5fc3a9697373756573c39f",
+          "target": "éissuesß",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f30",
+          "target": "0",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc4b062",
+          "target": "İb",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f30",
+          "target": "0",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "aiz",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "İi",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "iZ",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "issuesß世",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "KßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßa",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "K",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "-ß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f2dc39f",
+          "target": "-ß",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f4bc39f614bc39f614bc39f614bc39f614bc39f614bc39f614bc39f614bc39f614bc39f614bc39f614bc39f614bc35f3766313637633831",
+          "target": "KßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßaKßa",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f61697a",
+          "target": "aiz",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f697373756573c39fe4b896",
+          "target": "issuesß世",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f4b",
+          "target": "K",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f695a",
+          "target": "iZ",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc4b069",
+          "target": "İi",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "é",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "bßİbßİbßİbßİbßİbßİbßİbßİbßİbßİbßİbßİbßİ",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "世-",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "i世",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f62c39fc4b062c39fc4b062c39fc4b062c39fc4b062c39fc4b062c39fc4b062c39fc4b062c39fc4b062c39fc4b0625f3439356163666335",
+          "target": "bßİbßİbßİbßİbßİbßİbßİbßİbßİbßİbßİbßİbßİ",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5fe4b8962d",
+          "target": "世-",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6969696969696969696969696969696969696969696969696969696969696969696969696969696969696969696969695f3032623131386634",
+          "target": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fe284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4b5f3937666134313463",
+          "target": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f69e4b896",
+          "target": "i世",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc3a9",
+          "target": "é",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "-",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f2d",
+          "target": "-",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "éb0",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "bß",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "世issues世issues世issues世issues世issues世issues世issues世issues",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "ß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5fc39f",
+          "target": "ß",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f62c39f",
+          "target": "bß",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc3a96230",
+          "target": "éb0",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc4b05ae4b896c4b05ae4b896c4b05ae4b896c4b05ae4b896c4b05ae4b896c4b05ae4b896c4b05ae4b896c45f3561376331616131",
+          "target": "İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世İZ世",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe4b896697373756573e4b896697373756573e4b896697373756573e4b896697373756573e4b896697373755f3861613533623063",
+          "target": "世issues世issues世issues世issues世issues世issues世issues世issues",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [],
+      "table": []
+    },
+    {
+      "dropped_hex": [
+        "67697465612d625f5f5a5f",
+        "67697465612d625f5f7a5f"
+      ],
+      "items": [
+        {
+          "name": "k_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_K",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "z_",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "-",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "Z_",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f4b6b5f6332666565313062",
+          "target": "k_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_Kk_K",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f2d",
+          "target": "-",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "bababababababababababababababababababababababababababababababababa",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "0",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "0ii",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "世0a",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "_İ",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "世Zi",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "issues0iissues0iissues0iissues0iissues0iissues0iissues0iissues0iissues0i",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f5fc4b0",
+          "target": "_İ",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5fe4b8965a69",
+          "target": "世Zi",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f30",
+          "target": "0",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f306969",
+          "target": "0ii",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f626162616261626162616261626162616261626162616261626162616261626162616261626162616261625f3934616166663862",
+          "target": "bababababababababababababababababababababababababababababababababa",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f697373756573306969737375657330696973737565733069697373756573306969737375657330696973735f6235653962366465",
+          "target": "issues0iissues0iissues0iissues0iissues0iissues0iissues0iissues0iissues0i",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe4b8963061",
+          "target": "世0a",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "世i",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "706f727463756c6c69735f5fe4b89669",
+          "target": "世i",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "0",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f30",
+          "target": "0",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "KZé",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "bZ",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "listlistK",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "k世",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "Kb",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f4b62",
+          "target": "Kb",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f625a",
+          "target": "bZ",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f6c6973746c6973744b",
+          "target": "listlistK",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6be4b896",
+          "target": "k世",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f4b5ac3a9",
+          "target": "KZé",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "ßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßk",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "z",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "Kz",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "issueskissues",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "bß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "listaK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "iK",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f62c39f",
+          "target": "bß",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6973737565736b697373756573",
+          "target": "issueskissues",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6c697374614b",
+          "target": "listaK",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f7a",
+          "target": "z",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f69e284aa",
+          "target": "iK",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc39f6bc35f3261363261663632",
+          "target": "ßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßkßk",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe284aa7a",
+          "target": "Kz",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "K",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "iZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZ",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "ß",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "ib世",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "issues-issues-issues-issues-issues-issues-issues-issues-issues-issues-",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "iaissues",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f6961697373756573",
+          "target": "iaissues",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6962e4b896",
+          "target": "ib世",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6973737565732d6973737565732d6973737565732d6973737565732d6973737565732d6973737565732d6973737565735f6366333863626434",
+          "target": "issues-issues-issues-issues-issues-issues-issues-issues-issues-issues-",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fe284aa",
+          "target": "K",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695a695f3066613733376136",
+          "target": "iZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZiZ",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc39f",
+          "target": "ß",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "K",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "kikikikikikikikikikikikikikikikikikikikikikikikikikikikikikikikiki",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "za",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "ZK",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "zKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "K",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "i",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f4b",
+          "target": "K",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f5f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f495f5f3339393861303262",
+          "target": "__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I__I",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f5f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f695f5f6332663866313737",
+          "target": "__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i__i",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f7a61",
+          "target": "za",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f69",
+          "target": "i",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b7a4b5f6430643066316565",
+          "target": "zKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzKzK",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f4b",
+          "target": "K",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f5ae284aa",
+          "target": "ZK",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b696b5f3132363961623135",
+          "target": "kikikikikikikikikikikikikikikikikikikikikikikikikikikikikikikikiki",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "é-ß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "K世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世Z",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "issuesz",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "Z",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "bé_",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "issues",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "Klist",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "_",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f4be4b8965a4be4b8965a4be4b8965a4be4b8965a4be4b8965a4be4b8965a4be4b8965a4be4b8965a4be4b8965a4b5f3736396235373733",
+          "target": "K世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世ZK世Z",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f6973737565737a",
+          "target": "issuesz",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5fc3a92dc39f",
+          "target": "é-ß",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f5a",
+          "target": "Z",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f5f",
+          "target": "_",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f4b6c697374",
+          "target": "Klist",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f62c3a95f",
+          "target": "bé_",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f697373756573",
+          "target": "issues",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "世世世世世世世世世世世世世世世世世世世世世世",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "é",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ß",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "İéKİéKİéKİéKİéKİéKİéKİéKİéKİéK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "_Ki",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "世K",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "i世",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f5f4b69",
+          "target": "_Ki",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f69e4b896",
+          "target": "i世",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc39f",
+          "target": "ß",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc3a9",
+          "target": "é",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc4b0c3a9e284aac4b0c3a9e284aac4b0c3a9e284aac4b0c3a9e284aac4b0c3a9e284aac4b0c3a9e284aac4b0c3a9e2845f6134366261333335",
+          "target": "İéKİéKİéKİéKİéKİéKİéKİéKİéKİéK",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fe4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b896e4b8965f3538393830613665",
+          "target": "世世世世世世世世世世世世世世世世世世世世世世",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa4be284aa5f6535313530333235",
+          "target": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe4b896e284aa",
+          "target": "世K",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5fc4b05a4b",
+        "67697465615f5fc4b05a4b"
+      ],
+      "items": [
+        {
+          "name": "i00",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "list",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "İk",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "zß-",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "İZK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "İZK",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f6c697374",
+          "target": "list",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f693030",
+          "target": "i00",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f7ac39f2d",
+          "target": "zß-",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc4b06b",
+          "target": "İk",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465615f5f5a4c4953542d",
+        "67697465615f5f5a6c6973742d"
+      ],
+      "items": [
+        {
+          "name": "Kissueslist",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "ß世-",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "k",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZ",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "listKa",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "Zlist-",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ZLIST-",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5fc39fe4b8962d",
+          "target": "ß世-",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f6b",
+          "target": "k",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6c6973744b61",
+          "target": "listKa",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac39f5ac35f3133316164613935",
+          "target": "ßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZßZ",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe284aa6973737565736c697374",
+          "target": "Kissueslist",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465612d625f5f4941c39f",
+        "67697465612d625f5f6961c39f"
+      ],
+      "items": [
+        {
+          "name": "kKkKkKkKkKkKkKkKkKkKkKkKkKkKkKkKkK",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "ßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßß",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "İissues",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "iaß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "IAß",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161615f6136383335653864",
+          "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5fc4b0697373756573",
+          "target": "İissues",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39fc39f5f6638636135383766",
+          "target": "ßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßß",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6be284aa6be284aa6be284aa6be284aa6be284aa6be284aa6be284aa6be284aa6be284aa6be284aa6be2845f3938373366636230",
+          "target": "kKkKkKkKkKkKkKkKkKkKkKkKkKkKkKkKkK",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "67697465612d625f5f2d",
+        "67697465612d625f5f2d"
+      ],
+      "items": [
+        {
+          "name": "Zß",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "-",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "0",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "-",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f30",
+          "target": "0",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f2d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d622d625f3164656134303966",
+          "target": "-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b-b",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f5ac39f",
+          "target": "Zß",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "706f727463756c6c69735f5fe284aae4b89649",
+        "706f727463756c6c69735f5fe284aae4b89669"
+      ],
+      "items": [
+        {
+          "name": "listß0listß0listß0listß0listß0listß0listß0listß0listß0listß0",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "K世i",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "_________________________________________________________________",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "Z",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "K世I",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f5a",
+          "target": "Z",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f6230326334666632",
+          "target": "_________________________________________________________________",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6c697374c39f306c697374c39f306c697374c39f306c697374c39f306c697374c39f306c697374c39f306c5f3839326362393366",
+          "target": "listß0listß0listß0listß0listß0listß0listß0listß0listß0listß0",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "issuesi",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "issuesaissuesaissuesaissuesaissuesaissuesaissuesaissuesaissuesaissuesa",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "K",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f697373756573616973737565736169737375657361697373756573616973737565736169737375657361697373755f6563636336383338",
+          "target": "issuesaissuesaissuesaissuesaissuesaissuesaissuesaissuesaissuesaissuesa",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465612d625f5f69737375657369",
+          "target": "issuesi",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fe284aa",
+          "target": "K",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "_世",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "Kka",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "Zissues",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "ßlistßlistßlistßlistßlistßlistßlistßlistßlistßlistßlist",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "0Kß",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f5a697373756573",
+          "target": "Zissues",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f30e284aac39f",
+          "target": "0Kß",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f5fe4b896",
+          "target": "_世",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc39f6c697374c39f6c697374c39f6c697374c39f6c697374c39f6c697374c39f6c697374c39f6c697374c35f6234383761373062",
+          "target": "ßlistßlistßlistßlistßlistßlistßlistßlistßlistßlistßlist",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fe284aa6b61",
+          "target": "Kka",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "K世",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name": "a",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ßlist",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ii",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "Z",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f4be4b896",
+          "target": "K世",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f5a",
+          "target": "Z",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f61",
+          "target": "a",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5fc39f6c697374",
+          "target": "ßlist",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f6969",
+          "target": "ii",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [
+        {
+          "name": "0世0世0世0世0世0世0世0世0世0世0世0世0世0世0世0世0世",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "z",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "ézézézézézézézézézézézézézézézézézézézézézéz",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "z",
+          "prefix": "gitea-b",
+          "url": "https://gitea-b.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465612d625f5f7a",
+          "target": "z",
+          "url": "https://gitea-b.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f30e4b89630e4b89630e4b89630e4b89630e4b89630e4b89630e4b89630e4b89630e4b89630e4b89630e4b89630e4b8965f3732656663373961",
+          "target": "0世0世0世0世0世0世0世0世0世0世0世0世0世0世0世0世0世",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f7a",
+          "target": "z",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5fc3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac3a97ac35f6434363731666563",
+          "target": "ézézézézézézézézézézézézézézézézézézézézézéz",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [
+        "706f727463756c6c69735f5fe4b896",
+        "706f727463756c6c69735f5fe4b896"
+      ],
+      "items": [
+        {
+          "name": "Z世ß",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "世",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "issuesissuesissuesissuesissuesissuesissuesissuesissuesissuesissues",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        },
+        {
+          "name": "K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_",
+          "prefix": "gitea",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name": "世",
+          "prefix": "portcullis",
+          "url": "https://people.example.com/mcp"
+        }
+      ],
+      "table": [
+        {
+          "name_hex": "67697465615f5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f4b5f5f6237393932663336",
+          "target": "K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_K_",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "67697465615f5f5ae4b896c39f",
+          "target": "Z世ß",
+          "url": "https://gitea.example.com/mcp"
+        },
+        {
+          "name_hex": "706f727463756c6c69735f5f697373756573697373756573697373756573697373756573697373756573697373756573697373756573695f3965363737323930",
+          "target": "issuesissuesissuesissuesissuesissuesissuesissuesissuesissuesissues",
+          "url": "https://people.example.com/mcp"
+        }
+      ]
+    },
+    {
+      "dropped_hex": [],
+      "items": [],
+      "table": []
+    }
+  ]
+}

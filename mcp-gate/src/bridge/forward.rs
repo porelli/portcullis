@@ -28,6 +28,14 @@ pub(crate) struct Route {
     pub(crate) via: &'static str,
     /// The TokenInfo.UserID the downstream session must carry.
     pub(crate) bound: String,
+    /// The aggregate's (Task 18): the deadline of its whole fan-out (Go's
+    /// `context.WithTimeout(ctx, ListTimeout)`, kept by `detach`); None
+    /// for every other request.
+    pub(crate) deadline: Option<tokio::time::Instant>,
+    /// The aggregate's (Task 18): the upstream's own name of the tool or
+    /// prompt (Go's copy of the params with `Name` replaced); None = the
+    /// params' own.
+    pub(crate) name: Option<String>,
 }
 
 /// `Via`: the aggregate's request on one companion: `user` is the
@@ -62,6 +70,8 @@ pub(crate) fn middleware(b: Weak<Inner>, k: Key) -> Middleware {
                 let rt = Route {
                     via: "direct",
                     bound: format!("{}\0{}", k.user, k.url),
+                    deadline: None,
+                    name: None,
                 };
                 return b.forward_key(ctx, &k, &method, req, rt).await;
             }
@@ -161,6 +171,26 @@ impl Bridge {
         method: &str,
         req: Request,
     ) -> HandlerResult {
+        self.forward_routed(ctx, None, v, res, method, req, None)
+            .await
+    }
+
+    /// The aggregate's `Forward` (Task 18): `deadline` is its fan-out's
+    /// (Go's `lctx`, which `detach` keeps: the connect and the call end
+    /// there, `deny:timeout`), `name` the upstream's own name of a
+    /// tools/call's tool or a prompts/get's prompt (Go's copy of the
+    /// params with `Name` replaced; every other field is the request's).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn forward_routed(
+        &self,
+        ctx: server::Ctx,
+        deadline: Option<tokio::time::Instant>,
+        v: &Via,
+        res: &Resource,
+        method: &str,
+        req: Request,
+        name: Option<String>,
+    ) -> HandlerResult {
         if v.user.is_empty() || v.bound.is_empty() {
             return Err(rpc_error(CODE_INVALID_PARAMS, "not allowed"));
         }
@@ -171,6 +201,8 @@ impl Bridge {
         let rt = Route {
             via: "aggregate",
             bound: format!("{}\0{}", v.user, v.bound),
+            deadline,
+            name,
         };
         self.forward_key(ctx, &k, method, req, rt).await
     }
@@ -195,11 +227,14 @@ impl Bridge {
             request_id: request_id(&req),
             ..Event::default()
         };
-        let call = if method == "tools/call" {
+        let mut call = if method == "tools/call" {
             raw_call(&req)
         } else {
             None
         };
+        if let (Some(c), Some(n)) = (call.as_mut(), rt.name.as_ref()) {
+            c.name = n.clone();
+        }
         if let Some(c) = &call {
             ev.tool = c.name.clone();
             // Go's Args is the raw arguments here; the access log
@@ -351,9 +386,14 @@ impl Bridge {
         // until its answer is written.
         // The call's own share of the pool: a response that finds no room
         // cancels this call alone (Go's cancel path), never its link.
-        let (uctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
+        let (mut uctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
             .with_keep(ctx.keep.clone())
             .with_budget(Some(&ev.user));
+        // The aggregate's fan-out deadline (Go's detach keeps it): the
+        // connect and the call end there.
+        if let Some(d) = rt.deadline {
+            uctx = uctx.with_deadline(d);
+        }
         let res: Resource = r.r.clone();
         drop(sn);
         let cs = match l.session(&uctx).await {
@@ -376,6 +416,7 @@ impl Bridge {
                 cp,
                 &ss,
                 cursors.as_ref(),
+                rt.name.as_deref(),
             )
             .await
         {

@@ -1,0 +1,43 @@
+{
+  "class": "R8",
+  "what": "A client cursor on one of the aggregate's own lists (tools/list, resources/list, prompts/list on https://mcp.<d>/mcp). Go's aggregate hands it to its go-sdk server, which decodes the bare gob cursor whatever it is: a cursor of another session, person or method, or one the client made, pages the registry from the name it holds (allow); a malformed one is go-sdk's own -32602. Rust's aggregate wraps every nextCursor of its own server in the gate's envelope bound to {method, person = TokenInfo.UserID (user NUL aggregate URL), session id, upstream \"aggregate\"} and refuses any non-empty client cursor that doesn't verify before anything is refreshed or listed: -32602 with the envelope's fixed text, one access-log line on the aggregate (via direct, deny:cursor, no upstream status). An empty cursor passes through both ways. With no cursor key (E2), a page with a nextCursor is refused at its wrap: -32603 \"Portcullis is busy; try again\", deny:cursor",
+  "test": "mcp-gate/tests/aggregate.rs gob_cursor_from_client",
+  "cases": [
+    {
+      "name": "tampered",
+      "go_allows": true,
+      "go": "a gob cursor decoded by go-sdk (a changed byte of a real one may still decode: allow)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp"}
+    },
+    {
+      "name": "other session",
+      "go_allows": true,
+      "go": "the cursor pages the other session's registry from its name (allow)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp"}
+    },
+    {
+      "name": "other person",
+      "go_allows": true,
+      "go": "the cursor pages bob's registry from alice's name (allow)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp"}
+    },
+    {
+      "name": "other method",
+      "go_allows": true,
+      "go": "a tools/list cursor accepted by prompts/list (allow)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp"}
+    },
+    {
+      "name": "bare gob",
+      "go_allows": true,
+      "go": "a client-made gob cursor (pageToken{UID: \"t10\"}) pages from it (allow)",
+      "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp"}
+    },
+    {
+      "name": "no_key",
+      "go_allows": true,
+      "go": "the first page's nextCursor relayed (allow)",
+      "rust": {"code": -32603, "message": "Portcullis is busy; try again", "decision": "deny:cursor"}
+    }
+  ]
+}

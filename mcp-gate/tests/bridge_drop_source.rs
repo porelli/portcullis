@@ -368,6 +368,11 @@ fn allow_violations(files: &[(String, String)]) -> Vec<String> {
                 && if name.ends_with("bridge/upstream.rs") {
                     let d = body(src, "fn drop_session(");
                     d.is_some_and(|(a, b)| at > a && at < b)
+                } else if name == "src/portcullis.rs" {
+                    // Task 18: the People pool's one close (a People
+                    // session is the Hub's, never a link's).
+                    let d = body(src, "fn close_people(");
+                    d.is_some_and(|(a, b)| at > a && at < b)
                 } else if name.ends_with("mcpsdk/client.rs") {
                     // Directly on `Client::connect`.
                     code.0
@@ -436,6 +441,54 @@ fn session_close_is_disallowed_but_in_drop_session() {
     };
     assert_eq!(count("bridge/upstream.rs"), 1);
     assert_eq!(count("mcpsdk/client.rs"), 1);
+    assert_eq!(count("src/portcullis.rs"), 1);
+}
+
+/// Task 18 (R15): the aggregate reaches companions through the bridge's
+/// pooled links only: it never connects, builds a transport or client,
+/// picks a link or holds a client session but the People one (the
+/// `Portcullis` trait's `broken`).
+#[test]
+fn the_aggregate_opens_no_companion_session() {
+    let files = read_tree("src/aggregate", None);
+    assert!(files.len() >= 5, "{files:?}");
+    let bad = aggregate_violations(&files);
+    assert!(bad.is_empty(), "{bad:#?}");
+    // Each way around it is caught, split over lines or not.
+    for sneak in [
+        "async fn s(c: Client) { let _ = c.connect(&ctx, &t, v).await; }",
+        "async fn s(b: &Bridge) { let _ = b.upstream(ctx, u, r).await; }",
+        "fn s(b: &Bridge) { let _ = b\n    .link_for(u, r); }",
+        "fn s() { let _ = Transport::new(u, h, 0); }",
+        "fn s() { let _ = Client :: new(i, o); }",
+        "fn s(l: &Link) { Link::drop_session(l); }",
+        "use crate::bridge::upstream::Link;",
+    ] {
+        let files = vec![("src/aggregate/route.rs".to_string(), sneak.to_string())];
+        assert!(!aggregate_violations(&files).is_empty(), "missed {sneak}");
+    }
+}
+
+fn aggregate_violations(files: &[(String, String)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (name, src) in files {
+        let code = strip(src);
+        for p in [
+            ".connect(",
+            ".upstream(",
+            "link_for(",
+            "Transport",
+            "Client::new",
+            "Link::",
+            "bridge::upstream",
+        ] {
+            for at in find_all(&code, p) {
+                let line = src.get(..at).map_or(0, |s| s.matches('\n').count()) + 1;
+                bad.push(format!("{name}:{line}: {p}"));
+            }
+        }
+    }
+    bad
 }
 
 /// The checks catch a bypass (a session taken, replaced or written

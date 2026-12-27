@@ -1,0 +1,23 @@
+{
+  "class": "E1",
+  "what": "A null item in a resources/list or prompts/list page the aggregate reads: a companion's (forwarded unfiltered by the bridge, bridge.go:812) or the people resource's. go-sdk decodes `null` into a nil *mcp.Resource / *mcp.Prompt and Go's refresh then reads its URI / Name (aggregate.go:680-685): a nil pointer dereference in the refresh. Rust's refresh drops that upstream for this refresh (ListErr::NilItem): its names leave the registry, the instructions name it unavailable, the log line is Go's shape with the text \"a list item is null\", and every other upstream serves. A null tool is Go-equal on both routes (the bridge's FilterTools and listPeople skip nil tools; the test checks the companion one as a control). The people lists take the same `ok_or(ListErr::NilItem)` in src/aggregate/refresh.rs; only the companion lists are exercised end to end.",
+  "test": "mcp-gate/tests/aggregate.rs nil_list_item_drops_the_upstream",
+  "cases": [
+    {
+      "name": "companion resources/list with a null among the resources",
+      "method": "resources/list",
+      "go_allows": true,
+      "upstream_result": "{\"resources\":[{\"name\":\"board\",\"uri\":\"grafana://board\"},null]}",
+      "go": "the refresh dereferences the nil resource (a panic)",
+      "rust": {"down": "Grafana", "log": "mcp-gate: aggregate: https://grafana.example.com/mcp for \"alice\": a list item is null"}
+    },
+    {
+      "name": "companion prompts/list of a single null",
+      "method": "prompts/list",
+      "go_allows": true,
+      "upstream_result": "{\"prompts\":[null]}",
+      "go": "the refresh dereferences the nil prompt (a panic)",
+      "rust": {"down": "Grafana", "log": "mcp-gate: aggregate: https://grafana.example.com/mcp for \"alice\": a list item is null"}
+    }
+  ]
+}

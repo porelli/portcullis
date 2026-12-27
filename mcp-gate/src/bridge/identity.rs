@@ -1040,6 +1040,30 @@ impl RtBody for PoolCharge {
     }
 }
 
+/// I3 for another transport (Task 18: the aggregate's people sessions to
+/// the Hub): `body` charged to `pool` as `person`'s, as the identity
+/// transport charges a companion's ([`PoolCharge`]).
+pub(crate) fn pool_charge(
+    body: Box<dyn RtBody>,
+    pool: &Pool,
+    sse: bool,
+    person: &str,
+) -> Box<dyn RtBody> {
+    let person: Arc<str> = Arc::from(person);
+    Box::new(PoolCharge {
+        body,
+        pool: pool.clone(),
+        sse,
+        cur: pool.lease_for(Some(&person)),
+        done: VecDeque::new(),
+        mirror: SseMirror::default(),
+        ended: false,
+        busy: false,
+        budget: None,
+        person,
+    })
+}
+
 /// An identity refusal as the round trip's typed error (Go: `RoundTrip`
 /// returns the `*IdentityError`, found again with `errors.As`).
 fn refused(e: IdentityError) -> RtError {

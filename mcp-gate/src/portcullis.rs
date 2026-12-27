@@ -522,3 +522,389 @@ impl PeopleClient {
         &self.secret
     }
 }
+
+// ---- the aggregate's people sessions (proxy.go People, Task 18)
+
+/// `idleTimeout`: pooled people sessions nobody used for this long close.
+pub const PEOPLE_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The refusals of [`People::people`] (Go's errors: their texts, and the
+/// log text of a connect's error, E10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeopleError {
+    pub text: String,
+    pub log: String,
+}
+
+impl PeopleError {
+    fn fixed(t: &str) -> PeopleError {
+        PeopleError {
+            text: t.to_string(),
+            log: t.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for PeopleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// `skey`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct SKey {
+    user: String,
+    client: String,
+    resource: String,
+}
+
+struct PeopleSession {
+    cs: ClientSession,
+    last_use: std::time::Instant,
+}
+
+#[derive(Default)]
+struct PeopleSt {
+    sessions: std::collections::BTreeMap<SKey, PeopleSession>,
+    closed: bool,
+}
+
+/// The aggregate's SDK client sessions to the Hub's `/mcp/people`
+/// (`Hub.People`, `Broken`, `DropClient`, `DropUser`, `Close`), pooled per
+/// (person, AI client, resource). The client declares no capability (no
+/// sampling, roots or elicitation) and speaks 2026-07-28 (sessionless):
+/// the Hub answers its text forms, and nothing the Hub sends can drive
+/// the person's model. I3: every answer is charged to the gate-wide pool
+/// as the person's (`pool`, as a companion's; None = no charge).
+pub struct People {
+    client: PeopleClient,
+    pool: Option<crate::limits::Pool>,
+    st: std::sync::Mutex<PeopleSt>,
+}
+
+impl fmt::Debug for People {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("People")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
+fn plock(m: &std::sync::Mutex<PeopleSt>) -> std::sync::MutexGuard<'_, PeopleSt> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The one close of a people session (clippy.toml's `ClientSession::close`
+/// rule; tests/bridge_drop_source.rs holds the reviewed list). A people
+/// session is the gate's own sessionless client to the Hub: its close
+/// sends nothing (2026-07-28), so nothing here can reach a companion.
+fn close_people(cs: ClientSession) {
+    tokio::spawn(async move {
+        #[allow(clippy::disallowed_methods)]
+        let _ = cs.close().await;
+    });
+}
+
+impl People {
+    /// The pool over `Hub::people()`'s transport.
+    pub fn new(client: PeopleClient, pool: Option<crate::limits::Pool>) -> People {
+        People {
+            client,
+            pool,
+            st: std::sync::Mutex::new(PeopleSt::default()),
+        }
+    }
+
+    /// `People`: the person's session to `/mcp/people`. `resource` must be
+    /// a people resource URL (`https://people.<d>/mcp`).
+    pub async fn people(
+        &self,
+        ctx: &crate::mcpsdk::client::Ctx,
+        user: &str,
+        client: &str,
+        resource: &str,
+    ) -> Result<ClientSession, PeopleError> {
+        let ok = url::parse(resource.as_bytes()).is_ok_and(|u| {
+            u.scheme == b"https" && u.host.starts_with(b"people.") && u.path == b"/mcp"
+        });
+        if !ok {
+            return Err(PeopleError::fixed("portcullis: not a people resource"));
+        }
+        if user.is_empty() {
+            return Err(PeopleError::fixed("portcullis: no person"));
+        }
+        let k = SKey {
+            user: user.to_string(),
+            client: client.to_string(),
+            resource: resource.to_string(),
+        };
+        {
+            let mut st = plock(&self.st);
+            if st.closed {
+                return Err(PeopleError::fixed("portcullis: closed"));
+            }
+            if let Some(s) = st.sessions.get_mut(&k) {
+                s.last_use = std::time::Instant::now();
+                return Ok(s.cs.clone());
+            }
+            sweep_locked(&mut st);
+        }
+        let rt = Arc::new(PeopleRt {
+            endpoint: self.client.endpoint.clone(),
+            secret: self.client.secret.clone(),
+            http: self.client.http.clone(),
+            max_result: self.client.max_result,
+            user: user.to_string(),
+            client: client.to_string(),
+            resource: resource.to_string(),
+            pool: self.pool.clone(),
+        });
+        let endpoint = String::from_utf8_lossy(&self.client.endpoint.string()).into_owned();
+        let max_event = usize::try_from(self.client.max_result)
+            .unwrap_or(0)
+            .saturating_add(1 << 20);
+        let tr =
+            crate::mcpsdk::streamable_client::Transport::with_round_trip(&endpoint, rt, max_event)
+                .max_retries(-1);
+        let c = crate::mcpsdk::client::Client::new(
+            crate::mcpsdk::protocol::Implementation {
+                name: "portcullis-mcp-gate".to_string(),
+                version: "1".to_string(),
+                ..crate::mcpsdk::protocol::Implementation::default()
+            },
+            crate::mcpsdk::client::ClientOptions::default(),
+        );
+        let cctx = ctx.clone().with_timeout(self.client.timeout);
+        let cs = c
+            .connect(&cctx, &tr, crate::mcpsdk::server::V20260728)
+            .await
+            .map_err(|e| PeopleError {
+                text: e.text(),
+                log: e.log_text(),
+            })?;
+        let mut st = plock(&self.st);
+        if st.closed {
+            drop(st);
+            close_people(cs);
+            return Err(PeopleError::fixed("portcullis: closed"));
+        }
+        if let Some(s) = st.sessions.get(&k) {
+            // A concurrent connect won.
+            let won = s.cs.clone();
+            drop(st);
+            close_people(cs);
+            return Ok(won);
+        }
+        st.sessions.insert(
+            k,
+            PeopleSession {
+                cs: cs.clone(),
+                last_use: std::time::Instant::now(),
+            },
+        );
+        Ok(cs)
+    }
+
+    /// `Broken`: forgets a session that failed, so the next `people`
+    /// reconnects.
+    pub fn broken(&self, user: &str, cs: &ClientSession) {
+        let mut st = plock(&self.st);
+        st.sessions
+            .retain(|k, s| !(k.user == user && s.cs.same(cs)));
+        drop(st);
+        close_people(cs.clone());
+    }
+
+    /// `DropClient`: closes the person's people sessions of one AI client.
+    pub fn drop_client(&self, user: &str, client: &str) {
+        self.drop_matching(|k| k.user == user && k.client == client);
+    }
+
+    /// `DropUser`: closes the person's people sessions.
+    pub fn drop_user(&self, user: &str) {
+        self.drop_matching(|k| k.user == user);
+    }
+
+    fn drop_matching(&self, f: impl Fn(&SKey) -> bool) {
+        let mut gone = Vec::new();
+        {
+            let mut st = plock(&self.st);
+            let keys: Vec<SKey> = st.sessions.keys().filter(|k| f(k)).cloned().collect();
+            for k in keys {
+                if let Some(s) = st.sessions.remove(&k) {
+                    gone.push(s.cs);
+                }
+            }
+        }
+        gone.into_iter().for_each(close_people);
+    }
+
+    /// `Close`: closes every session; `people` refuses from then on.
+    pub fn close(&self) {
+        let gone: Vec<ClientSession> = {
+            let mut st = plock(&self.st);
+            st.closed = true;
+            std::iter::from_fn(|| st.sessions.pop_first().map(|(_, s)| s.cs)).collect()
+        };
+        gone.into_iter().for_each(close_people);
+    }
+
+    /// The pooled sessions (tests).
+    pub fn pooled(&self) -> usize {
+        plock(&self.st).sessions.len()
+    }
+}
+
+/// `sweepLocked`.
+fn sweep_locked(st: &mut PeopleSt) {
+    let now = std::time::Instant::now();
+    let old: Vec<SKey> = st
+        .sessions
+        .iter()
+        .filter(|(_, s)| now.saturating_duration_since(s.last_use) > PEOPLE_IDLE_TIMEOUT)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in old {
+        if let Some(s) = st.sessions.remove(&k) {
+            close_people(s.cs);
+        }
+    }
+}
+
+/// `headerRT`: the people client's requests, with only the MCP headers
+/// the SDK set (the six, `Last-Event-Id`, `Mcp-Param-*`) plus User-Agent
+/// and the four identity headers; Set-Cookie dropped; answers bounded to
+/// 16 MiB in total (`limitedBody`).
+struct PeopleRt {
+    endpoint: Url,
+    secret: Secret,
+    http: goclient::Client,
+    max_result: i64,
+    user: String,
+    client: String,
+    resource: String,
+    pool: Option<crate::limits::Pool>,
+}
+
+use crate::mcpsdk::client::ClientSession;
+use crate::mcpsdk::streamable_client::{
+    BoxFuture as RtFuture, RoundTrip, RtBody, RtError, RtResponse,
+};
+
+fn rt_text(t: &str) -> RtError {
+    RtError::Http(ClientError::Text(t.as_bytes().to_vec()))
+}
+
+impl RoundTrip for PeopleRt {
+    fn round_trip(
+        &self,
+        _method: &'static str,
+        req: Request,
+        deadline: Option<Instant>,
+    ) -> RtFuture<'static, Result<RtResponse, RtError>> {
+        let ok = req.url.string() == self.endpoint.string();
+        let mut header = Header::new();
+        for k in REQUEST_HEADERS
+            .iter()
+            .copied()
+            .chain([b"Last-Event-Id".as_slice()])
+        {
+            let v = req.header.values(k);
+            if !v.is_empty() {
+                header.insert_raw(k.to_vec(), v.to_vec());
+            }
+        }
+        for (k, v) in req.header.iter() {
+            let ck = gocompat::http::canonical_mime_header_key(k);
+            if ck.starts_with(b"Mcp-Param-") {
+                header.insert_raw(ck, v.clone());
+            }
+        }
+        header.set(b"User-Agent", b"portcullis-mcp-gate");
+        header.set(HEADER_USER, self.user.as_bytes());
+        header.set(HEADER_CLIENT, self.client.as_bytes());
+        header.set(HEADER_RESOURCE, self.resource.as_bytes());
+        let out = Request {
+            method: req.method,
+            url: req.url.clone(),
+            host: Vec::new(),
+            header,
+            secret_header: vec![goclient::SecretHeader::new(
+                HEADER_SECRET,
+                self.secret.expose().as_bytes(),
+            )],
+            body: req.body.clone(),
+        };
+        drop(req);
+        let (http, max, pool, user) = (
+            self.http.clone(),
+            self.max_result,
+            self.pool.clone(),
+            self.user.clone(),
+        );
+        Box::pin(async move {
+            if !ok {
+                return Err(rt_text("portcullis: unexpected Hub URL"));
+            }
+            let mut resp = http.send(out, deadline).await?;
+            resp.header.del(b"Set-Cookie");
+            resp.header.del(b"Set-Cookie2");
+            if resp.content_length > max {
+                return Err(rt_text("result too large"));
+            }
+            let sse = gocompat::strings::trim_space(&gocompat::strings::to_lower(
+                resp.header.get(b"Content-Type"),
+            ))
+            .starts_with(b"text/event-stream");
+            let mut body: Box<dyn RtBody> = Box::new(LimitedBody {
+                body: Box::new(resp.body),
+                left: u64::try_from(max).unwrap_or(0),
+                pending: None,
+            });
+            if let Some(p) = &pool {
+                body = crate::bridge::identity::pool_charge(body, p, sse, &user);
+            }
+            Ok(RtResponse {
+                status: resp.status,
+                header: resp.header,
+                body,
+            })
+        })
+    }
+}
+
+/// `limitedBody`: at most `left` bytes in total; past them (a read that
+/// finds nothing left) "result too large". Go's `Read` shortens the
+/// buffer to what is left, so the bytes up to the bound are handed on
+/// first (`pending` holds a chunk's tail past them, never returned).
+struct LimitedBody {
+    body: Box<dyn RtBody>,
+    left: u64,
+    pending: Option<()>,
+}
+
+impl RtBody for LimitedBody {
+    fn next_chunk(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> RtFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, ClientError>> {
+        Box::pin(async move {
+            if self.left == 0 || self.pending.is_some() {
+                return Err(ClientError::Text(b"result too large".to_vec()));
+            }
+            let Some(mut c) = self.body.next_chunk(deadline).await? else {
+                return Ok(None);
+            };
+            let n = u64::try_from(c.len()).unwrap_or(u64::MAX);
+            if n > self.left {
+                c.truncate(usize::try_from(self.left).unwrap_or(0));
+                self.pending = Some(());
+            }
+            self.left = self
+                .left
+                .saturating_sub(u64::try_from(c.len()).unwrap_or(u64::MAX));
+            Ok(Some(c))
+        })
+    }
+}

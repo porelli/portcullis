@@ -305,6 +305,15 @@ impl GateFile {
         super::file::encode(&self.file)
     }
 
+    /// Test hook (aggregate_test.go's changes to a decoded file, past the
+    /// validator: `Limits.Fanout = 10`, a resource's `Rule`). Only fields
+    /// the derived index doesn't hold (URLs, hosts, populations) may
+    /// change.
+    #[cfg(feature = "test-hooks")]
+    pub fn file_mut_for_tests(&mut self) -> &mut File {
+        &mut self.file
+    }
+
     /// Every resource, in the file's order.
     pub fn resources(&self) -> impl Iterator<Item = Res<'_>> {
         self.file

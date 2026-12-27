@@ -162,6 +162,7 @@ impl Bridge {
         call: Option<CallP>,
         ss: &Arc<ServerSession>,
         cursors: Option<&Cursors>,
+        prompt_name: Option<&str>,
     ) -> Result<ServerResult, Fail> {
         let caps = cs.initialize_result().and_then(|i| {
             i.capabilities.as_ref().map(|c| {
@@ -310,7 +311,10 @@ impl Bridge {
                 ))
             }
             "prompts/get" => {
-                let p = get_prompt_params(req);
+                // The aggregate's request carries the upstream's own name
+                // (Go's params copy with Name replaced).
+                let p =
+                    get_prompt_params(req).map(|(n, a)| (prompt_name.map_or(n, str::to_string), a));
                 let (Some((name, arguments)), true) = (p, has_prompts) else {
                     return Err(not_found());
                 };

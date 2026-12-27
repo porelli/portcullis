@@ -151,6 +151,15 @@ impl Admitted {
             token: Zeroizing::new(String::new()),
         }
     }
+
+    /// Tests only: the literal's `Methods` (the aggregate's tests hand it
+    /// `signin.TokenMethods(amr, f.Methods)`).
+    #[cfg(feature = "test-hooks")]
+    #[must_use]
+    pub fn with_methods_for_tests(mut self, methods: Methods) -> Admitted {
+        self.methods = methods;
+        self
+    }
 }
 
 /// `Check`'s outcome.
