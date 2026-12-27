@@ -1,16 +1,26 @@
 {
   "class": "agent-scrape-memory",
-  "rule": "final review B-I1: each agent scrape is charged to the process-wide governor as role link before it uses the memory: MAX_AGENT_BODY (4194304) before the dial, AGENT_PARSE_BOUND (50331648, tests/agent_alloc.rs's measured bound) more before the parse (one parse at a time, at most 2 scrapes at once, one gather in flight). A refused charge fails that agent's scrape: wg_link_agent_scrape_ok 0 for this gather (refused before the dial: no connection, no body read). Go charges nothing and scrapes every ready peer at once (each body up to 4 MiB plus its parse, uncharged under the 128 MiB limit). Each case runs tests/agent.rs's two_agents fixture (agent a answers portcullis_agent_up 1; agent b's certificate is a's, so b's scrape fails in Go too) with a governor whose link floor is link_floor and whose pool is pool (the other roles' floors 0); replayed by tests/agent.rs::deny_side_agent_scrape_memory_pinned, which requires each case's scrape_ok lines and dial count exactly and the link role's charge back at 0 after the gather. not_refused: the boundary, two bodies and one parse (58720256 bytes), where Rust answers as Go.",
+  "rule": "final review B-I1, final review 2 A-I1 / A-I2: each agent scrape is charged to the process-wide governor as role link before it uses the memory: AGENT_HANDSHAKE_CHARGE (131072, the TLS state) before the dial, then once the handshake is done a scrape place (at most 2 at once) and MAX_AGENT_BODY (4194304) more before the body is read, AGENT_PARSE_BOUND (50331648, tests/agent_alloc.rs's measured bound) more before the parse (one parse at a time, one gather in flight, the whole gather within AGENT_TIMEOUT from its start). After the parse the charge shrinks to the parsed families; the merge and the hand-off (Gatherers' copy, the encoded text and its gzip copy) are charged before the merge, and the charges stay with the families until /metrics has encoded its body; a /metrics that joined the gather in flight gets a copy charged first (or the shared families as their last holder). A refused charge fails the agents' scrapes it covers: wg_link_agent_scrape_ok 0 for this gather (the TLS charge refused: no dial; the body's: no body read). Go charges nothing and scrapes every ready peer at once (each body up to 4 MiB plus its parse, uncharged under the 128 MiB limit). Each case runs tests/agent.rs's two_agents fixture (agent a answers portcullis_agent_up 1; agent b's certificate is a's, so b's scrape fails in Go too) with a governor whose link floor is link_floor and whose pool is pool (the other roles' floors 0); replayed by tests/agent.rs::deny_side_agent_scrape_memory_pinned, which requires each case's scrape_ok lines and dial count exactly and the link role's charge back at 0 after the gather. not_refused: the boundary, two TLS states, two bodies and one parse (58982400 bytes), where Rust answers as Go.",
   "cases": [
     {
-      "name": "body_charge_refused_no_dial",
-      "link_floor": 4194303,
+      "name": "handshake_charge_refused_no_dial",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 131071,
       "pool": 0,
       "go": {"scrape_ok": {"a": 1, "b": 0}},
       "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 0}
     },
     {
+      "name": "body_charge_refused_no_body_read",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 4194303,
+      "pool": 0,
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 2}
+    },
+    {
       "name": "parse_charge_refused_after_the_body",
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
       "link_floor": 8388608,
       "pool": 0,
       "go": {"scrape_ok": {"a": 1, "b": 0}},
@@ -20,7 +30,8 @@
   "not_refused": [
     {
       "name": "two_bodies_and_one_parse_fit",
-      "link_floor": 58720256,
+      "test": "tests/agent.rs::deny_side_agent_scrape_memory_pinned",
+      "link_floor": 58982400,
       "pool": 0,
       "go": {"scrape_ok": {"a": 1, "b": 0}},
       "rust": {"scrape_ok": {"a": 1, "b": 0}, "dials": 2}

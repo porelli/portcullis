@@ -27,6 +27,7 @@
   },
   "cases": [
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "edge_header_stage_with_nothing_left",
       "at": "edge",
       "room": [],
@@ -34,6 +35,7 @@
       "rust": {"outcome": "reject", "reason": "busy", "close": "rst", "reply": ""}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "edge_header_permit_past_the_stage",
       "at": "edge",
       "room": ["header_stage_cost"],
@@ -41,6 +43,7 @@
       "rust": {"outcome": "reject", "reason": "busy", "close": "rst", "reply": ""}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "edge_session_past_the_permit",
       "at": "edge",
       "room": ["header_stage_cost", "header_permit_cost"],
@@ -48,6 +51,7 @@
       "rust": {"outcome": "reject", "reason": "busy", "close": "fin", "reply": ""}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "link_connect_past_one_stream",
       "at": "link_connect",
       "room": ["link_stream_cost"],
@@ -56,6 +60,7 @@
       "rust": {"outcome": "reject", "reason": "dial", "reply": "HTTP/1.1 502 Bad Gateway"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "link_netstack_socket_past_two",
       "at": "netstack",
       "role": "link",
@@ -65,6 +70,7 @@
       "rust": {"outcome": "reject", "error": "Refused"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "people_netstack_socket_past_two",
       "at": "netstack",
       "role": "people",
@@ -76,6 +82,7 @@
   ],
   "not_refused": [
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "edge_session_with_room",
       "at": "edge",
       "room": ["header_stage_cost", "header_permit_cost", "edge_session_charge"],
@@ -83,6 +90,7 @@
       "rust": {"outcome": "admit"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "netstack_socket_with_room",
       "at": "netstack",
       "role": "link",
@@ -92,6 +100,7 @@
       "rust": {"outcome": "admit", "error": "Timeout"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "link_alone_3072_streams",
       "at": "alone",
       "role": "link",
@@ -100,6 +109,7 @@
       "rust": {"outcome": "admit"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "people_alone_40_mib",
       "at": "alone",
       "role": "people",
@@ -108,6 +118,7 @@
       "rust": {"outcome": "admit"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "people_alone_40_mib_and_its_rx_boost",
       "at": "alone",
       "role": "people",
@@ -116,6 +127,7 @@
       "rust": {"outcome": "admit"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "edge_alone_every_bound",
       "at": "alone",
       "role": "edge",
@@ -131,6 +143,7 @@
       "rust": {"outcome": "admit"}
     },
     {
+      "test": "tests/governor.rs::deny_side_process_memory_budget_pinned",
       "name": "one_provider_at_1024_sessions_while_the_link_holds_half_the_pool",
       "at": "alone",
       "role": "edge",

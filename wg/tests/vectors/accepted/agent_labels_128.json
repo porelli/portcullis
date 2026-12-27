@@ -3,6 +3,7 @@
   "rule": "MAX_AGENT_LABELS = 128: an agent series with more than 128 label pairs (quantile / le aren't pairs) stops the parse at the 129th with expfmt::TOO_MANY_LABELS and that agent's scrape is refused (scrape_ok 0). Go has no cap: it parses the series. Each case is one series portcullis_agent_l{l0=\"v\",...} of labels pairs (plus extra, verbatim, inside the braces; type: a TYPE line before it); replayed by tests/agent.rs::agent_label_cap_128, which requires each case's parse_agent outcome exactly and Go's (the unlimited parse) to be ok. No oracle case has more than 128 labels (every oracle case's outcome is Go's).",
   "cases": [
     {
+      "test": "tests/agent.rs::agent_label_cap_128",
       "name": "129_pairs",
       "labels": 129,
       "extra": "",
@@ -10,6 +11,7 @@
       "rust": {"outcome": "refused", "error": "too_many_labels"}
     },
     {
+      "test": "tests/agent.rs::agent_label_cap_128",
       "name": "129_pairs_and_a_quantile",
       "labels": 129,
       "extra": ",quantile=\"0.5\"",
@@ -20,6 +22,7 @@
   ],
   "not_refused": [
     {
+      "test": "tests/agent.rs::agent_label_cap_128",
       "name": "128_pairs",
       "labels": 128,
       "extra": "",
@@ -27,6 +30,7 @@
       "rust": {"outcome": "ok"}
     },
     {
+      "test": "tests/agent.rs::agent_label_cap_128",
       "name": "128_pairs_and_a_quantile",
       "labels": 128,
       "extra": ",quantile=\"0.5\"",

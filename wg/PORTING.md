@@ -49,6 +49,35 @@ is history; the tables are frozen. What they proved stays pinned in Rust:
   CI wg-rust's `wg-rust.sh replay` builds with setup-go;
 - the ported Go tests stay as the Rust tests the table below names.
 
+## Shadow and canary (Task 22)
+
+The Rust wg ran beside, then instead of, the Go wg on the test server before
+the Go code was deleted. The shadow code (`wg shadow`, `wg shadow-tap`, the
+compose overlay) lived on a branch that is never merged.
+
+- **Phase A, passive shadow: 7 h, 0 disagreements.** The Rust `wg shadow`
+  ran next to the live Go wg (read-only mounts, no keys, its own metrics
+  network) and compared, every round, both sides' answers on each vpn.json /
+  link.json version the Hub published (accept or refuse, and the text), their
+  `/metrics` families and their status documents; the tap compared the edge
+  decisions on the traffic it captured in Go wg's network namespace. Final
+  reading: up 7 h, every vpn.json version (the last, 42) accepted by both and
+  agreeing, metrics and status comparisons all agreeing, tap counters
+  `builtin.agree_forwarded` 2 and `proxy_header.agrees` 2, no diff line in
+  either log. The link role was off on both sides (no worker on the test
+  server).
+- **Phase B, canary: switched 2026-12-25 22:34Z, ended 2026-12-27 06:10Z
+  (~31.6 h).** The Rust image served the test server's wg (Go kept as an image
+  to switch back to). 4 readings of the canary check (handshake, people
+  resolver A and AAAA, people GET, HTTP on 80; link skipped: no worker
+  joined), 0 failures, 0 restarts, `oom` false, peak memory ~4.3 MiB of the
+  128 MiB limit, `status` clean at each reading.
+- **The canary ended early by the user's ruling (2026-12-27)**, instead of
+  the plan's ≥ 3 days: "we can switch the Rust wg canary earlier. We don't
+  have other hosts to properly test the shadow mode". So the canary proved
+  ~31.6 h on one host with the link role off, not the 3 days the spec gated
+  the deletion on.
+
 ## gocompat base (G0)
 
 `rust-shared/gocompat/`, `forwarder/rust-vendor/gocompat/` and
@@ -489,7 +518,8 @@ Go's recorded head with exactly that line removed, SNI
   | chunk-size line | 4096 bytes, at most 16 hex digits, Go's wrapping size check | the same |
   | families / series per agent | 2000 / 20000, checked after the whole body is parsed | the same outcome (`MAX_AGENT_FAMILIES`, `MAX_AGENT_METRICS`), checked while parsing: a family counts at its first series (Go drops a family without one), every new series counts, a summary / histogram line reusing a series' labels doesn't; the parse stops at the first one past a cap |
   | labels per series | none | `MAX_AGENT_LABELS` 128 (deny side, `agent-labels-128`) |
-  | time per scrape | 5 s (`http.Client.Timeout`) | `AGENT_TIMEOUT` 5 s over dial, handshake, head, body and parse (the parse runs in `spawn_blocking`, so a slow parse can't stall the runtime) |
+  | label pairs per body | none | `MAX_AGENT_LABEL_PAIRS` 131 072 over all its series (deny side, `agent-label-pairs`) |
+  | time per scrape | 5 s (`http.Client.Timeout`), every scrape started at once | `AGENT_TIMEOUT` 5 s from the gather's start over dial, handshake, the wait for a place, head, body and parse, every scrape started at once: the whole gather ends within it (the parse runs in `spawn_blocking`, so a slow parse can't stall the runtime; `agent-scrape-memory`) |
   | intermediates the server sends | Go's path builder (no fixed cap) | `MAX_INTERMEDIATES` 4, one candidate per issuer name (deny side, `agent-tls-chain-extra`) |
 
 - **Linear parse.** The duplicate-label check is an incremental set (Go's
@@ -501,7 +531,10 @@ Go's recorded head with exactly that line removed, SNI
   forbids `unsafe`, so no counting allocator): bound 48 MiB, worst
   measured 32 MiB (a body of ~230k TYPE-only families, which Go keeps
   too until it drops them at the end), the uncapped series body 336 MiB
-  against 4 MiB capped.
+  against 4 MiB capped. Final review 2 A-M1 added the densest bodies
+  (many labels on many series, `agent-label-pairs`): measured on the
+  Linux suite, and their `families_bytes` checked under the bound on
+  every platform.
 - **Non-IPv4 peers.** linkdoc accepts only an unzoned IPv4 worker address
   (Go linkdoc.go:174's check), so a ready peer always has one; `gather`
   still gives a peer without one `scrape_ok` 0 rather than skipping it.
@@ -1890,40 +1923,96 @@ Task 10 (the edge):
     `the_pin_holds_the_governor_constants` fails on a stale pin) and
     `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`.
 - **`agent-scrape-memory`** (final review B-I1, controller ruling
-  2026-12-24).
+  2026-12-24; final review 2 A-I1 / A-I2).
   - *Input:* an agent scrape while the governor has no room for its
-    charge (role link): `MAX_AGENT_BODY` (4 MiB) before the dial, then
-    `AGENT_PARSE_BOUND` (48 MiB, `tests/agent_alloc.rs`'s measured
-    `BOUND`) before the parse.
+    charge (role link): `AGENT_HANDSHAKE_CHARGE` (128 KiB, the TLS state)
+    before the dial, `MAX_AGENT_BODY` (4 MiB) once the handshake is done,
+    then `AGENT_PARSE_BOUND` (48 MiB, `tests/agent_alloc.rs`'s measured
+    `BOUND`) before the parse; and the merge's and hand-off's estimate
+    before the agents' families are merged.
   - *Go:* scrapes every ready peer at once, each body up to 4 MiB plus a
     parse of up to ~32-48 MiB, all uncharged; two Prometheus jobs gather
-    at once.
+    at once; the merged families and the encoded `/metrics` text are
+    uncharged too.
   - *Rust:* one gather in flight (a concurrent `/metrics` waits for it and
-    gets its families: no observable change), at most 2 scrapes at once
-    (`MAX_AGENT_SCRAPES`; a scrape's timeout starts once it has a place),
-    one parse at a time; a refused charge fails that agent's scrape for
-    this gather: `wg_link_agent_scrape_ok{server} 0` (refused before the
-    dial: no connection, no body read). After the parse the charge shrinks
-    to the parsed families' estimated size (`families_bytes`) and is held
-    until the merge. The charges travel in the parse's blocking task, so
-    they come back when it ends on every path (success, error, timeout,
-    a panic in the parser).
+    gets its families: no observable change). Every scrape starts at once
+    and the whole gather has one deadline, `AGENT_TIMEOUT` (5 s) from its
+    start, as Go's `Client.Timeout` on scrapes started together: a gather
+    never takes longer than that plus the merge, whatever the hanging or
+    powered-off workers (A-I2, parked P-FR5: with places taken before the
+    timeout started, three hanging workers held wg's `/metrics` past
+    Prometheus' 10 s scrape timeout). Dials and handshakes hold only their
+    TLS charge and run in parallel as Go's; a scrape takes a place (at
+    most 2 reading a body, `MAX_AGENT_SCRAPES`) once its handshake is
+    done, one parse at a time. A scrape still waiting at the deadline (for
+    its dial, its handshake, a place or the parse) fails: scrape_ok 0. So
+    two workers that complete the handshake and then never answer hold
+    both places until the deadline, and the other agents of that gather
+    get scrape_ok 0 (fail closed; Go would read them). A refused charge
+    fails that agent's scrape for this gather:
+    `wg_link_agent_scrape_ok{server} 0` (the TLS charge refused: no dial;
+    the body's: no body read). After the parse the charge shrinks to the
+    parsed families' estimated size (`families_bytes`: capacities, each
+    allocation as glibc's allocator holds it, at least 32 bytes). Before
+    the merge the merge's headroom (each series' `server` pair, the lists'
+    appends) and the hand-off's (`Gatherers`' merged copy, the encoded
+    text at most 4 × the bodies plus the `server` labels, its gzip copy)
+    are charged; after it every charge is set to the merged families' size
+    plus the hand-off and travels with them in `Gathered::hold` through
+    `Gatherers` until `prom::handler` has encoded the body (A-I1: they
+    were given back at the merge). A `/metrics` that joined the gather in
+    flight takes the shared families as their last holder, else its copy
+    is charged first (refused: every agent's scrape_ok 0). Any refused
+    merge charge: every agent's scrape_ok 0. The scrape's charges travel
+    in the parse's blocking task, so they come back when it ends on every
+    path (success, error, timeout, a panic in the parser). Residual: the
+    encoded body itself, once the handler has returned it, is written to
+    Prometheus uncharged (it is at most the text the charge covered).
   - *Why:* fail closed on memory under the 128 MiB limit. Ruling on the
-    split charge (the fixer's, within B-I1): two whole charges (2 × 52
+    split charge (the fixer's, within B-I1): two whole charges (2 × 52.1
     MiB) never fit the link floor + pool (8 + 62.375 MiB), so charging the
     whole 52 MiB before each scrape would refuse every second agent of a
-    gather; the body charge first and the parse's after, one parse at a
-    time, keeps every byte charged before it is used and lets two scrapes
-    (56 MiB) run.
-  - *Pinned:* `tests/vectors/accepted/agent_scrape_memory.json` (2
-    refused cases: the body charge refused, no dial; the parse charge
-    refused after the body; `not_refused`: two bodies and one parse fit),
-    replayed by `tests/agent.rs::deny_side_agent_scrape_memory_pinned`;
-    `scrape_charges_held_and_refunded_on_every_path` (at most 2 × 4 MiB
-    charged while four hanging agents are scraped in two waves, 0 after a
-    success, a failed handshake, a parser panic through the test hook
-    `gather::set_parse_panic`, timeouts) and
-    `concurrent_gathers_share_one_flight`.
+    gather; the TLS charge first, the body's and the parse's after, one
+    parse at a time, keeps every byte charged before it is used and lets
+    two scrapes (56.25 MiB) run.
+  - *Pinned:* `tests/vectors/accepted/agent_scrape_memory.json` (3
+    refused cases: the TLS charge refused, no dial; the body charge
+    refused after the handshake; the parse charge refused after the body;
+    `not_refused`: two TLS states, two bodies and one parse fit), replayed
+    by `tests/agent.rs::deny_side_agent_scrape_memory_pinned`;
+    `scrape_charges_held_and_refunded_on_every_path` (hanging dials hold
+    only their TLS charge and end at the deadline; three agents hanging
+    after the handshake hold at most 2 × (TLS + body) + TLS and end at the
+    same deadline; 0 after a success, a failed handshake, a parser panic
+    through the test hook `gather::set_parse_panic`, timeouts),
+    `hanging_workers_never_stall_the_gather` (five workers whose dials
+    never complete and one good one: the gather ends within
+    `AGENT_TIMEOUT` + 0.8 s, the good one scrape_ok 1),
+    `agent_charge_held_until_encoded` (the link role's use stays > 0
+    through `Gatherers` and the encoding, 0 once the `Gathered` is
+    dropped and after `prom::handler`), `joined_gathers_hold_their_own_charge`
+    and `concurrent_gathers_share_one_flight`.
+- **`agent-label-pairs`** (final review 2 A-M1).
+  - *Input:* an agent body whose series hold more than 131 072 label
+    pairs together (counted when a series is new; `quantile` / `le`
+    aren't pairs, and a summary / histogram line reusing a series adds
+    none).
+  - *Go:* no cap.
+  - *Rust:* `MAX_AGENT_LABEL_PAIRS` = 131 072; the parse stops at the
+    series past it with `expfmt::TOO_MANY_LABEL_PAIRS` and the agent's
+    scrape is refused.
+  - *Why:* without it the densest bodies within the other caps (19 000
+    series × 30 short labels, 4 700 × 128) fit 4 MiB and keep about 50-70
+    MiB of parsed families, past `AGENT_PARSE_BOUND` (48 MiB), so the
+    parse charge would under-cover them. The Hub's agent puts at most 2
+    labels on a series, so its 20 000 series hold at most 40 000.
+  - *Pinned:* `tests/vectors/accepted/agent_label_pairs.json` (1 025 ×
+    128 and 4 370 × 30 refused; `not_refused`: 1 024 × 128 and 4 369 ×
+    30), replayed by `tests/agent.rs::agent_label_pair_cap`;
+    `tests/agent_alloc.rs` measures the densest bodies (both refused
+    shapes up to the refusal, and the densest within every cap: 1 024 ×
+    128, 4 369 × 30, 20 000 × 6) under the bound and checks their
+    `families_bytes` under it on every platform.
 - **`resolver-inflight-cap`** (final review B-I2, controller ruling
   2026-12-24).
   - *Input:* a UDP query to the people resolver while 256 queries are in
@@ -3692,9 +3781,8 @@ for the controller, ruling Q2 as overridden), the people tunnel through
 the edge to the fake Traefik with the kernel client. Floors: Rust bulk ≥
 50 % of Go's each way, Rust p99 ≤ 2 × Go's, `oom_kill` 0, every one of the
 1024 edge connections admitted when Go admits them. The step summary and
-`wg-replay-perf.json` carry the run's table; the CI run's numbers go here
-once the controller has run the job. When Go itself dies after it started
-and handshook (OOM-killed, or gone), every floor Go has no value for is
+`wg-replay-perf.json` carry the run's table. When Go itself dies after it
+started and handshook (OOM-killed, or gone), every floor Go has no value for is
 `no_baseline` (`go_failed: <why>`), neither a pass nor a miss; the exit
 code then rests on the floors with a baseline and the Rust absolutes,
 which always count: alive, no error, oom_kill 0, all 1024 edge

@@ -64,8 +64,77 @@ fn fill(prefix: &str, line: impl Fn(usize) -> String) -> Vec<u8> {
 /// use memory the scrape's charge doesn't cover.
 const BOUND: u64 = agent::gather::AGENT_PARSE_BOUND as u64;
 
+/// `series` lines of `labels` short label pairs each (two-letter names,
+/// the values `v`; the first value tells the series apart).
+fn dense(series: usize, labels: usize, v: &str) -> Vec<u8> {
+    let name = |i: usize| {
+        let a = b"abcdefghijklmnopqrstuvwxyz";
+        format!("{}{}", a[i / 26] as char, a[i % 26] as char)
+    };
+    let mut b = String::new();
+    for s in 0..series {
+        let mut ls = vec![format!("{}=\"{s}\"", name(0))];
+        ls.extend((1..labels).map(|i| format!("{}=\"{v}\"", name(i))));
+        b.push_str(&format!("a{{{}}} 1\n", ls.join(",")));
+    }
+    b.into_bytes()
+}
+
+/// The densest bodies (final review 2 A-M1): what a successful parse
+/// keeps is largest with the series cap and many labels per series
+/// together. 19 000 × 30 and 4 700 × 128 fit a 4 MiB body but pass
+/// `MAX_AGENT_LABEL_PAIRS` (they would keep ~50-70 MiB): refused, the
+/// peak measured up to the refusal; the densest bodies within every cap
+/// parse, their families within the bound as `families_bytes` counts
+/// them. (name, body, parses)
+fn dense_cases() -> Vec<(&'static str, Vec<u8>, bool)> {
+    let pairs = agent::MAX_AGENT_LABEL_PAIRS;
+    vec![
+        ("19000 series x 30 labels", dense(19_000, 30, "v"), false),
+        ("4700 series x 128 labels", dense(4_700, 128, ""), false),
+        ("densest x 30 labels", dense(pairs / 30, 30, "v"), true),
+        ("densest x 128 labels", dense(pairs / 128, 128, "v"), true),
+        (
+            "series cap x 6 labels",
+            dense(
+                agent::MAX_AGENT_METRICS,
+                pairs / agent::MAX_AGENT_METRICS,
+                "v",
+            ),
+            true,
+        ),
+    ]
+}
+
+/// The dense cases' outcomes and `families_bytes` (every platform).
+fn check_dense() {
+    for (name, body, ok) in dense_cases() {
+        assert!(
+            body.len() <= agent::MAX_AGENT_BODY,
+            "{name}: {}",
+            body.len()
+        );
+        match parse_agent(&body) {
+            Ok(fams) => {
+                assert!(ok, "{name}: parsed past the pair cap");
+                let n = agent::gather::families_bytes(&fams);
+                eprintln!("{name}: families_bytes {} KiB", n >> 10);
+                assert!(
+                    (n as u64) < BOUND,
+                    "{name}: the families keep {n} bytes (bound {BOUND})"
+                );
+            }
+            Err(e) => {
+                assert!(!ok, "{name}: {e}");
+                assert_eq!(e, expfmt::TOO_MANY_LABEL_PAIRS, "{name}");
+            }
+        }
+    }
+}
+
 #[test]
 fn capped_parse_peak_memory() {
+    check_dense();
     if !std::path::Path::new("/proc/self/clear_refs").exists() {
         eprintln!("SKIP: no /proc/self/clear_refs (not Linux): peak memory not measured");
         return;
@@ -98,6 +167,8 @@ fn capped_parse_peak_memory() {
         // Many labels on one series: refused at label 129.
         ("many labels", fill("a{", |i| format!("l{i}=\"\","))),
     ];
+    let mut cases = cases;
+    cases.extend(dense_cases().into_iter().map(|(n, b, _)| (n, b)));
     let mut report = Vec::new();
     let mut worst = 0;
     for (name, body) in &cases {

@@ -57,20 +57,14 @@ fn vectors(name: &str) -> Value {
     serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
-/// Every pinned case of the accepted files whose name starts with `prefix`:
-/// case name → the pinned case.
-fn pins(prefix: &str) -> HashMap<String, Value> {
-    let dir = format!("{}/tests/vectors/accepted", env!("CARGO_MANIFEST_DIR"));
+/// Every pinned case of the accepted files `files` (each named whole,
+/// `accepted/<file>`, so `vectors_manifest.rs` finds the pins a test
+/// reads): case name → the pinned case.
+fn pins(files: &[&str]) -> HashMap<String, Value> {
     let mut out = HashMap::new();
-    let mut names: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.starts_with(prefix) && n.ends_with(".json"))
-        .collect();
-    names.sort();
-    for n in names {
-        let name = format!("accepted/{}", n.strip_suffix(".json").unwrap());
-        let v: Value = serde_json::from_slice(&vector_files::bytes(&name)).unwrap();
+    for &n in files {
+        assert!(n.starts_with("accepted/"), "{n}");
+        let v: Value = serde_json::from_slice(&vector_files::bytes(n)).unwrap();
         for c in v["cases"].as_array().unwrap() {
             let name = c["name"].as_str().unwrap().to_string();
             assert!(
@@ -176,7 +170,7 @@ fn canon(fams: &BTreeMap<String, Family>) -> String {
 #[test]
 fn expfmt_parse_vectors() {
     let v = vectors("expfmt_parse");
-    let pinned = pins("expfmt_");
+    let pinned = pins(&["accepted/expfmt_help_not_utf8"]);
     let mut seen = 0;
     for c in v["cases"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();
@@ -219,7 +213,8 @@ async fn agent_body(resp: &[u8], chunk: usize) -> Result<Vec<u8>, String> {
 #[tokio::test]
 async fn agent_response_framing_vectors() {
     let v = vectors("agent_gather");
-    let pinned = pins("agent_http_");
+    // No framing case is pinned (the head cap's pins are gather cases).
+    let pinned = pins(&[]);
     let mut seen = 0;
     for (i, c) in v["framing"].as_array().unwrap().iter().enumerate() {
         let input = input_of(c);
@@ -336,6 +331,62 @@ fn agent_label_cap_128() {
         }
     }
     assert_eq!(n, 4);
+}
+
+/// `agent-label-pairs` (accepted/agent_label_pairs.json, final review 2
+/// A-M1): more than MAX_AGENT_LABEL_PAIRS label pairs over the body's
+/// series refuse the scrape; Go parses them.
+#[test]
+fn agent_label_pair_cap() {
+    assert_eq!(agent::MAX_AGENT_LABEL_PAIRS, 131072);
+    let body = |series: usize, labels: usize| {
+        let mut b = String::new();
+        for s in 0..series {
+            let mut ls = vec![format!("l0=\"{s}\"")];
+            ls.extend((1..labels).map(|i| format!("l{i}=\"v\"")));
+            b.push_str(&format!("portcullis_agent_p{{{}}} 1\n", ls.join(",")));
+        }
+        b
+    };
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/agent_label_pairs")).unwrap();
+    assert_eq!(pin["class"], "agent-label-pairs");
+    let mut n = 0;
+    for key in ["cases", "not_refused"] {
+        for c in pin[key].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let b = body(
+                c["series"].as_u64().unwrap() as usize,
+                c["labels"].as_u64().unwrap() as usize,
+            );
+            assert!(
+                b.len() <= agent::MAX_AGENT_BODY,
+                "{name}: {} bytes",
+                b.len()
+            );
+            assert_eq!(c["go"]["outcome"], "ok", "{name}");
+            assert!(expfmt::parse_text(b.as_bytes()).is_ok(), "{name}");
+            let got = agent::gather::parse_agent(b.as_bytes());
+            match c["rust"]["outcome"].as_str().unwrap() {
+                "ok" => assert!(got.is_ok(), "{name}: {:?}", got.err()),
+                "refused" => {
+                    assert_eq!(c["rust"]["error"], "too_many_label_pairs", "{name}");
+                    assert_eq!(got.unwrap_err(), expfmt::TOO_MANY_LABEL_PAIRS, "{name}");
+                }
+                o => panic!("{name}: {o}"),
+            }
+            assert_eq!(key == "cases", c["rust"]["outcome"] == "refused", "{name}");
+            n += 1;
+        }
+    }
+    assert_eq!(n, 4);
+    // A summary's lines reusing one series add no pairs.
+    let mut s = String::from("# TYPE q summary\n");
+    for _ in 0..140_000 {
+        s.push_str("q{k=\"1\",quantile=\"1\"} 1\n");
+    }
+    assert!(s.len() <= agent::MAX_AGENT_BODY);
+    assert!(agent::gather::parse_agent(s.as_bytes()).is_ok());
 }
 
 /// The caps stop the parse as soon as they are passed, with Go's
@@ -971,7 +1022,16 @@ async fn run_tls_case(v: &Value, c: &Value) -> (String, Arc<Mutex<Seen>>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_tls_vectors() {
     let v = vectors("agent_tls");
-    let pinned = pins("agent_tls_");
+    let pinned = pins(&[
+        "accepted/agent_tls_algorithms",
+        "accepted/agent_tls_chain_extra",
+        "accepted/agent_tls_client_key",
+        "accepted/agent_tls_eku_any",
+        "accepted/agent_tls_kx_groups",
+        "accepted/agent_tls_leaf_in_pool",
+        "accepted/agent_tls_leaf_is_ca",
+        "accepted/agent_tls_name_constraints",
+    ]);
     let mut seen_pins = 0;
     let mut diffs = Vec::new();
     for c in v["cases"].as_array().unwrap() {
@@ -1306,7 +1366,11 @@ fn check_gather(name: &str, outs: &[GatherOut], want: &Value, pin: Option<&Value
 
 async fn gather_vectors(forgery: bool) {
     let v = vectors("agent_gather");
-    let pinned = pins("agent_body_");
+    let pinned = pins(&[
+        "accepted/agent_body_content_encoding",
+        "accepted/agent_body_help_not_utf8",
+        "accepted/agent_body_http_head_1mib",
+    ]);
     let mut ran = 0;
     let mut used = 0;
     let mut failures = Vec::new();
@@ -1738,8 +1802,9 @@ fn link_only(floor: usize, pool: usize) -> Arc<Governor> {
 }
 
 /// `agent-scrape-memory` (accepted/agent_scrape_memory.json): a refused
-/// charge gives that agent scrape_ok 0, before the dial when the body's
-/// bytes don't fit; every charge is back after the gather.
+/// charge gives that agent scrape_ok 0, before the dial when the TLS
+/// state's bytes don't fit, before the body is read when its bytes don't;
+/// every charge is back after the gather.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deny_side_agent_scrape_memory_pinned() {
     let pin: Value =
@@ -1792,7 +1857,7 @@ async fn deny_side_agent_scrape_memory_pinned() {
             n += 1;
         }
     }
-    assert_eq!(n, 3);
+    assert_eq!(n, 4);
 }
 
 /// A link whose dials never complete.
@@ -1858,8 +1923,38 @@ async fn scrape_charges_held_and_refunded_on_every_path() {
     g.gate.set_parse_panic(false);
     assert_eq!(got[0], "wg_link_agent_scrape_ok{server=a} 0");
     assert_eq!(gov.used(Role::Link), 0, "panic path");
-    // Timeouts: four agents that never answer, two at a time.
+    let hs = agent::gather::AGENT_HANDSHAKE_CHARGE;
+    // Timeouts: four agents whose dials never complete hold their TLS
+    // charge only, no place, and all end at the one deadline.
     let g = mk(hanging_agents(4), Duration::from_millis(600));
+    let (got, max, took) = sampled(&gov, g).await;
+    assert_eq!(got.len(), 4);
+    assert!(got.iter().all(|l| l.ends_with(" 0")), "{got:?}");
+    assert_eq!(max, 4 * hs, "hanging dials: their TLS charges only");
+    assert!(took < Duration::from_millis(1100), "one deadline: {took:?}");
+    assert_eq!(gov.used(Role::Link), 0, "timeout path (dials)");
+    // Three agents that complete the handshake and never answer: two hold
+    // a place and their body's charge, the third waits for a place with
+    // its TLS charge; all end at the one deadline (A-I2).
+    let g = mk(
+        hanging_after_handshake(&v).await,
+        Duration::from_millis(600),
+    );
+    let (got, max, took) = sampled(&gov, g).await;
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().all(|l| l.ends_with(" 0")), "{got:?}");
+    assert_eq!(
+        max,
+        agent::gather::MAX_AGENT_SCRAPES * (hs + agent::MAX_AGENT_BODY) + hs,
+        "places × (TLS + body) + the waiting TLS charge"
+    );
+    assert!(took < Duration::from_millis(1100), "one deadline: {took:?}");
+    assert_eq!(gov.used(Role::Link), 0, "timeout path (bodies)");
+}
+
+/// The gather's scrape_ok lines, the most the link role had charged
+/// meanwhile and how long it took.
+async fn sampled(gov: &Arc<Governor>, g: Arc<AgentGatherer>) -> (Vec<String>, usize, Duration) {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sampler = {
         let (gov, stop) = (gov.clone(), stop.clone());
@@ -1876,15 +1971,185 @@ async fn scrape_charges_held_and_refunded_on_every_path() {
     let got = scrape_ok_lines(g).await;
     let took = t0.elapsed();
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let max = sampler.join().unwrap();
-    assert_eq!(got.len(), 4);
-    assert!(got.iter().all(|l| l.ends_with(" 0")), "{got:?}");
-    assert_eq!(max, 2 * agent::MAX_AGENT_BODY, "scrapes at once × body");
-    assert!(
-        took >= Duration::from_millis(1200),
-        "not two waves: {took:?}"
+    (got, sampler.join().unwrap(), took)
+}
+
+/// Agents a, b and c (their own certificates) that complete the
+/// handshake, read the request and never answer.
+async fn hanging_after_handshake(v: &Value) -> Arc<TestLink> {
+    let mut addrs = HashMap::new();
+    let mut peers = Vec::new();
+    for (i, id) in ["a", "b", "c"].into_iter().enumerate() {
+        let s = serve_agent(agent_server_config(v, id, false), Mode::Hang, Vec::new()).await;
+        let ip = Ipv4Addr::new(10, 214, 0, 30 + i as u8);
+        addrs.insert(ip, s.addr);
+        peers.push(format!(
+            r#"{{"id":"{id}","public_key":"{}","ip":"{ip}","state":"ready"}}"#,
+            base64::std_encode(&[40 + i as u8; 32])
+        ));
+    }
+    let doc = format!(
+        r#"{{"version":1,"written_at":"2026-12-01T00:00:00Z","subnet":"10.214.0.0/24","peers":[{}],"relays":[]}}"#,
+        peers.join(",")
     );
-    assert_eq!(gov.used(Role::Link), 0, "timeout path");
+    let d = Arc::new(linkdoc::parse(doc.as_bytes()).unwrap());
+    Arc::new(TestLink {
+        live: Mutex::new(Some(d.clone())),
+        cur: Mutex::new(Some(d)),
+        addrs,
+    })
+}
+
+/// A link whose listed agents answer through `inner` and whose other
+/// ready peers' dials never complete (powered-off workers).
+struct SomeHang {
+    inner: Arc<TestLink>,
+    doc: Arc<Doc>,
+}
+
+impl AgentLink for SomeHang {
+    fn docs(&self) -> (Option<Arc<Doc>>, Option<Arc<Doc>>) {
+        (Some(self.doc.clone()), Some(self.doc.clone()))
+    }
+    fn dial(&self, to: SocketAddrV4) -> DialFuture {
+        if self.inner.addrs.contains_key(to.ip()) {
+            return self.inner.dial(to);
+        }
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Final review 2 A-I2 (parked P-FR5): five workers that never answer
+/// the dial don't stall the gather past the timeout (Prometheus' scrape
+/// timeout is 10 s): the gather ends at AGENT_TIMEOUT from its start and
+/// the good agent's scrape_ok is 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hanging_workers_never_stall_the_gather() {
+    let v = vectors("agent_gather");
+    let (good, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let mut peers = vec![format!(
+        r#"{{"id":"a","public_key":"{}","ip":"10.214.0.10","state":"ready"}}"#,
+        base64::std_encode(&[1u8; 32])
+    )];
+    for i in 0..5u8 {
+        peers.push(format!(
+            r#"{{"id":"h{i}","public_key":"{}","ip":"10.214.0.{}","state":"ready"}}"#,
+            base64::std_encode(&[60 + i; 32]),
+            20 + i
+        ));
+    }
+    let doc = format!(
+        r#"{{"version":1,"written_at":"2026-12-01T00:00:00Z","subnet":"10.214.0.0/24","peers":[{}],"relays":[]}}"#,
+        peers.join(",")
+    );
+    let link = Arc::new(SomeHang {
+        inner: good,
+        doc: Arc::new(linkdoc::parse(doc.as_bytes()).unwrap()),
+    });
+    let gov = Governor::new();
+    // Timeout zero: AGENT_TIMEOUT, the production value.
+    let g = Arc::new(AgentGatherer::new(
+        link,
+        cert,
+        key,
+        ca,
+        Duration::ZERO,
+        ScrapeGate::new(Some(gov.clone())),
+    ));
+    let t0 = std::time::Instant::now();
+    let got = scrape_ok_lines(g).await;
+    let took = t0.elapsed();
+    let mut want = vec!["wg_link_agent_scrape_ok{server=a} 1".to_string()];
+    want.extend((0..5).map(|i| format!("wg_link_agent_scrape_ok{{server=h{i}}} 0")));
+    assert_eq!(got, want);
+    assert!(
+        took >= agent::AGENT_TIMEOUT && took < agent::AGENT_TIMEOUT + Duration::from_millis(800),
+        "the gather took {took:?} (AGENT_TIMEOUT {:?})",
+        agent::AGENT_TIMEOUT
+    );
+    assert_eq!(gov.used(Role::Link), 0);
+}
+
+/// Final review 2 A-I1: the agent families stay charged to the link role
+/// through `Gatherers`' merge and their encoding; the charge goes only
+/// with the `Gathered` (prom::handler drops it once the body is encoded).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_charge_held_until_encoded() {
+    let v = vectors("agent_gather");
+    let (link, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let gov = Governor::new();
+    let agent_g: Arc<dyn Gatherer> = Arc::new(AgentGatherer::new(
+        link,
+        cert,
+        key,
+        ca,
+        Duration::from_secs(5),
+        ScrapeGate::new(Some(gov.clone())),
+    ));
+    let reg = Arc::new(Registry::new());
+    let all = Arc::new(Gatherers(vec![reg, agent_g]));
+    let gov2 = gov.clone();
+    tokio::task::spawn_blocking(move || {
+        let got = all.gather();
+        assert!(!got.hold.is_empty(), "the merge kept the agent's hold");
+        let held = gov2.used(Role::Link);
+        assert!(held > 0, "families uncharged after the merge");
+        let mut sink = prom::expose::Sink::default();
+        for f in &got.families {
+            prom::expose::encode("text/plain; version=0.0.4; charset=utf-8", f, &mut sink)
+                .unwrap();
+        }
+        assert!(String::from_utf8_lossy(&sink.body)
+            .contains("portcullis_agent_up{server=\"a\"} 1"));
+        assert_eq!(gov2.used(Role::Link), held, "charged until the body exists");
+        drop(got);
+        assert_eq!(gov2.used(Role::Link), 0, "given back with the Gathered");
+        // Through the handler: charged inside, nothing left once it has
+        // the body.
+        let r = prom::handler(&*all, &Header::new(), b"");
+        assert_eq!(gov2.used(Role::Link), 0);
+        let wg::gocompat::http::Body::Plain(body) = r.answer.body else {
+            panic!("not a plain body")
+        };
+        assert!(String::from_utf8_lossy(&body).contains("wg_link_agent_scrape_ok{server=\"a\"} 1"));
+    })
+    .await
+    .unwrap();
+}
+
+/// A-I1: a `/metrics` that joined the flight in the air gets a charged
+/// copy (or the shared families themselves as their last holder), never
+/// an uncharged one: both results hold a charge until dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn joined_gathers_hold_their_own_charge() {
+    let v = vectors("agent_gather");
+    let (_l, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let gov = Governor::new();
+    let g = Arc::new(AgentGatherer::new(
+        hanging_agents(2),
+        cert,
+        key,
+        ca,
+        Duration::from_millis(500),
+        ScrapeGate::new(Some(gov.clone())),
+    ));
+    let g1 = g.clone();
+    let first = tokio::task::spawn_blocking(move || g1.gather());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let g2 = g.clone();
+    let second = tokio::task::spawn_blocking(move || g2.gather());
+    let (a, b) = (first.await.unwrap(), second.await.unwrap());
+    assert_eq!(a.families, b.families);
+    assert!(
+        !a.hold.is_empty() && !b.hold.is_empty(),
+        "an uncharged copy"
+    );
+    let both = gov.used(Role::Link);
+    drop(a);
+    let one = gov.used(Role::Link);
+    assert!(one > 0 && one < both, "{one} of {both}");
+    drop(b);
+    assert_eq!(gov.used(Role::Link), 0);
 }
 
 /// B-I1 (a): a /metrics while a gather is in flight shares it: one

@@ -237,6 +237,8 @@ struct Parser<'a> {
     /// Families with a series so far (Go keeps only those) and series.
     n_families: usize,
     n_series: usize,
+    /// Label pairs of the series so far.
+    n_pairs: usize,
     current_labels: Option<BTreeMap<String, String>>,
     summaries: HashMap<u64, usize>,
     current_quantile: f64,
@@ -262,6 +264,9 @@ pub struct Limits {
     pub series: usize,
     /// Label pairs of one series (`quantile` / `le` not counted).
     pub labels: usize,
+    /// Label pairs of all the series together (counted when a series is
+    /// new: a summary / histogram line reusing a series adds none).
+    pub pairs: usize,
 }
 
 impl Limits {
@@ -269,6 +274,7 @@ impl Limits {
         families: usize::MAX,
         series: usize::MAX,
         labels: usize::MAX,
+        pairs: usize::MAX,
     };
 }
 
@@ -276,6 +282,8 @@ impl Limits {
 pub const TOO_MANY_METRICS: &str = "expfmt: too many metrics";
 /// The error past [`Limits::labels`].
 pub const TOO_MANY_LABELS: &str = "expfmt: too many labels on one series";
+/// The error past [`Limits::pairs`].
+pub const TOO_MANY_LABEL_PAIRS: &str = "expfmt: too many label pairs";
 
 /// `TextToMetricFamilies` on `input`: the families by name, or Go's error
 /// text (`text format parsing error in line N: …`), [`PANIC`] or
@@ -285,7 +293,8 @@ pub fn parse_text(input: &[u8]) -> Result<BTreeMap<String, Family>, String> {
 }
 
 /// [`parse_text`] that fails as soon as a [`Limits`] bound is passed
-/// ([`TOO_MANY_METRICS`], [`TOO_MANY_LABELS`]). Within the family and
+/// ([`TOO_MANY_METRICS`], [`TOO_MANY_LABELS`], [`TOO_MANY_LABEL_PAIRS`]).
+/// Within the family and
 /// series bounds the answer is `parse_text`'s; past them Go's scrape
 /// refuses too (its counts only grow), so only the refusal comes sooner.
 pub fn parse_text_limited(
@@ -310,6 +319,7 @@ pub fn parse_text_limited(
         limits,
         n_families: 0,
         n_series: 0,
+        n_pairs: 0,
         current_labels: None,
         summaries: HashMap::new(),
         current_quantile: f64::NAN,
@@ -585,6 +595,12 @@ impl Parser<'_> {
         self.n_series = self.n_series.saturating_add(1);
         if self.n_families > self.limits.families || self.n_series > self.limits.series {
             self.err = Some(Fail::Parse(TOO_MANY_METRICS.to_string()));
+            return false;
+        }
+        let pairs = self.metrics.get(cm).map_or(0, |m| m.label.len());
+        self.n_pairs = self.n_pairs.saturating_add(pairs);
+        if self.n_pairs > self.limits.pairs {
+            self.err = Some(Fail::Parse(TOO_MANY_LABEL_PAIRS.to_string()));
             return false;
         }
         true

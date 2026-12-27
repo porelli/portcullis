@@ -39,6 +39,37 @@ use super::{Family, LabelPair, Metric, MetricType, Timestamp, Value};
 pub struct Gathered {
     pub families: Vec<Family>,
     pub errors: Vec<String>,
+    /// What must live until the families are encoded (the agent scrape's
+    /// governor charges, final review 2 A-I1): dropped with this value.
+    pub hold: Hold,
+}
+
+/// Values a [`Gathered`] keeps alive (no Go counterpart: Go charges no
+/// memory). A merge ([`Gatherers`]) keeps every part's.
+#[derive(Clone, Default)]
+pub struct Hold(Vec<Arc<dyn std::any::Any + Send + Sync>>);
+
+impl Hold {
+    /// Keeps `v` alive.
+    pub fn new(v: Arc<dyn std::any::Any + Send + Sync>) -> Hold {
+        Hold(vec![v])
+    }
+
+    /// Keeps `other`'s values too.
+    pub fn append(&mut self, mut other: Hold) {
+        self.0.append(&mut other.0);
+    }
+
+    /// Nothing kept.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Hold").field(&self.0.len()).finish()
+    }
 }
 
 /// `prometheus.Gatherer`.
@@ -724,6 +755,7 @@ impl Gatherer for Registry {
         Gathered {
             families: normalize(mfs),
             errors,
+            hold: Hold::default(),
         }
     }
 }
@@ -736,8 +768,11 @@ impl Gatherer for Gatherers {
         let mut errors = Vec::new();
         let mut mfs: BTreeMap<String, Family> = BTreeMap::new();
         let mut hashes = BTreeSet::new();
+        // Every part's hold lives until the merged families are encoded.
+        let mut hold = Hold::default();
         for (i, g) in self.0.iter().enumerate() {
             let got = g.gather();
+            hold.append(got.hold);
             let n = i.saturating_add(1);
             for e in got.errors {
                 errors.push(format!("[from Gatherer #{n}] {e}"));
@@ -800,6 +835,7 @@ impl Gatherer for Gatherers {
         Gathered {
             families: normalize(mfs),
             errors,
+            hold,
         }
     }
 }

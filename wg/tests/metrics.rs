@@ -166,6 +166,7 @@ impl Gatherer for Fixed {
         Gathered {
             families: self.families.clone(),
             errors: self.errors.clone(),
+            hold: Default::default(),
         }
     }
 }

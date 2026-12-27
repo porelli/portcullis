@@ -152,10 +152,7 @@ impl Gatherer for SwapGatherer {
             .clone();
         match cur {
             Some(g) => g.gather(),
-            None => Gathered {
-                families: Vec::new(),
-                errors: Vec::new(),
-            },
+            None => Gathered::default(),
         }
     }
 }

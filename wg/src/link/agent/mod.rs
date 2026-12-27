@@ -35,5 +35,13 @@ pub const MAX_AGENT_METRICS: usize = 20000;
 /// `portcullis_agent_container_unhealthy{app,service}`); 128 leaves 64
 /// times that and keeps a series' label work small.
 pub const MAX_AGENT_LABELS: usize = 128;
+/// Label pairs of all an agent's series together (no Go cap: deny-side
+/// class `agent-label-pairs`, final review 2 A-M1). It holds the parsed
+/// families of the densest body that passes every cap within
+/// `gather::AGENT_PARSE_BOUND` (`tests/agent_alloc.rs`): without it,
+/// 19 000 series × 30 labels or 4 700 × 128 fit a 4 MiB body and keep
+/// about 50-70 MiB. The Hub's agent puts at most 2 on a series, so its
+/// 20 000 series hold at most 40 000.
+pub const MAX_AGENT_LABEL_PAIRS: usize = 1 << 17;
 /// Go `agentTimeout`: one scrape's whole time (Client.Timeout).
 pub const AGENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

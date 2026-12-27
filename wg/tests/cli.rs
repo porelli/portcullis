@@ -579,9 +579,11 @@ fn stdin_of(s: &Value) -> Vec<u8> {
     }
 }
 
-/// The pinned deny-side cases of a class: name → (Go, Rust) answers.
-fn pinned(file: &str, class: &str) -> BTreeMap<String, Value> {
-    let v = vectors(&format!("accepted/{file}"));
+/// The pinned deny-side cases of a class (`pin`: `accepted/<file>`, named
+/// whole so `vectors_manifest.rs` finds it): name → (Go, Rust) answers.
+fn pinned(pin: &str, class: &str) -> BTreeMap<String, Value> {
+    assert!(pin.starts_with("accepted/"), "{pin}");
+    let v = vectors(pin);
     assert_eq!(v["class"], class);
     let mut out = BTreeMap::new();
     for c in v["cases"].as_array().unwrap() {
@@ -687,7 +689,7 @@ fn cli_vectors() {
     let now = cli_now();
     let probe = TempDir::new("probe");
     let root = is_root(&probe.0);
-    let qr_pins = pinned("cli_qr_too_long", "qr-too-long");
+    let qr_pins = pinned("accepted/cli_qr_too_long", "qr-too-long");
     let mut seen_pins = BTreeSet::new();
     let mut n = 0;
     for (i, r) in v["cases"].as_array().unwrap().iter().enumerate() {
@@ -741,7 +743,7 @@ fn cli_vectors() {
 fn linkcsr_key_vectors() {
     let v = vectors("cli");
     let now = cli_now();
-    let rsa = pinned("linkcsr_rsa_text", "linkcsr-rsa-text");
+    let rsa = pinned("accepted/linkcsr_rsa_text", "linkcsr-rsa-text");
     let mut seen = BTreeSet::new();
     let mut accepted = 0;
     for (i, k) in v["linkcsr_keys"].as_array().unwrap().iter().enumerate() {

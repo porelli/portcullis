@@ -31,8 +31,8 @@ pub(crate) mod sort;
 
 pub use desc::Desc;
 pub use registry::{
-    Collector, ConstMetric, CounterVec, Gathered, Gatherer, Gatherers, Gauge, GaugeVec, Registry,
-    ValueType,
+    Collector, ConstMetric, CounterVec, Gathered, Gatherer, Gatherers, Gauge, GaugeVec, Hold,
+    Registry, ValueType,
 };
 
 use gocompat::http::server::Reply;
@@ -207,6 +207,9 @@ pub fn handler(g: &dyn Gatherer, header: &Header, raw_query: &[u8]) -> Reply {
     } else {
         (sink.body, Some(sink.writes))
     };
+    // The families and their hold (the agent scrape's charges) go only
+    // now that the body is encoded.
+    drop(got);
     Reply {
         answer: Answer {
             status: 0,

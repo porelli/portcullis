@@ -33,23 +33,25 @@ pub fn bytes(name: &str) -> Vec<u8> {
     }
 }
 
-/// The case `name` of the deny-side pin `accepted/<file>.json` (under
-/// `cases` or `not_refused`), with its list's name: the test that replays
-/// it reads its inputs and answers from here, so the pin is what is
-/// tested (final review C-I1).
-pub fn pin_case(file: &str, name: &str) -> (&'static str, serde_json::Value) {
-    let v: serde_json::Value = serde_json::from_slice(&bytes(&format!("accepted/{file}"))).unwrap();
+/// The case `name` of the deny-side pin `pin` (`accepted/<file>`, named
+/// whole so `vectors_manifest.rs` finds it; under `cases` or
+/// `not_refused`), with its list's name: the test that replays it reads
+/// its inputs and answers from here, so the pin is what is tested (final
+/// review C-I1).
+pub fn pin_case(pin: &str, name: &str) -> (&'static str, serde_json::Value) {
+    assert!(pin.starts_with("accepted/"), "{pin}: not accepted/<file>");
+    let v: serde_json::Value = serde_json::from_slice(&bytes(pin)).unwrap();
     for list in ["cases", "not_refused"] {
         let found = v[list]
             .as_array()
-            .unwrap_or_else(|| panic!("accepted/{file}: no {list} list"))
+            .unwrap_or_else(|| panic!("{pin}: no {list} list"))
             .iter()
             .find(|c| c["name"] == name);
         if let Some(c) = found {
             return (list, c.clone());
         }
     }
-    panic!("accepted/{file}: no case {name}");
+    panic!("{pin}: no case {name}");
 }
 
 /// One gzip member, strictly: the frame's header (mtime 0, no file name,

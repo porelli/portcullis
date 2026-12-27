@@ -414,7 +414,7 @@ async fn a_budget_without_slots_refuses_every_session() {
 /// is what the test replays): Go admits each, Rust refuses `cases`
 /// busy with a plain close (what `refused_at` asserts).
 fn pin(name: &str) -> (&'static str, serde_json::Value) {
-    let (list, c) = vector_files::pin_case("edge_session_buffers", name);
+    let (list, c) = vector_files::pin_case("accepted/edge_session_buffers", name);
     assert_eq!(c["go"]["outcome"], "admit", "{name}");
     if list == "cases" {
         assert_eq!(c["rust"]["reason"], "busy", "{name}");

@@ -183,8 +183,9 @@ fn readme_rows() -> Vec<(String, Option<String>)> {
 /// classes" has exactly one README row and a pin file under accepted/;
 /// every README row names a class of that section (but the two pin sets)
 /// and a file that exists; every accepted/*.json has a row; a pin's
-/// `class` is its row's; a case's `test` names a function of its file,
-/// which reads that pin.
+/// `class` is its row's; it has a case, and every case of `cases` and
+/// `not_refused` names its `test`, a function of a file that names the
+/// pin as the literal `"accepted/<stem>"` (final review 2 A-M3).
 #[test]
 fn deny_side_classes_pinned() {
     let classes = porting_classes();
@@ -223,9 +224,15 @@ fn deny_side_classes_pinned() {
             ));
         }
         let stem = file.strip_suffix(".json").unwrap_or(file);
+        // The literal a test names the pin by (final review 2 A-M3: a
+        // bare stem would match a comment).
+        let lit = format!("\"accepted/{stem}\"");
+        let mut n = 0;
         for list in ["cases", "not_refused"] {
-            for case in pin[list].as_array().into_iter().flatten() {
+            for (i, case) in pin[list].as_array().into_iter().flatten().enumerate() {
+                n += 1;
                 let Some(t) = case["test"].as_str() else {
+                    bad.push(format!("{file}: {list}[{i}] names no test"));
                     continue;
                 };
                 let Some((path, func)) = t.split_once("::") else {
@@ -234,10 +241,15 @@ fn deny_side_classes_pinned() {
                 };
                 let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
                     .unwrap_or_default();
-                if !src.contains(&format!("fn {func}(")) || !src.contains(stem) {
-                    bad.push(format!("{file}: {t} doesn't exist or doesn't read the pin"));
+                if !src.contains(&format!("fn {func}(")) || !src.contains(&lit) {
+                    bad.push(format!(
+                        "{file}: {t} doesn't exist or its file doesn't name {lit}"
+                    ));
                 }
             }
+        }
+        if n == 0 {
+            bad.push(format!("{file}: no case in cases / not_refused"));
         }
     }
     for (rel, _) in files(&dir) {

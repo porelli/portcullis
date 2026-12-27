@@ -358,7 +358,7 @@ async fn deny_side_header_stage_cap_pinned() {
 /// what the test replays) with its pool size and header timeout; Go
 /// admits every case.
 fn pool_pin(name: &str) -> (serde_json::Value, usize, Duration) {
-    let (list, c) = vector_files::pin_case("edge_header_pool", name);
+    let (list, c) = vector_files::pin_case("accepted/edge_header_pool", name);
     assert_eq!(c["go"]["outcome"], "admit", "{name}");
     let want = if list == "cases" { "reject" } else { "admit" };
     assert_eq!(c["rust"]["outcome"], want, "{name}");
