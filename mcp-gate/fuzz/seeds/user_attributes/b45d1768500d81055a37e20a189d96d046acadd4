@@ -1,0 +1,1 @@
+{"version":2,"fields":{"cost_center":"X","Bad":"X","z":"Bad_H"},"users":{"alice":{"a":["100%","x\ny"]},"Kim":{"a":["a,b","v"]}},"hosts":{"Bad.example.com":{"Team":{"bob":"v"},"x":{"Alice":"x\ny"}},"grafana.example.com":{"Cost-Center":{"alice":"a,b"},"x":{"Kim":""}}}}

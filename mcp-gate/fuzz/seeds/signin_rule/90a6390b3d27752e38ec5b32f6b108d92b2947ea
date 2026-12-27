@@ -1,0 +1,12 @@
+{
+  "items":["hwk",{
+  "op":
+  "any",
+  "items":[]
+  },{	"op":	"any",	"items":[{
+  "op":
+  "all",
+  "items":["passkey_device",
+  { "op": "all", "items":["family:passkey"] }]
+  },	{	"items":["passkey_synced",{ "op": "any", "items":[{ "op": "all", "items":["passkey_synced", "passkey_synced", "browser_cert", "totp"] }, "yubikey_cert"] }],"op":"all"	},	{	"op":	"any",	"items":["passkey_device"]	},	"browser_cert"]	},"passkey_device"],"op":"any"
+  }

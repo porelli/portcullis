@@ -1,0 +1,1 @@
+{"version":2,"hosts":{"a.example.com":{"X":{"alice":"1"},"x":{"bob":"2"}},"b.example.com":{"Y":{"alice":"1","ALICE":"2"}}}}

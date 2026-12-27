@@ -1,0 +1,1 @@
+{"content":[{"type":"text","text":"c"}],"inputRequests":{"s":{"method":"sampling/createMessage","params":{"maxTokens":5,"messages":[{"content":{"type":"text","text":"hi"},"role":"user"}]}}}}

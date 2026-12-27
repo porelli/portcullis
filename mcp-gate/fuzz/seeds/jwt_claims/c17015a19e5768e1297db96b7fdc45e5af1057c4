@@ -1,0 +1,1 @@
+{"iss":"http://kc.test/realms/portcullis","typ":"Bearer","azp":"claude","aud":"https://app.test/mcp","scope":"openid mcp","amr":["pwd","hwk"],"preferred_username":"Alice","exp":1798200000,"nbf":1798190000,"iat":1798190000,"exp":4611686018427387903}

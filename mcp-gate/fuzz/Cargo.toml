@@ -25,6 +25,148 @@ path = "src/lib.rs"
 test = false
 doc = false
 
+# One binary per harness::TARGETS entry (tests/fuzz_regressions.rs holds
+# the two lists equal).
+[[bin]]
+name = "jws_compact"
+path = "fuzz_targets/jws_compact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_claims"
+path = "fuzz_targets/jwt_claims.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwks_set"
+path = "fuzz_targets/jwks_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gate_file"
+path = "fuzz_targets/gate_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "creds_file"
+path = "fuzz_targets/creds_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "age_armor_decrypt"
+path = "fuzz_targets/age_armor_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "age_identity_file"
+path = "fuzz_targets/age_identity_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_attributes"
+path = "fuzz_targets/user_attributes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signin_rule"
+path = "fuzz_targets/signin_rule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "canon_arguments"
+path = "fuzz_targets/canon_arguments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonrpc_decode"
+path = "fuzz_targets/jsonrpc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gob_cursor"
+path = "fuzz_targets/gob_cursor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_match"
+path = "fuzz_targets/policy_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "normalize_host_target"
+path = "fuzz_targets/normalize_host_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sse_client_parse"
+path = "fuzz_targets/sse_client_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upstream_messages"
+path = "fuzz_targets/upstream_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hubapi_answers"
+path = "fuzz_targets/hubapi_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "logport_query"
+path = "fuzz_targets/logport_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "access_log_read"
+path = "fuzz_targets/access_log_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
+bench = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -1,0 +1,31 @@
+{
+  "items":[{	"items":[{"op":"all","items":[{ "items":[{ "op": "none", "items":["passkey_synced", "yubikey_cert", "passkey_device", "Password"] },{	"items":[],"op":"any"	}],"op":"any" },{"items":["totp"],"op":"all"},{	"op":	"all",	"items":[]	}]},{	"op":	"any",	"items":[{
+  "op":
+  "all",
+  "items":[{
+  "op":
+  "all",
+  "items":["browser_cert",
+  "security_key",
+  "passkey_device",
+  "browser_cert",
+  "passkey_synced",
+  "browser_cert",
+  "security_key",
+  "passkey_device",
+  "password"]
+  },
+  "browser_cert",
+  {	"op":	"all",	"items":["browser_cert",	"security_key",	"security_key",	"browser_cert",	"totp",	"totp",	"passkey_device",	"browser_cert",	"passkey_synced"]	}]
+  },	"password",	"security_key",	{ "op": "all", "items":[{"items":["inv","password"],"op":"all"}, { "items":["inv","browser_cert"],"op":"any" }, {	"op":	"any",	"items":["totp",	"passkey_synced"]	}, {"items":["totp","totp","security_key","browser_cert"],"op":"any"}, {
+  "items":["passkey_synced","browser_cert"],"op":"all"
+  }, {
+  "items":["browser_cert","password","browser_cert","totp","security_key","yubikey_cert","totp","yubikey_cert","passkey_synced","passkey_synced"],"op":"all"
+  }, "password", {"items":["security_key","browser_cert","security_key","passkey_device"],"op":"any"}, {
+  "op":
+  "any",
+  "items":["yubikey_cert"]
+  }] }]	},{"op":"all","items":[{	"items":[{ "items":["security_key"],"op":"none" },{"items":["browser_cert"],"op":"any"},{ "items":["browser_cert","passkey_device","password","browser_cert"],"op":"all" },"browser_cert"],"op":"any"	},"passkey_synced"]}],"op":"any"	},{
+  "items":[],"op":"all"
+  },{	"op":	"any",	"items":["password",	"yubikey_cert",	"security_key"]	}],"op":"all"
+  }

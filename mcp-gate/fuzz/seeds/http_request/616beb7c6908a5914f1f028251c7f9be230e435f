@@ -1,0 +1,6 @@
+GET /v1/log HTTP/1.1
+Host: x
+Expect: 100-continue
+Content-Length: 1
+
+a

@@ -1,0 +1,3 @@
+
+
+{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"x","ARGUMENTS":{},"inputResponses":{"k":{"role":"assistant","model":"m","content":[{"type":"text","text":"a"},{"type":"image","data":"aGk=","mimeType":"image/png"}]}}}}

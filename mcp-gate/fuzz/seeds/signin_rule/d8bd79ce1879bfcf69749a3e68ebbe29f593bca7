@@ -1,0 +1,20 @@
+{
+  "op":
+  "any",
+  "items":[{ "items":[{"op":"all","items":[{
+  "items":[{	"op":	"all",	"items":["security_key",	"totp",	"totp",	"Password"]	},"passkey_synced",{
+  "items":[],"op":"any"
+  },"security_key"],"op":"any"
+  },{
+  "op":
+  "any",
+  "items":["password",
+  {
+  "items":[],"op":"all"
+  }]
+  },{ "items":[{	"op":	"any",	"items":["browser_cert",	"passkey_synced",	"family:passkey",	"password"]	}],"op":"all" },{
+  "op":
+  "any",
+  "items":["totp"]
+  }]},"password"],"op":"any" }]
+  }

@@ -27,6 +27,8 @@
 #                           run each for <secs> seconds from its seed corpus;
 #                           a crash fails, its input is kept under
 #                           $FUZZ_ARTIFACTS (default <crate-dir>/fuzz/artifacts);
+#                           the grown corpus is kept in $FUZZ_CORPUS/<target>
+#                           when set (else deleted with the scratch dir);
 #                           dependencies fetched --locked first, then the
 #                           build and runs are offline
 #
@@ -208,7 +210,9 @@ fuzz() {
   art="${FUZZ_ARTIFACTS:-$crate/fuzz/artifacts}"
   # Global, not local: the EXIT trap runs after this function returned.
   FUZZ_SCRATCH="$(mktemp -d)"
-  corpus="$FUZZ_SCRATCH/corpus"
+  # $FUZZ_CORPUS: keep the grown corpus there (mcp-gate's differential
+  # replays it); else it goes with the scratch directory.
+  corpus="${FUZZ_CORPUS:-$FUZZ_SCRATCH/corpus}"
   # The harness's fixture directories (one per process, never removed by
   # the process: its State is a static) land here and go with the run.
   export TMPDIR="$FUZZ_SCRATCH/tmp"

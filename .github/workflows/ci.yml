@@ -812,6 +812,48 @@ jobs:
           path: ${{ runner.temp }}/fuzz-artifacts
           if-no-files-found: ignore
 
+  # mcp-gate's cargo-fuzz targets (mcp-gate/fuzz, plan Task 20): every
+  # target 30 s from its seeds (debug assertions on, the gate's worker
+  # stack), then the Go differential (while the Go gate exists) on the
+  # seeds and the corpus the run grew: Rust's outcome must be Go's, or a
+  # deny-side class pinned under mcp-gate/tests/vectors/accepted/.
+  mcp-gate-fuzz:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-fuzz ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-fuzz ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (rust-toolchain.toml's channel; the differential's Rust side)
+        run: bash .github/ci/rust-toolchain.sh mcp-gate
+      - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-fuzz
+      - name: Fuzz every target 30 s
+        timeout-minutes: 20
+        env:
+          FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
+          FUZZ_CORPUS: ${{ runner.temp }}/mcp-gate-corpus
+        run: bash .github/ci/rust-hardening.sh fuzz mcp-gate 30
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Never writes the Actions cache (builder-switchable job).
+          cache: false
+      - name: Go differential on the seeds and the grown corpus (mcp-gate-fuzz-diff.sh)
+        timeout-minutes: 20
+        env:
+          GOTOOLCHAIN: local
+        run: bash .github/ci/mcp-gate-fuzz-diff.sh "${RUNNER_TEMP:?}/mcp-gate-corpus"
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-gate-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
+
   forwarder-rust:
     needs: jobs-input
     if: >-
@@ -1023,8 +1065,9 @@ jobs:
       # group-gate/SECURITY.md's hardening for mcp-gate: clippy -D warnings
       # (with clippy.toml's M26 disallowed methods), [lints] =
       # rust-lints.toml, cargo deny (pinned, sha256) with deny.toml on both
-      # locks, fuzz/Cargo.lock holds every Cargo.lock version.
-      - name: Rust hardening (clippy, lints, cargo deny, locks; mcp-gate)
+      # locks, fuzz/Cargo.lock holds every Cargo.lock version, fuzz/seeds
+      # = fuzz/make_seeds.py's output.
+      - name: Rust hardening (clippy, lints, cargo deny, locks, seeds; mcp-gate)
         timeout-minutes: 15
         run: |
           bash .github/ci/rust-hardening.sh clippy mcp-gate
@@ -1032,6 +1075,7 @@ jobs:
           bash .github/ci/rust-hardening.sh install-deny
           bash .github/ci/rust-hardening.sh deny mcp-gate
           bash .github/ci/rust-hardening.sh locks mcp-gate
+          bash .github/ci/rust-hardening.sh seeds mcp-gate
       # The output is kept for the next step: tests/secrets.rs's markers
       # in the gate's real output (its log lines reach stderr uncaptured).
       - name: Format check, Clippy, Tests (mcp-gate)

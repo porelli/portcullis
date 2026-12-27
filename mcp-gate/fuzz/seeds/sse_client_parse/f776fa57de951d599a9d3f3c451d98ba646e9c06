@@ -1,0 +1,11 @@
+w: c
+x-unknown: 1
+data:{"jsonrpc":"2.0",
+data: "method":"notifications/message","params":{"level":"info","data":"x"}}
+
+x-unknown: 1
+data:{"jsonrpc":"2.0","id":"s1","method":"ping"}
+
+x-unknown: 1
+data:{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
+

@@ -1,0 +1,18 @@
+{"items":["passkey_device",{	"items":[{"items":[{
+  "items":[{
+  "op":
+  "all",
+  "items":["password",
+  "totp",
+  "yubikey_cert",
+  "security_key",
+  "yubikey_cert",
+  "browser_cert",
+  "totp",
+  "password",
+  "yubikey_cert",
+  "browser_cert"]
+  },{"op":"any","items":["security_key"]},"",{
+  "items":["yubikey_cert","Password","security_key","totp"],"op":"any"
+  },"security_key",{"items":["yubikey_cert","totp","inv"],"op":"all"},{	"op":	"all",	"items":["passkey_device"]	},{"items":["yubikey_cert"],"op":"any"}],"op":"any"
+  },{ "op": "any", "items":[{	"op":	"any",	"items":["security_key",	"password",	"password",	"totp",	"password",	"browser_cert",	"totp",	"security_key"]	}] }],"op":"any"}],"op":"all"	}],"op":"any"}

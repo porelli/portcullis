@@ -1,0 +1,6 @@
+Mcp-Method: tools/call
+Mcp-Name: a
+Mcp-Name: a
+
+
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"naMe":"a","_meta":{"io.modelcontextprotocol/protocolVerſion":"x"}}}

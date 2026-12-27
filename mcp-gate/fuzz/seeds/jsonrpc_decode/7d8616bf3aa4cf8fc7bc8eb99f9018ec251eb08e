@@ -1,0 +1,6 @@
+mcp-protocol-version: 2026-07-28
+Mcp-Method: initialize
+Mcp-Method: initialize
+
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28x","capabilities":{},"clientInfo":{"name":"c","version":"1"},"_meta":null}}

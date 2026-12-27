@@ -1,0 +1,6 @@
+MCP-Protocol-Version: 2026-07-28
+Mcp-Name: a
+Mcp-Name: a
+
+
+{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"Name":"a","_meta":{},"_meta":{}}}

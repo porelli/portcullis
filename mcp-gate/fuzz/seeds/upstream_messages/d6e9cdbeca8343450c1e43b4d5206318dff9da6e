@@ -1,0 +1,1 @@
+{"message": "m", "requestedSchema": {"type": "object", "properties": {"a": {"type": "number", "default": 1e+21}}}}

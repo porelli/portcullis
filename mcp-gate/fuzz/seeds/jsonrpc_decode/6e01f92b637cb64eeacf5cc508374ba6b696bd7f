@@ -1,0 +1,3 @@
+
+
+{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"name":1,"arguments":{},"inputResponses":{"k":{"role":"assistant","model":"m","content":{"type":"text","uri":[]}}}}}

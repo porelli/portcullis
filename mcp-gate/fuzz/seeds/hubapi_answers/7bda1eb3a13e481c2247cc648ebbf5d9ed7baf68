@@ -1,0 +1,5 @@
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Content-Length: 59
+
+{"code":"no_account","app_url":"https://gitea.example.com"}

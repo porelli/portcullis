@@ -1,0 +1,4 @@
+*retry: x
+event: message
+data: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
+

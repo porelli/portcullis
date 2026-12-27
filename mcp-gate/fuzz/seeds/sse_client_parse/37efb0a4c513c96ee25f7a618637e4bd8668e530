@@ -1,0 +1,14 @@
+
+event: message
+data:{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info",
+data:"data":"x"}}
+
+event: message
+data: {"jsonrpc":"2.0","id":"s1","method":"ping"}
+
+event: message
+x-unknown: 1
+data: {"jsonrpc":"2.0","
+data: id":1,"result":{"tools":
+data: []}}
+

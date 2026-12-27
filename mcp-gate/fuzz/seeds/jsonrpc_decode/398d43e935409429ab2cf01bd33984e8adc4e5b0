@@ -1,0 +1,5 @@
+Mcp-Method: resources/read
+Mcp-Name: ax
+
+
+{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"Uri":"a","arguments":{}}}

@@ -1,0 +1,1 @@
+{"version":2,"fields":{},"users":{"Alice":{"team":["\u0001","\u0001"]},"Kim":{"Bad":["100%",""],"x_y":["é","a,b"]}},"hosts":{"gitea.example.com":{"x":{"Kim":"\u0001"},"TEAM":{"kim":"\u0001"}},"Bad.example.com":{"Bad_H":{"carol":"100%"}}}}
