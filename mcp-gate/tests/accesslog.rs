@@ -720,6 +720,28 @@ async fn queue_full() {
     o.l.close().await;
 }
 
+/// Task 17W fix 3 (m-2): once the writer ended after a cancelled write
+/// (runtime shutdown), the log is unhealthy and refuses reservations (fail
+/// closed, G28), without counting a write failure (Go's failure state is
+/// a write error from the file).
+#[tokio::test]
+async fn writer_gone_refuses() {
+    let o = open(Options::default()).await;
+    assert!(o.l.healthy(), "healthy at open");
+    let r = o.l.reserve();
+    assert!(r.is_ok(), "a reservation at open");
+    drop(r);
+    o.l.writer_gone_for_tests();
+    assert!(!o.l.healthy(), "healthy with no writer");
+    assert_eq!(
+        o.l.reserve().err(),
+        Some(LogError::Unloggable),
+        "a reservation with no writer"
+    );
+    assert_eq!(o.l.errors(), 0, "counted as a write failure");
+    o.l.close().await;
+}
+
 /// Go's Write selects on the slot and its 50 ms timer: a slot that frees
 /// at the deadline, before the waiting write runs again, is a drop
 /// (deny side: tokio's `timeout` would poll the slot first and keep the

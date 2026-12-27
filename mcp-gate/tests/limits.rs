@@ -508,13 +508,22 @@ async fn inflight_budget_concurrent_admits() {
     let held = Arc::new(AtomicI64::new(0));
     let peak = Arc::new(AtomicI64::new(0));
     let per_user: Arc<Mutex<std::collections::BTreeMap<String, i64>>> = Arc::default();
+    // Task 17W fix 3 (m-3): `held` mirrors the charges' bytes. A shrink
+    // gives bytes back to the pool before `held` can drop by them, so a
+    // concurrent admit could count them twice and pass BUDGET in this
+    // counter alone. The shrink and its subtraction run under `books`,
+    // and so does every admit's addition and check: an admit that got the
+    // freed bytes counts them only after the shrink was subtracted. (The
+    // final release subtracts first, then gives back: never early.)
+    let books: Arc<Mutex<()>> = Arc::default();
     let mut hs = Vec::new();
     for i in 0..400u64 {
-        let (f, held, peak, per_user) = (
+        let (f, held, peak, per_user, books) = (
             f.clone(),
             Arc::clone(&held),
             Arc::clone(&peak),
             Arc::clone(&per_user),
+            Arc::clone(&books),
         );
         hs.push(tokio::spawn(async move {
             let user = format!("u{}", i % 7);
@@ -528,11 +537,15 @@ async fn inflight_budget_concurrent_admits() {
                         *n += 1;
                         assert!(*n <= PER, "{user} holds {n} requests");
                     }
-                    let now = held.fetch_add(c.bytes(), Ordering::SeqCst) + c.bytes();
-                    peak.fetch_max(now, Ordering::SeqCst);
-                    assert!(now <= BUDGET, "held {now} > budget {BUDGET}");
+                    {
+                        let _b = books.lock().unwrap();
+                        let now = held.fetch_add(c.bytes(), Ordering::SeqCst) + c.bytes();
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        assert!(now <= BUDGET, "held {now} > budget {BUDGET}");
+                    }
                     tokio::time::sleep(StdDuration::from_millis(i % 5)).await;
                     if i % 3 == 0 {
+                        let _b = books.lock().unwrap();
                         let before = c.bytes();
                         c.shrink(size / 4);
                         held.fetch_sub(before - c.bytes(), Ordering::SeqCst);

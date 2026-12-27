@@ -476,6 +476,14 @@ impl Ctx {
         self
     }
 
+    /// Task 17W fix 3 (m-1): this context without [`Ctx::with_call_status`]'s
+    /// note: its requests (the gate's own, e.g. the annotation's tools/list)
+    /// aren't the forwarded request's.
+    pub fn without_call_status(mut self) -> Ctx {
+        self.call_status = None;
+        self
+    }
+
     /// Where this context's requests note their fate.
     pub(crate) fn call_status(&self) -> Option<&CallStatus> {
         self.call_status.as_ref()

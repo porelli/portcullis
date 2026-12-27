@@ -679,6 +679,64 @@ async fn forwarded_call_cut_before_its_answer_marked() {
     );
 }
 
+/// Fix 3, m-1: the gate's own upstream request under the call's context
+/// (the annotation's tools/list of an uncached tool, sent before the
+/// call) never marks the call forwarded. The companion elicits 8 MiB
+/// while answering that tools/list; relayed to the call's stream, whose
+/// client doesn't read, it cuts the call before the tools/call is sent:
+/// the call's one line, `deny:write_timeout`, has no instance or companion
+/// and upstream_status 0 (the tools/list's 200 isn't the call's), and the
+/// tools/call never reached the companion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn annotation_list_never_marks_the_call_forwarded() {
+    let e = env(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!(["2025-11-25"]),
+        Some(STALL),
+    )
+    .await;
+    let asked = Arc::new(AtomicBool::new(false));
+    let a2 = asked.clone();
+    let mw: mcp_gate::mcpsdk::server::Middleware = Arc::new(move |ctx, method, req, next| {
+        let a = a2.clone();
+        Box::pin(async move {
+            if method == "tools/list" && !a.swap(true, Ordering::SeqCst) {
+                let p = ElicitParams {
+                    message: "m".repeat(8 << 20),
+                    requested_schema: any(
+                        r#"{"type":"object","properties":{"name":{"type":"string"}}}"#,
+                    ),
+                    ..ElicitParams::default()
+                };
+                let _ = req.session.elicit(&ctx, &p, Duration::from_secs(60)).await;
+            }
+            next(ctx, method, req).await
+        })
+    });
+    e.comp.server.add_receiving_middleware(mw);
+    let call = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_issues","arguments":{}}}"#;
+    let lines = cut_mid_call(&e, &asked, call, "tools/call", 1).await;
+    let mine: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["method"] == "tools/call")
+        .collect();
+    assert_eq!(mine.len(), 1, "{lines:?}");
+    let l = mine[0];
+    assert_eq!(l["decision"], "deny:write_timeout", "{l}");
+    assert_eq!(l["instance"], "", "{l}");
+    assert_eq!(l["companion"], "", "{l}");
+    assert_eq!(l["upstream_status"], 0, "{l}");
+    assert!(
+        !e.comp
+            .rec
+            .methods
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "tools/call"),
+        "the call reached the companion"
+    );
+}
+
 /// Fix 2, N-2: a link's own events (here the gate's refusal of the
 /// companion's sampling request, tagged with the request in flight) are
 /// separate lines and never count as the timed-out request's own line: a

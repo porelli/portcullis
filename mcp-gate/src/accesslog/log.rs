@@ -155,6 +155,11 @@ struct Inner {
     last_err_log: AtomicI64,
     low: rate::Limiter,
     closed: AtomicBool,
+    /// Task 17W fix 3 (m-2): the writer ended after a cancelled write
+    /// ([`Joined::Cancelled`]): nothing writes the queue any more, so the
+    /// log is unhealthy and refuses reservations (fail closed, G28), while
+    /// `errs` / `failing_since` stay Go's write-error state.
+    writer_gone: AtomicBool,
     /// The line the writer holds (taken off the queue, not yet written):
     /// a writer restarted after a panic (E1, [`crate::supervise`]) writes
     /// it first, so no queued line is lost.
@@ -254,6 +259,7 @@ impl Log {
             last_err_log: AtomicI64::new(0),
             low: rate::Limiter::new(50.0, LOW_PER_SECOND),
             closed: AtomicBool::new(false),
+            writer_gone: AtomicBool::new(false),
             current: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             panic_writer: AtomicBool::new(false),
@@ -382,7 +388,7 @@ impl Log {
     /// FailAfter (30 s), or the queue is full.
     pub fn healthy(&self) -> bool {
         let l = &self.inner;
-        if l.closed.load(Ordering::SeqCst) {
+        if l.closed.load(Ordering::SeqCst) || l.writer_gone.load(Ordering::SeqCst) {
             return false;
         }
         let fs = l.failing_since.load(Ordering::SeqCst);
@@ -453,6 +459,13 @@ impl Log {
     #[cfg(feature = "test-hooks")]
     pub fn set_write_hook_for_tests(&self, h: Option<WriteHook>) {
         *lock(&self.inner.write_hook) = h;
+    }
+
+    /// Test hooks (m-2): what the writer does on a cancelled write, which
+    /// only a runtime shutdown makes.
+    #[cfg(feature = "test-hooks")]
+    pub fn writer_gone_for_tests(&self) {
+        self.inner.writer_gone();
     }
 
     /// Test hooks: `l.writingSince.Load()`.
@@ -569,8 +582,19 @@ impl Inner {
         }
     }
 
+    /// Task 17W fix 3 (m-2): the writer ends after a cancelled write; from
+    /// now on the log is unhealthy and refuses reservations (said once).
+    fn writer_gone(&self) {
+        if !self.writer_gone.swap(true, Ordering::SeqCst) {
+            gocompat::log::printf(
+                "mcp-gate: access log write cancelled (shutting down): the line it held is not written; the log refuses every reservation from now on",
+            );
+        }
+    }
+
     fn writer_ok(&self) -> bool {
-        if self.failing_since.load(Ordering::SeqCst) != 0 {
+        if self.writer_gone.load(Ordering::SeqCst) || self.failing_since.load(Ordering::SeqCst) != 0
+        {
             return false;
         }
         let ws = self.writing_since.load(Ordering::SeqCst);
@@ -877,9 +901,7 @@ async fn writer(
                 // `failing_since` moves; the line stays held and the writer
                 // ends (a retry would only be cancelled again).
                 Joined::Cancelled => {
-                    gocompat::log::printf(
-                        "mcp-gate: access log write cancelled (shutting down): the line it held is not written",
-                    );
+                    l.writer_gone();
                     return;
                 }
             };

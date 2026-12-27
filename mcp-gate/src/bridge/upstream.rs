@@ -754,7 +754,9 @@ impl Link {
                 i = i.saturating_add(1);
                 // I3: a page is charged only while it is read here: it
                 // never becomes the answer (its lease drops with `page`).
-                let page = ctx.clone().with_keep(Keep::default());
+                // Task 17W fix 3 (m-1): the gate's own request, not the
+                // call's: it never marks a cut call forwarded.
+                let page = ctx.clone().with_keep(Keep::default()).without_call_status();
                 let r = cs
                     .list_tools(
                         &page,
