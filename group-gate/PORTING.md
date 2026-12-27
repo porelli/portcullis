@@ -365,7 +365,7 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
   pair as `was`, and every flip is allow-side, `false` → `true`), the recorded answer for every other path. Six flips,
   all of the `signin` pair `[plain, impersonated]`: `/signin/`, `/signin/.` and `/signin/%2e/` `[false, false]` →
   `[true, true]`; `/impersonation/stop/`, `/impersonation/stop//` and `/impersonation/stop////` `[false, false]` →
-  `[false, true]` (duplicate slashes and dot segments normalise to the new exact paths). No other of the 7888 paths'
+  `[false, true]` (duplicate slashes and dot segments normalise to the new exact paths). No other of the 10002 cases'
   answers changed.
 - **The request replays are unchanged**: `tests/replay.rs` (`requests.json`), `tests/diff_fixed.rs` and
   `tests/diff_fixed_answers.rs` pass with no listed difference (no recorded request is a `people.<d>` request to a new
