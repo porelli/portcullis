@@ -161,10 +161,20 @@ fn after(d: Option<Duration>) -> Option<Instant> {
 /// each `Write` call in order (None = one `Write` of the whole body; an
 /// empty body then is no `Write`). A status of 0 is Go's handler that
 /// never called `WriteHeader`: 200.
+///
+/// `whole_body` (off by default, Go has no such switch) is an explicit
+/// opt-in for answers whose framing must not depend on their size (enroll's
+/// invite pages, Plan 10c ruling R4): the handler's writes are kept whole
+/// instead of passing through Go's 2048-byte `bufio.Writer`, so the body
+/// goes out at `finishRequest` as one piece with the Content-Length Go's
+/// server computes for a body of at most 2048 bytes, at that header's
+/// position (… Date, Content-Length, Connection), never chunked. Off,
+/// nothing changes.
 #[derive(Debug, Default)]
 pub struct Reply {
     pub answer: Answer,
     pub writes: Option<Vec<usize>>,
+    pub whole_body: bool,
 }
 
 impl From<Answer> for Reply {
@@ -172,6 +182,7 @@ impl From<Answer> for Reply {
         Reply {
             answer,
             writes: None,
+            whole_body: false,
         }
     }
 }
@@ -382,6 +393,7 @@ async fn global_options(req: &Request, body: &mut Body<'_>) -> Reply {
             body: crate::http::Body::default(),
         },
         writes: None,
+        whole_body: false,
     }
 }
 
@@ -790,6 +802,7 @@ async fn serve_io(
         // The handler set its headers before WriteHeader; a status of 0
         // is the implicit WriteHeader(200) at the first Write or the end.
         w.ex.resp.handler_header = reply.answer.header.clone();
+        w.ex.resp.whole_body = reply.whole_body;
         let mut outcome = Ok(());
         if reply.answer.status != 0 {
             outcome = w.write_header(reply.answer.status).await;

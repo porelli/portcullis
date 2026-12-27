@@ -1361,12 +1361,12 @@ kube_build_local() {
 }
 
 # kube_resolve_images — _K_IMAGES (JSON {svc: name@sha256:…}) for every
-# entry of charts/portcullis/images.json: pinned refs as they are, tag refs
+# entry of kube_image_pins (compose's, kube_install.sh): pinned refs as they are, tag refs
 # (the six local builds, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
 # registry, or the local imports (K1 local). Nothing unresolved passes.
 kube_resolve_images() {
   local json svc ref out="{}" r base
-  json="$(jq -c '.images' "$PORTCULLIS_HOME/charts/portcullis/images.json")" || fail "charts/portcullis/images.json is unreadable"
+  json="$(kube_image_pins)" || fail "the chart's image pins can't be read from docker-compose.yml (above): nothing deployed"
   while IFS=$'\t' read -r svc ref; do
     case "$svc" in
       hub) [ -z "${HUB_IMAGE:-}" ] || ref="$HUB_IMAGE" ;;
@@ -1401,7 +1401,7 @@ KUBE_ENV_SECRETS="POSTGRES_PASSWORD KEYCLOAK_ADMIN_PASSWORD LLDAP_ADMIN_PASSWORD
 # the endpoint CA's key, the host-specific addresses.
 _kube_sync_skip() {
   case "$1" in
-    kube/*|vault-init.json|vault-join-tls/ca.key|vault-join-tls/sans|domains/certs-endpoint/ca.key|domains/last-public-ipv4|domains/last-public-ipv6|domains/acme-relax.env|domains/public-ips.env|domains/main-domain.env|.gitkeep|*/.gitkeep) return 0 ;;
+    kube/*|vault-init.json|vault-join-tls/ca.key|vault-join-tls/sans|domains/certs-endpoint/ca.key|domains/last-public-ipv4|domains/last-public-ipv6|domains/relax/*|domains/public-ips.env|domains/main-domain.env|.gitkeep|*/.gitkeep) return 0 ;;
   esac
   return 1
 }
@@ -1445,7 +1445,8 @@ kube_sync_stage() {
   while IFS= read -r d; do
     rel="${d#"$root/secrets"}"; rel="${rel#/}"
     [ -n "$rel" ] || continue
-    case "$rel" in kube|kube/*) continue ;; esac
+    # (domains/relax: the CLI's settle point, host-specific — not synced)
+    case "$rel" in kube|kube/*|domains/relax) continue ;; esac
     name="secrets-${rel//\//-}"
     mkdir -p "$st/$name"; chmod 700 "$st/$name"
     for f in "$d"/*; do

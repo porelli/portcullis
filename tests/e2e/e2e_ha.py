@@ -729,7 +729,7 @@ def cnpg_failover() -> None:
 
 # ── core PostgreSQL's major upgrade on CloudNativePG (database upgrades,
 #    plan 4 part B; e2e-ha-k3d-phases.sh init starts the Cluster on
-#    PostgreSQL 17 through charts/portcullis/images.json) ──
+#    PostgreSQL 17 through charts/portcullis/kube-images.json) ──
 
 def cli(*args: str, timeout: float = 3600) -> tuple[int, str]:
     """./portcullis <args> from the checkout (the job's environment): its
@@ -790,7 +790,7 @@ def keycloak_replicas() -> int:
 
 
 def images_json_pg() -> str:
-    with open("charts/portcullis/images.json") as f:
+    with open("charts/portcullis/kube-images.json") as f:
         return json.load(f)["images"]["postgres"]
 
 
@@ -800,7 +800,7 @@ PG_OLD = 18
 
 
 def db_upgrade() -> None:
-    """CNPG PG_OLD (18, the major existing installs run) → images.json's
+    """CNPG PG_OLD (18, the major existing installs run) → kube-images.json's
     (19) through ./portcullis db upgrade: the chart guard keeps a plain `up`
     on the old major; the HA preconditions refuse (a maintenance window, a
     cordoned server), nothing changed; a forced failure of CloudNativePG's
@@ -818,19 +818,19 @@ def db_upgrade() -> None:
                         "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 5000) g;")
     before = pg_data_digest()
     kc_replicas = keycloak_replicas()
-    # images.json back to the checkout's (the new major): a plain up keeps
+    # kube-images.json back to the checkout's (the new major): a plain up keeps
     # the old one.
-    subprocess.run(["git", "checkout", "--", "charts/portcullis/images.json"], check=True, timeout=30)
+    subprocess.run(["git", "checkout", "--", "charts/portcullis/kube-images.json"], check=True, timeout=30)
     target = images_json_pg()
     m = re.search(r":([0-9]+)\.", target)
-    assert m and int(m.group(1)) > PG_OLD, f"the checkout's images.json postgres is {target}, not newer than {PG_OLD}"
+    assert m and int(m.group(1)) > PG_OLD, f"the checkout's kube-images.json postgres is {target}, not newer than {PG_OLD}"
     new = int(m.group(1))
     rc, out = cli("db", "status")
     assert rc == 0 and f"PostgreSQL {PG_OLD}" in out and f"pending:   PostgreSQL {PG_OLD} → {new}" in out, f"db status: {rc} {out[-600:]}"
     rc, out = cli("up", timeout=1800)
-    assert rc == 0, f"a plain up with images.json on {new} failed: {out[-800:]}"
+    assert rc == 0, f"a plain up with kube-images.json on {new} failed: {out[-800:]}"
     assert pg_cluster()["spec"]["imageName"] == old_image and pg_data_major() == PG_OLD, "a plain up changed the Cluster's major"
-    note(f"ha_db_upgrade: a plain up with images.json on {new} kept the Cluster on {PG_OLD} (the guard's pin)")
+    note(f"ha_db_upgrade: a plain up with kube-images.json on {new} kept the Cluster on {PG_OLD} (the guard's pin)")
 
     def refused(why: str, want: str) -> None:
         rc, out = cli("db", "upgrade", "--yes")

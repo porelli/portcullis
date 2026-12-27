@@ -243,6 +243,7 @@ async fn probe(req: &Request, body: &mut Body<'_>, pattern: &str, m: &Matched<'_
             body: gocompat::http::Body::Plain(out),
         },
         writes,
+        whole_body: false,
     }
 }
 
@@ -743,6 +744,142 @@ fn status_zero_is_200() {
         got,
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nhi"
     );
+}
+
+/// A handler that answers with a `size`-byte body in `writes` (None = one
+/// write), with `whole_body` as given.
+struct Big {
+    size: usize,
+    writes: Option<Vec<usize>>,
+    whole_body: bool,
+}
+
+impl Handler for Big {
+    fn serve<'a, 'c: 'a>(
+        &'a self,
+        _req: &'a Request,
+        _body: &'a mut Body<'c>,
+    ) -> HandlerFuture<'a> {
+        let mut header = Header::new();
+        header.set(b"Content-Type", b"text/html; charset=utf-8");
+        header.set(b"X-Robots-Tag", b"noindex");
+        let body: Vec<u8> = (0..self.size).map(|i| b'a' + (i % 26) as u8).collect();
+        let reply = Reply {
+            answer: Answer {
+                status: 403,
+                header,
+                body: gocompat::http::Body::Plain(body),
+            },
+            writes: self.writes.clone(),
+            whole_body: self.whole_body,
+        };
+        Box::pin(async move { reply })
+    }
+}
+
+fn big_body(n: usize) -> String {
+    (0..n).map(|i| char::from(b'a' + (i % 26) as u8)).collect()
+}
+
+/// `Reply::whole_body` (Plan 10c ruling R4): a 5000-byte body, written in
+/// pieces, goes out whole with Content-Length where Go's server puts a
+/// computed one (after Date, before Connection), as a body of at most
+/// 2048 bytes would; never chunked. HEAD: the same headers, no body.
+#[test]
+fn whole_body_sends_content_length_at_gos_position() {
+    for writes in [None, Some(vec![1000, 3000, 1000]), Some(vec![2049, 2951])] {
+        let addr = start(
+            Arc::new(Big {
+                size: 5000,
+                writes: writes.clone(),
+                whole_body: true,
+            }),
+            Config::default(),
+        );
+        let get = roundtrip(
+            &addr,
+            b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        let head = "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nX-Robots-Tag: noindex\r\nContent-Length: 5000\r\nConnection: close\r\n\r\n";
+        assert_eq!(get, format!("{head}{}", big_body(5000)), "{writes:?}");
+        let got = roundtrip(
+            &addr,
+            b"HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(got, head, "HEAD {writes:?}");
+    }
+    // Keep-alive: the length-framed answer leaves the connection open
+    // for the next request, as a short one does.
+    let addr = start(
+        Arc::new(Big {
+            size: 5000,
+            writes: None,
+            whole_body: true,
+        }),
+        Config::default(),
+    );
+    let mut c = TcpStream::connect(&addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.write_all(
+        b"GET / HTTP/1.1\r\nHost: x\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    let _ = c.read_to_end(&mut out);
+    let s = String::from_utf8_lossy(&out);
+    assert_eq!(s.matches("HTTP/1.1 403 Forbidden\r\n").count(), 2, "{s}");
+    assert_eq!(s.matches("Content-Length: 5000\r\n").count(), 2, "{s}");
+    assert!(!s.contains("Transfer-Encoding"), "{s}");
+}
+
+/// Without the opt-in a body over 2048 bytes is chunked by Go's
+/// `bufio.Writer` as before (the writes cut the chunks), and a short one
+/// with the opt-in is framed as without it.
+#[test]
+fn whole_body_off_still_chunks() {
+    let addr = start(
+        Arc::new(Big {
+            size: 5000,
+            writes: Some(vec![1000, 3000, 1000]),
+            whole_body: false,
+        }),
+        Config::default(),
+    );
+    let got = roundtrip(
+        &addr,
+        b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
+    // bufio: 1000 buffered; 1048 of the 3000 fill it (2048 out), 1952
+    // buffered; 96 of the last 1000 fill it (2048 out); 904 at the end.
+    let b = big_body(5000);
+    assert_eq!(
+        got,
+        format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nX-Robots-Tag: noindex\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n800\r\n{}\r\n800\r\n{}\r\n388\r\n{}\r\n0\r\n\r\n",
+            &b[..2048],
+            &b[2048..4096],
+            &b[4096..]
+        )
+    );
+    for whole_body in [false, true] {
+        let addr = start(
+            Arc::new(Big {
+                size: 100,
+                writes: Some(vec![40, 60]),
+                whole_body,
+            }),
+            Config::default(),
+        );
+        let got = roundtrip(
+            &addr,
+            b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(
+            got,
+            format!("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nX-Robots-Tag: noindex\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{}", big_body(100)),
+            "whole_body {whole_body}"
+        );
+    }
 }
 
 /// OPTIONS * is globalOptionsHandler's even when the handler would

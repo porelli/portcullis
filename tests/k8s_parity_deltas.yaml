@@ -88,6 +88,7 @@ mount:
   - {service: hub, item: /mail-slot, reason: "mail slot: Docker/Podman only (mail provider plan)"}
   - {service: hub, item: /mail-provider-slot, reason: "mail slot: Docker/Podman only (mail provider plan, R-POD2)"}
   - {service: prometheus, item: /mail-slot, reason: "mail slot: Docker/Podman only (mail provider plan)"}
+  - {service: domains, item: /run/portcullis/domains/relax, reason: "the ACME flip's settle point (secrets/domains/relax/acme-relax.env) stays on the CLI's host and is never synced (_kube_sync_skip): without the directory the domains service reports the main plan's relaxed CAA with relaxed_cause unknown and relaxed_until null"}
   - {service: hub, item: /link-doc, reason: "multiple servers: Docker/Podman primaries only (contract §17.1; Servers is off on Kubernetes)"}
   - {service: wg, item: /link-doc, reason: "multiple servers: Docker/Podman primaries only (contract §17.1; Servers is off on Kubernetes)"}
   - {service: wg, item: /run/portcullis/wg/link.key, reason: "multiple servers: Docker/Podman primaries only (contract §17.1; Servers is off on Kubernetes)"}

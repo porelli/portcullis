@@ -12,6 +12,12 @@
 #                                     SAN DNS:domains) + client cert
 #                                     (Traefik) of the certificate endpoint;
 #                                     ca.key stays operator-only (0600)
+#   secrets/domains/relax/            the ACME flip's settle point
+#                                     (acme-relax.env, dns.sh; 0644: three
+#                                     timestamps, no secret), 0750 group
+#                                     10004: domains reads it (bind-mounted
+#                                     read-only, the main plan's
+#                                     caa.relaxed_until), never writes it
 #
 # The endpoint certificates are ECDSA P-256: CA 10 years, server/client
 # until the CA expires (a private CA on internal networks: nothing renews
@@ -263,7 +269,7 @@ domains_public_ips() {
 domains_prepare() {
   local d
   d="$(_domains_dir)"
-  (umask 077 && mkdir -p "$d/certs-endpoint")
+  (umask 077 && mkdir -p "$d/certs-endpoint" "$d/relax")
   [ -s "$d/api-secret" ] || (umask 077 && gen_alnum 48 > "$d/api-secret")
   [ -s "$d/age.key" ] || domains_age_keygen "$d/age.key"
   domains_endpoint_certs
@@ -275,9 +281,15 @@ domains_fix_perms() {
   local d
   d="$(_domains_dir)"
   [ -d "$d" ] || return 0
-  # Nothing traverses the directories (single-file bind mounts).
+  # Nothing traverses the directories (single-file bind mounts), but
+  # relax/ (a directory bind: the settle file comes and goes): domains
+  # reads it through its group, nothing else is under it.
   chmod 700 "$d"
   [ ! -d "$d/certs-endpoint" ] || chmod 700 "$d/certs-endpoint"
+  # (ct_own first: a root-owned dir — Docker made a missing source — can't
+  # be chmodded by a non-root operator before it is theirs again)
+  [ ! -d "$d/relax" ] || { ct_own "$(ct_operator_id):$CT_UID_DOMAINS" "$d/relax"; chmod 750 "$d/relax"; }
+  [ ! -e "$d/relax/acme-relax.env" ] || chmod 644 "$d/relax/acme-relax.env"
   [ ! -e "$d/certs-endpoint/ca.key" ] || chmod 600 "$d/certs-endpoint/ca.key"
   [ ! -e "$d/certs-endpoint/ca.crt" ] || chmod 644 "$d/certs-endpoint/ca.crt"
   # Traefik's ACME account URI (dns_main_env_write): compose reads it.

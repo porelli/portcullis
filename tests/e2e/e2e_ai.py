@@ -334,7 +334,7 @@ def consent(page: Page, label: str) -> None:
                 page.click("#authenticateWebAuthnButton")
                 page.wait_for_timeout(1500)
                 continue
-            err = page.locator(".pf-m-danger, .alert-error, #input-error, .kc-feedback-text")
+            err = page.locator(".pc-alert--danger, .alert-error, #input-error, .kc-feedback-text")
             if err.count() and err.first.is_visible():
                 base.shot(page, f"{label}-kc-error")
                 raise AssertionError(f"Keycloak error: {err.first.inner_text()!r}")
@@ -460,7 +460,7 @@ def drive_popup(popup: Page, label: str) -> int:
                     btn.first.click()
                     popup.wait_for_timeout(1500)
                     continue
-                err = popup.locator(".pf-m-danger, .alert-error, #input-error, .kc-feedback-text")
+                err = popup.locator(".pc-alert--danger, .alert-error, #input-error, .kc-feedback-text")
                 if err.count() and err.first.is_visible():
                     base.shot(popup, f"{label}-kc-error")
                     raise AssertionError(f"Keycloak error in the popup: {err.first.inner_text()!r}")
@@ -532,7 +532,7 @@ def main() -> int:
                                    until=PORTAL, label=f"ai-{who}", expect_stepups=1)
             # Traced from here: the (consumed) setup link stays out of the trace.
             ctx.tracing.start(screenshots=True, snapshots=True, name=who)
-            assert f"Signed in as <strong>{who}</strong>" in page.content(), page.content()[:300]
+            assert f"Signed in as <b>{who}</b>" in page.content(), page.content()[:300]
             return page
 
         def gitea_sign_in(page: Page, who: str) -> None:

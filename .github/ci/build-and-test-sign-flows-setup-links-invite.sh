@@ -192,6 +192,10 @@ for u in admin portcullis-hub; do [ "$(api "$u")" = 409 ] || { echo "FAIL: Hub i
 [ "$(api nosuchuser)" = 404 ] || { echo "FAIL: Hub invite API for an unknown user"; exit 1; }
 [ "$(api testuser x)" = 401 ] || { echo "FAIL: Hub invite API with a wrong secret"; exit 1; }
 cmp -s secrets/enroll/invite-api-secret secrets/hub/invite/secret || { echo "FAIL: the Hub's invite secret differs"; exit 1; }
-docker compose exec -T enroll wget -q -O - http://127.0.0.1:8445/oidc/jwks | jq -e '.keys[0].alg == "ES256"' >/dev/null \
+# enroll's image is the Rust binary alone (scratch: no wget): the JWKS is
+# read from a pinned curl container on the portcullis network, as Keycloak
+# reads it (http://enroll:8445).
+CURL_IMG=docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+docker run --rm --network portcullis "$CURL_IMG" -sf http://enroll:8445/oidc/jwks | jq -e '.keys[0].alg == "ES256"' >/dev/null \
   || { echo "FAIL: invite JWKS"; exit 1; }
 echo "PASS: setup links (single owner, revocation, no consumption on view, same-origin redeem), Hub invite API (§9.4)"

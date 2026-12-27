@@ -1,0 +1,106 @@
+{
+  "about": "Recorded differences of keycloak_transcript.json (proof bar B, D4). go_allows false: both Go and Rust fail, only the error text differs (a deny-side class). go_allows true: Go succeeds and Rust fails closed; these are reviewed exceptions under the user ruling of 2026-12-22 (\"Rust refuses, Go unchanged\"; design \"Reviewed exceptions\"): unreachable with enroll's internal Keycloak and fail-closed toward the IdP. tests/keycloak.rs checks each case's Go and Rust results are exactly these texts (\"\" = ok), that Rust's requests are a prefix of Go's (Rust never sends anything Go didn't), and that every case listed is in the vectors. Hand-written; the Go vectors themselves are never edited.",
+  "cases": [
+    {
+      "name": "token_16",
+      "go_allows": false,
+      "input": "token endpoint answers 418 with an XML error body (<error>xml</error>)",
+      "go": [
+        "token endpoint: 418 I'm a teapot: xml"
+      ],
+      "rust": [
+        "token endpoint: 418 I'm a teapot"
+      ],
+      "why": "resty decodes an XML-typed error body with encoding/xml into gocloak.HTTPErrorResponse; the Rust client has no XML decoder and reads an XML error body as empty. Both fail at the same request with the same status; only the error's tail differs."
+    },
+    {
+      "name": "token_46",
+      "go_allows": false,
+      "input": "token endpoint answers 200 with an XML Content-Type and an empty body",
+      "go": [
+        "token endpoint: could not get token: EOF"
+      ],
+      "rust": [
+        "token endpoint: could not get token: enroll: XML answers from Keycloak are not supported"
+      ],
+      "why": "resty xml-unmarshals an XML-typed 2xx result; Rust refuses any XML result before decoding. Both fail at the same request; only the text differs."
+    },
+    {
+      "name": "users_xml",
+      "go_allows": false,
+      "input": "the user search answers 200 with an XML Content-Type",
+      "go": [
+        "user \"bob\" not found in Keycloak"
+      ],
+      "rust": [
+        "user search: could not get users: enroll: XML answers from Keycloak are not supported"
+      ],
+      "why": "Go's encoding/xml leaves the []*User empty (no matching element), so the lookup says not found; Rust refuses the XML answer. Both fail at the same request, no PUT is sent on either side; only the text differs."
+    },
+    {
+      "name": "token_47",
+      "go_allows": true,
+      "input": "token endpoint answers 200 with an XML Content-Type whose body encoding/xml decodes into gocloak.JWT (an access_token element)",
+      "go": [
+        ""
+      ],
+      "rust": [
+        "token endpoint: could not get token: enroll: XML answers from Keycloak are not supported"
+      ],
+      "why": "Reviewed exception (Go allow, Rust deny), user ruling 2026-12-22 \"Rust refuses, Go unchanged\" (design \"Reviewed exceptions\"): unreachable, fail-closed toward the IdP. Go decodes the token from XML and goes on to add the action. Keycloak only ever answers its token endpoint in JSON, so this is reachable only through a broken or hostile Keycloak. Porting encoding/xml exactly for this was judged out of proportion; Rust fails closed (the invite isn't redeemed).",
+      "ruling": "user ruling 2026-12-22: Rust refuses, Go unchanged"
+    },
+    {
+      "name": "token_redirect_302",
+      "go_allows": true,
+      "input": "token endpoint answers 302 with a Location on the same host",
+      "go": [
+        ""
+      ],
+      "rust": [
+        "token endpoint: could not get token: Post \"http://$HOSTPORT/realms/portcullis/protocol/openid-connect/token\": enroll: redirects from Keycloak are not followed"
+      ],
+      "why": "Reviewed exception (Go allow, Rust deny), user ruling 2026-12-22 \"Rust refuses, Go unchanged\" (design \"Reviewed exceptions\"): unreachable, fail-closed toward the IdP. net/http follows the redirect: a GET to the new path that still carries the Basic client credentials (same host) plus a Referer. Keycloak never redirects its token or admin REST endpoints; following redirects with the client secret is a behaviour Rust refuses (fail closed, sends only the first request).",
+      "ruling": "user ruling 2026-12-22: Rust refuses, Go unchanged"
+    },
+    {
+      "name": "token_redirect_307",
+      "go_allows": true,
+      "input": "token endpoint answers 307 with a Location on the same host",
+      "go": [
+        ""
+      ],
+      "rust": [
+        "token endpoint: could not get token: Post \"http://$HOSTPORT/realms/portcullis/protocol/openid-connect/token\": enroll: redirects from Keycloak are not followed"
+      ],
+      "why": "Reviewed exception (Go allow, Rust deny), user ruling 2026-12-22 \"Rust refuses, Go unchanged\" (design \"Reviewed exceptions\"): unreachable, fail-closed toward the IdP. As token_redirect_302, but net/http re-POSTs the form and the Basic client credentials to the new path. Rust sends only the first request.",
+      "ruling": "user ruling 2026-12-22: Rust refuses, Go unchanged"
+    },
+    {
+      "name": "token_set_cookie",
+      "go_allows": true,
+      "input": "token endpoint's answer carries Set-Cookie: KC=1",
+      "go": [
+        ""
+      ],
+      "rust": [
+        "token endpoint: could not get token: Post \"http://$HOSTPORT/realms/portcullis/protocol/openid-connect/token\": enroll: cookies from Keycloak are not supported"
+      ],
+      "why": "Reviewed exception (Go allow, Rust deny), user ruling 2026-12-22 \"Rust refuses, Go unchanged\" (design \"Reviewed exceptions\"): unreachable, fail-closed toward the IdP. resty's client has a cookie jar, so Go sends Cookie: KC=1 on the next requests. Porting net/http/cookiejar exactly was judged out of proportion for answers Keycloak's REST endpoints don't send to a client-credentials client; Rust refuses an answer that sets a cookie (fail closed, sends only the first request).",
+      "ruling": "user ruling 2026-12-22: Rust refuses, Go unchanged"
+    },
+    {
+      "name": "put_set_cookie",
+      "go_allows": true,
+      "input": "the user update's 204 carries Set-Cookie",
+      "go": [
+        ""
+      ],
+      "rust": [
+        "update user: could not update user: Put \"http://$HOSTPORT/admin/realms/portcullis/users/u1\": enroll: cookies from Keycloak are not supported"
+      ],
+      "why": "Reviewed exception (Go allow, Rust deny), user ruling 2026-12-22 \"Rust refuses, Go unchanged\" (design \"Reviewed exceptions\"): unreachable, fail-closed toward the IdP. The PUT reached Keycloak on both sides (the same requests), so the action is set either way; Rust reports the call as failed because the answer set a cookie, Go doesn't (its jar keeps it).",
+      "ruling": "user ruling 2026-12-22: Rust refuses, Go unchanged"
+    }
+  ]
+}

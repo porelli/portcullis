@@ -51,9 +51,26 @@ def deltas():
     return yaml.safe_load((ROOT / "tests" / "k8s_parity_deltas.yaml").read_text()) or {}
 
 
+_PINS = []
+
+
+def image_pins():
+    """The chart's images map as ./portcullis builds it at render time from
+    docker-compose.yml + charts/portcullis/kube-images.json
+    (scripts/lib/kube_install.sh kube_image_pins): {svc: ref | {tag_ref}}."""
+    import json
+    if not _PINS:  # once per process (render() asks for every call)
+        r = subprocess.run(["bash", "-c", '. "$PORTCULLIS_HOME/scripts/lib/kube_install.sh" && kube_image_pins'],
+                           env={**os.environ, "PORTCULLIS_HOME": str(ROOT)}, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit(f"kube_image_pins failed: {r.stderr.strip()}")
+        _PINS.append(r.stdout)
+    return json.loads(_PINS[0])
+
+
 def images_values():
-    """images.<svc>: images.yaml's pinned refs; tag_refs get a fixed fake digest."""
-    imgs = yaml.safe_load((CHART / "images.yaml").read_text())["images"]
+    """images.<svc>: compose's pinned refs; tag_refs get a fixed fake digest."""
+    imgs = image_pins()
     out = {}
     for svc, ref in imgs.items():
         if isinstance(ref, dict):
@@ -68,7 +85,7 @@ def render(extra=None, show_only=None):
     """The chart rendered with the CI values (+ extra values), as a list of docs."""
     helm = os.environ.get("HELM", "helm")
     with tempfile.TemporaryDirectory() as d:
-        iv = pathlib.Path(d) / "images.yaml"
+        iv = pathlib.Path(d) / "images-values.yaml"
         iv.write_text(yaml.safe_dump(images_values()))
         args = [helm, "template", "portcullis", str(CHART), "-n", NS,
                 "-f", str(ROOT / "tests" / "k8s-ci-values.yaml"), "-f", str(iv)]
@@ -91,7 +108,7 @@ def render_helper(body, extra=None):
         c = pathlib.Path(d) / "portcullis"
         shutil.copytree(CHART, c)
         (c / "templates" / "zz-helper-test.yaml").write_text(body + "\n")
-        iv = pathlib.Path(d) / "images.yaml"
+        iv = pathlib.Path(d) / "images-values.yaml"
         iv.write_text(yaml.safe_dump(images_values()))
         ev = pathlib.Path(d) / "extra.yaml"
         ev.write_text(yaml.safe_dump(extra or {}))

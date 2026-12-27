@@ -8,6 +8,7 @@
 set -u
 A=e2e-artifacts
 mkdir -p "$A"
+sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (the Docker phase's Traefik; ci-flake-rerun.yml reads it)
 K() { kubectl --context ci "$@"; }
 for ns in portcullis portcullis-apps portcullis-storage portcullis-edge cnpg-system; do
   K -n "$ns" get pods -o wide > "$A/$ns-pods.txt" 2>&1 || true

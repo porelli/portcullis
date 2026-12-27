@@ -487,35 +487,76 @@ expect_eq "lint_images.sh flags short names in scripts/lib constants, workflow i
 scripts/lib/x.sh:1: alpine:3.24.3
 .github/workflows/x.yml:2: alpine:3
 .github/workflows/x.yml:4: restic/restic:0.19.1"
-# Kubernetes (K1, K3): images.yaml, the chart templates, kube/**/*.yaml.
+# Kubernetes (K1, K3): kube-images.json, the chart templates, kube/**/*.yaml.
 Z64=0000000000000000000000000000000000000000000000000000000000000000
 mkdir -p "$WORK/lint/charts/portcullis/templates" "$WORK/lint/kube/storage"
-printf 'images:\n  a: docker.io/library/postgres:18@sha256:%s\n  b: postgres:18@sha256:%s\n  c: docker.io/library/vault:2\n  d:\n    tag_ref: ghcr.io/porelli/portcullis-hub:edge\n  e:\n    tag_ref: docker.io/evil/hub:edge\n' "$Z64" "$Z64" > "$WORK/lint/charts/portcullis/images.yaml"
+printf '{"images": {"a": "docker.io/library/postgres:18@sha256:%s", "b": "postgres:18@sha256:%s", "c": "docker.io/library/vault:2", "d": "docker.io/library/vault@sha256:%s"}}\n' "$Z64" "$Z64" "$Z64" > "$WORK/lint/charts/portcullis/kube-images.json"
 printf 'spec:\n  containers:\n    - image: {{ .Values.images.vault }}\n    - image: busybox:1@sha256:%s\n' "$Z64" > "$WORK/lint/charts/portcullis/templates/x.yaml"
 printf 'spec:\n  image: docker.io/rancher/local-path-provisioner:v0.0.37\n' > "$WORK/lint/kube/storage/p.yaml"
 OUT="$("$WORK/lint/tests/lint_images.sh"; echo "rc=$?")"
-expect_eq "lint_images.sh flags an unqualified / unpinned images.yaml entry, a foreign tag_ref, and short or unpinned images in the chart templates and kube/" \
-  "$(printf '%s\n' "$OUT" | grep -E '^(charts|kube)' | sed 's/@sha256:.*//' | sort -u)" "charts/portcullis/images.yaml:3: postgres:18
-charts/portcullis/images.yaml:4: docker.io/library/vault:2 (not pinned tag@sha256)
-charts/portcullis/images.yaml:8: docker.io/evil/hub:edge (a tag_ref outside ghcr.io/porelli/portcullis-*)
+expect_eq "lint_images.sh flags an unqualified / unpinned kube-images.json entry, and short or unpinned images in the chart templates and kube/" \
+  "$(printf '%s\n' "$OUT" | grep -E '^(charts|kube)' | sed 's/@sha256:.*//' | sort -u)" "charts/portcullis/kube-images.json: b: postgres:18
+charts/portcullis/kube-images.json: c: docker.io/library/vault:2 (not pinned tag@sha256)
+charts/portcullis/kube-images.json: d: docker.io/library/vault
 charts/portcullis/templates/x.yaml:4: busybox:1
 kube/storage/p.yaml:2: docker.io/rancher/local-path-provisioner:v0.0.37"
-# images.yaml is generated from compose (K1): a stale file fails --check.
-mkdir -p "$WORK/gen/scripts" "$WORK/gen/charts/portcullis"
-cp "$HERE/../scripts/gen-images-yaml.py" "$WORK/gen/scripts/"
-cp "$HERE/../docker-compose.yml" "$WORK/gen/"
-if python3 -c 'import yaml' 2>/dev/null; then
-  python3 "$WORK/gen/scripts/gen-images-yaml.py"
-  expect_eq "gen-images-yaml.py --check: a fresh file passes" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
-  sed -i.bak 's/vault:2[^ ]*/vault:1/' "$WORK/gen/charts/portcullis/images.yaml"
-  expect_eq "gen-images-yaml.py --check: a stale file → exit 1" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "charts/portcullis/images.yaml is stale: run scripts/gen-images-yaml.py
-rc=1"
-  expect_eq "charts/portcullis/images.yaml is current" "$(python3 "$HERE/../scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
-  expect_eq "images.yaml: the six core-built images (dns-tool on domains'), the Hub and Keycloak are tag_refs; no socket proxy" \
-    "$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'socket-proxy' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-pyhelper:edge$' "$HERE/../charts/portcullis/images.yaml")" "9:0:1"
-else
-  t_fail "gen-images-yaml.py: python3 has no yaml module (pip install -r tests/k8s-requirements.txt)"
-fi
+# The chart's images come from compose at render time (K1, kube_install.sh
+# kube_image_pins): no committed copy to go stale, and nothing unpinned ever
+# reaches a render.
+pins() { PORTCULLIS_HOME="$1" bash -c '. "$0/scripts/lib/kube_install.sh" && kube_image_pins' "$HERE/.."; }
+expect_eq "the committed chart copies of compose's pins are gone (no images.yaml / images.json, no generator)" \
+  "$(ls "$HERE/../charts/portcullis/images.yaml" "$HERE/../charts/portcullis/images.json" "$HERE/../scripts/gen-images-yaml.py" 2>/dev/null | wc -l | tr -d ' ')" 0
+OUT="$(pins "$HERE/.." 2>&1)"
+expect_eq "kube_image_pins on this checkout: the six core-built images (dns-tool on domains'), the Hub and Keycloak are tag_refs; no socket proxy or mail-cert; descheduler and CNPG's postgres from kube-images.json" \
+  "$(printf '%s' "$OUT" | jq -r '[([.[] | objects | .tag_ref | select(startswith("ghcr.io/porelli/portcullis-") and endswith(":edge"))] | length), (has("socket-proxy-traefik") or has("socket-proxy-hub") or has("mail-cert")), .pyhelper.tag_ref, (.descheduler == $k.descheduler and .postgres == $k.postgres)] | map(tostring) | join(" ")' --argjson k "$(jq -c .images "$HERE/../charts/portcullis/kube-images.json")")" \
+  "9 false ghcr.io/porelli/portcullis-pyhelper:edge true"
+expect_eq "kube_image_pins on this checkout: every compose service but the absent ones, plus the Kubernetes-only descheduler; every third-party ref = compose's line, pinned tag@sha256" \
+  "$(printf '%s' "$OUT" | jq -r 'keys | join(" ")'):$(printf '%s' "$OUT" | jq -r 'to_entries[] | select(.value | type == "string") | select(.key != "postgres" and .key != "descheduler") | .key + " " + .value' | while read -r k v; do
+       [[ "$v" =~ ^[a-z0-9.-]+\.[a-z]+/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || { echo "unpinned $k"; continue; }
+       [ "$(awk -v s="  $k:" '$0 == s {f = 1; next} f && /^    image:/ {print $2; exit} /^  [a-z]/ {f = 0}' "$HERE/../docker-compose.yml")" = "$v" ] || echo "differs $k"; done)" \
+  "$(awk '/^services:/ {s = 1; next} s && /^[^ #]/ {s = 0} s && /^  [a-z0-9][a-z0-9_.-]*:$/ {sub(/:$/, "", $1); print $1}' "$HERE/../docker-compose.yml" | grep -vxE 'socket-proxy-traefik|socket-proxy-hub|mail-cert' | { cat; echo descheduler; } | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'):"
+# A fixture install: each shape, then each refusal (exit 1, the reason, no map).
+KP="$WORK/kpins"; mkdir -p "$KP/charts/portcullis"
+kp_extra() { printf '{"images": {"postgres": "ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie@sha256:%s", "descheduler": "registry.k8s.io/descheduler/descheduler:v0.37.0@sha256:%s"}}\n' "$Z64" "$Z64" > "$KP/charts/portcullis/kube-images.json"; }
+kp_compose() { { printf 'name: x\nx-hardening: &hardening\n  cap_drop: [ALL]\nservices:\n'; printf '%s\n' "$@"; printf 'volumes:\n  data:\n'; } > "$KP/docker-compose.yml"; }
+kp_extra
+kp_compose '  vault:' "    image: \"docker.io/hashicorp/vault:2.2.2@sha256:$Z64\"  # pinned" '    <<: *hardening' '  hub:' '    image: ${HUB_IMAGE:-ghcr.io/porelli/portcullis-hub:edge}' \
+  '  enroll:' '    build:' '      context: ./enroll' '  domains:' '    build: ./domains' '    image: portcullis-domains' '  dns-tool:' '    image: portcullis-domains' \
+  '  postgres:' "    image: docker.io/library/postgres:19.0-alpine3.24@sha256:$Z64" '  socket-proxy-hub:' '    image: socket-proxy:3'
+expect_eq "kube_image_pins: a pinned ref (quotes / comment dropped), a \${VAR:-default} tag_ref, local builds by build: or image portcullis-<x>, postgres replaced by CNPG's, the Kubernetes-only descheduler, the socket proxy left out" \
+  "$(pins "$KP" 2>&1 | jq -c . | sed "s/$Z64/Z/g")" \
+  '{"descheduler":"registry.k8s.io/descheduler/descheduler:v0.37.0@sha256:Z","dns-tool":{"tag_ref":"ghcr.io/porelli/portcullis-domains:edge"},"domains":{"tag_ref":"ghcr.io/porelli/portcullis-domains:edge"},"enroll":{"tag_ref":"ghcr.io/porelli/portcullis-enroll:edge"},"hub":{"tag_ref":"ghcr.io/porelli/portcullis-hub:edge"},"postgres":"ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie@sha256:Z","vault":"docker.io/hashicorp/vault:2.2.2@sha256:Z"}'
+kp_refused() {  # <what> <expected reason> <compose service lines…>
+  local what="$1" want="$2"; shift 2; kp_compose "$@"
+  local o; o="$(pins "$KP" 2>&1; echo "rc=$?")"
+  case "$o" in "image pins: "*"$want"*"
+rc=1") t_pass "kube_image_pins refuses $what (fail closed, no map)" ;; *) t_fail "kube_image_pins $what: $o" ;; esac
+}
+kp_refused "a compose ref without a digest" "vault: docker-compose.yml's image 'docker.io/hashicorp/vault:2.2.2' isn't fully qualified and pinned tag@sha256" '  vault:' '    image: docker.io/hashicorp/vault:2.2.2'
+kp_refused "a floating :latest" "image 'docker.io/hashicorp/vault:latest'" '  vault:' '    image: docker.io/hashicorp/vault:latest'
+kp_refused "a digest without its tag" "image 'docker.io/hashicorp/vault@sha256:$Z64'" '  vault:' "    image: docker.io/hashicorp/vault@sha256:$Z64"
+kp_refused "a short name" "image 'vault:2.2.2@sha256:$Z64'" '  vault:' "    image: vault:2.2.2@sha256:$Z64"
+kp_refused "a service without an image" "x: docker-compose.yml's image 'none'" '  x:' '    command: ["x"]'
+kp_refused "a \${VAR:-default} outside our own edge tags" "image '\${X_IMAGE:-docker.io/evil/hub:edge}'" '  hub:' '    image: ${X_IMAGE:-docker.io/evil/hub:edge}'
+kp_refused "an unknown local build" "evil: a locally built image (portcullis-evil)" '  evil:' '    build: ./evil' '    image: portcullis-evil'
+V="    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+kp_refused "a service key with a trailing comment (never another service's image)" "docker-compose.yml:7: not a bare service key:   two:  # x" '  one:' "$V" '  two:  # x' "$V"
+kp_refused "a service key with an anchor" "not a bare service key:   two: &x" '  one:' "$V" '  two: &x' "$V"
+kp_refused "a quoted service key" "not a bare service key:   'two':" '  one:' "$V" "  'two':" "$V"
+kp_refused "a second image: in one service" "a second image: in one" '  one:' "$V" '    command: ["x"]' "$V"
+kp_compose '  # a comment at the key indent is fine' '  one:' "$V"
+expect_eq "kube_image_pins: a full-line comment at the service key's indent is fine" "$(pins "$KP" 2>&1 | jq -r 'keys | join(" ")')" "descheduler one postgres"
+printf '{"images": {"traefik": "docker.io/library/traefik:v3.8.3@sha256:%s"}}\n' "$Z64" > "$KP/charts/portcullis/kube-images.json"
+kp_refused "kube-images.json replacing a compose service other than postgres" "kube-images.json names traefik, a compose service (only postgres may be replaced there)" '  traefik:' "    image: docker.io/library/traefik:v3.8.3@sha256:$Z64"
+printf '{"images": {"descheduler": "registry.k8s.io/descheduler/descheduler:v0.37.0"}}\n' > "$KP/charts/portcullis/kube-images.json"
+kp_refused "an unpinned kube-images.json entry" "kube-images.json's descheduler (registry.k8s.io/descheduler/descheduler:v0.37.0) isn't fully qualified and pinned" '  vault:' "    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+rm -f "$KP/charts/portcullis/kube-images.json"
+kp_refused "a missing kube-images.json" "kube-images.json is unreadable" '  vault:' "    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+kp_extra; rm -f "$KP/docker-compose.yml"
+OUT="$(pins "$KP" 2>&1; echo "rc=$?")"
+case "$OUT" in "image pins: "*"docker-compose.yml is unreadable"*"rc=1") t_pass "kube_image_pins refuses a missing docker-compose.yml" ;; *) t_fail "kube_image_pins no compose: $OUT" ;; esac
+expect_eq "kube_resolve_images fails closed on a pin it can't read (never a fallback)" \
+  "$(grep -c 'json="$(kube_image_pins)" || fail ' "$HERE/../scripts/lib/kube.sh")" 1
 expect_eq "the SELinux overlay adds only label=disable to security_opt (compose appends: a repeated no-new-privileges is a duplicate newer compose refuses)" \
   "$(grep -v '^[[:space:]]*#' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml" | grep -c 'no-new-privileges'):$(grep -c '^    security_opt: \["label=disable"\]$' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml")" "0:2"
 expect_eq "docker-compose.podman.yml sets restart: always and nothing else (podman-restart.service starts only those at boot)" \
@@ -1410,7 +1451,7 @@ expect_eq "theme: login-config-totp.ftl prefills a unique label and names the ap
   "$(grep -cF 'value="${msg("portcullisTotpDeviceDefault")} ${.now?string("yyyy-MM-dd HH:mm:ss")}"' "$TOTP_FTL"):$(grep -c '"Google Authenticator", "Microsoft Authenticator", "Authy", "1Password", "Bitwarden", "FreeOTP", "Aegis"]' "$TOTP_FTL"):$(grep -cx 'portcullisTotpDeviceDefault=Authenticator' "$HERE/../keycloak/themes/portcullis/login/messages/messages_en.properties")" "1:1:1"
 # shellcheck disable=SC2016  # literal FreeMarker
 expect_eq "theme: login-config-totp.ftl keeps the stock QR / key ids, the hidden totpSecret and mode, totp / userLabel inputs" \
-  "$(for n in 'id="kc-totp-secret-qr-code"' 'id="kc-totp-secret-key"' 'id="mode-manual"' 'name="totpSecret" value="${totp.totpSecret}"' 'name="mode" value="${mode}"' 'name="totp"' 'name="userLabel"' 'logoutOtherSessions'; do grep -cF -- "$n" "$TOTP_FTL"; done | tr '\n' ' ')" "1 1 1 1 1 1 1 1 "
+  "$(for n in 'id="kc-totp-secret-qr-code"' 'id="kc-totp-secret-key"' 'id="mode-manual"' 'name="totpSecret" value="${totp.totpSecret}"' 'name="mode" value="${mode}"' 'name="totp"' 'name="userLabel"' '<@passwordCommons.logoutOtherSessions/>' '<#if portcullisTotpReplace!false>'; do grep -cF -- "$n" "$TOTP_FTL"; done | tr '\n' ' ')" "1 1 1 1 1 1 1 1 1 "
 expect_eq "theme: webauthnRegister.js asks for direct attestation and sets hints" \
   "$(grep -cE 'attestation = "direct"|publicKey\.hints = ' "$HERE/../keycloak/themes/portcullis/login/resources/js/webauthnRegister.js")" 2
 
@@ -1708,7 +1749,7 @@ BAD=""
 for r in $ROUTERS; do
   grep -qE "^[[:space:]]+traefik\.http\.routers\.$r\.tls\.options: default$" "$ROOT_DIR/docker-compose.yml" || BAD="$BAD $r"
 done
-expect_eq "every core router in docker-compose.yml uses default" "${BAD:-none}:$(printf '%s\n' "$ROUTERS" | grep -c .)" "none:27"
+expect_eq "every core router in docker-compose.yml uses default" "${BAD:-none}:$(printf '%s\n' "$ROUTERS" | grep -c .)" "none:28"
 expect_eq "no other tls.options in docker-compose.yml" "$(grep -E 'tls\.options:' "$ROOT_DIR/docker-compose.yml" | grep -vcE 'tls\.options: default$' || true)" 0
 # Traefik's default options are the core pages' (and the Hub's optional
 # tier's) one name: a name without a router gets them, and Traefik answers
@@ -1777,16 +1818,29 @@ expect_eq "the python3-in-the-gate-image guard catches multi-line forms (shell, 
 # argv lists — over the CLI, CI, the chart, kube/, monitoring/, compose and
 # every test but this file and test_shell_libs.sh (their fixtures). The
 # admission probe pod is named like the gate on purpose (it tests the exec
-# guard with the Hub's own binary): reviewed, the only exception.
-# The same guard holds wg (wg_exec_cmds below): scratch_exec_cmds <root>
-# <service> <binary> <names it must not mistake for the service (a regex
-# after the name)> [<exec API pod prefix never flagged>].
-scratch_exec_cmds() {
-  python3 - "$@" <<'PY'
+# guard with the Hub's own binary): reviewed, the only exception. The same
+# guard holds enroll (svc_exec_cmds <root> enroll): its image is the Rust
+# binary alone in scratch too, so only `enroll …` (by name: ENV PATH) or
+# /usr/local/bin/enroll is ever exec'd into it — never wget, cat or sh —,
+# and wg (wg_exec_cmds below: only /wg <subcommand>).
+gg_exec_cmds() { svc_exec_cmds "$1" group-gate; }
+svc_exec_cmds() {
+  python3 - "$1" "$2" <<'PY'
 import os, re, subprocess, sys
-root, NAME, GATE, NOT_AFTER = sys.argv[1:5]
-PROBE = sys.argv[5] if len(sys.argv) > 5 else ""
-N = re.escape(NAME)
+root, svc = sys.argv[1], sys.argv[2]
+# Per service: the commands allowed, the names after "<svc>-" that are
+# something else (files, other services), the exec-API pod name exempted.
+# wg: wg-<n> / portcullis-wg-<n> are its containers and pods, and so is a
+# Deployment's pod (wg-<replicaset hash>-<5>, the hash may start with a
+# letter: wg-bd8f9c-x2k4z); any other wg-<word> (wg-metrics, wg-egress,
+# wg-quick) isn't.
+CFG = {
+    "group-gate": ({"/usr/local/bin/group-gate"}, r'-map|-data|-policy', r'group-gate-portcullis-admission-probe/'),
+    "enroll": ({"enroll", "/usr/local/bin/enroll"}, r'-go\b', None),
+    "wg": ({"/wg"}, r'-(?!\d)(?![a-z0-9]{5,10}-[a-z0-9]{5}(?![\w.-]))', None),
+}
+ALLOWED, NOTAFTER, APISKIP = CFG[svc]
+S = re.escape(svc)
 dirs = ["scripts", "portcullis", ".github", "charts", "tests", "kube", "monitoring", "docker-compose.yml",
         "docker-compose.podman.yml", "docker-compose.podman-selinux.yml", "docker-compose.test.yml", "docker-compose.apps.yml"]
 SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vectors.json"}
@@ -1796,23 +1850,23 @@ SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vector
 # pod/, po/, pods/group-gate…); never another path (/usr/local/bin/group-gate,
 # /group-gate-data, /wg) or another name (group-gate-map.conf, wg-metrics).
 KIND = r'(?:(?<=\bdeploy/)|(?<=\bdeployment/)|(?<=\bstatefulset/)|(?<=\bsts/)|(?<=\bpod/)|(?<=\bpo/)|(?<=\bpods/))'
-GG = r'(?:(?<![\w/.])|' + KIND + r')' + N + r'(?![\w.]|' + NOT_AFTER + r')'
+GG = r'(?:(?<![\w/.])|' + KIND + r')' + S + r'(?![\w.]|' + NOTAFTER + r')'
 TGT = r'["\']?[\w.${}:/=-]*' + GG + r'[\w.${}-]*["\']?'
 OPT = r'\s+-[\w-]+(?:=\S+|\s+(?!-)["\']?[^\s"\']+["\']?)?'
 ROPT = r'(?:\s+-i|\s+-T|\s+-e\s+\S+)*'
-PROBE_NOT = r'(?!' + re.escape(PROBE) + r'/)' if PROBE else ''
 PATS = [
     # rt_exec [-i] [-e NAME] <svc> [-e NAME] -- argv, and its two branches.
-    re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?' + N + r'["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
+    re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?' + S + r'["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
     # docker / podman / compose exec [options, with values] <container> argv.
     re.compile(r'\b(?:docker|podman|dc|compose)\s+(?:[^\n|;&]*?\s)?exec\b(?:' + OPT + r')*?\s+' + TGT + r'\s+(?!-)(\S+)'),
     # kubectl-style: exec … any reference to the service (pod name, a <kind>/
     # reference, -c, a label selector) … -- argv.
     re.compile(r'\bexec\b(?:(?!\s--\s)[^\n|;&])*?' + GG + r'(?:(?!\s--\s)[^\n|;&])*?\s--\s+(\S+)'),
-    re.compile(r'pods/' + PROBE_NOT + N + r'[^/\s]*/exec\?command=([^&"\s]+)'),
+    re.compile(r'pods/' + (r'(?!' + APISKIP + r')' if APISKIP else '') + S + r'[^/\s]*/exec\?command=([^&"\s]+)'),
     # argv lists: [..., "exec", ..., "group-gate…", ..., "--", "cmd"] and the
-    # docker style ["exec", "-u", "0", "portcullis-group-gate-1", "cmd"].
-    re.compile(r'"exec"[^\n]*?"(?:deploy/)?' + N + r'(?![\w.]|' + NOT_AFTER + r')[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
+    # docker style ["exec", "-u", "0", "portcullis-group-gate-1", "cmd"]
+    # (never another name after "<svc>-": wg-metrics isn't wg).
+    re.compile(r'"exec"[^\n]*?"(?:deploy/)?' + S + r'(?![\w.]|' + NOTAFTER + r')[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
     re.compile(r'"exec",\s*(?:"-[^"]*",\s*(?:"[^"-][^"]*",\s*)?)*"[^"]*' + GG + r'[^"]*",\s*"(?!-)([^"]+)"'),
 ]
 def logical(text, py):
@@ -1874,19 +1928,18 @@ for f in sorted(set(files)):
         for pat in PATS:
             for m in pat.finditer(line):
                 cmd = m.group(1).strip("'\"")
-                if cmd != GATE and cmd not in seen:
+                if cmd not in ALLOWED and cmd not in seen:
                     seen.append(cmd)
                     print(f"{f}:{n}: {cmd}")
 PY
 }
-gg_exec_cmds() { scratch_exec_cmds "$1" group-gate /usr/local/bin/group-gate '-map|-data|-policy' group-gate-portcullis-admission-probe; }
 # wg is the Rust binary alone in a scratch image too (no shell, id, stat,
 # cat): every exec into it runs /wg <subcommand>; wg-<n> / portcullis-wg-<n>
 # are its containers and pods, wg-metrics / wg-egress / wg-quick / /wg-data
 # never are. File checks go through docker inspect or a helper container.
 # A Deployment's pod (wg-<replicaset hash>-<5>, the hash may start with a
 # letter: wg-bd8f9c-x2k4z) is wg too; any other wg-<word> isn't.
-wg_exec_cmds() { scratch_exec_cmds "$1" wg /wg '-(?!\d)(?![a-z0-9]{5,10}-[a-z0-9]{5}(?![\w.-]))'; }
+wg_exec_cmds() { svc_exec_cmds "$1" wg; }
 expect_eq "only /wg <subcommand> is ever exec'd into wg (scratch image: no shell, id, stat, cat)" \
   "$(wg_exec_cmds "$ROOT_DIR")" ""
 WGE="$WORK/wgexec"; mkdir -p "$WGE/scripts" "$WGE/tests/e2e" "$WGE/.github/ci"
@@ -1943,15 +1996,18 @@ expect_eq "the gate-exec guard catches kubectl <kind>/group-gate targets (deploy
 # R2: the gate's healthcheck is the binary's own probe, in compose and the
 # chart alike (k8s_parity holds the chart to compose's probe); no python3
 # or shell probe for group-gate in any compose file or the chart template.
-gg_health() {
-  python3 - "$1" <<'PY'
+# enroll likewise (svc_health <root> enroll, D11): its scratch image has no
+# wget, so compose and the chart run `/usr/local/bin/enroll healthcheck`.
+gg_health() { svc_health "$1" group-gate; }
+svc_health() {
+  python3 - "$1" "$2" <<'PY'
 import glob, os, re, sys
-root = sys.argv[1]
+root, svc = sys.argv[1], sys.argv[2]
 out = []
-want = 'test: ["CMD", "/usr/local/bin/group-gate", "healthcheck"]'
+want = f'test: ["CMD", "/usr/local/bin/{svc}", "healthcheck"]'
 for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
     text = open(f, encoding="utf-8").read()
-    m = re.search(r'^  group-gate:\n(.*?)(?=^  \S|\Z)', text, re.S | re.M)
+    m = re.search(r'^  ' + re.escape(svc) + r':\n(.*?)(?=^  \S|\Z)', text, re.S | re.M)
     if not m:
         continue
     block, name = m.group(1), os.path.basename(f)
@@ -1964,17 +2020,17 @@ for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
     for l in block.split("\n"):
         if l.lstrip().startswith("#"):
             continue
-        # A shell / python3 probe, or the check switched off (disable: true,
+        # A shell / python3 / wget probe, or the check switched off (disable: true,
         # test: ["NONE"]) in any file, overlays included.
-        if re.search(r'python3|CMD-SHELL|\bdisable\s*:|["\']?NONE["\']?\s*[\]},]', l):
+        if re.search(r'python3|\bwget\b|CMD-SHELL|\bdisable\s*:|["\']?NONE["\']?\s*[\]},]', l):
             out.append(f"{name}: {l.strip()}")
-chart = os.path.join(root, "charts/portcullis/templates/group-gate.yaml")
+chart = os.path.join(root, f"charts/portcullis/templates/{svc}.yaml")
 text = open(chart, encoding="utf-8").read() if os.path.isfile(chart) else ""
-if '"health" (dict "test" (list "/usr/local/bin/group-gate" "healthcheck")' not in text:
-    out.append("group-gate.yaml: no binary health probe")
+if f'"health" (dict "test" (list "/usr/local/bin/{svc}" "healthcheck")' not in text:
+    out.append(f"{svc}.yaml: no binary health probe")
 for l in text.split("\n"):
-    if "python3" in l and not l.lstrip().startswith("#"):
-        out.append(f"group-gate.yaml: {l.strip()}")
+    if re.search(r'python3|\bwget\b', l) and not l.lstrip().startswith("#"):
+        out.append(f"{svc}.yaml: {l.strip()}")
 print("\n".join(out))
 PY
 }
@@ -1988,6 +2044,29 @@ printf '  group-gate:\n    healthcheck:\n      disable: true\n' > "$GGH/docker-c
 printf '  group-gate:\n    healthcheck: {test: ["NONE"]}\n' > "$GGH/docker-compose.test.yml"
 expect_eq "the healthcheck check bites: a shell / python3 probe in compose, overlay overrides, disable: true, test NONE, the chart" \
   "$(gg_health "$GGH" | cut -d: -f1 | paste -sd' ' -)" "docker-compose.podman-selinux.yml docker-compose.podman.yml docker-compose.podman.yml docker-compose.test.yml docker-compose.test.yml docker-compose.yml docker-compose.yml group-gate.yaml group-gate.yaml"
+# enroll (Rust stage 2): the scratch image runs nothing but its binary —
+# `enroll invite …` (ENTRYPOINT ["enroll"], PATH=/usr/local/bin) or
+# `enroll healthcheck`; reads that used `exec enroll wget` go through a
+# pinned curl container on the portcullis network instead.
+expect_eq "only enroll / /usr/local/bin/enroll is ever exec'd into enroll (scratch image: no shell, wget, cat)" \
+  "$(svc_exec_cmds "$ROOT_DIR" enroll)" ""
+ENE="$WORK/enexec"; mkdir -p "$ENE/scripts" "$ENE/.github/ci" "$ENE/tests/e2e"
+{
+  printf '%s\n' 'docker compose exec -T enroll wget -q -O - http://127.0.0.1:8445/oidc/jwks' 'rt_exec enroll -- cat /etc/group-gate/map.conf'
+  printf '%s\n' 'rt_exec enroll -- enroll invite alice' 'dc exec -T enroll /usr/local/bin/enroll healthcheck' 'docker exec portcullis-enroll-1 sh -c x'
+  printf '%s\n' 'kube_ctl -n "$ns" exec deploy/enroll -c enroll -- wget -q x' 'kubectl exec deploy/enroll -- enroll invite bob'
+  printf '%s\n' 'exec python3 -I .github/ci/enroll-report.py --out enroll-report.json.gz' 'docker compose exec -T enroll-go wget -q x' 'dc exec -T hub cat /run/secrets/portcullis-enroll/x'
+} > "$ENE/.github/ci/a.sh"
+printf 'K("-n", NS, "exec", "deploy/enroll", "-c", "enroll", "--", "cat", "/x")\ndexec("web-1", "portcullis", "host", "enroll", "--service", "none")\n' > "$ENE/tests/e2e/b.py"
+expect_eq "the enroll-exec guard catches wget / cat / sh in compose, docker, rt_exec, kubectl and argv lists (not enroll …, enroll-go, enroll-report, the portcullis CLI's enroll verb)" \
+  "$(svc_exec_cmds "$ENE" enroll | paste -sd' ' -)" ".github/ci/a.sh:1: wget .github/ci/a.sh:2: cat .github/ci/a.sh:5: sh .github/ci/a.sh:6: wget tests/e2e/b.py:1: cat"
+expect_eq "enroll's healthcheck is exactly [CMD, /usr/local/bin/enroll, healthcheck] in compose and the chart, no wget / shell probe" \
+  "$(svc_health "$ROOT_DIR" enroll)" ""
+ENH="$WORK/enhealth"; mkdir -p "$ENH/charts/portcullis/templates"
+printf '  enroll:\n    healthcheck:\n      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8443/healthz"]\n  hub:\n    image: x\n' > "$ENH/docker-compose.yml"
+printf '{{- "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:8443/healthz")) }}\n' > "$ENH/charts/portcullis/templates/enroll.yaml"
+expect_eq "the enroll healthcheck check bites: a wget probe in compose and the chart" \
+  "$(svc_health "$ENH" enroll | cut -d: -f1 | paste -sd' ' -)" "docker-compose.yml docker-compose.yml enroll.yaml enroll.yaml"
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
   "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \
@@ -2006,7 +2085,7 @@ for r in dashboard keycloak-admin hub grafana-metrics; do EP_WANT="$EP_WANT$r \$
 for r in portal people; do EP_WANT="$EP_WANT$r \${PORTCULLIS_WEB_CORE:-websecure}"$'\n'; done
 EP_WANT="${EP_WANT}people-vpn-enrol \${PORTCULLIS_WEB_ENROL:-websecure}"$'\n'
 for r in lldap mcp hub-mcp people-mcp; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ADMIN:-websecure,vpnsecure}"$'\n'; done
-for r in keycloak keycloak-resources oauth2-callback oauth2-signout signed-out enroll-invite people-cli; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}"$'\n'; done
+for r in keycloak keycloak-resources oauth2-callback oauth2-signout signed-out enroll-invite enroll-invite-assets people-cli; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}"$'\n'; done
 for r in dashboard keycloak-admin hub grafana-metrics portal people people-vpn-enrol; do EP_WANT="$EP_WANT$r-vpn vpnsecure"$'\n'; done
 for r in core-vpn-required keycloak-admin-vpn-required; do EP_WANT="$EP_WANT$r websecure"$'\n'; done
 EP_WANT="$(printf '%s' "$EP_WANT" | LC_ALL=C sort | tr '\n' ';')"
@@ -2089,9 +2168,22 @@ DC="$ROOT_DIR/docker-compose.yml"
 # svc <name> — the lines of one compose service.
 svc() { awk -v s="  $1:" '$0 == s { f = 1; next } f && /^  [a-z][a-z0-9-]*:$/ { exit } f' "$DC"; }
 GG_SVC="$(svc group-gate)"
-expect_eq "no router in docker-compose.yml routes enroll.<domain> except enroll-invite (PathPrefix /invite/)" \
+expect_eq "no router in docker-compose.yml routes enroll.<domain> except enroll-invite (PathPrefix /invite/) and enroll-invite-assets (enroll's five asset paths)" \
   "$(grep -hE '^[[:space:]]+traefik\.http\.routers\.[a-z0-9-]+\.rule: .*enroll\.' "$DC" "$ROOT_DIR/docker-compose.apps.yml" "$ROOT_DIR/docker-compose.test.yml" | sed 's/^[[:space:]]*//')" \
-  'traefik.http.routers.enroll-invite.rule: Host(`enroll.${PORTCULLIS_DOMAIN:-portcullis.local}`) && PathPrefix(`/invite/`)'
+  'traefik.http.routers.enroll-invite.rule: Host(`enroll.${PORTCULLIS_DOMAIN:-portcullis.local}`) && PathPrefix(`/invite/`)
+traefik.http.routers.enroll-invite-assets.rule: Host(`enroll.${PORTCULLIS_DOMAIN:-portcullis.local}`) && (Path(`/invite/_assets/portcullis-tokens.css`) || Path(`/invite/_assets/portcullis-base.css`) || Path(`/invite/_assets/fonts/portcullis-fonts.css`) || Path(`/invite/_assets/fonts/inter-latin-wght-normal.woff2`) || Path(`/invite/_assets/fonts/jetbrains-mono-latin-wght-normal.woff2`))'
+# Only the five static files leave rate-limit-auth (the general limit, the
+# other middlewares as enroll-invite's, above its priority): the pages keep it.
+expect_eq "enroll-invite keeps rate-limit-auth; enroll-invite-assets has the general limit, enroll-invite's other middlewares, a higher priority" \
+  "$(grep -hE '^[[:space:]]+traefik\.http\.routers\.enroll-invite(-assets)?\.(middlewares|priority|service|tls\.options): ' "$DC" | sed 's/^[[:space:]]*//' | LC_ALL=C sort)" \
+  'traefik.http.routers.enroll-invite-assets.middlewares: rate-limit@file,client-headers@file,security-headers@file
+traefik.http.routers.enroll-invite-assets.priority: "120"
+traefik.http.routers.enroll-invite-assets.service: enroll
+traefik.http.routers.enroll-invite-assets.tls.options: default
+traefik.http.routers.enroll-invite.middlewares: rate-limit-auth@file,client-headers@file,security-headers@file
+traefik.http.routers.enroll-invite.priority: "110"
+traefik.http.routers.enroll-invite.service: enroll
+traefik.http.routers.enroll-invite.tls.options: default'
 expect_eq "no enroll or enroll-self router labels left" \
   "$(grep -cE 'traefik\.http\.routers\.enroll(-self)?\.' "$DC" || true)" 0
 # (the Rust gate's port of the Python suite's no_authenticated_endpoint and
@@ -2259,7 +2351,7 @@ allowed_parameters = {
 "allow_user_certificates"  = ["true"]
 "allow_host_certificates"  = ["false"]
 "allow_user_key_ids"       = ["true"]
-"allowed_users"            = ["s:*", "sp:*", "u:*", "up:*"]
+"allowed_users"            = ["", "s:*", "sp:*", "u:*", "up:*"]
 "allowed_extensions"       = ["permit-pty", "permit-pty,permit-port-forwarding",
 "permit-pty,permit-agent-forwarding",
 "permit-pty,permit-port-forwarding,permit-agent-forwarding"]

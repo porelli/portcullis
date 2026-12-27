@@ -1,6 +1,6 @@
 //! The Unicode tables of go1.27's unicode package (Unicode 17.0.0), fixed data.
 //!
-//! Generated once by enroll's Go oracle (enroll/oracle_gocompat_test.go,
+//! Generated once by enroll's Go oracle (oracle_gocompat_test.go, now deleted;
 //! generateUnicodeTables) with
 //! ENROLL_UNICODE_TABLES_RS=$PWD/../rust-shared/gocompat/src/unicode_tables.rs
 //! ENROLL_ORACLE_OUT=$PWD GOTOOLCHAIN=go1.27.4 go test -run TestOracle ./...

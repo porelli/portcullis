@@ -1,4 +1,4 @@
-# Least-privilege policy for enroll (enroll/main.go).
+# Least-privilege policy for enroll (enroll/src/).
 # Attached to the `portcullis-enroll` AppRole by ./portcullis vault init.
 #
 # enroll works on both CAs of the internal certificate authority: pki_int
@@ -153,7 +153,8 @@ path "pki_node/crl/rotate" {
 # certificates over 12 h.
 #
 # What a stolen enroll token can still do on a role (security review,
-# checked live on Vault 2.2.1 by TestLiveSSHVault):
+# checked live on Vault 2.2.1 by TestLiveSSHVault, now
+# enroll/tests/live_ssh_vault.rs):
 #   - allowed_users: NOT a fence for which principals. It is one
 #     comma-joined string and a policy glob sees only its start, so "s:*" /
 #     "sp:*" / "u:*" / "up:*" refuse just a bare "*" (Vault's "any
@@ -183,6 +184,9 @@ path "pki_node/crl/rotate" {
 #   - allowed_user_key_lengths: not pinnable (Vault compares the policy's
 #     numbers with the request's JSON numbers by type and never matches, live);
 #     enroll accepts only the four key types itself.
+#   - allowed_users "": a host group with no principals (an empty role signs
+#     nothing, the same role as leaving allowed_users out, live). Vault 2.2.3 checks an empty value against the list
+#     too (2.2.2 let it through), so "" is listed.
 path "ssh_user/sign/hg-*" {
   capabilities = ["update"]
   # source-address comes from the role only; never a host certificate.
@@ -199,7 +203,7 @@ path "ssh_user/roles/hg-*" {
     "allow_user_certificates"  = ["true"]
     "allow_host_certificates"  = ["false"]
     "allow_user_key_ids"       = ["true"]
-    "allowed_users"            = ["s:*", "sp:*", "u:*", "up:*"]
+    "allowed_users"            = ["", "s:*", "sp:*", "u:*", "up:*"]
     "allowed_extensions"       = ["permit-pty", "permit-pty,permit-port-forwarding",
                                   "permit-pty,permit-agent-forwarding",
                                   "permit-pty,permit-port-forwarding,permit-agent-forwarding"]

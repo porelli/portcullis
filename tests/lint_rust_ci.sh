@@ -3,7 +3,9 @@
 # tests/lint_rust_ci.sh — ci.yml still runs every Rust hardening check of
 # group-gate/SECURITY.md in its job: gate-rust (fmt, clippy -D warnings,
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
-# image checks), wg-rust (the same for wg, plus its buildah image), gate-fuzz and wg-fuzz (every target), build-and-test (the running
+# image checks), enroll-rust (enroll's crate, lints, deny, image), wg-rust
+# (the same for wg, plus its buildah image), gate-fuzz and wg-fuzz (every
+# target), build-and-test (the running
 # container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
@@ -83,6 +85,15 @@ done
 grep -qF '  saturation) saturation ;;' "$wgr" \
   && echo "ok: wg-replay.sh dispatches saturation" \
   || { echo "FAIL: wg-replay.sh no longer dispatches saturation"; fails=1; }
+need enroll-rust "rust-crate-check.sh rust-shared/gocompat --all-features"
+need enroll-rust "rust-crate-check.sh enroll"
+need enroll-rust "cargo clippy --locked --release --lib --bins -- -D warnings"
+need enroll-rust "rust-hardening.sh lints enroll"
+need enroll-rust "rust-hardening.sh lints rust-shared/gocompat"
+need enroll-rust "rust-hardening.sh install-deny"
+need enroll-rust "rust-hardening.sh deny enroll"
+need enroll-rust "rust-hardening.sh deny rust-shared/gocompat"
+need enroll-rust "enroll-image.sh portcullis-enroll:rust-test"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need wg-fuzz "rust-hardening.sh install-fuzz"

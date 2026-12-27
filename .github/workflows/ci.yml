@@ -128,7 +128,7 @@ env:
   COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
   VAULT_ADDR: http://127.0.0.1:8200
   TRAEFIK_IP: 172.31.250.2
-  # Go toolchain for the enroll, domains and mcp-gate unit tests (same as their Dockerfiles' golang image).
+  # Go toolchain for the domains and mcp-gate unit tests (their Dockerfiles' golang image).
   GO_VERSION: 1.27.4
   # The domains service's records point here in CI: no public-IP detection
   # on the runners (./portcullis up uses these instead).
@@ -260,6 +260,8 @@ jobs:
         run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
         run: tests/lint_ci_size.sh
+      - name: Shared CSS copies; e2e page helper; Keycloak theme
+        run: bash scripts/check-shared-css.sh && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_pagecheck.py && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_keycloak_theme.py
       - name: No compiled program is tracked (tests/lint_no_binaries.sh)
         run: bash tests/lint_no_binaries.sh
       - name: No Actions cache write from the builder (runner=builder jobs; tests/lint_builder_cache.sh)
@@ -277,7 +279,7 @@ jobs:
         run: bash tests/test_ha_vm_golden.sh
       - name: Dependabot auto-merge tests (fake gh + fixtures)
         run: bash .github/automerge/test.sh
-      - name: CI flake re-run tests (fake gh / curl; tests/test_flake_rerun.sh)
+      - name: CI flake re-run and :80 / :443 pre-check tests (fake gh / curl / sudo; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
       - name: Rust hardening checks and their CI wiring
         run: bash tests/test_rust_container_check.sh && python3 tests/test_rust_image_files.py && bash tests/lint_rust_ci.sh
@@ -301,21 +303,21 @@ jobs:
             head -n1 /tmp/help.out | grep "^Usage: portcullis $cmd" >/dev/null || { echo "FAIL: '$cmd --help' has no usage line"; exit 1; }
             echo "::endgroup::"
           done
-      # PyYAML for the Kubernetes static checks (scripts/gen-images-yaml.py,
-      # tests/k8s_*.py), pinned with hashes; test_cli runs the generator too.
+      # PyYAML for the Kubernetes static checks (tests/k8s_*.py), pinned
+      # with hashes.
       - name: Kubernetes check dependencies (pinned, hashes)
         run: |
           python3 -m venv /tmp/k8s-venv
           /tmp/k8s-venv/bin/pip install --quiet --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r tests/k8s-requirements.txt
-      - name: charts/portcullis/images.yaml is generated from docker-compose.yml
-        run: /tmp/k8s-venv/bin/python scripts/gen-images-yaml.py --check
       # ci.yml's concurrency: dispatches of different jobs side by side, a
       # push / PR / the same dispatch supersedes, e2e-ha-vm one global queue.
       - name: ci.yml concurrency rules (tests/test_ci_concurrency.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_concurrency.py
       - name: EC2 runners and golden snapshots workflow logic (tests/test_ci_ec2.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_ec2.py
+      - name: The :80 / :443 pre-check on every job that publishes them (tests/test_ci_precheck.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_precheck.py
       - name: CLI argument parsing tests
         run: PATH="/tmp/k8s-venv/bin:$PATH" bash tests/test_cli.sh
       # charts/portcullis (Task 13): helm lint, kubeconform -strict (pinned
@@ -478,66 +480,7 @@ jobs:
         run: bash .github/ci/unit-tests-mail-wiring.sh
 
       - name: every image is pinned tag@sha256 (all compose files, all profiles, CLI, workflows)
-        run: |
-          # The env file from the previous step makes every compose file render.
-          bad=0
-          for files in "docker-compose.yml" "docker-compose.yml -f docker-compose.apps.yml" "docker-compose.test.yml"; do
-            # shellcheck disable=SC2086
-            docker compose -f $files --profile '*' config --format json \
-              | jq -r '.services | to_entries[] | select(.value.build == null) | "\(.key)\t\(.value.image // "")"'
-          done | sort -u > /tmp/images
-          while IFS=$'\t' read -r svc img; do
-            # The Hub and Keycloak come from HUB_IMAGE / KEYCLOAK_IMAGE (edge on
-            # main; release.yml requires a pinned release of each).
-            case "$svc" in hub|keycloak) continue ;; esac
-            # dns-tool runs the locally built domains image (no build of its own).
-            [ "$svc:$img" != dns-tool:portcullis-domains ] || continue
-            [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
-            [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
-          done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Go.Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
-            if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
-          done
-          # One Go builder (tag and digest) for every locally built Go service
-          # (wg/Go.Dockerfile: the harness-only Go wg until Task 24).
-          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Go.Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
-          # shellcheck disable=SC2086  # a list of paths
-          if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
-            # shellcheck disable=SC2086
-            echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
-          fi
-          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, wg/Dockerfile, later enroll/Dockerfile.rust).
-          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile wg/Dockerfile"
-          # shellcheck disable=SC2086  # a list of paths
-          if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
-            # shellcheck disable=SC2086
-            echo "The Rust Dockerfiles pin different rust builders:"; grep -nE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS; bad=1
-          fi
-          # Fully qualified registry names (docker.io/library/…, docker.io/<org>/…):
-          # podman build / pull never depend on registries.conf short-name
-          # resolution (rootless Podman). Local images (portcullis-*) and the
-          # HUB_IMAGE / KEYCLOAK_IMAGE defaults are exempt.
-          UNQ="$(tests/lint_images.sh)" || true
-          [ -z "$UNQ" ] || { echo "UNQUALIFIED image names (use docker.io/library/… or <registry>/…):"; echo "$UNQ"; bad=1; }
-          # The e2e venvs' cryptography deps: exact pins with hashes,
-          # installed with --require-hashes.
-          for req in tests/e2e/requirements-signin.txt; do
-            if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' "$req" | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
-              echo "$req: not an exact pin with hashes"; bad=1
-            fi
-          done
-          # Images the CLI runs itself (PORTCULLIS_HELPER_IMAGE, BACKUP_RESTIC_IMAGE, ...).
-          if grep -nE '^[A-Z_]+_IMAGE="' scripts/lib/*.sh | grep -v '@sha256:[0-9a-f]\{64\}"'; then echo "UNPINNED image constant in scripts/lib"; bad=1; fi
-          # Inline compose snippets and docker run images in the workflows.
-          if grep -nE '^\s+image: ' .github/workflows/*.yml .github/ci/*.sh | grep -v '@sha256:'; then echo "UNPINNED image in a workflow"; bad=1; fi
-          if grep -nE '(ALPINE|_IMG|IMAGE): [a-z]' .github/workflows/*.yml .github/ci/*.sh | grep -v '@sha256:'; then echo "UNPINNED image variable in a workflow"; bad=1; fi
-          # The CI-only app templates (job e2e-instances).
-          # (Local CI builds — portcullis-mail-fake:ci — are exempt.)
-          if grep -nE '^\s+image: ' tests/e2e/apps/*/compose.yml | grep -v '@sha256:' | grep -vE 'image: portcullis-[a-z-]+:ci$'; then echo "UNPINNED image in a CI template"; bad=1; fi
-          # Actions by full commit SHA.
-          if grep -nE '^\s+(- )?uses: ' .github/workflows/*.yml .github/actions/*/action.yml | grep -vE 'uses: (\./|[^@]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$)'; then echo "Action not pinned by commit SHA (# vX.Y.Z)"; bad=1; fi
-          [ "$bad" = 0 ] || exit 1
-          echo "PASS: $(wc -l < /tmp/images) compose images, CLI images and actions are pinned"
+        run: bash .github/ci/unit-tests-images-pinned.sh
 
       - name: List the monitoring tool images
         run: |
@@ -583,43 +526,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
-      - name: enroll unit tests
-        working-directory: enroll
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          # The module cache is checked against go.sum, the build cache is
-          # keyed by content hashes.
-          go mod verify
-          go vet ./...
-          go test ./...
-      # Spike S1 / S4 for good (contract §18.7): enroll's SSH paths against a
-      # real Vault (the compose pin, dev mode, throwaway) with the real
-      # vault/policies/enroll.hcl — every refusal (no role above 12 h, no
-      # host certificates from a user role, cert_type / critical_options),
-      # the four key types, the host sign's cert_type, the CA checks.
-      - name: enroll SSH against a real Vault (TestLiveSSHVault)
-        working-directory: enroll
-        timeout-minutes: 5
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' ../docker-compose.yml | head -1)
-          [ -n "$img" ] || { echo "::error::no pinned Vault image in docker-compose.yml"; exit 1; }
-          VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
-          echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
-          export VAULT_DEV_ROOT_TOKEN_ID
-          docker run -d --rm --name ssh-live-vault -p 127.0.0.1:18200:8200 --cap-add IPC_LOCK \
-            -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
-          trap 'docker rm -f ssh-live-vault >/dev/null 2>&1' EXIT
-          for _ in $(seq 60); do curl -fsS http://127.0.0.1:18200/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
-          PORTCULLIS_VAULT_LIVE_ADDR=http://127.0.0.1:18200 PORTCULLIS_VAULT_LIVE_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" \
-            go test -count=1 -v -run 'TestLiveSSHVault' . 2>&1 | tee "$RUNNER_TEMP/ssh-live.log"
-          test "${PIPESTATUS[0]}" = 0
-          grep -q -- '--- PASS: TestLiveSSHVault' "$RUNNER_TEMP/ssh-live.log" || { echo "::error::TestLiveSSHVault didn't run"; exit 1; }
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
         working-directory: mcp-gate
         run: |
@@ -962,6 +871,126 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+  # The Rust enroll (plan 2026-12-22-rust-enroll; the image compose builds since the cut-over).
+  enroll-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',enroll-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',enroll-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' enroll-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' enroll-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh enroll
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      # The vendored copy carries no tests/: the canonical tests run here.
+      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
+      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
+      # required tests prove they ran.
+      - name: Format check, Clippy, Tests (gocompat)
+        env:
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
+      # The tests replay tests/fixed/diff_fixed.json.gz (38 min locally,
+      # waits, not CPU): the step's own budget, the job's above it.
+      - name: Format check, Clippy, Tests (enroll)
+        timeout-minutes: 60
+        env:
+          RUST_CHECK_REQUIRE_TESTS: replay_diff_fixed pinned_names_the_committed_export
+        run: bash .github/ci/rust-crate-check.sh enroll
+      # The image's build: no test-hooks. The step above lints with them on
+      # (--all-targets unifies the dev-dependency's feature into the lib).
+      - name: Clippy without test-hooks (enroll, the release build)
+        working-directory: enroll
+        run: cargo clippy --locked --release --lib --bins -- -D warnings
+      # group-gate/SECURITY.md's hardening for enroll and the shared gocompat:
+      # [lints] = rust-lints.toml, cargo deny (pinned, sha256) with deny.toml.
+      - name: Rust hardening (lints, cargo deny; enroll, gocompat)
+        run: |
+          bash .github/ci/rust-hardening.sh lints enroll
+          bash .github/ci/rust-hardening.sh lints rust-shared/gocompat
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny enroll
+          bash .github/ci/rust-hardening.sh deny rust-shared/gocompat
+      # live_cert_vault (the Rust port of Go's TestLiveCertVault): the
+      # compose Vault pin in dev mode, throwaway, with the real vault/policies/enroll.hcl and
+      # scripts/lib/pki.sh's own roles — YubiKey issue, renewal, revoke (a
+      # counting relay for the revoke writes), Vault's revoke answers, the
+      # expired-within-the-margin 409, the CRL rotate, a browser certificate
+      # and its revoke, the five node signs and a node revoke — every answer
+      # through sign_on's and lookup_issued's checks. The step above runs the same
+      # test without the env (it skips); this one must have run it.
+      - name: enroll certificates against a real Vault (Rust, tests/live_vault.rs)
+        working-directory: enroll
+        timeout-minutes: 10
+        run: |
+          img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' ../docker-compose.yml | head -1)
+          [ -n "$img" ] || { echo "::error::no pinned Vault image in docker-compose.yml"; exit 1; }
+          VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
+          echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
+          export VAULT_DEV_ROOT_TOKEN_ID
+          docker run -d --rm --name cert-live-vault-rust -p 127.0.0.1:18202:8200 --cap-add IPC_LOCK \
+            -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
+          trap 'docker rm -f cert-live-vault-rust >/dev/null 2>&1' EXIT
+          for _ in $(seq 60); do curl -fsS http://127.0.0.1:18202/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
+          PORTCULLIS_VAULT_LIVE_ADDR=http://127.0.0.1:18202 PORTCULLIS_VAULT_LIVE_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" \
+            cargo test --locked --test live_vault -- --exact live_cert_vault --nocapture 2>&1 | tee "$RUNNER_TEMP/cert-live-rust.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -q -- '^live_cert_vault: PASS against a live Vault$' "$RUNNER_TEMP/cert-live-rust.log" \
+            || { echo "::error::tests/live_vault.rs didn't run against the Vault"; exit 1; }
+      # live_ssh_vault (the Rust port of Go's TestLiveSSHVault): a fresh
+      # Vault (the compose pin, dev mode, throwaway) with the real vault/policies/enroll.hcl —
+      # the role write / read-back / list / delete, every policy refusal of
+      # spikes S1 / S4, the four key types, the host sign's cert_type and
+      # lifetime, the CA view, and each mount's certificate signed by its
+      # own CA under the strict Ed25519 rules — every answer through
+      # check_signed_cert. The crate step runs it without the env (it skips).
+      - name: enroll SSH against a real Vault (Rust, tests/live_ssh_vault.rs)
+        working-directory: enroll
+        timeout-minutes: 10
+        run: |
+          img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' ../docker-compose.yml | head -1)
+          [ -n "$img" ] || { echo "::error::no pinned Vault image in docker-compose.yml"; exit 1; }
+          VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
+          echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
+          export VAULT_DEV_ROOT_TOKEN_ID
+          docker run -d --rm --name ssh-live-vault-rust -p 127.0.0.1:18203:8200 --cap-add IPC_LOCK \
+            -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
+          trap 'docker rm -f ssh-live-vault-rust >/dev/null 2>&1' EXIT
+          for _ in $(seq 60); do curl -fsS http://127.0.0.1:18203/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
+          PORTCULLIS_VAULT_LIVE_ADDR=http://127.0.0.1:18203 PORTCULLIS_VAULT_LIVE_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" \
+            cargo test --locked --test live_ssh_vault -- --exact live_ssh_vault --nocapture 2>&1 | tee "$RUNNER_TEMP/ssh-live-rust.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -q -- '^live_ssh_vault: PASS against a live Vault$' "$RUNNER_TEMP/ssh-live-rust.log" \
+            || { echo "::error::tests/live_ssh_vault.rs didn't run against the Vault"; exit 1; }
+      - name: rust-toolchains-match.sh, gocompat-copies.sh
+        run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh
+      - name: Build Docker image
+        run: docker build -t portcullis-enroll:rust-test enroll
+      - name: The image has User 10002:10002, Entrypoint ["enroll"], PATH, 8443, no HEALTHCHECK, only /usr/local/bin/enroll
+        run: bash .github/ci/enroll-image.sh portcullis-enroll:rust-test
+      - name: enroll-image.sh refuses a binary carrying a test-hook name (tests/test_enroll_image.sh)
+        run: bash tests/test_enroll_image.sh
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   # The Rust wg until the cut-over: .github/ci/wg-rust.sh.
   wg-rust:
     needs: jobs-input
@@ -1143,6 +1172,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Fails in seconds when something already listens on :80 / :443 (GitHub's
+      # outbound-proxy on 127.0.0.2:443, actions/runner-images#15496: Traefik's
+      # 0.0.0.0:443 can't bind), so ci-flake-rerun.yml re-runs the job on
+      # another VM before the slow setup. Every job publishing the runner's
+      # :80 / :443 has it right after checkout (tests/test_ci_precheck.py).
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env (portcullis init --env-only)
         run: |
@@ -1271,8 +1308,10 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=enroll,mode=max' || '' }}
+          # The Rust enroll (enroll/Dockerfile): scope keyed on Cargo.lock
+          # like group-gate's, written by push runs on main only.
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,scope=enroll-rust-{0},mode=max', hashFiles('enroll/Cargo.lock')) || '' }}
       # The Rust gate (group-gate/Dockerfile): its layer cache scope is keyed
       # on Cargo.lock (the dependency layer is reused until the lock moves),
       # written by push runs on main only; every other job reads it.
@@ -1440,89 +1479,7 @@ jobs:
           echo "PASS: Vault auto-unsealed after restart and kept its PKI"
 
       - name: Test enroll AppRole is least-privilege
-        run: |
-          TOKEN=$(vault write -field=token auth/approle/login \
-            role_id=@secrets/enroll/role-id secret_id=@secrets/enroll/secret-id)
-          [ -z "$TOKEN" ] || [ "$TOKEN" = null ] || echo "::add-mask::$TOKEN"
-          export VAULT_TOKEN="$TOKEN"
-          # allowed <vault args>: the policy lets the call through — it may still
-          # fail for other reasons (a bad CSR, an unknown serial), never 403.
-          allowed() {
-            local out
-            out="$(vault "$@" 2>&1 </dev/null)" && return 0
-            case "$out" in *"permission denied"*)
-              echo "FAIL: enroll token was denied: vault $*"; printf '%s\n' "$out"; exit 1 ;;
-            esac
-          }
-          # denied <vault args>: refused by the policy — a non-zero exit AND
-          # "permission denied" (the CLI exits 2 for every API error).
-          denied() {
-            local out rc=0
-            out="$(echo 'path "*" { capabilities = ["sudo"] }' | vault "$@" 2>&1)" || rc=$?
-            if [ "$rc" = 0 ] || [[ "$out" != *"permission denied"* ]]; then
-              echo "FAIL: enroll token was not refused with permission denied: vault $* (exit $rc)"
-              printf '%s\n' "$out"; exit 1
-            fi
-          }
-          vault list pki_int/certs >/dev/null || { echo "FAIL: enroll token cannot list certs"; exit 1; }
-          allowed list pki_file/certs
-          allowed read pki_int/cert/ca
-          allowed read pki_file/cert/ca
-          # A bad CSR / unknown serial: Vault answers 400, which proves the policy allowed it.
-          allowed write pki_int/sign/client-cert csr=not-a-csr common_name=ci-policy-check
-          allowed write pki_file/sign/browser-cert csr=not-a-csr common_name=ci-policy-check
-          allowed write pki_int/revoke serial_number=00:00:00:00
-          allowed write pki_file/revoke serial_number=00:00:00:00
-          allowed read -format=json pki_int/crl/rotate
-          allowed read -format=json pki_file/crl/rotate
-          # SSH (contract §18.7): pki setup's ssh_setup made both mounts; the
-          # policy reads the CAs and checks, never a role above 12 h, a host
-          # role, a CA, or cert_type / critical_options on a user sign.
-          allowed read ssh_user/config/ca
-          allowed read ssh_host/config/ca
-          allowed read sys/mounts/ssh_user/tune
-          allowed read sys/mounts/ssh_host/tune
-          allowed read ssh_host/roles/host
-          allowed list ssh_user/roles
-          denied write ssh_user/roles/hg-ci key_type=ca max_ttl=86400
-          denied write ssh_user/roles/hg-ci key_type=ca allow_host_certificates=true
-          denied write ssh_user/roles/ci key_type=ca
-          denied write ssh_host/roles/host key_type=ca allow_user_certificates=true
-          denied write ssh_user/config/ca generate_signing_key=true
-          denied write ssh_user/sign/hg-ci public_key=x cert_type=host
-          denied write ssh_user/sign/hg-ci public_key=x critical_options=force-command=sh
-          denied write ssh_host/sign/host public_key=x cert_type=user
-          denied write -f pki/root/generate/internal common_name=x
-          denied write pki_int/issue/server-cert common_name=x.portcullis.local
-          denied write pki_file/issue/browser-cert common_name=x
-          denied write pki_file/roles/browser-cert max_ttl=87600h
-          denied write pki_file/config/crl disable=true
-          denied write pki_file/intermediate/set-signed certificate=x
-          # Signing never takes SANs (denied_parameters on both sign paths).
-          for san in alt_names=evil.example ip_sans=10.0.0.1 uri_sans=spiffe://evil other_sans="1.2.3.4;UTF8:evil"; do
-            denied write pki_file/sign/browser-cert csr=not-a-csr common_name=ci-policy-check "$san"
-            denied write pki_int/sign/client-cert csr=not-a-csr common_name=ci-policy-check "$san"
-          done
-          # pki_node (contract §17): sign node-worker / node-control, cert read,
-          # revoke, crl/rotate; never node-link, issue, roles or SANs.
-          allowed write pki_node/sign/node-worker csr=not-a-csr common_name=ci.node.portcullis.internal
-          allowed write pki_node/sign/node-control csr=not-a-csr common_name=hub.control
-          allowed read pki_node/cert/ca
-          allowed write pki_node/revoke serial_number=00:00:00:00
-          allowed read -format=json pki_node/crl/rotate
-          denied write pki_node/sign/node-link csr=not-a-csr common_name=link.control
-          denied write pki_node/issue/node-worker common_name=ci.node.portcullis.internal
-          denied write pki_node/roles/node-worker max_ttl=87600h
-          denied write -f pki_node/root/generate/internal common_name=x
-          for san in alt_names=evil.example ip_sans=10.0.0.1 uri_sans=spiffe://evil other_sans="1.2.3.4;UTF8:evil"; do
-            denied write pki_node/sign/node-worker csr=not-a-csr common_name=ci.node.portcullis.internal "$san"
-          done
-          denied read sys/auth
-          denied read sys/mounts
-          denied policy write evil -
-          TTL=$(vault token lookup -format=json | jq -r .data.ttl)
-          [ "$TTL" -gt 0 ] && [ "$TTL" -le 3600 ] || { echo "FAIL: enroll token TTL $TTL not short-lived"; exit 1; }
-          echo "PASS: enroll token can only use its PKI paths (ttl ${TTL}s)"
+        run: bash .github/ci/build-and-test-enroll-approle-least-privilege.sh
 
       - name: Start Keycloak
         run: |
@@ -1666,75 +1623,7 @@ jobs:
           fi
 
       - name: Test the email-unverified scope (email claim, no email_verified)
-        run: |
-          set -o pipefail
-          # configure is idempotent: a second run must leave the scope with
-          # exactly its one email mapper.
-          ./portcullis keycloak configure >/dev/null
-          KC_TOKEN=$(printf '%s' "$KEYCLOAK_ADMIN_PASSWORD" | curl -sf http://127.0.0.1:8080/realms/master/protocol/openid-connect/token \
-            --data-urlencode client_id=admin-cli --data-urlencode "username=$KEYCLOAK_ADMIN" \
-            --data-urlencode grant_type=password --data-urlencode password@- | jq -r .access_token)
-          [ -z "$KC_TOKEN" ] || [ "$KC_TOKEN" = null ] || echo "::add-mask::$KC_TOKEN"
-          kc() { curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$KC_TOKEN") -H 'Content-Type: application/json' "$@"; }
-          A=http://127.0.0.1:8080/admin/realms/portcullis
-          SCOPE=$(kc "$A/client-scopes" | jq -c '[.[] | select(.name == "email-unverified")][0] // empty')
-          [ -n "$SCOPE" ] || { echo "FAIL: email-unverified client scope missing"; exit 1; }
-          echo "$SCOPE" | jq -e '.protocol == "openid-connect" and .attributes["include.in.token.scope"] == "true"
-              and ([.protocolMappers[] | .config["claim.name"]] == ["email"])' >/dev/null \
-            || { echo "FAIL: email-unverified scope must have exactly one mapper, for email: $SCOPE"; exit 1; }
-
-          # A throwaway LLDAP user with a password and a direct-grant client
-          # that has email-unverified instead of email.
-          PW="$(openssl rand -hex 16)Aa1!"; echo "::add-mask::$PW"
-          LLDAP_TOKEN=$(jq -n '{username: "admin", password: env.LLDAP_ADMIN_PASSWORD}' \
-            | curl -sf http://127.0.0.1:17170/auth/simple/login -H 'Content-Type: application/json' -d @- | jq -r .token)
-          [ -z "$LLDAP_TOKEN" ] || [ "$LLDAP_TOKEN" = null ] || echo "::add-mask::$LLDAP_TOKEN"
-          jq -n '{query: "mutation { createUser(user: {id: \"scopecheck\", email: \"scopecheck@portcullis.local\"}) { id } }"}' \
-            | curl -sf http://127.0.0.1:17170/api/graphql -H @<(printf 'Authorization: Bearer %s\n' "$LLDAP_TOKEN") \
-              -H 'Content-Type: application/json' -d @- | jq -e '.errors == null' >/dev/null
-          # As the CLI does (users.sh): the user's password via LLDAP_USER_PASSWORD,
-          # the admin JWT read from stdin inside the lldap container. The JWT is
-          # then lldap_set_password's --token argument: a container process's
-          # argv is visible from the host (ps) while it runs — the accepted
-          # exception (short-lived token; the tool has no env/file option).
-          { printf '%s\n' "$LLDAP_TOKEN"; printf '%s\n' "$PW"; } | docker compose exec -T lldap sh -c 'read -r T; read -r P; export LLDAP_USER_PASSWORD="$P";
-            exec /app/lldap_set_password --base-url http://localhost:17170 --token "$T" --username "$1"' _ scopecheck # secret-argv-ok: inside the lldap container
-          CS="$(openssl rand -hex 24)"; echo "::add-mask::$CS"
-          export CS
-          jq -n '{clientId: "ci-email-unverified", protocol: "openid-connect", publicClient: false,
-              secret: env.CS, standardFlowEnabled: false, directAccessGrantsEnabled: true,
-              defaultClientScopes: ["basic", "profile", "email-unverified"], optionalClientScopes: []}' \
-            | kc -X POST -d @- "$A/clients"
-          CU=$(kc "$A/clients?clientId=ci-email-unverified" | jq -r '.[0].id')
-          trap 'kc -X DELETE "$A/clients/$CU" || true' EXIT
-          kc "$A/clients/$CU/default-client-scopes" | jq -e '[.[].name] | index("email-unverified") and (index("email") | not)' >/dev/null \
-            || { echo "FAIL: throwaway client scopes: $(kc "$A/clients/$CU/default-client-scopes" | jq -c '[.[].name]')"; exit 1; }
-
-          TOK=$(printf '%s' "$PW" | curl -sf http://127.0.0.1:8080/realms/portcullis/protocol/openid-connect/token \
-            -H @<(printf 'Authorization: Basic %s\n' "$(printf '%s' "ci-email-unverified:$CS" | base64 -w0)") --data-urlencode grant_type=password --data-urlencode scope=openid \
-            --data-urlencode username=scopecheck --data-urlencode password@-)
-          claims() { echo "$TOK" | jq -r ".$1" | cut -d. -f2 | tr '_-' '/+' | awk '{while (length($0) % 4) $0 = $0 "="; print}' | base64 -d; }
-          for t in id_token access_token; do
-            claims "$t" | jq -e '.email == "scopecheck@portcullis.local" and (has("email_verified") | not)
-                and .preferred_username == "scopecheck"' >/dev/null \
-              || { echo "FAIL: $t claims: $(claims "$t" | jq -c '{email, email_verified, preferred_username}')"; exit 1; }
-          done
-          AT=$(echo "$TOK" | jq -r .access_token)
-          curl -sf http://127.0.0.1:8080/realms/portcullis/protocol/openid-connect/userinfo -H @<(printf 'Authorization: Bearer %s\n' "$AT") \
-            | jq -e '.email == "scopecheck@portcullis.local" and (has("email_verified") | not)' >/dev/null \
-            || { echo "FAIL: userinfo carries email_verified or lacks email"; exit 1; }
-          echo "PASS: email-unverified scope: email in id/access token and userinfo, no email_verified"
-
-          # Control: the built-in email scope does send email_verified=false
-          # (LLDAP email is never trusted), which is why the scope exists.
-          kc -X DELETE "$A/clients/$CU/default-client-scopes/$(echo "$SCOPE" | jq -r .id)"
-          kc -X PUT "$A/clients/$CU/default-client-scopes/$(kc "$A/client-scopes" | jq -r '.[] | select(.name == "email") | .id')"
-          TOK=$(printf '%s' "$PW" | curl -sf http://127.0.0.1:8080/realms/portcullis/protocol/openid-connect/token \
-            -H @<(printf 'Authorization: Basic %s\n' "$(printf '%s' "ci-email-unverified:$CS" | base64 -w0)") --data-urlencode grant_type=password --data-urlencode scope=openid \
-            --data-urlencode username=scopecheck --data-urlencode password@-)
-          claims id_token | jq -e '.email_verified == false' >/dev/null \
-            || { echo "FAIL: built-in email scope: $(claims id_token | jq -c '{email, email_verified}')"; exit 1; }
-          echo "PASS: built-in email scope sends email_verified=false"
+        run: bash .github/ci/build-and-test-email-unverified-scope.sh
 
       - name: Test Vault client certificate issuance
         run: |
@@ -1867,74 +1756,7 @@ jobs:
         run: bash .github/ci/build-and-test-domains-service.sh
 
       - name: Test mTLS authentication with client cert
-        run: |
-          # The Hub isn't running yet: a policy file v7 (contract §4) like the
-          # Hub's fresh install writes (the four starting methods, Standard the
-          # default, every gated core page on Standard; the later steps add
-          # their keys to it). Without a file group-gate denies everything.
-          jq -n '{version: 7, methods: ["passkey_device", "passkey_synced", "security_key", "yubikey_cert"],
-                  templates: {standard: {op: "any", items: [{op: "any", items: ["passkey_synced", "passkey_device", "security_key"]},
-                                                            {op: "any", items: ["yubikey_cert"]}]}},
-                  default: "standard", hosts: {},
-                  core: ([""] + ["directory.", "hub.", "metrics.", "people.", "traefik."]
-                         | map({key: (. + "portcullis.local"), value: "standard"}) | from_entries),
-                  people: {}, add_stronger: false, extra_domains: [],
-                  vpn: {hosts: {}, server_mode: false, admin_only: false, public_enrol: true, devices_file: "vpn.json"}}' > /tmp/ci-policy-v7.json
-          docker run --rm -i -v portcullis_hub_data:/d docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a \
-              sh -c 'cat > /d/group-gate-policy.json.tmp && chmod 644 /d/group-gate-policy.json.tmp && mv /d/group-gate-policy.json.tmp /d/group-gate-policy.json' \
-            < /tmp/ci-policy-v7.json
-          # ci-gated has no forward-auth, so the tests send the session headers
-          # portcullis-auth would set, the access token included: group-gate
-          # reads only its amr / preferred_username (oauth2-proxy verified it
-          # upstream), so an unsigned stand-in per sign-in method will do.
-          # mtls counts only with testuser's own unrevoked cert on the request.
-          for m in mtls hwk spk; do
-            printf 'CI_TOKEN_%s=%s\n' "${m^^}" "$(python3 -c 'import base64, json, sys
-          b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
-          print(b({"alg": "HS256", "typ": "JWT"}) + "." + b({"preferred_username": "testuser", "amr": [sys.argv[1]]}) + ".c2ln")' "$m")"
-          done >> "$GITHUB_ENV"
-          # shellcheck disable=SC1090
-          source <(sed 's/^/export /' "$GITHUB_ENV" | grep '^export CI_TOKEN_')
-          mtls() { curl -s -o /tmp/mtls.out -w '%{http_code}' --cacert certs/ca-chain.crt \
-                     --resolve "$1:443:127.0.0.1" "${@:2}" "https://$1/" || true; }
-
-          code=$(mtls mtls.portcullis.local)
-          [ "$code" = 000 ] || { echo "FAIL: protected tier accepted a request WITHOUT client cert ($code)"; exit 1; }
-          echo "PASS: protected tier rejects missing client cert"
-
-          code=$(mtls mtls.portcullis.local --cert /tmp/foreign.crt --key /tmp/foreign.key)
-          [ "$code" = 000 ] || { echo "FAIL: protected tier accepted a cert from a foreign CA ($code)"; exit 1; }
-          echo "PASS: protected tier rejects foreign-CA client cert"
-
-          code=$(mtls gated.portcullis.local --cert /tmp/foreign.crt --key /tmp/foreign.key)
-          [ "$code" = 000 ] || { echo "FAIL: default tier accepted a cert from a foreign CA ($code)"; exit 1; }
-          echo "PASS: default tier rejects foreign-CA client cert"
-
-          code=$(mtls mtls.portcullis.local --cert /tmp/test-client.crt --key /tmp/test-client.key)
-          [ "$code" = 200 ] || { echo "FAIL: valid client cert got $code"; cat /tmp/mtls.out; exit 1; }
-          grep -qi '^X-Forwarded-Tls-Client-Cert-Info:.*SerialNumber' /tmp/mtls.out \
-            || { echo "FAIL: backend did not get cert info with SerialNumber"; cat /tmp/mtls.out; exit 1; }
-          grep -q "^RemoteAddr: $TRAEFIK_IP:" /tmp/mtls.out \
-            || { echo "FAIL: backend saw requests from a non-Traefik IP"; cat /tmp/mtls.out; exit 1; }
-          echo "PASS: valid client cert accepted; backend sees cert info + Traefik's static IP"
-
-          code=$(mtls gated.portcullis.local --cert /tmp/test-client.crt --key /tmp/test-client.key)
-          [ "$code" = 403 ] || { echo "FAIL: group-gated router without a username got $code"; cat /tmp/mtls.out; exit 1; }
-          echo "PASS: group-gate fails closed without X-Auth-Request-Preferred-Username"
-          code=$(mtls gated.portcullis.local --cert /tmp/test-client.crt --key /tmp/test-client.key -H 'X-Auth-Request-Preferred-Username: testuser')
-          if [ "$code" != 403 ] || ! grep -q 'id="stepup-continue"' /tmp/mtls.out; then
-            echo "FAIL: a cert without a session (no amr) got $code, want the step-up page"; cat /tmp/mtls.out; exit 1
-          fi
-          echo "PASS: a client cert alone is no sign-in: the step-up page"
-          code=$(mtls gated.portcullis.local -H 'X-Auth-Request-Preferred-Username: testuser' -H "X-Forwarded-Access-Token: $CI_TOKEN_MTLS")
-          if [ "$code" != 403 ] || ! grep -q 'id="present-certificate"' /tmp/mtls.out; then
-            echo "FAIL: an mtls session without the cert on the request got $code, want the present-certificate page"; cat /tmp/mtls.out; exit 1
-          fi
-          echo "PASS: an mtls session needs the certificate on the request (mTLS binding)"
-          code=$(mtls gated.portcullis.local --cert /tmp/test-client.crt --key /tmp/test-client.key -H 'X-Auth-Request-Preferred-Username: testuser' \
-                   -H "X-Forwarded-Access-Token: $CI_TOKEN_MTLS")
-          [ "$code" = 200 ] || { echo "FAIL: group-gated router with valid cert got $code"; cat /tmp/mtls.out; exit 1; }
-          echo "PASS: group-gated router accepts valid, unrevoked cert bound to the mtls session"
+        run: bash .github/ci/build-and-test-mtls-client-cert.sh
 
       - name: Test Keycloak X.509 login - via Traefik works, a forged cert header does not
         run: bash .github/ci/build-and-test-keycloak-x-509-login-traefik.sh
@@ -2519,7 +2341,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 35 # 35: the gate and invite page matrices (two engines)
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -2529,6 +2351,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override
         run: |
@@ -2578,7 +2403,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           # build-and-test writes the (identical) cache on main.
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
@@ -2661,7 +2486,7 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/ms-playwright
-          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}
+          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}-webkit
 
       - name: Install Playwright (pinned) and trust the CA
         timeout-minutes: 10
@@ -2669,8 +2494,8 @@ jobs:
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           # OS packages always (apt); the browser download is skipped when cached.
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -2720,6 +2545,11 @@ jobs:
           # ... and a lost key replaced (the old one stops working).
           /tmp/e2e-venv/bin/python tests/e2e/e2e_invite.py "$(./portcullis invite e2e-lost --json | jq -r .url)" https://portcullis.local/ \
             --reinvite-cmd "./portcullis invite e2e-lost --replace-keys --json" --replaced --expect-amr hwk
+
+      - name: Invite pages (WebKit form-action chain + the invite page matrix)
+        if: success() || failure()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-invite-pages.sh
 
       - name: Monitoring (targets up, probes, rules, alerts, Grafana behind forward-auth)
         run: |
@@ -2778,6 +2608,11 @@ jobs:
           [ "$code" != 200 ] || { echo "FAIL: Grafana accepted X-Forwarded-User from a non-Traefik peer"; exit 1; }
           echo "PASS: monitoring: targets up, probes, metrics, rules, no Vault/CRL alert, Grafana gated"
 
+      - name: Gate page matrix (Chromium + WebKit)
+        if: success() || failure()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-gate-pages.sh
+
       - name: Collect logs
         if: failure()
         run: |
@@ -2797,6 +2632,16 @@ jobs:
         with:
           name: e2e-artifacts
           path: e2e-artifacts/
+          retention-days: 7
+
+      # A green run: the gate and invite page matrices' screenshots only (never traces or logs).
+      - name: Upload the gate page screenshots
+        timeout-minutes: 10
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-gate-pages
+          path: e2e-artifacts/pages/
           retention-days: 7
 
       - name: Cleanup
@@ -2831,6 +2676,9 @@ jobs:
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider)
         run: |
@@ -2905,7 +2753,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -3174,8 +3022,8 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-signin,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-signin ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-signin,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-signin ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    # 40 (part 3): the impersonation cases add the 2 min 10 s expiry wait.
-    timeout-minutes: 40
+    # 55: part 3's 2 min 10 s expiry wait, then the Keycloak page matrix.
+    timeout-minutes: 55
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -3183,6 +3031,9 @@ jobs:
       APP_HOSTS: echo-std echo-basic echo-cert echo-file echo-anycert oidc-strong oidc-all oidc-cert echo-otp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider, the trust list fixture from a host directory)
         run: |
@@ -3275,7 +3126,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -3407,8 +3258,8 @@ jobs:
           /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           # pyotp (the authenticator-code cases), hashed in its own file (P8).
           /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-totp.txt
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -3445,6 +3296,9 @@ jobs:
           E2E_HUB_SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$E2E_HUB_SECRET"
           export E2E_HUB_SECRET
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_totp.py
+      - name: Keycloak page matrix
+        if: success() || failure()
+        run: bash .github/ci/e2e-keycloak-pages.sh
 
       # Keycloak's portcullis-needs-stronger.ftl in core's portcullis theme
       # (a Keycloak page: no secret on it), kept on success too.
@@ -3516,6 +3370,9 @@ jobs:
       APP_HOSTS: photos grafana cloud firefox-sync settings-echo settings-file
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       # Immich (server + ML + Postgres), Nextcloud and the core stack.
       - name: Free disk space (preinstalled toolchains this job doesn't use)
@@ -3645,7 +3502,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -3904,6 +3761,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -4020,7 +3880,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -4213,6 +4073,9 @@ jobs:
       SMBCLIENT_VERSION: "2:4.19.5+dfsg-4ubuntu9*"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -4325,7 +4188,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -4539,6 +4402,9 @@ jobs:
       E2E_ARTIFACTS: e2e-artifacts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (Pebble, the shared fake zone, pinned egress networks)
         run: |
@@ -4651,7 +4517,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -4828,6 +4694,9 @@ jobs:
       E2E_ARTIFACTS: e2e-artifacts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Free disk space (preinstalled toolchains this job doesn't use; the accounts image is about 5 GB)
         run: |
@@ -4946,7 +4815,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -5097,6 +4966,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -5228,7 +5100,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -5453,6 +5325,9 @@ jobs:
       ACME_STAGING: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       # Core's PostgreSQL major upgrade (contract §13.19 "Core databases"):
       # init on 18 through the CLI's pin, a forced failure rolled back from
       # the dump, then 18 → 19 by `./portcullis db upgrade` through the
@@ -5520,6 +5395,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -6018,6 +5896,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (the trust list fixture, core hosts on Traefik for the SSH servers)
         run: |
@@ -6067,7 +5948,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -6188,6 +6069,9 @@ jobs:
       PY_IMG: docker.io/library/python:3.15.2-alpine@sha256:a0f2e268f2ce8f3709611a90054ec6a8ae31f6251f5896b8648b9bb99835e30a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -6314,7 +6198,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -6500,6 +6384,11 @@ jobs:
       COMPOSE_FILE: docker-compose.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # For the Docker phase's Traefik (k3s' Traefik is a ServiceLB hostPort:
+      # iptables rules, no listening socket, so no bind refusal there).
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
@@ -7300,6 +7189,9 @@ jobs:
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       - name: Hub, agent and relay images (same-named Hub branch → built here, else the published ones)
         timeout-minutes: 25
         uses: ./.github/actions/hub-image
@@ -7370,6 +7262,9 @@ jobs:
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       - name: Hub, agent and relay images (same-named Hub branch → built here, else the published ones)
         timeout-minutes: 25
         uses: ./.github/actions/hub-image

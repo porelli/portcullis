@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tests for .github/ci/flake-rerun.sh with a fake gh / curl (no network).
+# Tests for .github/ci/flake-rerun.sh with a fake gh / curl (no network),
+# and for .github/ci/port443-precheck.sh with a fake sudo ss, whose real
+# output (as a job log) goes through flake-rerun.sh.
 # Run: bash tests/test_flake_rerun.sh
 set -euo pipefail
 
@@ -40,7 +42,15 @@ id=${url##*/jobs/}; id=${id%/logs}
 [ -f "$FIX/log.$id" ] || exit 22
 cp "$FIX/log.$id" "$out"
 EOF
-chmod +x "$WORK/bin/gh" "$WORK/bin/curl"
+# sudo ss …: prints $SS_OUT (the listeners), exit $SS_RC; logged.
+cat > "$WORK/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >> "$GH_LOG"
+[ "$1" = ss ] || exit 97
+cat "$SS_OUT"
+exit "${SS_RC:-0}"
+EOF
+chmod +x "$WORK/bin/gh" "$WORK/bin/curl" "$WORK/bin/sudo"
 export PATH="$WORK/bin:$PATH"
 
 pass=0 fail=0
@@ -104,6 +114,77 @@ if ! reran && grep -q 'Dry run' <<<"$out"; then ok "dry run → no re-run"; else
 # 8. a bad run id is refused before any call
 run
 if ! RUN_ID='1;x' bash "$SCRIPT" >/dev/null 2>&1 && [ ! -s "$GH_LOG" ]; then ok "bad RUN_ID refused"; else bad "bad RUN_ID"; fi
+
+# ── port443-precheck.sh (the jobs' step right after checkout) ──
+PRE=$HERE/.github/ci/port443-precheck.sh
+export SS_OUT=$WORK/ss
+SS_HOLDER='LISTEN 0      4096   127.0.0.2:443 0.0.0.0:* users:(("outbound-proxy",pid=2123,fd=4))'
+SS_OURS='LISTEN 0      4096   0.0.0.0:443 0.0.0.0:* users:(("docker-proxy",pid=4711,fd=7))'
+# precheck <ss lines…>: runs it as on a GitHub-hosted runner; its output
+# (GitHub's timestamps added, as in a job log) in $PRE_LOG, its exit in $prc.
+PRE_LOG=$WORK/pre.log
+precheck() {
+  if [ $# -gt 0 ]; then printf '%s\n' "$@" > "$SS_OUT"; else : > "$SS_OUT"; fi
+  prc=0
+  RUNNER_ENVIRONMENT=github-hosted bash "$PRE" > "$WORK/pre.out" 2>&1 || prc=$?
+  sed 's/^/2026-12-19T01:02:03.4567890Z /' "$WORK/pre.out" > "$PRE_LOG"
+}
+
+# 9. nothing listening → passes; not GitHub-hosted → skipped, ss not even run
+run; precheck
+if [ "$prc" = 0 ] && grep -q 'ok, nothing listens' "$PRE_LOG"; then ok "precheck: free → ok"; else bad "precheck free: rc=$prc $(cat "$PRE_LOG")"; fi
+run; printf '%s\n' "$SS_HOLDER" > "$SS_OUT"
+if out=$(RUNNER_ENVIRONMENT=self-hosted bash "$PRE") && grep -q skipped <<<"$out" && ! grep -q '^sudo' "$GH_LOG"; then
+  ok "precheck: self-hosted → skipped"; else bad "precheck self-hosted: $out"; fi
+run; printf '%s\n' "$SS_HOLDER" > "$SS_OUT"
+if out=$(env -u RUNNER_ENVIRONMENT bash "$PRE") && grep -q skipped <<<"$out"; then
+  ok "precheck: no RUNNER_ENVIRONMENT → skipped"; else bad "precheck unset env: $out"; fi
+# ss itself failing → fails, never counts as the fault
+run; SS_RC=1 precheck "$SS_HOLDER"
+if [ "$prc" = 1 ] && grep -q 'ss could not list' "$PRE_LOG"; then ok "precheck: ss fails → FAIL"; else bad "precheck ss fails: rc=$prc"; fi
+
+# 10. GitHub's proxy alone → FAIL with the ss line; that job log re-runs
+run; precheck "$SS_HOLDER"
+if [ "$prc" = 1 ] && grep -q 'outbound-proxy' "$PRE_LOG" && grep -q "FAIL: only GitHub's outbound-proxy" "$PRE_LOG"; then
+  ok "precheck: outbound-proxy → FAIL (the fault's line)"; else bad "precheck proxy: rc=$prc $(cat "$PRE_LOG")"; fi
+printf '11\te2e\n12\te2e-k3s\n' > "$FIX/jobs"
+cp "$PRE_LOG" "$FIX/log.11"; cp "$PRE_LOG" "$FIX/log.12"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if reran && grep -q 'e2e e2e-k3s' <<<"$out"; then ok "precheck outbound-proxy → re-run"; else bad "precheck outbound-proxy: $out"; fi
+
+# 11. another holder (our own leftover container), alone or next to the
+#     proxy → FAIL, but never counted as the fault
+run; precheck "$SS_OURS"
+if [ "$prc" = 1 ] && grep -q 'already taken before the stack starts' "$PRE_LOG" && ! grep -q "only GitHub's" "$PRE_LOG"; then
+  ok "precheck: other holder → FAIL (not the fault's line)"; else bad "precheck other: rc=$prc $(cat "$PRE_LOG")"; fi
+printf '11\te2e\n' > "$FIX/jobs"; cp "$PRE_LOG" "$FIX/log.11"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if ! reran && grep -q 'not re-run.*e2e' <<<"$out"; then ok "precheck other holder → no re-run"; else bad "precheck other holder: $out"; fi
+run; precheck "$SS_HOLDER" "$SS_OURS"
+if [ "$prc" = 1 ] && ! grep -q "only GitHub's" "$PRE_LOG"; then ok "precheck: proxy + other → not the fault's line"; else bad "precheck proxy+other: $(cat "$PRE_LOG")"; fi
+printf '11\te2e\n' > "$FIX/jobs"; cp "$PRE_LOG" "$FIX/log.11"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if ! reran; then ok "precheck proxy + other holder → no re-run"; else bad "precheck proxy + other re-ran"; fi
+
+# 12. a precheck fault next to a real failure → nothing re-run
+run; precheck "$SS_HOLDER"
+printf '11\te2e\n13\tunit-tests\n' > "$FIX/jobs"
+cp "$PRE_LOG" "$FIX/log.11"; printf 'FAIL: a real test\n' > "$FIX/log.13"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if ! reran && grep -q 'not re-run.*unit-tests' <<<"$out"; then ok "precheck + real failure → no re-run"; else bad "precheck + real: $out"; fi
+# …and next to a late-bind fault → both count, re-run
+run; precheck "$SS_HOLDER"
+printf '11\te2e\n12\te2e-settings\n' > "$FIX/jobs"
+cp "$PRE_LOG" "$FIX/log.11"; printf '%s\n%s\n' "$BIND" "$HOLDER" > "$FIX/log.12"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if reran; then ok "precheck + late bind → re-run"; else bad "precheck + late bind: $out"; fi
+
+# 13. the fault's line without the ss line naming the proxy → no re-run
+run; printf '11\te2e\n' > "$FIX/jobs"
+grep -vF 'users:(("outbound-proxy"' "$PRE_LOG" > "$FIX/log.11" || true
+grep -q "only GitHub's" "$FIX/log.11" || bad "fixture lost the precheck line"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if ! reran; then ok "precheck line without the ss line → no re-run"; else bad "precheck line alone re-ran"; fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

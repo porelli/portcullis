@@ -306,7 +306,7 @@ _kc_fwd_patch() {
 # Marker client scope of the invite IdP's post-broker flow
 # (portcullis-invite-session, realm-export.json): an invite login completes
 # only for a client that has it as a default scope, i.e. only for
-# portcullis-forward-auth (where setup links start: enroll/invite.go →
+# portcullis-forward-auth (where setup links start: enroll/src/invite/ →
 # auth.<domain>/oauth2/start?kc_idp_hint=portcullis-invite). Keycloak's
 # broker endpoint finishes a brokered login through the post-broker flow,
 # not the client's browser flow, so without it an unused link could sign
@@ -884,7 +884,7 @@ _kc_sync_flow() {
 # enroll may not run yet → "The url [token_url] requires secure
 # connections" aborts the import. keycloak/invite-idp.json is created here.
 # _kc_invite_idp — the `portcullis-invite` identity provider (enroll's
-# one-time invite login, enroll/invite.go): created from realm-export.json
+# one-time invite login, enroll/src/invite/): created from realm-export.json
 # if missing, URLs (domain) and the client secret
 # (secrets/enroll/invite-client-secret) pushed every run.
 _kc_invite_idp() {

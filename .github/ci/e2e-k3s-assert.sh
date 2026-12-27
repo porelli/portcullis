@@ -314,8 +314,9 @@ pass "Secret access: Traefik only $EDGE (no Secret there, never portcullis-env),
 # install isn't HA) applied for the check, then removed: its ServiceAccount
 # may get / update exactly frontdoor-acme and frontdoor-cert, list none and
 # read no other Secret; the Hub and Traefik read neither.
-jq '{images: (.images | with_entries(if (.value | type) == "string" then . else .value = ((.value.tag_ref | sub(":[^:]*$"; "")) + "@sha256:" + ("0" * 64)) end))}' \
-  charts/portcullis/images.json > "$T/images-values.json"
+PORTCULLIS_HOME="$PWD" bash -c '. scripts/lib/kube_install.sh && kube_image_pins' \
+  | jq '{images: with_entries(if (.value | type) == "string" then . else .value = ((.value.tag_ref | sub(":[^:]*$"; "")) + "@sha256:" + ("0" * 64)) end)}' \
+  > "$T/images-values.json" || fail "the chart's image pins can't be read from docker-compose.yml"
 helm template portcullis charts/portcullis -n "$NS" -f tests/k8s-ci-values.yaml -f tests/k8s-ci-values-ha.yaml -f "$T/images-values.json" \
     --show-only templates/frontdoor.yaml > "$T/frontdoor.yaml" || fail "the chart's front door doesn't render with the HA CI values"
 # (kubectl prints one JSON object per document: slurped into one List)

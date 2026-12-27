@@ -57,7 +57,7 @@ providers:
           - value: security_key
           - value: yubikey_cert
           - value: passkey
-      # One-time invite links (enroll/invite.go) start here with
+      # One-time invite links (enroll/src/invite/) start here with
       # kc_idp_hint=portcullis-invite (Keycloak's identity provider
       # redirector) and prompt=login, so an SSO session of whoever used the
       # browser before is not reused. group-gate's step-up never sends

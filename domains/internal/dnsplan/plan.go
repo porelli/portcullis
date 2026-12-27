@@ -87,10 +87,24 @@ type Item struct {
 
 // CAAInfo: the issuer, the account URI the plan pins (the wanted one,
 // "" = CA-only) and whether the CA would issue for <d> and *.<d>.
+//
+// Relaxed, RelaxedUntil and RelaxedCause are the main plan's in the
+// service only (Input.RelaxDir; false / null / omitted elsewhere): every
+// resolver answers the relaxed form at <d> (the issuer's entries, none
+// pinned to an account: any account of the issuer may order), until the
+// ACME flip's settle point (relax.go; null = unknown), because of an
+// account switch (a settle file exists) or a pin removed otherwise.
 type CAAInfo struct {
-	Issuer     string `json:"issuer"`
-	AccountURI string `json:"account_uri"`
-	WouldIssue bool   `json:"would_issue"`
+	Issuer       string     `json:"issuer"`
+	AccountURI   string     `json:"account_uri"`
+	WouldIssue   bool       `json:"would_issue"`
+	Relaxed      bool       `json:"relaxed"`
+	RelaxedUntil *time.Time `json:"relaxed_until"`
+	RelaxedCause string     `json:"relaxed_cause,omitempty"`
+	// liveRelaxed: the live CAA is the relaxed form (set by Build with
+	// RelaxDir); Relaxed also needs a window: a wanted pin or a settle
+	// file (WithSettle). Not serialised.
+	liveRelaxed bool
 }
 
 // DNSSECInfo is the chain check with the guidance left.
@@ -100,6 +114,11 @@ type DNSSECInfo struct {
 	ProviderCanSign bool         `json:"provider_can_sign"`
 	DS              []dnssec.DS  `json:"ds"`
 	Steps           []string     `json:"steps"`
+	// WouldSignZone: the zone turning signing on would sign when that is
+	// not the name itself (an added subdomain: the main domain's or
+	// another parent zone) and the provider can sign it now; the sign
+	// request must name it (confirm_zone_signing). "" otherwise.
+	WouldSignZone string `json:"would_sign_zone,omitempty"`
 }
 
 // Plan is the plan object (contract §12.2).
@@ -223,6 +242,10 @@ type Input struct {
 	NoWrite   []string
 	Resolvers []string
 	Now       time.Time
+	// RelaxDir: the directory holding the ACME flip's settle file, read
+	// only (the main plan in the service: caa.relaxed*); "" = the relaxed
+	// window isn't reported (enrolled domains, the dns tool, mail-cert).
+	RelaxDir string
 }
 
 func fqdn(n string) string { return dns.Fqdn(strings.ToLower(strings.TrimSuffix(n, "."))) }
@@ -452,6 +475,10 @@ func Build(ctx context.Context, in Input) Plan {
 		p.Items = append(p.Items, foreignItems(ctx, in, d, live)...)
 	}
 	p.CAA.WouldIssue = wouldIssue(ctx, in.Resolvers, d, s.Issuer, s.AccountURI, caaView)
+	if in.RelaxDir != "" {
+		p.CAA.liveRelaxed = s.CAA && relaxedView(caaView, s.Issuer)
+		p.CAA = p.CAA.WithSettle(ReadSettlePoint(in.RelaxDir))
+	}
 	p.DNSSEC = dnssecInfo(ctx, in, d)
 	return p
 }
@@ -916,6 +943,9 @@ func dnssecInfo(ctx context.Context, in Input, d string) DNSSECInfo {
 	zone := bare(r.Zone)
 	dsLine := func(x dnssec.DS) string {
 		return fmt.Sprintf("key tag %d, algorithm %d, digest type %d, digest %s", x.KeyTag, x.Algorithm, x.DigestType, x.Digest)
+	}
+	if in.CanSign && r.State == dnssec.Unsigned && zone != "" && zone != bare(d) {
+		info.WouldSignZone = zone
 	}
 	switch r.State {
 	case dnssec.Unsigned:

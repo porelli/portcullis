@@ -1,5 +1,4 @@
-# The Kubernetes static checks' Python dependency (scripts/gen-images-yaml.py,
-# tests/k8s_*.py): exact version + wheel hashes, installed with
+# The Kubernetes static checks' Python dependency (tests/k8s_*.py): exact version + wheel hashes, installed with
 # pip --require-hashes --only-binary=:all: (CI unit-tests).
 PyYAML==6.0.3 \
     --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc \

@@ -1,0 +1,7169 @@
+{
+  "fail_per_min": 20,
+  "scripts": [
+    {
+      "ops": [
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 15,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 17,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 18,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 21,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 29999999999,
+          "op": "advance"
+        },
+        {
+          "count": 21,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 29999999999,
+          "op": "advance"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 21,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 18,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.2",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 21,
+          "ip": "192.0.2.2",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 18,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 17,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 23,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 21,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 24,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 24,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 24,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 26,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "count": 26,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 27,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 29,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 30,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 33,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 34,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 15,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 22,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 15,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 18,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 19,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 23,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 12,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 13,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 14,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 4,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ns": 1,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 13,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 15,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 16,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "count": 20,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 22,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 23,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 24,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 26,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 26,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 27,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 29,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 32,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 32,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        },
+        {
+          "count": 32,
+          "ip": "192.0.2.1",
+          "limited": true,
+          "op": "limited"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 9,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 10,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 9,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 7,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 8,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 4,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 11,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 11,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 1000000000,
+          "op": "advance"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 5,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ns": 59999000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "count": 5,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 2,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 3,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 60000000001,
+          "op": "advance"
+        },
+        {
+          "count": 0,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 1000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ns": 0,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 2,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ns": 60000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "ip": "192.0.2.1",
+          "op": "fail"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "count": 1,
+          "ip": "192.0.2.1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 6,
+          "ip": "2001:db8::1",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "2001:db8::1",
+          "op": "fail"
+        },
+        {
+          "count": 0,
+          "ip": "192.0.2.2",
+          "limited": false,
+          "op": "limited"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        },
+        {
+          "ns": 30000000000,
+          "op": "advance"
+        },
+        {
+          "ip": "192.0.2.2",
+          "op": "fail"
+        }
+      ]
+    }
+  ]
+}

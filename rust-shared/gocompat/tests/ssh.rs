@@ -1,4 +1,4 @@
-//! gocompat::ssh pinned by the Go oracle (enroll/oracle_ssh_test.go,
+//! gocompat::ssh pinned by the Go oracle (enroll's deleted oracle_ssh_test.go,
 //! `ssh_authorized_key.json`): x/crypto/ssh `ParseAuthorizedKey` over
 //! every key type, RSA size and exponent, sk- keys, ML-DSA lengths,
 //! certificates (Go-signed and hand-built broken ones), options,

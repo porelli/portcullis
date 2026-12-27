@@ -61,9 +61,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 PY="${PY:-/tmp/k8s-venv/bin/python}"
-TRAEFIK="$(jq -r '.images.traefik' charts/portcullis/images.json)"
+TRAEFIK="$(PORTCULLIS_HOME="$PWD" bash -c '. scripts/lib/kube_install.sh && kube_image_pins' | jq -r '.traefik')"
 BUSYBOX="docker.io/library/busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6"
-case "$TRAEFIK" in *@sha256:*) ;; *) echo "FAIL: images.json's traefik isn't pinned by digest"; exit 1 ;; esac
+case "$TRAEFIK" in *@sha256:*) ;; *) echo "FAIL: compose's traefik isn't pinned by digest"; exit 1 ;; esac
 fail() { echo "FAIL: $*"; exit 1; }
 w="$(mktemp -d)"; chmod 755 "$w"
 id="ta$$"

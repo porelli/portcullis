@@ -325,6 +325,9 @@ func run() error {
 		MailFrom:       strings.TrimSpace(os.Getenv("ALERT_SMTP_FROM")),
 		MailHostname:   strings.ToLower(strings.TrimSuffix(strings.TrimSpace(os.Getenv("DOMAINS_MAIL_HOSTNAME")), ".")),
 		MailOn:         strings.TrimSpace(os.Getenv("DOMAINS_MAIL")) == "on",
+		// The ACME flip's settle directory (read-only bind of
+		// secrets/domains/relax; absent on Kubernetes: cause unknown).
+		RelaxDir: env("DOMAINS_RELAX_DIR", "/run/portcullis/domains/relax"),
 	}
 	// High availability (contract §12.4): the added domains' address sets
 	// follow frontdoor-status; only public addresses outside the cluster's

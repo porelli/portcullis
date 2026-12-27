@@ -3,9 +3,12 @@ name: CI flake re-run
 # Re-runs a failed CI run's failed jobs once when EVERY failed job died only
 # of GitHub's runner fault: /opt/hca/outbound-proxy on 127.0.0.2:443 makes
 # Traefik's 0.0.0.0:443 bind fail (actions/runner-images#15496, some
-# westus2 VMs since 2026-12-09). Logic and the exact matching:
-# .github/ci/flake-rerun.sh (tests: tests/test_flake_rerun.sh). Drop this
-# workflow once GitHub fixes the runners.
+# westus2 VMs since 2026-12-09) — late, at the stack start, or early, at
+# .github/ci/port443-precheck.sh (the step right after checkout of every
+# job publishing :80 / :443, which fails in seconds when only that proxy
+# listens there). Logic and the exact matching: .github/ci/flake-rerun.sh
+# (tests: tests/test_flake_rerun.sh). Drop this workflow and the pre-check
+# once GitHub fixes the runners.
 #
 # Security: workflow_run, never pull_request_target; checks out main's
 # script only (never the run's code), reads the jobs' logs as data (grep

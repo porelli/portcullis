@@ -148,7 +148,7 @@ def main() -> int:
             base.setup_link_signin(page, os.environ["E2E_ALICE_INVITE"], who="alice", mint=lambda: base.mint_setup_link("alice", "portal"),
                                    until=PORTAL, label="inst-alice", expect_stepups=1)
             base.shot(page, "inst-alice-portal")
-            assert "Signed in as <strong>alice</strong>" in page.content(), page.content()[:400]
+            assert "Signed in as <b>alice</b>" in page.content(), page.content()[:400]
             assert key.registered == 1, f"{key.registered} passkeys registered"
             # The portal lists the instance on the extra domain (contract §10).
             assert ECHO_A in page.content(), "portal does not list echo-a on the extra domain"

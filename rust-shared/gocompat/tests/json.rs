@@ -1,5 +1,5 @@
 //! gocompat::json pinned by Go 1.27.4's encoding/json (vectors
-//! json_decode.json and json_encode.json, enroll/oracle_json_test.go).
+//! json_decode.json and json_encode.json, enroll's deleted oracle_json_test.go).
 
 #![allow(
     clippy::arithmetic_side_effects,

@@ -251,7 +251,7 @@ stage.
 | JSON | serde_json for output and tests. Decoding of request bodies and documents goes through `gocompat::json`, because Go's decoder rules differ from serde's (below) |
 | LDAP | `ldap3` (simple bind, search; filters and DNs escaped as go-ldap does) |
 | Vault, Keycloak | no SDK: typed calls over the hyper client. The *observable* behaviour of `hashicorp/vault/api` and gocloak/resty is ported: LIST → GET `?list=true`, 404 read → no secret, `ResponseError` status, go-retryablehttp's retry policy (count, statuses, waits), timeouts, request bodies with sorted keys |
-| X.509, CSR, PEM | RustCrypto `der` / `x509-cert` / `pem-rfc7468` for structure, plus `gocompat::x509` checks to reach Go's acceptance set. Signature verification covers exactly Go's `checkSignature` table, with `allowSHA1 = true` for CSRs as Go has it, and Go's RSA size floor and ceiling. Use aws-lc-rs or ring where they cover the table and RustCrypto (`p256`, `p384`, `rsa`, `ed25519-dalek`) for the rest. `rsa` is verify-only; record that RUSTSEC-2023-0071 concerns private-key ops, before the audit stage flags it |
+| X.509, CSR, PEM | RustCrypto `der` / `x509-cert` / `pem-rfc7468` for structure, plus `gocompat::x509` checks to reach Go's acceptance set. Signature verification covers exactly Go's `checkSignature` table, with `allowSHA1 = true` for CSRs as Go has it, and Go's RSA size floor (1024 bits; Go has no ceiling). (enroll Task 12: the structure is parsed by gocompat's own ports of encoding/asn1 and cryptobyte, not `x509-cert`, whose acceptance differs from Go's; see enroll/PORTING.md.) Use aws-lc-rs or ring where they cover the table and RustCrypto (`p256`, `p384`, `rsa`, `ed25519-dalek`) for the rest. `rsa` is verify-only; record that RUSTSEC-2023-0071 concerns private-key ops, before the audit stage flags it |
 | ECDSA P-256 keys, CSRs, JWS ES256 | `p256` + `ecdsa` (signing for browser keys, the id_token and the link CSR) |
 | PKCS#12 Modern2023 | built with `der` + `pkcs5` (PBES2, PBKDF2-HMAC-SHA256, AES-256-CBC) + `hmac`/`sha2`, mirroring go-pkcs12's Modern2023 structure. `p12-keystore` is allowed if the structure diff matches |
 | JOSE | hand-rolled compact JWS + JWKS over `p256` and `base64`, with go-jose's header and JWKS member order |
@@ -1436,9 +1436,20 @@ gateways and workers can't tell the difference.
   limit changes behaviour below Go's own bounds.
 - **D13 Start-up strictness:**
   - a host name in `FORWARDER_LISTEN` refuses to start;
+  - an enroll env value that Go uses as a string and that is not valid UTF-8
+    refuses to start (`<KEY> is not valid UTF-8`, the value never printed;
+    unreachable: compose, the engines' JSON and Kubernetes carry UTF-8 only).
+    The bind password and `INVITE_PROTECTED_GROUPS` stay bytes, as Go has them;
   - enroll reads only its documented env. `VAULT_*` beyond `VAULT_ADDR` and
     the AppRole files (Go's vault/api would read `VAULT_NAMESPACE` and
     others) is ignored and recorded;
+  - enroll reads only its documented configuration's schemes (user ruling
+    2026-12-22): an `ldaps://` or `cldap://` `LLDAP_URL` and an `https://` or
+    `unix://` `VAULT_ADDR` are refused (Go would dial TLS / UDP / a socket).
+    Unreachable in shipped configs: compose and the chart set
+    `ldap://lldap:3890` and `http://vault:8200` on internal networks
+    (recorded: `accepted/ldap_transcript.json` `dir_url_4` / `_5`, enroll
+    PORTING);
   - `WG_METRICS` keeps its host name lookup: the `wg-metrics` alias needs
     it.
 - **D14 Log lines verbatim**, with Go's `log` timestamp format and the same
@@ -1450,7 +1461,11 @@ gateways and workers can't tell the difference.
 - **D16 The code is the specification,** not the doc comments or the
   contract. Mismatches are noted in the PR and the docs are fixed. Only a
   path that looks like a security bug is raised to the user before porting.
-  None was found while writing this design.
+  None was found while writing this design. One was found while porting
+  (Task 9 review): enroll's protected-group check failed open for LLDAP
+  usernames holding DN-special characters; the user ruled a fix in Go and
+  Rust together (2026-12-22, option A + B; CHANGELOG "Security", enroll
+  PORTING), a behaviour change of both, not a recorded difference.
 - **D17 `wg qr`:** the output is equal by meaning, not bytes. It must
   decode to the same text at error-correction level L, with the same
   half-block rendering and quiet zone. QR mask and segment choices are
@@ -1479,6 +1494,22 @@ gateways and workers can't tell the difference.
 - **D24 One new metric**, `wg_panics_total{task}`, following
   `group_gate_panics_total`. enroll has no metrics endpoint and gets none:
   its panics are log lines only.
+
+## Reviewed exceptions
+
+Go allows that Rust answers with a refusal. Proof bar B accepts none of
+these by default, so each needs a user ruling, recorded here and pinned
+in the component's `tests/vectors/accepted/` with `go_allows: true`.
+
+- **enroll's Keycloak client** (user ruling 2026-12-22, "Rust refuses, Go
+  unchanged"): a redirect net/http would follow (`token_redirect_302` /
+  `_307`; on a 307 Go re-sends the client secret to the new location), an
+  answer that sets a cookie (`token_set_cookie`, `put_set_cookie`; resty's
+  cookie jar) and an XML token answer encoding/xml would decode
+  (`token_47`). Unreachable: enroll's Keycloak is the core one on the
+  internal network, and its token and admin REST endpoints send none of
+  these. Fail-closed toward the IdP: the invite isn't redeemed, nothing
+  more is sent than Go sent. Go's client stays unchanged.
 
 ## Left to the builder
 

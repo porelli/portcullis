@@ -17,6 +17,15 @@
 //! `Server`), the body's sha256, the log lines and the counter deltas.
 //! For `/metrics` requests it also compares the gauge lines.
 //!
+//! An answer whose `Content-Type` is exactly `text/html; charset=utf-8`
+//! (Plan 10a Task 1, the user's rulings of 2026-12-22) is compared by what
+//! it shows instead of its sha: `common::html_view`'s projection of the
+//! Rust body against the recorded page's, read from
+//! `tests/vectors/requests_html_projections.json` (`{body_sha:
+//! Projection}`, derived by the ignored `write_html_projection_index` from
+//! Rust bytes proven equal to the recorded sha), and its headers by
+//! `compare_html_headers` (byte for byte but the three ruled exceptions).
+//!
 //! The only differences allowed are the deny-side classes in `ALLOWED`: Rust
 //! denies and Python allowed. None of them is in the suite today, so the list
 //! is empty.
@@ -30,6 +39,9 @@
     clippy::as_conversions
 )]
 
+mod common;
+
+use common::html_view::{self, Projection};
 use group_gate::certs::{CaFiles, CaPaths};
 use group_gate::config::{Config, VpnMode};
 use group_gate::crl::{CrlCache, SourceState};
@@ -550,10 +562,86 @@ fn is_background_log(line: &str) -> bool {
     line.starts_with("group-gate: opened log")
 }
 
-#[test]
-fn python_suite_requests_replay() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/requests.json");
-    let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+const REQUESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/requests.json");
+
+/// `{body_sha: Projection}` of every HTML answer in requests.json (which
+/// holds only their sha), derived by `write_html_projection_index` from the
+/// Rust gate's bytes while they equalled the recording. Not a recording:
+/// requests.json stays the only one.
+const INDEX: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/requests_html_projections.json"
+);
+
+/// The distinct HTML body shas of the replayed records (requests.json).
+const INDEX_ENTRIES: usize = 91;
+
+fn load_requests() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(REQUESTS).unwrap()).unwrap()
+}
+
+/// One replayed answer.
+struct Got<'a> {
+    status: u16,
+    headers: &'a [(String, String)],
+    body: &'a [u8],
+    internal: bool,
+}
+
+/// What `replay_all` replayed.
+struct Replayed {
+    problems: Vec<String>,
+    requests: usize,
+    replayed: usize,
+    tests: usize,
+    unreachable: usize,
+}
+
+/// The recorded answer's headers, as the replay compares them: without
+/// `Date`, `Server`, `Connection` and `Content-Length` (Python's
+/// BaseHTTPRequestHandler framing; `decide` writes none of them).
+fn py_headers(rec: &Value) -> Vec<(String, String)> {
+    rec["resp_headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (h[0].as_str().unwrap().into(), h[1].as_str().unwrap().into()))
+        .filter(|(k, _): &(String, String)| {
+            !["date", "server", "connection", "content-length"]
+                .contains(&k.to_ascii_lowercase().as_str())
+        })
+        .collect()
+}
+
+/// Rule 3's recorded deny in this replay, which has no recorded body:
+/// status 403, HTML, no `Content-Security-Policy`.
+/// `write_html_projection_index` proved it equal to
+/// `html_view::is_recorded_deny` (the body starts with `<link rel="icon"`)
+/// on every HTML answer.
+fn recorded_deny(status: u16, headers: &[(String, String)]) -> bool {
+    status == 403
+        && html_view::is_html(headers)
+        && html_view::header_values(headers, "Content-Security-Policy").is_empty()
+}
+
+fn test_name(rec: &Value) -> String {
+    format!(
+        "{}.{}",
+        rec["test"][0].as_str().unwrap(),
+        rec["test"][1].as_str().unwrap()
+    )
+}
+
+/// Compares one recorded HTML answer: (record, recorded headers, answer) ->
+/// its differences.
+type HtmlCompare<'a> = dyn for<'g> FnMut(&Value, &[(String, String)], &Got<'g>) -> Vec<String> + 'a;
+
+/// Every record of requests.json, replayed in order on one `State`. The
+/// status, a non-HTML answer's headers and body (sha, /metrics gauges), the
+/// log lines and the counter deltas are compared here; a recorded HTML
+/// answer's headers and body (`html_view::is_html` of its headers) by
+/// `html(rec, recorded headers, answer)`, which returns its differences.
+fn replay_all(doc: &Value, html: &mut HtmlCompare<'_>) -> Replayed {
     let contents: HashMap<String, Vec<u8>> = doc["contents"]
         .as_object()
         .unwrap()
@@ -566,11 +654,7 @@ fn python_suite_requests_replay() {
     let mut unreachable_requests = 0usize;
     let requests = doc["requests"].as_array().unwrap();
     for (i, rec) in requests.iter().enumerate() {
-        let test = format!(
-            "{}.{}",
-            rec["test"][0].as_str().unwrap(),
-            rec["test"][1].as_str().unwrap()
-        );
+        let test = test_name(rec);
         let now = rec["now"].as_f64().unwrap();
         if !rec["domain_ok"].as_bool().unwrap() {
             // DOMAIN_OK patched off: Rust refuses to start with that
@@ -634,20 +718,21 @@ fn python_suite_requests_replay() {
                     "status py {py_status} rust {status} (internal {internal})"
                 ));
             }
-            let py_headers: Vec<(String, String)> = rec["resp_headers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|h| (h[0].as_str().unwrap().into(), h[1].as_str().unwrap().into()))
-                .filter(|(k, _): &(String, String)| {
-                    !["date", "server", "connection", "content-length"]
-                        .contains(&k.to_ascii_lowercase().as_str())
-                })
-                .collect();
-            if py_headers != headers {
-                diff.push(format!("headers py {py_headers:?} rust {headers:?}"));
+            let recorded = py_headers(rec);
+            if html_view::is_html(&recorded) {
+                let got = Got {
+                    status,
+                    headers: &headers,
+                    body: &body,
+                    internal,
+                };
+                diff.extend(html(rec, &recorded, &got));
+            } else if recorded != headers {
+                diff.push(format!("headers py {recorded:?} rust {headers:?}"));
             }
-            if sha256_hex(&body) != rec["body_sha"].as_str().unwrap() {
+            if !html_view::is_html(&recorded)
+                && sha256_hex(&body) != rec["body_sha"].as_str().unwrap()
+            {
                 let rust = String::from_utf8_lossy(&body);
                 if req.path.starts_with("/metrics") {
                     let py = rec["body"].as_str().unwrap();
@@ -720,13 +805,76 @@ fn python_suite_requests_replay() {
         "replayed {replayed} requests from {} tests ({unreachable_requests} with no domain: Rust refuses to start)",
         per_test.len()
     );
-    assert!(replayed > 3000, "too few requests replayed");
-    if !problems.is_empty() {
-        let shown: Vec<&String> = problems.iter().take(40).collect();
+    Replayed {
+        problems,
+        requests: requests.len(),
+        replayed,
+        tests: per_test.len(),
+        unreachable: unreachable_requests,
+    }
+}
+
+#[test]
+fn python_suite_requests_replay() {
+    let doc = load_requests();
+    let text = std::fs::read_to_string(INDEX).unwrap_or_else(|e| {
+        panic!(
+            "{INDEX}: {e} (written by `cargo test --locked --test replay -- --ignored write_html_projection_index`)"
+        )
+    });
+    let index: BTreeMap<String, Projection> = serde_json::from_str(&text).unwrap();
+    let live_deny = html_view::live_deny_csp();
+    let mut html_shas: BTreeSet<String> = BTreeSet::new();
+    let out =
+        replay_all(&doc, &mut |rec: &Value,
+                               recorded: &[(String, String)],
+                               got: &Got<'_>| {
+            let mut diff = Vec::new();
+            let sha = rec["body_sha"].as_str().unwrap();
+            html_shas.insert(sha.to_string());
+            let py_status = rec["status"].as_u64().unwrap() as u16;
+            let deny = if recorded_deny(py_status, recorded) {
+                live_deny.as_str()
+            } else {
+                ""
+            };
+            if let Err(e) = html_view::compare_html_headers(
+                recorded,
+                got.headers,
+                got.body.len(),
+                false,
+                &html_view::live_style_hash(recorded),
+                deny,
+            ) {
+                diff.push(format!(
+                    "headers: {e}\n      py {recorded:?}\n      rust {:?}",
+                    got.headers
+                ));
+            }
+            let want = match rec.get("body") {
+                Some(b) => html_view::project(b.as_str().unwrap().as_bytes()),
+                None => index
+                    .get(sha)
+                    .cloned()
+                    .ok_or_else(|| format!("body sha {sha} is not in {INDEX}")),
+            };
+            match (html_view::project(got.body), want) {
+                (Ok(g), Ok(w)) => {
+                    if let Some(d) = html_view::projection_diff(&g, &w) {
+                        diff.push(format!("page shows something else: {d}"));
+                    }
+                }
+                (g, w) => diff.push(format!("body: live {:?}, recorded {:?}", g.err(), w.err())),
+            }
+            diff
+        });
+    assert!(out.replayed > 3000, "too few requests replayed");
+    if !out.problems.is_empty() {
+        let shown: Vec<&String> = out.problems.iter().take(40).collect();
         panic!(
             "{} of {} requests differ:\n{}",
-            problems.len(),
-            requests.len(),
+            out.problems.len(),
+            out.requests,
             shown
                 .iter()
                 .map(|s| s.as_str())
@@ -734,4 +882,86 @@ fn python_suite_requests_replay() {
                 .join("\n")
         );
     }
+    // The index is exactly the replayed HTML answers' shas, every one.
+    let keys: BTreeSet<String> = index.keys().cloned().collect();
+    assert_eq!(keys, html_shas, "{INDEX}: not the replayed HTML shas");
+    assert_eq!(
+        html_shas.len(),
+        INDEX_ENTRIES,
+        "distinct HTML body shas in requests.json"
+    );
+}
+
+/// Writes `INDEX` (Plan 10a Task 1 Step 3): replays every record and keeps
+/// the projection of each HTML answer, only when the Rust gate's body is the
+/// recorded one (its sha256 = the record's `body_sha`); if any HTML body
+/// differs it writes nothing and fails. Once the pages are restyled it can
+/// therefore never write again. It also proves `recorded_deny` (headers
+/// only) equal to `html_view::is_recorded_deny` (the recorded bytes).
+#[test]
+#[ignore = "writes tests/vectors/requests_html_projections.json; run by hand, only while the pages equal the recording"]
+fn write_html_projection_index() {
+    let doc = load_requests();
+    let mut index: BTreeMap<String, Projection> = BTreeMap::new();
+    let mut differ: Vec<String> = Vec::new();
+    let out =
+        replay_all(&doc, &mut |rec: &Value,
+                               recorded: &[(String, String)],
+                               got: &Got<'_>| {
+            let sha = rec["body_sha"].as_str().unwrap();
+            let live = sha256_hex(got.body);
+            let py_status = rec["status"].as_u64().unwrap() as u16;
+            if got.internal || got.status != py_status || live != sha {
+                differ.push(format!(
+                    "{} {}: live {} {live} (internal {}), recorded {py_status} {sha}",
+                    test_name(rec),
+                    rec["path"],
+                    got.status,
+                    got.internal
+                ));
+                return Vec::new();
+            }
+            if html_view::is_recorded_deny(py_status, recorded, got.body)
+                != recorded_deny(py_status, recorded)
+            {
+                differ.push(format!(
+                    "{} {}: a deny by its body but not by its headers, or the reverse",
+                    test_name(rec),
+                    rec["path"]
+                ));
+                return Vec::new();
+            }
+            match html_view::project(got.body) {
+                Ok(p) => {
+                    if let Some(old) = index.insert(sha.to_string(), p.clone()) {
+                        assert_eq!(old, p, "one sha, two projections");
+                    }
+                }
+                Err(e) => differ.push(format!("{}: {e}", test_name(rec))),
+            }
+            Vec::new()
+        });
+    assert!(out.replayed > 3000, "too few requests replayed");
+    assert!(
+        differ.is_empty(),
+        "{} HTML answers aren't the recorded bytes; nothing written:\n{}",
+        differ.len(),
+        differ
+            .iter()
+            .take(40)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert_eq!(index.len(), INDEX_ENTRIES, "distinct HTML body shas");
+    let mut text = serde_json::to_string_pretty(&index).unwrap();
+    text.push('\n');
+    std::fs::write(INDEX, text).unwrap();
+    eprintln!(
+        "wrote {INDEX}: {} projections ({} other differences in the replay, {} tests, {} unreachable)",
+        index.len(),
+        out.problems.len(),
+        out.tests,
+        out.unreachable
+    );
 }

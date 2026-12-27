@@ -14,6 +14,7 @@ pub mod crl;
 pub mod decision;
 pub mod handler;
 pub mod hosts;
+pub mod icons;
 pub mod impersonation;
 pub mod log_server;
 pub mod metrics;

@@ -5,7 +5,7 @@
 # templates tests/e2e/apps/*/compose.yml), and every pinned ref
 # (name:tag@sha256:<64 hex>) the CLI (portcullis, scripts/lib/*.sh: the
 # helper, restic, lldap-ui forwarder constants) or a workflow / action runs
-# inline, plus the Kubernetes chart's images.yaml, its templates and
+# inline, plus the Kubernetes chart's kube-images.json, its templates and
 # kube/**/*.yaml; exit 1 when there is one. Qualified = the first path component is a registry host
 # (has a "." or ":", or is localhost): docker.io/library/alpine:…, not
 # alpine:…. Exempt: locally built images (portcullis-*), ${VAR:-…}
@@ -46,24 +46,17 @@ for f in docker-compose*.yml tests/e2e/apps/*/compose.yml; do
     qualified "$ref" || { echo "$f:$n: $ref"; bad=1; }
   done < <(grep -nE '^[[:space:]]+image:[[:space:]]' "$f")
 done
-# Kubernetes (K1, K3): the chart's generated images.yaml — every entry a
-# qualified ref, a string pinned tag@sha256, a tag_ref one of our own
-# ghcr.io/porelli/portcullis-* tags (the CLI resolves it to a digest) —, and
-# every literal image: in the chart templates and kube/**/*.yaml (the probe,
-# the provisioner and its helper); templated ones ({{ ... }}) come from
-# images.yaml.
-if [ -f charts/portcullis/images.yaml ]; then
-  while IFS=: read -r n line; do
-    ref="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*(tag_ref:[[:space:]]*|[a-z0-9-]+:[[:space:]]*)//; s/[[:space:]]+#.*$//; s/^"(.*)"$/\1/')"
-    [ -n "$ref" ] || continue
-    case "$line" in
-      *tag_ref:*)
-        case "$ref" in ghcr.io/porelli/portcullis-*:*) ;; *) echo "charts/portcullis/images.yaml:$n: $ref (a tag_ref outside ghcr.io/porelli/portcullis-*)"; bad=1; continue ;; esac ;;
-      *)
-        [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "charts/portcullis/images.yaml:$n: $ref (not pinned tag@sha256)"; bad=1; continue; } ;;
-    esac
-    qualified "$ref" || { echo "charts/portcullis/images.yaml:$n: $ref"; bad=1; }
-  done < <(grep -nE '^[[:space:]]+[a-z0-9_-]+:[[:space:]]*[^[:space:]{]' charts/portcullis/images.yaml)
+# Kubernetes (K1, K3): the chart's images come from the compose files above
+# (the CLI's kube_image_pins, at render time) and
+# charts/portcullis/kube-images.json, the Kubernetes-only ones — each a
+# qualified ref pinned tag@sha256 —, plus every literal image: in the chart
+# templates and kube/**/*.yaml (the probe, the provisioner and its helper);
+# templated ones ({{ ... }}) come from that map.
+if [ -f charts/portcullis/kube-images.json ]; then
+  while IFS=$'\t' read -r key ref; do
+    [[ "$ref" =~ :[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || { echo "charts/portcullis/kube-images.json: $key: $ref (not pinned tag@sha256)"; bad=1; continue; }
+    qualified "$ref" || { echo "charts/portcullis/kube-images.json: $key: $ref"; bad=1; }
+  done < <(jq -r '.images | to_entries[] | [.key, (.value | tostring)] | @tsv' charts/portcullis/kube-images.json 2>/dev/null || echo "kube-images.json	(unreadable)")
 fi
 while IFS= read -r f; do
   while IFS=: read -r n line; do

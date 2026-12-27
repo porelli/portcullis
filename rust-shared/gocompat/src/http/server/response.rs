@@ -53,6 +53,9 @@ pub(crate) struct RespState {
     trailers: Vec<Vec<u8>>,
     /// `w.w`: zeroed as it empties (answer bodies can be secrets).
     wbuf: Zeroizing<Vec<u8>>,
+    /// `Reply::whole_body`: `w.w` holds every write until `finishRequest`
+    /// (no 2048-byte limit), so the body is framed as a short one is.
+    pub(crate) whole_body: bool,
 }
 
 impl RespState {
@@ -77,6 +80,7 @@ impl RespState {
             chunking: false,
             trailers: Vec::new(),
             wbuf: Zeroizing::new(Vec::with_capacity(BUFFER_BEFORE_CHUNKING_SIZE)),
+            whole_body: false,
         }
     }
 }
@@ -319,7 +323,11 @@ impl W<'_> {
         }
         // bufio.Writer.Write (bufio.go:665)
         let mut p = data;
-        while p.len() > BUFFER_BEFORE_CHUNKING_SIZE.saturating_sub(self.ex.resp.wbuf.len()) {
+        // Reply::whole_body: everything stays buffered until finishRequest
+        // (the loop never runs, so nothing reaches the chunkWriter early).
+        while !self.ex.resp.whole_body
+            && p.len() > BUFFER_BEFORE_CHUNKING_SIZE.saturating_sub(self.ex.resp.wbuf.len())
+        {
             let n;
             if self.ex.resp.wbuf.is_empty() {
                 // Large write, empty buffer. Write directly from p to

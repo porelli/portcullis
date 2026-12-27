@@ -87,6 +87,10 @@ type Config struct {
 	// (tls.crt, tls.key; HA only): the main domain's certificate, served
 	// when servableHA admits it (contract §12.4 "Only Portcullis names").
 	FrontdoorCertDir string
+	// RelaxDir: the ACME flip's settle directory (secrets/domains/relax,
+	// mounted read-only; contract §12.1): the main plan's caa.relaxed_until
+	// and relaxed_cause. Read only, never written; "" = not reported.
+	RelaxDir string
 	// ClusterAddressesFile: portcullis-cluster-addresses' addresses.json
 	// (nodeadm's, mounted read-only): every followed address must be an
 	// active node's public address.
@@ -971,7 +975,14 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 			s.haLogNotices(name)
 		}
 		if err != nil {
-			s.update(name, gen, func(d *Domain) { d.RecordsOK = false })
+			s.update(name, gen, func(d *Domain) {
+				d.RecordsOK = false
+				// A zone that moved since the request is never retried:
+				// signing needs a new request (and its confirmation).
+				if errors.Is(err, errSignZoneChanged) && sameSignRequest(d, snap) {
+					clearSignRequest(d)
+				}
+			})
 			fail(err)
 			return
 		}
@@ -986,8 +997,8 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 				}
 			}
 			d.DueSets = left
-			if snap.SignRequested {
-				d.SignRequested = false
+			if snap.SignRequested && sameSignRequest(d, snap) {
+				clearSignRequest(d)
 			}
 			if contains(sets, dnsplan.SetCAA) && !s.cfg.CAA {
 				d.CAAAccountURI, d.CAAOK = "", false
@@ -1076,6 +1087,26 @@ func (s *Service) enableSigning(ctx context.Context, d *Domain) error {
 	zone, err := dnssec.FindZone(ctx, s.cfg.Resolvers, d.Name)
 	if err != nil {
 		return fmt.Errorf("finding the DNS zone of %s: %w", d.Name, err)
+	}
+	// The request judged (and, for a parent zone, confirmed) SignZone:
+	// a zone found differently now is never signed in its place, and a
+	// request without a judged zone is never signed (fail closed).
+	if d.SignZone == "" {
+		return fmt.Errorf("the request to sign %s names no zone: %w", d.Name, errSignZoneChanged)
+	}
+	if normZone(zone) != d.SignZone {
+		return fmt.Errorf("the DNS zone of %s is %s now, not %s as requested: %w", d.Name, normZone(zone), d.SignZone, errSignZoneChanged)
+	}
+	// A parent zone judged signed (no confirmation) is judged again: one
+	// that needs the confirmation now is never signed without it.
+	if d.SignZone != d.Name && !d.SignConfirmed {
+		z, need, err := s.zoneSigning(ctx, d.Name)
+		if err != nil {
+			return err
+		}
+		if need || z != d.SignZone {
+			return fmt.Errorf("signing for %s turns on the whole zone %s now, which needs its confirmation: %w", d.Name, d.SignZone, errSignZoneChanged)
+		}
 	}
 	if err := signer.EnableDNSSEC(ctx, zone); err != nil {
 		return fmt.Errorf("turning on DNSSEC signing for %s: %w", strings.TrimSuffix(zone, "."), err)
@@ -1259,6 +1290,11 @@ func (s *Service) writeMainPlan(w http.ResponseWriter, ctx context.Context, refr
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	// The settle point is read again for every answer: a cached plan's
+	// live CAA stands, but a flip that finished (or started) since shows.
+	if s.cfg.RelaxDir != "" {
+		pl.CAA = pl.CAA.WithSettle(dnsplan.ReadSettlePoint(s.cfg.RelaxDir))
+	}
 	writeJSON(w, http.StatusOK, pl)
 }
 
@@ -1345,7 +1381,7 @@ func (s *Service) buildMainPlan(ctx context.Context) dnsplan.Plan {
 			sp.MailHost = "mail." + s.cfg.MainDomain
 		}
 	}
-	return s.finishPlan(dnsplan.Build(ctx, dnsplan.Input{Spec: sp, Resolvers: s.cfg.Resolvers, Now: s.cfg.Now()}))
+	return s.finishPlan(dnsplan.Build(ctx, dnsplan.Input{Spec: sp, Resolvers: s.cfg.Resolvers, Now: s.cfg.Now(), RelaxDir: s.cfg.RelaxDir}))
 }
 
 // finishPlan drops the nomail recommendation for a name that sends the
@@ -1474,10 +1510,11 @@ func (s *Service) handleDNSSEC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Enable *bool `json:"enable"`
+		Enable             *bool   `json:"enable"`
+		ConfirmZoneSigning *string `json:"confirm_zone_signing"`
 	}
 	if !decodeStrict(w, r, &b) || b.Enable == nil || !*b.Enable {
-		writeError(w, http.StatusBadRequest, `body must be {"enable": true} (signing is never turned off)`)
+		writeError(w, http.StatusBadRequest, `body must be {"enable": true[, "confirm_zone_signing": "<zone>"]} (signing is never turned off)`)
 		return
 	}
 	s.mu.Lock()
@@ -1493,6 +1530,29 @@ func (s *Service) handleDNSSEC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, snap.Provider+" can't sign the zone through its API")
 		return
 	}
+	// Signing is zone-wide: when it would turn on for a zone that is not
+	// the domain itself (an added subdomain: the main domain's zone, or
+	// another parent) and isn't signed yet, the request must name that
+	// zone (fail closed: an unreadable state counts as unsigned).
+	zone, need, zerr := s.zoneSigning(r.Context(), name)
+	if zerr != nil {
+		writeError(w, http.StatusServiceUnavailable, zerr.Error())
+		return
+	}
+	if need {
+		got := ""
+		if b.ConfirmZoneSigning != nil {
+			got = normZone(*b.ConfirmZoneSigning)
+		}
+		if got != zone {
+			msg := fmt.Sprintf("turning on DNSSEC signing for %s signs the whole zone %s, not only %s: confirm it with confirm_zone_signing %q", name, zone, name, zone)
+			if got != "" {
+				msg = fmt.Sprintf("confirm_zone_signing names %q, but signing for %s turns on the zone %s: confirm it with confirm_zone_signing %q", clipZone(got), name, zone, zone)
+			}
+			writeJSON(w, http.StatusConflict, map[string]string{"error": msg, "error_kind": ErrKindZoneSigningNeedsConfirm, "zone": zone})
+			return
+		}
+	}
 	s.mu.Lock()
 	d, exists = s.doc.Domains[name]
 	if !exists || d.Deleting {
@@ -1500,10 +1560,11 @@ func (s *Service) handleDNSSEC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, name+" is not enrolled")
 		return
 	}
-	d.SignRequested, d.NextAttempt = true, time.Time{}
+	pr, pz, pc := d.SignRequested, d.SignZone, d.SignConfirmed
+	d.SignRequested, d.SignZone, d.SignConfirmed, d.NextAttempt = true, zone, need, time.Time{}
 	err := s.store.Save(s.doc)
 	if err != nil {
-		d.SignRequested = false
+		d.SignRequested, d.SignZone, d.SignConfirmed = pr, pz, pc
 	}
 	v := s.viewLocked(d)
 	s.mu.Unlock()
@@ -1512,9 +1573,64 @@ func (s *Service) handleDNSSEC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "saving the store failed")
 		return
 	}
-	s.logf("domain %s: DNSSEC signing requested", name)
+	s.logf("domain %s: DNSSEC signing requested (zone %s)", name, zone)
 	s.Kick()
 	writeJSON(w, http.StatusAccepted, v)
+}
+
+// ErrKindZoneSigningNeedsConfirm is the 409's error_kind when signing
+// would turn on for a zone other than the domain itself that isn't signed
+// yet and the request didn't name it in confirm_zone_signing (contract
+// §12.2).
+const ErrKindZoneSigningNeedsConfirm = "zone_signing_needs_confirm"
+
+// errSignZoneChanged: the records step found another zone than the one
+// the signing request judged; the request is dropped.
+var errSignZoneChanged = errors.New("request signing again")
+
+// sameSignRequest: d still holds the signing request snap ran with (a
+// newer request made meanwhile is kept for the next step).
+func sameSignRequest(d, snap *Domain) bool {
+	return d.SignRequested && d.SignZone == snap.SignZone && d.SignConfirmed == snap.SignConfirmed
+}
+
+func clearSignRequest(d *Domain) {
+	d.SignRequested, d.SignZone, d.SignConfirmed = false, "", false
+}
+
+// zoneSigningWait bounds the request's zone lookup.
+const zoneSigningWait = 20 * time.Second
+
+// normZone is a zone as compared: lowercase, no trailing dot, trimmed.
+func normZone(z string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(z)), ".")
+}
+
+// clipZone keeps an echoed confirmation short (it is the caller's text).
+func clipZone(z string) string {
+	if len(z) > 253 {
+		return z[:253]
+	}
+	return z
+}
+
+// zoneSigning finds name's zone and whether turning signing on there
+// needs the request to name it: the zone isn't name itself and it isn't
+// signed — its state is unsigned or unknown (fail closed), or it serves
+// no DNSKEY (a DS without keys is bogus, yet not signed). A zone that
+// can't be found is an error (nothing is requested).
+func (s *Service) zoneSigning(ctx context.Context, name string) (zone string, need bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, zoneSigningWait)
+	defer cancel()
+	r := dnssec.Check(ctx, s.cfg.Resolvers, name)
+	zone = normZone(r.Zone)
+	if zone == "" {
+		return "", false, fmt.Errorf("the DNS zone of %s can't be found now: retry", name)
+	}
+	if zone == name {
+		return zone, false, nil
+	}
+	return zone, r.State == dnssec.Unsigned || r.State == dnssec.Unknown || len(r.DS) == 0, nil
 }
 
 // buildPlan is d's plan (provider p may be nil: read-only).

@@ -36,6 +36,7 @@ import (
 	"github.com/letsencrypt/pebble/v2/va"
 	"github.com/letsencrypt/pebble/v2/wfe"
 	"github.com/libdns/libdns"
+	"github.com/miekg/dns"
 
 	"github.com/portcullis/domains/internal/dnsplan"
 	"github.com/portcullis/domains/internal/dnssec"
@@ -1732,13 +1733,152 @@ func TestDNSSECEndpointSigns(t *testing.T) {
 	if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); !pl.DNSSEC.ProviderCanSign || len(pl.DNSSEC.Steps) == 0 {
 		t.Fatalf("dnssec %+v", pl.DNSSEC)
 	}
-	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
+	// team-sg's zone is example.org: the request must name it.
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"Example.org."}`, true); code != 202 {
 		t.Fatalf("= %d %s", code, body)
 	}
 	e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
 	time.Sleep(200 * time.Millisecond)
 	if n := enabled.Load(); n != 1 {
 		t.Fatalf("EnableDNSSEC called %d times", n)
+	}
+}
+
+// signerEnv enrolls name with a recording signer and waits for it to be
+// ready (the zone stays unsigned: the signer only counts).
+func signerEnv(t *testing.T, name string, mod func(e *testEnv)) (*testEnv, *atomic.Int32) {
+	t.Helper()
+	// Registered before the service starts: cleanups run last-first, so
+	// the service has stopped before the entry is removed (race-free).
+	// The build is looked up at call time: newEnv registers this test's
+	// fake (before its service starts).
+	enabled := new(atomic.Int32)
+	providers["fake-signer"] = providerSpec{required: []string{"api_token"},
+		build:  func(c map[string]string) (dnsProvider, error) { return providers["fake"].build(c) },
+		dnssec: func(map[string]string) (dnssec.StatusReader, error) { return recordingSigner{enabled}, nil }}
+	t.Cleanup(func() { delete(providers, "fake-signer") })
+	e := newEnv(t, false)
+	if mod != nil {
+		mod(e)
+	}
+	e.do("PUT", "/domains/"+name, `{"provider":"fake-signer","credentials":{"api_token":"`+goodToken+`"}}`, true)
+	e.waitState(name, StateReady, 60*time.Second)
+	return e, enabled
+}
+
+// A subdomain's signing request turns on the parent zone (example.org):
+// refused without confirm_zone_signing or with another zone (409
+// zone_signing_needs_confirm naming the zone; nothing requested), the
+// plan says would_sign_zone, and the right zone is accepted.
+func TestDNSSECParentZoneNeedsConfirm(t *testing.T) {
+	const name = "team-pz.example.org"
+	e, enabled := signerEnv(t, name, nil)
+	if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); pl.DNSSEC.WouldSignZone != "example.org" || pl.DNSSEC.State != dnssec.Unsigned {
+		t.Fatalf("plan dnssec %+v", pl.DNSSEC)
+	}
+	for _, b := range []string{`{"enable":true}`, `{"enable":true,"confirm_zone_signing":""}`,
+		`{"enable":true,"confirm_zone_signing":"team-pz.example.org"}`, `{"enable":true,"confirm_zone_signing":"other.example"}`} {
+		code, body := e.do("POST", "/domains/"+name+"/dnssec", b, true)
+		var got struct {
+			Error     string `json:"error"`
+			ErrorKind string `json:"error_kind"`
+			Zone      string `json:"zone"`
+		}
+		_ = json.Unmarshal([]byte(body), &got)
+		if code != 409 || got.ErrorKind != "zone_signing_needs_confirm" || got.Zone != "example.org" || !strings.Contains(got.Error, "example.org") {
+			t.Fatalf("%s = %d %s", b, code, body)
+		}
+		if d := e.domain(name); d.SignRequested || d.SignZone != "" {
+			t.Fatalf("%s: requested anyway: %+v", b, d)
+		}
+	}
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"example.org"}`, true); code != 202 {
+		t.Fatalf("confirmed = %d %s", code, body)
+	}
+	e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
+}
+
+// No confirmation when the zone is the domain itself, or when the parent
+// zone is signed already (nothing turns on there).
+func TestDNSSECNoConfirmOwnOrSignedZone(t *testing.T) {
+	t.Run("own zone", func(t *testing.T) {
+		const name = "team-oz.example.org"
+		e, enabled := signerEnv(t, name, func(e *testEnv) { e.zone.SetSOA(name) })
+		if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); pl.DNSSEC.Zone != name || pl.DNSSEC.WouldSignZone != "" {
+			t.Fatalf("plan dnssec %+v", pl.DNSSEC)
+		}
+		if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
+			t.Fatalf("= %d %s", code, body)
+		}
+		e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && e.idle(name) })
+	})
+	t.Run("parent signed", func(t *testing.T) {
+		const name = "team-ps.example.org"
+		e, enabled := signerEnv(t, name, func(e *testEnv) {
+			if _, err := e.zone.Sign("example.org"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); pl.DNSSEC.State == dnssec.Unsigned || pl.DNSSEC.WouldSignZone != "" {
+			t.Fatalf("plan dnssec %+v", pl.DNSSEC)
+		}
+		if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
+			t.Fatalf("= %d %s", code, body)
+		}
+		// The records step judges the unconfirmed parent zone again: still signed, so it signs.
+		e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
+	})
+}
+
+// A parent zone with a DS but no DNSKEY (bogus, yet not signed) needs the
+// confirmation like an unsigned one.
+func TestDNSSECParentDSWithoutKeysNeedsConfirm(t *testing.T) {
+	const name = "team-dk.example.org"
+	e, _ := signerEnv(t, name, func(e *testEnv) {
+		e.zone.PublishDS("example.org", &dns.DS{KeyTag: 1, Algorithm: dns.ECDSAP256SHA256, DigestType: dns.SHA256, Digest: strings.Repeat("ab", 32)})
+	})
+	code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true)
+	if code != 409 || !strings.Contains(body, "zone_signing_needs_confirm") {
+		t.Fatalf("= %d %s", code, body)
+	}
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"example.org"}`, true); code != 202 {
+		t.Fatalf("confirmed = %d %s", code, body)
+	}
+}
+
+// The records step signs only the zone the request judged: a zone found
+// differently since, a stored request naming no zone, or an unconfirmed
+// parent zone that needs the confirmation now drops the request (no
+// EnableDNSSEC, no retry loop).
+func TestDNSSECZoneMovedDropsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, zone string
+		confirmed  bool
+		want       string
+	}{
+		{"team-zm.example.org", "elsewhere.example", true, "not elsewhere.example as requested"},
+		{"team-zn.example.org", "", false, "names no zone"},
+		{"team-zu.example.org", "example.org", false, "needs its confirmation"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			name := tc.name
+			e, enabled := signerEnv(t, name, nil)
+			e.svc.mu.Lock()
+			d := e.svc.doc.Domains[name]
+			d.SignRequested, d.SignZone, d.SignConfirmed, d.NextAttempt = true, tc.zone, tc.confirmed, time.Time{}
+			e.svc.mu.Unlock()
+			e.svc.Kick()
+			e.waitFor("request dropped", 30*time.Second, func() bool {
+				d := e.domain(name)
+				return !d.SignRequested && d.SignZone == "" && d.State == StateError
+			})
+			if n := enabled.Load(); n != 0 {
+				t.Fatalf("EnableDNSSEC called %d times", n)
+			}
+			if d := e.domain(name); !strings.Contains(d.LastError, tc.want) {
+				t.Fatalf("last_error %q", d.LastError)
+			}
+		})
 	}
 }
 
@@ -2362,5 +2502,77 @@ func TestSetsMailNeverMainMailNames(t *testing.T) {
 	e.restart(func(c *Config) { c.MailHostname = name })
 	if code, body := e.do("PUT", "/domains/"+name+"/sets/mail", mailSetBodyHost(name, name), true); code != 400 {
 		t.Fatalf("PUT with MAIL_HOSTNAME = the domain: %d %s", code, body)
+	}
+}
+
+// TestMainPlanRelaxed: GET /main/dns reports the relaxed window — relaxed
+// from the live CAA, relaxed_until / relaxed_cause from the read-only
+// settle directory, read again on every answer (a cached plan too).
+func TestMainPlanRelaxed(t *testing.T) {
+	const traefik = "https://acme-staging-v02.api.letsencrypt.org/acme/acct/42"
+	relax := t.TempDir()
+	e := newEnvWith(t, false, func(c *Config) { c.MainAccountURI, c.RelaxDir = traefik, relax })
+	v := dnsplan.CAAValue("pebble.test", "")
+	e.zone.Set(testMain, libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issue", Value: v}.RR(),
+		libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issuewild", Value: v}.RR())
+	pl := e.planOf("/main/dns?refresh=1")
+	if !pl.CAA.Relaxed || pl.CAA.RelaxedCause != dnsplan.RelaxPinRemoved || pl.CAA.RelaxedUntil != nil || pl.CAA.AccountURI != traefik {
+		t.Fatalf("no settle file: %+v", pl.CAA)
+	}
+	// A flip saves its settle point: the cached plan answers with it.
+	if err := os.WriteFile(filepath.Join(relax, dnsplan.RelaxFileName),
+		[]byte("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, body := e.do("GET", "/main/dns", "", true)
+	if !strings.Contains(body, `"relaxed":true,"relaxed_until":"2025-12-22T10:51:00Z","relaxed_cause":"account_switch"`) {
+		t.Fatalf("settle file: %s", body)
+	}
+	// The flip finished (dns_relax_done removed it).
+	if err := os.Remove(filepath.Join(relax, dnsplan.RelaxFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if pl = e.planOf("/main/dns"); pl.CAA.RelaxedCause != dnsplan.RelaxPinRemoved || pl.CAA.RelaxedUntil != nil {
+		t.Fatalf("after the flip: %+v", pl.CAA)
+	}
+	// Pinned again: nothing relaxed, the cause omitted.
+	p := dnsplan.CAAValue("pebble.test", traefik)
+	e.zone.Set(testMain, libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issue", Value: p}.RR(),
+		libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issuewild", Value: p}.RR())
+	_, body = e.do("POST", "/main/dns/refresh", "", true)
+	if !strings.Contains(body, `"relaxed":false,"relaxed_until":null}`) || strings.Contains(body, "relaxed_cause") {
+		t.Fatalf("pinned: %s", body)
+	}
+	if entries, _ := os.ReadDir(relax); len(entries) != 0 {
+		t.Fatalf("the service wrote into the settle directory: %v", entries)
+	}
+}
+
+// TestMainPlanRelaxedCAOnlyWanted: with no Traefik account URI the main
+// plan wants CA-only, so CA-only live is no window — until a flip's
+// settle file shows up, which the cached plan's next answer reports.
+func TestMainPlanRelaxedCAOnlyWanted(t *testing.T) {
+	relax := t.TempDir()
+	e := newEnvWith(t, false, func(c *Config) { c.RelaxDir = relax })
+	v := dnsplan.CAAValue("pebble.test", "")
+	e.zone.Set(testMain, libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issue", Value: v}.RR(),
+		libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issuewild", Value: v}.RR())
+	if pl := e.planOf("/main/dns?refresh=1"); pl.CAA.Relaxed || pl.CAA.RelaxedCause != "" {
+		t.Fatalf("CA-only wanted, no file: %+v", pl.CAA)
+	}
+	if err := os.WriteFile(filepath.Join(relax, dnsplan.RelaxFileName),
+		[]byte("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pl := e.planOf("/main/dns"); !pl.CAA.Relaxed || pl.CAA.RelaxedCause != dnsplan.RelaxAccountSwitch || pl.CAA.RelaxedUntil == nil {
+		t.Fatalf("CA-only wanted, settle file: %+v", pl.CAA)
+	}
+	// A settle point past year 9999: null, and the answer stays JSON.
+	if err := os.WriteFile(filepath.Join(relax, dnsplan.RelaxFileName),
+		[]byte("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=999999999999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pl := e.planOf("/main/dns"); !pl.CAA.Relaxed || pl.CAA.RelaxedUntil != nil {
+		t.Fatalf("year > 9999: %+v", pl.CAA)
 	}
 }

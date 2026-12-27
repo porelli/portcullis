@@ -1,6 +1,7 @@
 //! Shared helpers of the Task 8 file tests: a base64 decoder and a scenario
 //! directory that replays the oracle's write / remove / mkdir / under_file
-//! steps.
+//! steps; `html_view`, how the replays compare HTML answers (by what they
+//! show, headers byte-exact but the three ruled exceptions).
 
 #![allow(
     dead_code,
@@ -10,6 +11,8 @@
     clippy::arithmetic_side_effects,
     clippy::as_conversions
 )]
+
+pub mod html_view;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
