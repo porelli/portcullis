@@ -592,16 +592,20 @@ jobs:
           go vet ./...
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
           CGO_ENABLED=1 go test -race ./...
-      # mcp-gate's shared vectors are byte copies of the Hub's: the gate
-      # files (contract §15.4, internal/aigate/testdata/), the sign-in
-      # rule vectors (internal/signin/testdata/vectors.json), the canon
-      # vectors (MG8: the Hub's internal/mcpsdk/canon.go gives the gate's
-      # bytes, internal/mcpsdk/testdata/) and the access-log wire vectors
-      # (MG8: the Hub's reader, internal/hub/testdata/). Both the Go
-      # tree's copies and the Rust port's under mcp-gate/tests/vectors/ are
-      # compared while the Go tree exists, against the same-named Hub
-      # branch when it exists, else main, like group-gate's vectors check
-      # above.
+      # mcp-gate's vectors shared with the Hub, each with its canonical
+      # side (the other holds a byte copy):
+      #   - the Hub's: the gate files (contract §15.4, the Hub writes them;
+      #     internal/aigate/testdata/) and the sign-in rule vectors
+      #     (internal/signin/testdata/vectors.json);
+      #   - core's: the canon vectors (MG8: mcp-gate's oracle output; the
+      #     Hub's internal/mcpsdk/canon.go must give the same bytes,
+      #     internal/mcpsdk/testdata/) and the access-log wire vectors
+      #     (MG8: mcp-gate's oracle output; the Hub's reader,
+      #     internal/hub/testdata/).
+      # Both the Go tree's copies and the Rust port's under
+      # mcp-gate/tests/vectors/ are compared while the Go tree exists,
+      # against the same-named Hub branch when it exists, else main, like
+      # group-gate's vectors check above.
       - name: Shared mcp-gate vectors match the Hub
         env:
           REF: ${{ github.head_ref || github.ref_name }}
@@ -622,21 +626,28 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::portcullis-hub has no single commit for refs/heads/$ref"; exit 1; }
           echo "portcullis-hub (mcp-gate vectors): $ref ($sha)" | tee -a "$GITHUB_STEP_SUMMARY"
           fail=0
+          # <core file> <Hub file> <canonical side: hub | core>
           for pair in \
-            "mcp-gate/internal/config/testdata/mcp-gate.json internal/aigate/testdata/mcp-gate.json" \
-            "mcp-gate/internal/config/testdata/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json" \
-            "mcp-gate/internal/signin/testdata/signin_vectors.json internal/signin/testdata/vectors.json" \
-            "mcp-gate/tests/vectors/contract/mcp-gate.json internal/aigate/testdata/mcp-gate.json" \
-            "mcp-gate/tests/vectors/contract/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json" \
-            "mcp-gate/tests/vectors/signin_vectors.json internal/signin/testdata/vectors.json" \
-            "mcp-gate/tests/vectors/shared/canon_vectors.json internal/mcpsdk/testdata/canon_vectors.json" \
-            "mcp-gate/tests/vectors/shared/accesslog_wire.json internal/hub/testdata/accesslog_wire.json"; do
-            read -r own theirs <<<"$pair"
+            "mcp-gate/internal/config/testdata/mcp-gate.json internal/aigate/testdata/mcp-gate.json hub" \
+            "mcp-gate/internal/config/testdata/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json hub" \
+            "mcp-gate/internal/signin/testdata/signin_vectors.json internal/signin/testdata/vectors.json hub" \
+            "mcp-gate/tests/vectors/contract/mcp-gate.json internal/aigate/testdata/mcp-gate.json hub" \
+            "mcp-gate/tests/vectors/contract/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json hub" \
+            "mcp-gate/tests/vectors/signin_vectors.json internal/signin/testdata/vectors.json hub" \
+            "mcp-gate/tests/vectors/shared/canon_vectors.json internal/mcpsdk/testdata/canon_vectors.json core" \
+            "mcp-gate/tests/vectors/shared/accesslog_wire.json internal/hub/testdata/accesslog_wire.json core"; do
+            read -r own theirs canon <<<"$pair"
+            case "$canon" in hub | core) ;; *) echo "::error::$own: canonical side '$canon' isn't hub or core"; exit 1 ;; esac
             hub="$RUNNER_TEMP/hub_$(basename "$own")"
             code=$(curl -sS -o "$hub" -w '%{http_code}' "https://raw.githubusercontent.com/porelli/portcullis-hub/$sha/$theirs")
             [ "$code" = 200 ] || { echo "::error::fetching the Hub's $theirs from $ref ($sha): HTTP $code"; exit 1; }
             if ! cmp "$own" "$hub"; then
-              echo "::error::$own differs from portcullis-hub $ref ($sha) $theirs: copy it byte for byte"
+              if [ "$canon" = hub ]; then
+                how="the Hub's is canonical: copy portcullis-hub's $theirs over $own byte for byte"
+              else
+                how="core's is canonical: copy $own over portcullis-hub's $theirs byte for byte"
+              fi
+              echo "::error::$own differs from portcullis-hub $ref ($sha) $theirs: $how"
               fail=1
             fi
           done
