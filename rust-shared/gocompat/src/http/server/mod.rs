@@ -796,6 +796,7 @@ async fn serve_io(
             hijack: None,
             bg_deadline: Arc::new(std::sync::Mutex::new(None)),
             last_read_timeout: false,
+            replaced: None,
         };
         ex.resp.keep_alives = !cfg.disable_keep_alives;
 

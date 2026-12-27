@@ -13,8 +13,6 @@ pub use gocompat;
 // filled by its port task.
 pub mod cli;
 
-/// `newServer`, `newHandler`, gate.go: the pipeline and the dispatch.
-pub mod server {}
 pub mod accesslog;
 pub mod age;
 pub mod aggregate;
@@ -30,8 +28,10 @@ pub mod logport;
 pub mod mcpsdk;
 pub mod meta;
 pub mod portcullis;
+pub mod secret;
+/// `newServer`, `newHandler`, gate.go: the pipeline and the dispatch.
+pub mod server;
 pub mod signin;
 pub mod singleflight;
-/// Supervised long-lived tasks (design E1).
-pub mod supervise {}
-pub mod secret;
+/// Supervised long-lived tasks and guarded handlers (design E1).
+pub mod supervise;

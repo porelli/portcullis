@@ -1591,8 +1591,9 @@ services:
       MCP_GATE_HUB_SECRET_FILE: /run/portcullis/mcp-gate/hub-secret
       MCP_GATE_JWKS_URL: http://keycloak:8080/realms/portcullis/protocol/openid-connect/certs
       MCP_GATE_HUB_URL: http://hub:8890
-      # The Go heap stays under mem_limit (final review I3: the gate caps
-      # bodies in flight at 512 MiB gate-wide, 6 POSTs per person).
+      # The gate stays under mem_limit (final review I3: request bodies and
+      # upstream results in flight share one 896 MiB pool gate-wide, 6
+      # POSTs per person).
       GOMEMLIMIT: 900MiB
     volumes:
       - hub_data:/hub-data:ro

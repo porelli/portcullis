@@ -549,6 +549,9 @@ pub(crate) struct Exchange {
     /// The body's last read failed with an error whose Go `Timeout()` is
     /// true ([`Body::read_timed_out`]).
     pub(crate) last_read_timeout: bool,
+    /// [`Body::set_body`]: the bytes the handler's reads return instead
+    /// of the request's, and how many were read.
+    pub(crate) replaced: Option<(Zeroizing<Vec<u8>>, usize)>,
 }
 
 /// See [`Exchange::bg_deadline`].
@@ -604,6 +607,37 @@ impl Body<'_> {
         self.ex.last_read_timeout
     }
 
+    /// Go `r.Body = io.NopCloser(bytes.NewReader(b))` in a handler that
+    /// read the body itself and hands the request on: every later
+    /// [`Body::read`] returns `b` (then `io.EOF`), never the connection's
+    /// bytes. The server's own handling of the request body (what it
+    /// drains or refuses after the handler) is unchanged, as Go's is: it
+    /// keeps the original body.
+    pub fn set_body(&mut self, b: Zeroizing<Vec<u8>>) {
+        self.ex.replaced = Some((b, 0));
+    }
+
+    /// The status a Go `statusWriter` wrapping this request's
+    /// `http.ResponseWriter` records: the first `WriteHeader` code, or
+    /// 200 at the first `Write` before any, else 0. Only calls made
+    /// through [`Body::writer`] count; the handler's [`super::Reply`] is
+    /// not written yet.
+    pub fn writer_status(&self) -> u16 {
+        self.ex.resp.sw_status
+    }
+
+    /// Go `http.NewResponseController(w).SetReadDeadline(t)` before the
+    /// handler writes anything: [`super::ResponseWriter::set_read_deadline`]
+    /// without taking the writer, so the handler's [`super::Reply`] is
+    /// still applied as a whole answer.
+    pub fn set_read_deadline(&mut self, t: Option<tokio::time::Instant>) {
+        if self.ex.resp.panicked.is_some() {
+            return;
+        }
+        self.io.set_read_deadline(t);
+        post_bg_deadline(&self.ex.bg_deadline, self.io.cr.deadline);
+    }
+
     /// The handler's `http.ResponseWriter` for an answer it writes as it
     /// goes (Go's `Write`, `Flush`, `ResponseController.SetReadDeadline`).
     /// Once taken, the handler's [`super::Reply`] is the rest of its
@@ -622,6 +656,19 @@ impl Body<'_> {
         // runs on in Go: nothing is read, and no 100 Continue goes out.
         if self.ex.resp.panicked.is_some() {
             return (0, Some(Err::Text("http: handler panicked".to_string())));
+        }
+        // r.Body = io.NopCloser(bytes.NewReader(b)): bytes.Reader.Read.
+        if let Some((b, off)) = self.ex.replaced.as_mut() {
+            let rest = b.get(*off..).unwrap_or_default();
+            if rest.is_empty() {
+                return (0, Some(Err::Eof));
+            }
+            let n = rest.len().min(p.len());
+            if let (Some(dst), Some(src)) = (p.get_mut(..n), rest.get(..n)) {
+                dst.copy_from_slice(src);
+            }
+            *off = off.saturating_add(n);
+            return (n, None);
         }
         // expectContinueReader.Read (server.go:990)
         if let Some(closed) = self.ex.ec {

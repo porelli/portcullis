@@ -216,7 +216,12 @@ async fn serve_with(listener: TcpListener, log_file: PathBuf, deadline: Duration
         per_conn_deadline: Some(deadline),
         ..ServerOptions::default()
     };
-    server::serve(listener, Arc::new(LogHandler::new(log_file)), opts).await
+    // E1: a panic answers 500 (Go's net/http aborts the connection).
+    let h = crate::supervise::Guarded {
+        inner: LogHandler::new(log_file),
+        route: "GET /v1/log",
+    };
+    server::serve(listener, Arc::new(h), opts).await
 }
 
 /// `serve(addr, log)`: binds `addr` and serves the log port.

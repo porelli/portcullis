@@ -94,6 +94,179 @@ fn fail(msg: &str) -> i32 {
     1
 }
 
+/// The process's environment (main.rs passes this to [`run`]).
+pub fn os_env(k: &str) -> Option<OsString> {
+    std::env::var_os(k)
+}
+
+/// main.go `main`: the exit code of `mcp-gate <args>`. `env` reads the
+/// environment (only [`crate::server::ENV_VARS`] are ever asked for).
+pub fn run(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>) -> i32 {
+    match command(args) {
+        Command::Usage => {
+            // A failed stderr write changes nothing: exit 2 either way.
+            let _ = io::stderr().write_all(USAGE.as_bytes());
+            2
+        }
+        Command::Keygen { out } => keygen(out.as_deref()),
+        Command::Healthcheck => healthcheck(env),
+        Command::Serve => serve(env),
+    }
+}
+
+/// The tokio worker threads: min(CPUs, 8) (M14, under `pids_limit: 256`).
+pub const MAX_WORKERS: usize = 8;
+/// The blocking pool's cap (M14).
+pub const MAX_BLOCKING: usize = 16;
+/// Every runtime thread's stack: set explicitly, never the platform's
+/// default, so the deep-input tests (tests/stack.rs, release profile)
+/// prove the gate on exactly this size.
+pub const THREAD_STACK_SIZE: usize = 8 << 20;
+
+/// The worker count [`runtime`] uses.
+pub fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_WORKERS)
+}
+
+/// The gate's runtime: [`worker_threads`] workers, [`MAX_BLOCKING`]
+/// blocking threads, [`THREAD_STACK_SIZE`] stacks.
+pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads())
+        .max_blocking_threads(MAX_BLOCKING)
+        .thread_stack_size(THREAD_STACK_SIZE)
+        .enable_all()
+        .build()
+}
+
+/// `mcp-gate serve`: start (main.go's order), serve until SIGTERM /
+/// SIGINT, then the graceful shutdown. A start-up refusal prints
+/// `mcp-gate: <err>` and exits 1 (Go's `log.Fatalf`).
+pub fn serve(env: &dyn Fn(&str) -> Option<OsString>) -> i32 {
+    let cfg = match crate::server::Config::from_env(env) {
+        Ok(c) => c,
+        Err(e) => return fatal(&e.0),
+    };
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => return fatal(&format!("runtime: {e}")),
+    };
+    rt.block_on(async move {
+        let state = match crate::server::start(cfg, crate::server::Hooks::default()).await {
+            Ok(s) => s,
+            Err(e) => return fatal(&e.0),
+        };
+        let (gate, server) = match crate::server::serve(state) {
+            Ok(v) => v,
+            Err(e) => return fatal(&e.0),
+        };
+        let mut server = server;
+        tokio::select! {
+            () = crate::server::signalled() => {
+                crate::server::shutdown(&gate, server).await;
+                0
+            }
+            r = &mut server => {
+                // The listener failed (Go's ListenAndServe error).
+                let _ = r;
+                gate.close().await;
+                1
+            }
+        }
+    })
+}
+
+fn fatal(msg: &str) -> i32 {
+    gocompat::log::printf(&format!("mcp-gate: {msg}"));
+    1
+}
+
+/// `healthcheck`: GET http://127.0.0.1:<port>/healthz within 3 s
+/// (redirects followed, at most 10, as Go's default client); exit 0 on
+/// 200 with at most 4096 body bytes on stdout, else 1.
+pub fn healthcheck(env: &dyn Fn(&str) -> Option<OsString>) -> i32 {
+    let listen = match env("MCP_GATE_LISTEN") {
+        None => crate::server::DEFAULT_LISTEN.to_string(),
+        Some(v) => match v.into_string() {
+            Ok(s) if s.is_empty() => crate::server::DEFAULT_LISTEN.to_string(),
+            Ok(s) => s,
+            Err(_) => return 1,
+        },
+    };
+    let Ok((_, port)) = gocompat::net::split_host_port(&listen) else {
+        return 1;
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(_) => return 1,
+    };
+    let url = format!("http://127.0.0.1:{port}/healthz");
+    match rt.block_on(health_get(&url, std::time::Duration::from_secs(3))) {
+        Some(b) => {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(&b).and_then(|()| out.flush());
+            0
+        }
+        None => 1,
+    }
+}
+
+/// `http.Client{Timeout}.Get(url)` then `io.ReadAll(io.LimitReader(body,
+/// 4096))`: the body read (an error keeps what was read) when the final
+/// answer is 200, else None.
+pub async fn health_get(url: &str, timeout: std::time::Duration) -> Option<Vec<u8>> {
+    use gocompat::http::client::{Body, Client, ClientConfig, Request};
+    let deadline = tokio::time::Instant::now().checked_add(timeout)?;
+    let client = Client::new(ClientConfig {
+        name: "mcp-gate",
+        service: "the gate",
+        ..ClientConfig::default()
+    });
+    let mut u = gocompat::url::parse(url.as_bytes()).ok()?;
+    let mut redirects = 0usize;
+    loop {
+        let req = Request {
+            method: "GET",
+            host: Vec::new(),
+            header: gocompat::http::Header::new(),
+            secret_header: Vec::new(),
+            body: Body::None,
+            url: u.clone(),
+        };
+        let mut resp = client.send(req, Some(deadline)).await.ok()?;
+        let loc = resp.header.get(b"Location").to_vec();
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) && !loc.is_empty() {
+            // Go's redirectBehavior: a GET stays a GET; after 10, the
+            // client stops ("stopped after 10 redirects").
+            redirects = redirects.saturating_add(1);
+            if redirects > 10 {
+                return None;
+            }
+            let next = gocompat::url::parse(&loc).ok()?;
+            u = u.resolve_reference(&next);
+            continue;
+        }
+        if resp.status != 200 {
+            return None;
+        }
+        let mut out = Vec::new();
+        while out.len() < 4096 {
+            match resp.body.next_chunk(Some(deadline)).await {
+                Ok(Some(c)) => out.extend_from_slice(&c),
+                _ => break,
+            }
+        }
+        out.truncate(4096);
+        return Some(out);
+    }
+}
+
 /// Refuses an existing path that isn't a regular file.
 fn check_target(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {

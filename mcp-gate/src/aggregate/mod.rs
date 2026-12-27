@@ -31,11 +31,12 @@
 //! state on both); a client cursor that doesn't verify is refused before
 //! anything else is done ([`serve`]).
 //!
-//! TODO(Task 19, stack depth): the decoders on the aggregate's paths — the
-//! companions' list items decoded back from the bridge's answers
-//! ([`refresh`]), the people client's results (the Hub's answers), and the
-//! tools/call params read again for the people route — belong in Task 19's
-//! worker-stack-depth test.
+//! Stack depth: the decoders on the aggregate's paths — the companions'
+//! list items decoded back from the bridge's answers ([`refresh`]), the
+//! people client's results (the Hub's answers), and the tools/call params
+//! read again for the people route — are held by tests/stack.rs (deep
+//! lists, results and arguments on `cli::THREAD_STACK_SIZE` workers,
+//! release profile, in CI).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};

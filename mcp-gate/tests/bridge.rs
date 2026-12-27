@@ -451,7 +451,9 @@ async fn sixteen_sessions_per_key_evicts_oldest() {
 /// The gate's side (the answer written, logged allow 200) is the same
 /// either way, so her client sees the end of the GET only after the
 /// answer (`ClientRt::hold_get_end`): the order Go's probe shows almost
-/// always.
+/// always. A second cause Go shares: an answer the gate is still writing
+/// when go-sdk's Close has begun is refused on the server side (the
+/// session is closing), so her client never gets it in either port.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaver_mid_stream_cut() {
     let started = Arc::new(AtomicUsize::new(0));
@@ -526,6 +528,11 @@ async fn leaver_mid_stream_cut() {
     assert_eq!(result_text(&r), "HELD");
     // Only now may her client see the gate end her standalone stream.
     get_end.store(true, Ordering::SeqCst);
+    // m16: the gate did end her standalone GET.
+    assert!(
+        eventually(5, || alice_rt.get_ends.load(Ordering::SeqCst) > 0).await,
+        "her standalone GET never ended"
+    );
     let hold: Vec<_> = h
         .event_list()
         .into_iter()

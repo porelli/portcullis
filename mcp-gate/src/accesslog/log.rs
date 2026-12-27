@@ -155,6 +155,13 @@ struct Inner {
     last_err_log: AtomicI64,
     low: rate::Limiter,
     closed: AtomicBool,
+    /// The line the writer holds (taken off the queue, not yet written):
+    /// a writer restarted after a panic (E1, [`crate::supervise`]) writes
+    /// it first, so no queued line is lost.
+    current: Mutex<Option<Arc<Vec<u8>>>>,
+    /// Test hooks: the writer panics once, holding its next line.
+    #[cfg(feature = "test-hooks")]
+    panic_writer: AtomicBool,
 }
 
 /// The access log. Safe for concurrent use (share it in an `Arc`).
@@ -247,14 +254,25 @@ impl Log {
             last_err_log: AtomicI64::new(0),
             low: rate::Limiter::new(50.0, LOW_PER_SECOND),
             closed: AtomicBool::new(false),
+            current: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            panic_writer: AtomicBool::new(false),
         });
         let i2 = Arc::clone(&inner);
         tokio::task::spawn_blocking(move || i2.open_blocking())
             .await
             .map_err(|_| "access log: open failed".to_string())??;
         let (stop, srx) = watch::channel(false);
-        let w = tokio::spawn(writer(Arc::clone(&inner), rx, srx.clone()));
-        let p = tokio::spawn(pruner(Arc::clone(&inner), srx));
+        // Both tasks are supervised (E1): a panic restarts them.
+        let rx = Arc::new(tokio::sync::Mutex::new(rx));
+        let (wi, ws) = (Arc::clone(&inner), srx.clone());
+        let w = crate::supervise::spawn("access log writer", move || {
+            writer(Arc::clone(&wi), Arc::clone(&rx), ws.clone())
+        });
+        let pi = Arc::clone(&inner);
+        let p = crate::supervise::spawn("access log pruner", move || {
+            pruner(Arc::clone(&pi), srx.clone())
+        });
         Ok(Log {
             inner,
             stop,
@@ -296,6 +314,26 @@ impl Log {
         }
         l.enqueue(b);
         Ok(())
+    }
+
+    /// [`Log::write`]'s first step only: the line is queued when a slot is
+    /// free right now (true), else nothing happens (false; the caller
+    /// then runs [`Log::write`], which waits up to 50 ms). For callers
+    /// that can't wait (the bridge's synchronous `OnEvent`).
+    pub fn try_write(&self, ln: &Line) -> bool {
+        let l = &self.inner;
+        if l.closed.load(Ordering::SeqCst) || !l.take_slot() {
+            return false;
+        }
+        l.enqueue(l.encode(ln));
+        true
+    }
+
+    /// Test hooks: the writer panics once, holding the next line it
+    /// takes (E1: the supervisor restarts it and the line is written).
+    #[cfg(feature = "test-hooks")]
+    pub fn panic_writer_once_for_tests(&self) {
+        self.inner.panic_writer.store(true, Ordering::SeqCst);
     }
 
     /// `Reserve`: a slot for the line of a call about to be forwarded.
@@ -773,21 +811,39 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|v| *v).await;
 }
 
+/// The writer task (supervised: run again after a panic, with the line it
+/// held in `l.current` written first).
 async fn writer(
     l: Arc<Inner>,
-    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>>,
     mut stop: watch::Receiver<bool>,
 ) {
     loop {
-        let b = tokio::select! {
-            _ = stopped(&mut stop) => return,
-            b = rx.recv() => match b {
-                Some(b) => b,
-                None => return,
-            },
+        let held = lock(&l.current).clone();
+        let b = match held {
+            Some(b) => b,
+            None => {
+                let next = {
+                    let mut rx = rx.lock().await;
+                    tokio::select! {
+                        _ = stopped(&mut stop) => return,
+                        b = rx.recv() => b,
+                    }
+                };
+                let Some(b) = next else { return };
+                l.slots.add_permits(1); // the line is the writer's now
+                let b = Arc::new(b);
+                *lock(&l.current) = Some(Arc::clone(&b));
+                b
+            }
         };
-        l.slots.add_permits(1); // the line is the writer's now
-        let b = Arc::new(b);
+        #[cfg(feature = "test-hooks")]
+        if l.panic_writer.swap(false, Ordering::SeqCst) {
+            #[allow(clippy::panic)]
+            {
+                panic!("test hook: the access log writer panics");
+            }
+        }
         let mut backoff = Duration::from_millis(50);
         loop {
             l.writing_since.store(l.now_ns(), Ordering::SeqCst);
@@ -798,6 +854,7 @@ async fn writer(
             l.writing_since.store(0, Ordering::SeqCst);
             let Err(err) = res else {
                 l.failing_since.store(0, Ordering::SeqCst);
+                *lock(&l.current) = None;
                 l.pending.fetch_sub(1, Ordering::SeqCst);
                 break;
             };
@@ -820,6 +877,7 @@ async fn writer(
             }
             tokio::select! {
                 _ = stopped(&mut stop) => {
+                    *lock(&l.current) = None;
                     l.pending.fetch_sub(1, Ordering::SeqCst);
                     return;
                 }

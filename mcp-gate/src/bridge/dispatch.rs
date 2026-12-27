@@ -2,11 +2,11 @@
 //! result of the gate's own, holding exactly the fields Go copies from the
 //! upstream's (`dispatch_field_lists_exact`).
 //!
-//! TODO(Task 19, stack depth): the decoders on this path — the client's
-//! result decode of a companion's answer and `params::input_responses` of
-//! a downstream retry — belong in Task 19's worker-stack-depth test (a
-//! maximally nested companion result and `inputResponses` body on the
-//! worker's stack size).
+//! Stack depth: the decoders on this path — the client's result decode of
+//! a companion's answer and `params::input_responses` of a downstream
+//! retry — are held by tests/stack.rs (deeply nested companion results and
+//! `inputResponses` bodies on `cli::THREAD_STACK_SIZE` workers, release
+//! profile, in CI).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -380,7 +380,7 @@ fn allow_violations(files: &[(String, String)]) -> Vec<String> {
                         .unwrap_or("")
                         .starts_with("#[allow(clippy::disallowed_methods)]pubasyncfnconnect(")
                 } else {
-                    name.ends_with("mcpsdk_client.rs")
+                    name == "tests/mcpsdk_client.rs"
                 };
             if !ok {
                 let line = src.get(..at).map_or(0, |s| s.matches('\n').count()) + 1;

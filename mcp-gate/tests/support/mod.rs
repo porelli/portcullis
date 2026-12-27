@@ -299,6 +299,7 @@ impl Harness {
             statuses: Arc::default(),
             exchanges: Arc::default(),
             hold_get_end: Arc::default(),
+            get_ends: Arc::default(),
         });
         let tr = Transport::with_round_trip(&format!("http://{}/mcp", self.addr), rt.clone(), 0)
             .max_retries(-1);
@@ -350,6 +351,8 @@ pub struct ClientRt {
     /// Fix round 6: while `Some(released)` and `released` is false, the
     /// end of a GET stream (EOF or error) is held from the client.
     pub hold_get_end: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// How many GET streams the client saw end (EOF or error).
+    pub get_ends: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 pub struct Exchange {
@@ -374,6 +377,8 @@ struct TeeBody {
     x: Arc<Exchange>,
     /// A GET's: `ClientRt::hold_get_end`.
     hold_end: Option<Arc<Mutex<Option<Arc<AtomicBool>>>>>,
+    /// A GET's: `ClientRt::get_ends`, counted once per stream.
+    ends: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl mcp_gate::mcpsdk::streamable_client::RtBody for TeeBody {
@@ -394,6 +399,11 @@ impl mcp_gate::mcpsdk::streamable_client::RtBody for TeeBody {
                         }
                         _ => break,
                     }
+                }
+            }
+            if !matches!(&r, Ok(Some(_))) {
+                if let Some(n) = self.ends.take() {
+                    n.fetch_add(1, Ordering::SeqCst);
                 }
             }
             r
@@ -465,6 +475,7 @@ impl RoundTrip for ClientRt {
         let st2 = self.statuses.clone();
         let ex2 = self.exchanges.clone();
         let hold_end = (method == "GET").then(|| self.hold_get_end.clone());
+        let ends = (method == "GET").then(|| self.get_ends.clone());
         Box::pin(async move {
             let mut r = fut.await;
             if let Ok(resp) = &mut r {
@@ -475,7 +486,12 @@ impl RoundTrip for ClientRt {
                 });
                 ex2.lock().unwrap().push(x.clone());
                 let inner = std::mem::replace(&mut resp.body, Box::new(NoBody));
-                resp.body = Box::new(TeeBody { inner, x, hold_end });
+                resp.body = Box::new(TeeBody {
+                    inner,
+                    x,
+                    hold_end,
+                    ends,
+                });
                 st2.lock().unwrap().push((method.to_string(), resp.status));
                 for v in resp.header.values(b"Set-Cookie") {
                     c2.lock()

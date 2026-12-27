@@ -916,3 +916,75 @@ fn write_failure_closes_and_frees_the_slot() {
         assert_eq!(drained, Ok("eof"), "A ends before its handler does");
     });
 }
+
+/// mcp-gate's handler reads the body itself, then hands the request on
+/// with `r.Body = io.NopCloser(bytes.NewReader(body))` behind a
+/// `statusWriter`: Body::set_body makes later reads return those bytes
+/// (bytes.Reader: the bytes, then io.EOF, in reads no larger than asked),
+/// and Body::writer_status is the statusWriter's status (0 until the
+/// first WriteHeader or Write, then that code, 200 for a Write first).
+struct Rebody {
+    rec: Arc<Rec>,
+}
+
+impl Handler for Rebody {
+    fn serve<'a, 'c: 'a>(&'a self, _req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let (first, err) = server::read_all(&mut Limit::new(&mut *body, 100)).await;
+            self.rec.add(format!("first {} {:?}", first.len(), err));
+            body.set_body(zeroize::Zeroizing::new(b"replaced".to_vec()));
+            let mut p = [0u8; 5];
+            for _ in 0..3 {
+                let (n, err) = body.read(&mut p).await;
+                self.rec.add(format!(
+                    "{} {:?}",
+                    String::from_utf8_lossy(&p[..n]),
+                    err.is_some()
+                ));
+            }
+            self.rec.add(format!("status {}", body.writer_status()));
+            {
+                let mut w = body.writer();
+                w.write(b"").await.unwrap();
+                w.write_header(404).await;
+            }
+            self.rec.add(format!("status {}", body.writer_status()));
+            Reply::from(gocompat::http::Answer::default())
+        })
+    }
+}
+
+#[test]
+fn set_body_and_writer_status() {
+    paced(async {
+        let rec = Arc::new(Rec::default());
+        let addr = listen(
+            options("main", Some(8192)),
+            Arc::new(Rebody { rec: rec.clone() }),
+        )
+        .await;
+        let mut c = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        c.write_all(
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
+        )
+        .await
+        .unwrap();
+        let mut out = Vec::new();
+        c.read_to_end(&mut out).await.unwrap();
+        let out = String::from_utf8_lossy(&out);
+        // The first Write (empty) set 200: the later WriteHeader(404) is
+        // superfluous on the wire and in the statusWriter.
+        assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+        assert_eq!(
+            *rec.events.lock().unwrap(),
+            vec![
+                "first 4 None",
+                "repla false",
+                "ced false",
+                " true",
+                "status 0",
+                "status 200",
+            ]
+        );
+    });
+}

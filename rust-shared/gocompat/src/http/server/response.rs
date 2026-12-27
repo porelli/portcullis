@@ -65,6 +65,9 @@ pub(crate) struct RespState {
     /// `w.w.err`: `w.w`'s sticky error (a write to the chunkWriter
     /// failed).
     wbuf_err: bool,
+    /// A Go `statusWriter`'s `status` around the [`ResponseWriter`]
+    /// ([`super::Body::writer_status`]).
+    pub(crate) sw_status: u16,
 }
 
 impl RespState {
@@ -93,6 +96,7 @@ impl RespState {
             streamed: false,
             panicked: None,
             wbuf_err: false,
+            sw_status: 0,
         }
     }
 }
@@ -861,6 +865,9 @@ impl<'b> ResponseWriter<'b> {
         if self.panicked() {
             return;
         }
+        if self.w.ex.resp.sw_status == 0 {
+            self.w.ex.resp.sw_status = code;
+        }
         if self.w.ex.hijack.is_some() {
             self.w
                 .io
@@ -876,6 +883,9 @@ impl<'b> ResponseWriter<'b> {
     pub async fn write(&mut self, p: &[u8]) -> Result<usize, WriteError> {
         if self.panicked() {
             return Err(WriteError::Panicked);
+        }
+        if self.w.ex.resp.sw_status == 0 {
+            self.w.ex.resp.sw_status = 200;
         }
         if self.w.ex.hijack.is_some() {
             if !p.is_empty() {
