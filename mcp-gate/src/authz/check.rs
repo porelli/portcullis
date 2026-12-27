@@ -218,6 +218,19 @@ fn compact_jws(t: &[u8]) -> bool {
         })
 }
 
+/// authz.go's bearer shape check, passed: `len(tok) <= maxTokenBytes &&
+/// compactJWS.MatchString(tok)`.
+fn shape_ok(tok: &[u8]) -> bool {
+    tok.len() <= MAX_TOKEN_BYTES && compact_jws(tok)
+}
+
+/// [`check`]'s own bearer shape check (the fuzz differential's and the
+/// jws_compact target's gate, never a copy of it).
+#[cfg(feature = "test-hooks")]
+pub fn token_shape_ok(tok: &[u8]) -> bool {
+    shape_ok(tok)
+}
+
 /// `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
 fn raw_username(s: &str) -> bool {
     let b = s.as_bytes();
@@ -293,7 +306,7 @@ pub async fn check(r: &Request, sn: &Snapshot, keys: &KeySet, now: Time) -> Deci
         Some(t) if !t.is_empty() => t,
         _ => return deny401(DenyReason::NoToken),
     };
-    if tok.len() > MAX_TOKEN_BYTES || !compact_jws(tok) {
+    if !shape_ok(tok) {
         return deny401(DenyReason::BadToken);
     }
     // compact_jws: ASCII only.

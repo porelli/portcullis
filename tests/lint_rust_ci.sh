@@ -69,6 +69,8 @@ need mcp-gate-fuzz "rust-hardening.sh install-fuzz"
 need mcp-gate-fuzz "rust-hardening.sh fuzz mcp-gate 30"
 need mcp-gate-fuzz "FUZZ_CORPUS:"
 need mcp-gate-fuzz "mcp-gate-fuzz-diff.sh"
+need mcp-gate-fuzz "MCP_GATE_FUZZDIFF_ARTIFACT:"
+need mcp-gate-fuzz "name: mcp-gate-fuzz-diff"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"
 # The clippy subcommand itself fails on any warning.
 grep -qF 'cargo clippy --locked --all-targets -- -D warnings' "$root/.github/ci/rust-hardening.sh" \

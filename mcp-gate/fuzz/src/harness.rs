@@ -324,13 +324,35 @@ fn watch_panics() {
     });
 }
 
+fn scratch_path() -> PathBuf {
+    std::env::temp_dir().join(format!("mcp-gate-fuzz-{}", std::process::id()))
+}
+
 fn scratch() -> PathBuf {
     static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
-        let d = std::env::temp_dir().join(format!("mcp-gate-fuzz-{}", std::process::id()));
+        let d = scratch_path();
         std::fs::create_dir_all(&d).expect("scratch dir");
         d
     });
     DIR.clone()
+}
+
+/// Removes this process's scratch directory (`$TMPDIR/mcp-gate-fuzz-<pid>`):
+/// the replay tests call it once every target has run; a fuzz process
+/// never does (its targets' State lives as long as it), and
+/// rust-hardening.sh's TMPDIR goes with its run.
+pub fn scratch_cleanup() {
+    let _ = std::fs::remove_dir_all(scratch_path());
+}
+
+/// [`scratch_cleanup`] when dropped: at a replay test's end, also when it
+/// fails.
+pub struct ScratchCleanup;
+
+impl Drop for ScratchCleanup {
+    fn drop(&mut self) {
+        scratch_cleanup();
+    }
 }
 
 // ------------------------------------------------------------- JOSE
@@ -339,6 +361,11 @@ fn scratch() -> PathBuf {
 /// with the JWS oracle's fixed keys; a verified payload's claims.
 pub fn jws_compact(data: &[u8]) {
     worker(|| {
+        // The gate's own shape check first: check() never parses another
+        // token.
+        if !mcp_gate::authz::token_shape_ok(data) {
+            return;
+        }
         let Ok(jws) = mcp_gate::jose::parse_compact(data) else {
             return;
         };
@@ -515,18 +542,30 @@ pub fn policy_match(data: &[u8]) {
         use mcp_gate::bridge::policy::{matches, valid_tool_name};
         let got = matches(p, t, m);
         let _ = valid_tool_name(t);
-        // "*" matches every tool and every method.
-        assert!(matches("*", t, m), "'*' missed {t:?}");
-        assert!(matches("*:*", t, m), "'*:*' missed {t:?}");
+        // "*" matches every tool and every method. A failure names the
+        // tool by its FNV-1a hash only (an input's text is never printed).
+        assert!(matches("*", t, m), "'*' missed tool {:016x}", fnv64a(t));
+        assert!(matches("*:*", t, m), "'*:*' missed tool {:016x}", fnv64a(t));
         // A pattern without ':' never reads the method.
         if !p.contains(':') {
             assert_eq!(got, matches(p, t, ""), "a plain pattern read the method");
         }
         // A tool name without '*' or ':' matches itself.
         if !t.contains('*') && !t.contains(':') {
-            assert!(matches(t, t, m), "{t:?} doesn't match itself");
+            assert!(
+                matches(t, t, m),
+                "tool {:016x} doesn't match itself",
+                fnv64a(t)
+            );
         }
     });
+}
+
+/// FNV-1a 64 of `s`: how a failing assertion names an input.
+fn fnv64a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// `NormalizeHost` and `Target`.
@@ -535,7 +574,11 @@ pub fn normalize_host_target(data: &[u8]) {
         let (host, target) = split_line(data);
         if let Ok(h) = std::str::from_utf8(host) {
             let n = mcp_gate::authz::normalize_host(h);
-            assert_eq!(mcp_gate::authz::normalize_host(&n), n, "not idempotent");
+            assert!(
+                mcp_gate::authz::normalize_host(&n) == n,
+                "normalize_host not idempotent on host {:016x}",
+                fnv64a(h)
+            );
         }
         if let Some(r) = request_for(target) {
             let _ = mcp_gate::authz::target(&r);

@@ -181,7 +181,8 @@ seeds() {
   SEEDS_OUT="$(mktemp -d)"
   trap 'rm -rf -- "$SEEDS_OUT"' EXIT
   python3 -I "$crate/fuzz/make_seeds.py" "$SEEDS_OUT" >/dev/null
-  diff -r "$SEEDS_OUT" "$crate/fuzz/seeds" || rc=1
+  # -q: file names only, never a seed's bytes (seeds hold fixture tokens).
+  diff -rq "$SEEDS_OUT" "$crate/fuzz/seeds" || rc=1
   [ "$rc" -eq 0 ] || { echo "::error::$crate/fuzz/seeds differs from make_seeds.py's output (re-run it and commit)" >&2; exit 1; }
   echo "$crate/fuzz/seeds = make_seeds.py's output"
 }

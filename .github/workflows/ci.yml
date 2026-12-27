@@ -845,6 +845,7 @@ jobs:
         timeout-minutes: 20
         env:
           GOTOOLCHAIN: local
+          MCP_GATE_FUZZDIFF_ARTIFACT: ${{ runner.temp }}/mcp-gate-fuzzdiff
         run: bash .github/ci/mcp-gate-fuzz-diff.sh "${RUNNER_TEMP:?}/mcp-gate-corpus"
       - name: Upload crash inputs
         if: failure()
@@ -852,6 +853,17 @@ jobs:
         with:
           name: mcp-gate-fuzz-crashes
           path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
+      # The grown corpus (no repo seed) and the differential's corpus-side
+      # outcomes + every NEW difference, to reproduce a failure locally.
+      - name: Upload the fuzz corpus and the differential's outcomes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-gate-fuzz-diff
+          path: |
+            ${{ runner.temp }}/mcp-gate-corpus
+            ${{ runner.temp }}/mcp-gate-fuzzdiff
           if-no-files-found: ignore
 
   forwarder-rust:

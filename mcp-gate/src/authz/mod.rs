@@ -7,6 +7,8 @@ pub mod keyset;
 pub mod protocol;
 pub mod target;
 
+#[cfg(feature = "test-hooks")]
+pub use check::token_shape_ok;
 pub use check::{
     check, Admitted, Decision, DenyReason, Refusal, IMPERSONATED_MESSAGE, OFF_MESSAGE,
 };

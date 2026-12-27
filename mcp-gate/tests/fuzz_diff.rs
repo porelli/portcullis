@@ -5,9 +5,11 @@
 //! holding `<target>/<file>`) through the Rust gate, one outcome per input
 //! in the Go side's shape (the `oracle_fuzzdiff_test.go` files), written
 //! to `MCP_GATE_FUZZDIFF_OUT/<target>[.<part>].rust.jsonl` as
-//! `{"input", "outcome", "info"}`. `info` carries what the script needs
-//! to classify a difference against the pins (R5 / R10's refusal kind,
-//! R6's budget, R7's AKP), never part of the comparison. The script runs
+//! `{"input", "outcome", "info"}`. `outcome` alone is compared with Go's;
+//! `info` decides whether a difference is a pinned class, so it must be
+//! evidence the script checks, not a verdict: R5 / R10's refusal kind,
+//! R6's budget text (equal to a pin's `rust.text`), R7's parsed AKP
+//! private member and the set without it. The script runs
 //! Go first: user_attributes asks Go's queries (attrCaseQueries walks
 //! Go's map semantics).
 //!
@@ -129,18 +131,6 @@ impl Fetch for Static {
             })
         })
     }
-}
-
-/// authz.go's `len(tok) > maxTokenBytes || !compactJWS.MatchString(tok)`.
-fn compact_jws(t: &[u8]) -> bool {
-    let parts: Vec<&[u8]> = t.split(|&c| c == b'.').collect();
-    t.len() <= 16 << 10
-        && parts.len() == 3
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.iter()
-                    .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
-        })
 }
 
 /// big.Int.Text(16) of a big-endian magnitude.
@@ -265,7 +255,8 @@ fn jose_targets(env: &Env) {
         Arc::new(|_: &str| {}),
     );
     env.each("jws_compact", "jws_compact.rust.jsonl", |tok| {
-        if !compact_jws(tok) {
+        // check()'s own shape check (authz.go's maxTokenBytes + compactJWS).
+        if !authz::token_shape_ok(tok) {
             return (json!({"shape": false}), none());
         }
         let tok = std::str::from_utf8(tok).unwrap();
@@ -281,16 +272,38 @@ fn jose_targets(env: &Env) {
         (claims_outcome(p), none())
     });
     env.each("jwks_set", "jwks_set.rust.jsonl", |body| {
-        let akp = body.windows(5).any(|w| w == b"\"AKP\"");
-        let o = match keyset::answer_to_keys(200, body) {
-            Err(e) => json!({ "err": e }),
-            Ok(set) => {
-                let keys: Vec<Value> = set.keys().iter().map(describe).collect();
-                json!({"keys": keys, "find": finds(&set)})
-            }
+        let o = set_outcome(body);
+        // R7's evidence: a parsed keys[] member with kty "AKP" and a
+        // "priv" member, and what the set is without those members
+        // (Go keeps the rest, or refuses the whole set).
+        let info = match akp_private_removed(body) {
+            None => json!({"akp": false}),
+            Some(rest) => json!({"akp": true, "without_akp": set_outcome(&rest)}),
         };
-        (o, json!({ "akp": akp }))
+        (o, info)
     });
+}
+
+/// answer_to_keys(200, body) in the Go side's shape.
+fn set_outcome(body: &[u8]) -> Value {
+    match keyset::answer_to_keys(200, body) {
+        Err(e) => json!({ "err": e }),
+        Ok(set) => {
+            let keys: Vec<Value> = set.keys().iter().map(describe).collect();
+            json!({"keys": keys, "find": finds(&set)})
+        }
+    }
+}
+
+/// The body with every `keys[]` member that is an object with `kty`
+/// "AKP" and a `priv` member removed; None when it parses as no such set
+/// or has no such member.
+fn akp_private_removed(body: &[u8]) -> Option<Vec<u8>> {
+    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let keys = v.get_mut("keys")?.as_array_mut()?;
+    let before = keys.len();
+    keys.retain(|k| !(k.get("kty") == Some(&json!("AKP")) && k.get("priv").is_some()));
+    (keys.len() != before).then(|| serde_json::to_vec(&v).unwrap())
 }
 
 // ------------------------------------------------------------- config
@@ -561,22 +574,34 @@ fn gob_outcome(data: &[u8]) -> (Value, Value) {
         ),
         Err(e) => match e.kind() {
             CursorErrorKind::GoPanic => (json!({"panic": true}), json!({"kind": "go_panic"})),
-            CursorErrorKind::Budget => (json!({"budget": true}), json!({"kind": "budget"})),
+            CursorErrorKind::Budget => (
+                json!({"budget": true}),
+                // R6's evidence: which budget (each fires only past its
+                // bound: gocompat's gob_value_nesting_edge /
+                // gob_map_pairs_edge), matched against the pins' texts.
+                json!({"kind": "budget", "text": lossy(&inner_text(&e, &cur))}),
+            ),
             _ => {
-                let text = e.go_text();
-                let suffix = format!(", cursor: {cur}");
-                let inner = text
-                    .strip_prefix(b"failed to decode page token: ".as_slice())
-                    .and_then(|r| r.strip_suffix(suffix.as_bytes()))
-                    .unwrap_or_else(|| panic!("a decodeCursor error of another shape"));
-                let mut o = json!({"error": lossy(inner)});
-                if std::str::from_utf8(inner).is_err() {
-                    o["error_hex"] = hex::encode(inner).into();
+                let inner = inner_text(&e, &cur);
+                let mut o = json!({"error": lossy(&inner)});
+                if std::str::from_utf8(&inner).is_err() {
+                    o["error_hex"] = hex::encode(&inner).into();
                 }
                 (o, none())
             }
         },
     }
+}
+
+/// decodeCursor's gob error inside its `failed to decode page token: <err>,
+/// cursor: <cursor>` text.
+fn inner_text(e: &mcp_gate::mcpsdk::cursor::CursorError, cur: &str) -> Vec<u8> {
+    let text = e.go_text();
+    let suffix = format!(", cursor: {cur}");
+    text.strip_prefix(b"failed to decode page token: ".as_slice())
+        .and_then(|r| r.strip_suffix(suffix.as_bytes()))
+        .unwrap_or_else(|| panic!("a decodeCursor error of another shape"))
+        .to_vec()
 }
 
 /// tests/logport.rs `outcome_of`.
@@ -693,6 +718,8 @@ fn fuzz_diff() {
         out: PathBuf::from(out),
     };
     assert!(Path::new(&env.out).is_dir(), "MCP_GATE_FUZZDIFF_OUT");
+    // The targets' fixture files ($TMPDIR/mcp-gate-fuzz-<pid>) go at the end.
+    let _cleanup = harness::ScratchCleanup;
     jose_targets(&env);
     config_targets(&env);
     jsonrpc_targets(&env);

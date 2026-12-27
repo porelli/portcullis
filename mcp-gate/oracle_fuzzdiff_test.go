@@ -6,8 +6,11 @@ package main
 //
 //   - jsonrpc_decode (call): parseCall on the body after the header lines;
 //   - gob_cursor: go-sdk's decodeCursor (go:linkname, gobDecode) on the
-//     padded URL base64 of the gob bytes; an input Go is still decoding
-//     after fdGobWait is recorded as "spins" (R6's empty map pairs);
+//     padded URL base64 of the gob bytes, each input in its own child run
+//     of the test binary (TestFuzzDiffGobChild, fdGobChild): one still
+//     decoding after fdGobWait is killed and recorded as "spins" (R6's
+//     empty map pairs), a Go fatal error (deep nesting's stack overflow)
+//     as "fatal";
 //   - logport_query: logQuery (lqOutcome), every distinct outcome of
 //     fdRuns runs (Go's map order picks the error, D3).
 //
@@ -20,13 +23,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -110,6 +120,68 @@ func fdBody(b []byte) []byte {
 	return b
 }
 
+// fdGobChildEnv names the one gob_cursor input TestFuzzDiffGobChild
+// decodes; fdGobMark starts its outcome line on stdout.
+const (
+	fdGobChildEnv = "MCP_GATE_FUZZDIFF_GOB_CHILD"
+	fdGobMark     = "fuzzdiff-gob-outcome: "
+)
+
+// fdGobChild decodes one gob_cursor input (the file p) in a child run of
+// this test binary, bounded by fdGobWait: still decoding then is "spins"
+// (the child is killed: R6's empty map pairs), a Go fatal error (the
+// runtime's stack overflow on deep nesting, which no recover catches) is
+// "fatal" with its first line. Anything else the child does — a t.Fatalf,
+// another exit — is "child_failed" (the parent fails on it, on its own
+// goroutine). So no spinning goroutine outlives its input, and nothing
+// but the test goroutine calls t.Fatalf.
+func fdGobChild(p string) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), fdGobWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFuzzDiffGobChild$", "-test.count=1")
+	cmd.Env = append(os.Environ(), fdGobChildEnv+"="+p)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return map[string]any{"spins": true}
+	}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if j, ok := strings.CutPrefix(line, fdGobMark); ok && err == nil {
+			var o map[string]any
+			if uerr := json.Unmarshal([]byte(j), &o); uerr != nil {
+				return map[string]any{"child_failed": "outcome line: " + uerr.Error()}
+			}
+			return o
+		}
+	}
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		if f, ok := strings.CutPrefix(line, "fatal error: "); ok {
+			return map[string]any{"fatal": f}
+		}
+	}
+	return map[string]any{"child_failed": fmt.Sprintf("%v (stdout %d bytes, stderr %d bytes)", err, stdout.Len(), stderr.Len())}
+}
+
+// TestFuzzDiffGobChild is fdGobChild's child: gobDecode on the input
+// fdGobChildEnv names, its outcome on one stdout line. Skipped unless the
+// parent set the variable.
+func TestFuzzDiffGobChild(t *testing.T) {
+	p := os.Getenv(fdGobChildEnv)
+	if p == "" {
+		t.Skip("a child of TestFuzzDiffMain's gob_cursor loop")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := json.Marshal(gobDecode(t, b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("%s%s\n", fdGobMark, j)
+}
+
 func TestFuzzDiffMain(t *testing.T) {
 	fdSkip(t)
 	// decodeCursor's results depend on no gob type being registered yet
@@ -135,17 +207,30 @@ func TestFuzzDiffMain(t *testing.T) {
 	fdWrite(t, "jsonrpc_decode.call.go.jsonl", lines)
 
 	lines = nil
-	for _, in := range fdInputs(t, "gob_cursor") {
-		done := make(chan map[string]any, 1)
-		go func(b []byte) { done <- gobDecode(t, b) }(in.data)
-		var o map[string]any
-		select {
-		case o = <-done:
-		case <-time.After(fdGobWait):
-			// Left spinning: the process ends with the test binary.
-			o = map[string]any{"spins": true}
+	gobIns := fdInputs(t, "gob_cursor")
+	gobOuts := make([]map[string]any, len(gobIns))
+	dir := t.TempDir()
+	sem := make(chan struct{}, max(1, runtime.NumCPU()/2))
+	var wg sync.WaitGroup
+	for i, in := range gobIns {
+		p := filepath.Join(dir, strconv.Itoa(i))
+		if err := os.WriteFile(p, in.data, 0o600); err != nil {
+			t.Fatal(err)
 		}
-		lines = append(lines, fdLine{in.name, []any{o}})
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			gobOuts[i] = fdGobChild(p)
+		}()
+	}
+	wg.Wait()
+	for i, in := range gobIns {
+		if bad, ok := gobOuts[i]["child_failed"]; ok {
+			t.Fatalf("fuzzdiff: gob_cursor/%s: the child run failed: %v", in.name, bad)
+		}
+		lines = append(lines, fdLine{in.name, []any{gobOuts[i]}})
 	}
 	fdWrite(t, "gob_cursor.go.jsonl", lines)
 

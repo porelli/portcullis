@@ -193,6 +193,8 @@ fn seeds_are_make_seeds_output() {
 /// overflow, no panic inside a task the target started.
 #[test]
 fn regressions_replay() {
+    // The targets' fixture files ($TMPDIR/mcp-gate-fuzz-<pid>) go at the end.
+    let _cleanup = harness::ScratchCleanup;
     let mut n = 0usize;
     for (target, run) in harness::TARGETS {
         for kind in ["seeds", "regressions"] {

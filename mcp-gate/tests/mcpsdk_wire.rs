@@ -1162,6 +1162,61 @@ fn envelope_refuses_the_gob_attack_shapes_before_decoding() {
     );
 }
 
+/// Go's conversion of bytes to UTF-8 as its JSON encoder writes them:
+/// each byte of an invalid sequence one U+FFFD (the differential's rule,
+/// written out here apart from gocompat's own).
+fn go_lossy(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let mut w = 0;
+        for n in 1..=4.min(b.len() - i) {
+            if let Ok(s) = std::str::from_utf8(&b[i..i + n]) {
+                if s.chars().count() == 1 {
+                    w = n;
+                    break;
+                }
+            }
+        }
+        if w == 0 {
+            out.extend_from_slice("\u{fffd}".as_bytes());
+            i += 1;
+        } else {
+            out.extend_from_slice(&b[i..i + w]);
+            i += w;
+        }
+    }
+    out
+}
+
+/// E11 (accepted/jsonrpc_e11_lossy_text.json): the decoder texts CI's
+/// fuzz differential logged are Go's with each invalid byte one U+FFFD,
+/// exactly the pinned Rust text, and the log text withholds them.
+#[test]
+fn e11_lossy_decode_texts_pinned() {
+    let pin = common::load_obj("accepted/jsonrpc_e11_lossy_text.json");
+    assert_eq!(pin["class"], "E11");
+    let cases = pin["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 5);
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let h = |k: &str| hex::decode(c[k].as_str().unwrap()).unwrap();
+        let (body, go, want) = (h("body_hex"), h("go_text_hex"), h("rust_text_hex"));
+        let e = jsonrpc::decode_message(&body).unwrap_err();
+        assert_eq!(e.text().as_bytes(), want.as_slice(), "{name}");
+        assert_eq!(
+            go_lossy(&go),
+            want,
+            "{name}: the pin's Rust text is go_lossy(Go's)"
+        );
+        assert_ne!(go, want, "{name}: Go's text holds invalid UTF-8");
+        assert!(
+            e.log_text().ends_with(protocol::DECODER_TEXT_WITHHELD),
+            "{name}: the log text withholds the decoder's"
+        );
+    }
+}
+
 #[test]
 fn event_ids_round_trip() {
     let id = sse::format_event_id("abc", 7);

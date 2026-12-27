@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -243,8 +244,13 @@ func TestFuzzDiffAuthz(t *testing.T) {
 	lines = nil
 	for _, in := range fdInputs(t, "normalize_host_target") {
 		_, target := fdSplitLine(in.data)
+		// url.ParseRequestURI first (the harness's request_for): a target
+		// it refuses is "uri": false on both sides; read_err only where
+		// it parses but http.ReadRequest refuses the request line.
 		var o map[string]any
-		if r, err := azReadTarget(string(target)); err != nil {
+		if _, uerr := url.ParseRequestURI(string(target)); uerr != nil {
+			o = map[string]any{"ok": false, "path_hex": "", "uri": false}
+		} else if r, err := azReadTarget(string(target)); err != nil {
 			o = map[string]any{"read_err": true}
 		} else {
 			p, ok := Target(r)
