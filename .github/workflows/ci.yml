@@ -593,13 +593,16 @@ jobs:
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
           CGO_ENABLED=1 go test -race ./...
       # mcp-gate's shared vectors are byte copies of the Hub's: the gate
-      # files (contract §15.4, internal/aigate/testdata/) and the sign-in
-      # rule vectors (internal/signin/testdata/vectors.json). Both the Go
+      # files (contract §15.4, internal/aigate/testdata/), the sign-in
+      # rule vectors (internal/signin/testdata/vectors.json), the canon
+      # vectors (MG8: the Hub's internal/mcpsdk/canon.go gives the gate's
+      # bytes, internal/mcpsdk/testdata/) and the access-log wire vectors
+      # (MG8: the Hub's reader, internal/hub/testdata/). Both the Go
       # tree's copies and the Rust port's under mcp-gate/tests/vectors/ are
       # compared while the Go tree exists, against the same-named Hub
       # branch when it exists, else main, like group-gate's vectors check
       # above.
-      - name: mcp-gate shared vectors match the Hub
+      - name: Shared mcp-gate vectors match the Hub
         env:
           REF: ${{ github.head_ref || github.ref_name }}
         run: |
@@ -625,7 +628,9 @@ jobs:
             "mcp-gate/internal/signin/testdata/signin_vectors.json internal/signin/testdata/vectors.json" \
             "mcp-gate/tests/vectors/contract/mcp-gate.json internal/aigate/testdata/mcp-gate.json" \
             "mcp-gate/tests/vectors/contract/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json" \
-            "mcp-gate/tests/vectors/signin_vectors.json internal/signin/testdata/vectors.json"; do
+            "mcp-gate/tests/vectors/signin_vectors.json internal/signin/testdata/vectors.json" \
+            "mcp-gate/tests/vectors/shared/canon_vectors.json internal/mcpsdk/testdata/canon_vectors.json" \
+            "mcp-gate/tests/vectors/shared/accesslog_wire.json internal/hub/testdata/accesslog_wire.json"; do
             read -r own theirs <<<"$pair"
             hub="$RUNNER_TEMP/hub_$(basename "$own")"
             code=$(curl -sS -o "$hub" -w '%{http_code}' "https://raw.githubusercontent.com/porelli/portcullis-hub/$sha/$theirs")
