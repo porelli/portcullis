@@ -386,8 +386,11 @@ impl Bridge {
         // until its answer is written.
         // The call's own share of the pool: a response that finds no room
         // cancels this call alone (Go's cancel path), never its link.
+        // C2: its upstream requests are sent under one claim; SIGTERM
+        // before the first one cancels the call (Go's cancel path).
         let (mut uctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
             .with_keep(ctx.keep.clone())
+            .with_claim(self.claim(&ctx.cancel))
             .with_budget(Some(&ev.user));
         // The aggregate's fan-out deadline (Go's detach keeps it): the
         // connect and the call end there.

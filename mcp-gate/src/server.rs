@@ -41,6 +41,7 @@ use crate::bridge::{self, Bridge, Event, REQUEST_ID_HEADER};
 use crate::canon;
 use crate::config::{self, Resource, Snapshot, Store};
 use crate::confirm;
+use crate::drain::Drain;
 use crate::hubapi;
 use crate::limits::{self, Charge, InFlight, InFlightRefusal, Limits};
 use crate::logport;
@@ -675,6 +676,8 @@ pub struct HandlerDeps {
     pub hub: Option<Arc<portcullis::Hub>>,
     /// `bodyReadTimeout` (Go's test var).
     pub body_read_timeout: Duration,
+    /// Task 19 (C2): the gate's shutdown (None = never stopped).
+    pub drain: Option<Arc<Drain>>,
 }
 
 /// `newHandler`.
@@ -788,6 +791,13 @@ impl GateHandler {
     async fn serve_guarded(&self, req: &Request, body: &mut Body<'_>) -> Reply {
         self.active.fetch_add(1, Ordering::SeqCst);
         let _active = Active(self);
+        // C2: a GET is a standalone stream (an SSE relay of the bridge's
+        // or the Hub's): SIGTERM ends it.
+        if req.method.as_slice() == b"GET" {
+            if let Some(d) = &self.d.drain {
+                d.stream(req.ctx.clone());
+            }
+        }
         let slot = Arc::new(Slot::default());
         let mut g = SlotGuard {
             act: &self.d.act,
@@ -954,7 +964,11 @@ impl GateHandler {
         let Some(inf) = &self.d.inflight else {
             return Ok(None);
         };
-        if req.method.as_slice() != b"POST" {
+        // I1 (deny-side, PORTING): Go admits POSTs only; any request with
+        // a body (a Content-Length, or chunked: -1) is admitted and
+        // charged here too, whatever its method, so no body is read
+        // outside the pool.
+        if req.method.as_slice() != b"POST" && req.content_length == 0 {
             return Ok(None);
         }
         let charge = limits::request_charge(req.content_length, max);
@@ -1188,6 +1202,11 @@ impl GateHandler {
             slot.write(line(ri, "deny:bad_arguments"));
             return r;
         }
+        // C2: the Hub's send point. After SIGTERM the request's context is
+        // cancelled first: Hub::serve's cancel path, nothing sent.
+        if let Some(d) = &self.d.drain {
+            let _ = d.claim(r2.ctx.clone()).send();
+        }
         let out = {
             let mut w = body.writer();
             hub.serve(
@@ -1327,6 +1346,8 @@ pub struct Gate {
     pub act: Arc<Activity>,
     pub lim: Arc<Limits>,
     pub confirmer: Arc<confirm::Gate>,
+    /// What SIGTERM stops (C1 / C2).
+    pub drain: Arc<Drain>,
 }
 
 impl Gate {
@@ -1373,6 +1394,7 @@ impl Gate {
         });
         let cc: Arc<dyn bridge::Confirmer> = confirmer.clone();
         let inflight = o.hooks.inflight.clone().unwrap_or_default();
+        let drain = Drain::new();
         let a1 = Arc::clone(&act);
         let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |e| a1.event(e));
         let bridge = Bridge::new(bridge::Config {
@@ -1390,6 +1412,7 @@ impl Gate {
             log: None,
             pool: inflight.pool(),
             no_cursor_key: false,
+            drain: Some(Arc::clone(&drain)),
         });
         let mut acfg = aggregate::Config::new(o.snapshot.clone(), bridge.clone());
         acfg.limits = Some(Arc::clone(&lim));
@@ -1405,7 +1428,10 @@ impl Gate {
                     return Err(StartError(e));
                 }
             };
-            let p = Arc::new(portcullis::People::new(ph.people(), Some(inflight.pool())));
+            let p = Arc::new(
+                portcullis::People::new(ph.people(), Some(inflight.pool()))
+                    .with_drain(Arc::clone(&drain)),
+            );
             let pp: Arc<dyn aggregate::Portcullis> = p.clone();
             acfg.portcullis = Some(pp);
             hub = Some(ph);
@@ -1427,6 +1453,7 @@ impl Gate {
             agg: Some(Arc::new(agg.clone())),
             hub: hub.clone(),
             body_read_timeout,
+            drain: Some(Arc::clone(&drain)),
         }));
         Ok(Gate {
             handler,
@@ -1438,6 +1465,7 @@ impl Gate {
             act,
             lim,
             confirmer,
+            drain,
         })
     }
 
@@ -1603,16 +1631,24 @@ pub fn serve_with(state: State, listeners: Listeners) -> JoinHandle<()> {
         });
     }
     let main = listeners.main;
+    let mut opts = server_options();
+    opts.shutdown = Some(state.gate.drain.shutdown_ctx());
     tokio::spawn(async move {
         let _keep = state;
-        let e = http_server::serve(main, handler, server_options()).await;
-        gocompat::log::printf(&format!("mcp-gate: {e}"));
+        let e = http_server::serve(main, handler, opts).await;
+        // main.go: ErrServerClosed is the shutdown, not an error.
+        if !http_server::is_server_closed(&e) {
+            gocompat::log::printf(&format!("mcp-gate: {e}"));
+        }
     })
 }
 
-/// SIGTERM / SIGINT: stop accepting, give the in-flight requests
-/// [`SHUTDOWN_GRACE`], then close the gate (its log written).
+/// SIGTERM / SIGINT: no new request on any connection (C1), nothing new
+/// upstream (C2, [`crate::drain`]), stop accepting, give the calls
+/// already forwarded [`SHUTDOWN_GRACE`], then close the gate (its log
+/// written).
 pub async fn shutdown(gate: &Gate, server: JoinHandle<()>) {
+    gate.drain.stop();
     server.abort();
     let _ = gate.handler.drain(SHUTDOWN_GRACE).await;
     gate.close().await;

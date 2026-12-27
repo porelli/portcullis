@@ -388,13 +388,16 @@ impl Hub {
             // r.ContentLength.
             body: Body::Opaque(req.body),
         };
+        // Biased: a context already done sends nothing (client.Do on a
+        // cancelled context; the gate's SIGTERM cancels it, C2).
         let sent = tokio::select! {
-            r = self.http.send_method(method, out, Some(dl)) => r,
+            biased;
             () = inbound.client_gone() => Err(ClientError::Text(goclient::url_error(
                 method,
                 &u,
                 b"context canceled",
             ))),
+            r = self.http.send_method(method, out, Some(dl)) => r,
         };
         let resp = match sent {
             Ok(r) => r,
@@ -581,6 +584,8 @@ pub struct People {
     client: PeopleClient,
     pool: Option<crate::limits::Pool>,
     st: std::sync::Mutex<PeopleSt>,
+    /// C2: the gate's shutdown (None = never stopped).
+    drain: Option<Arc<crate::drain::Drain>>,
 }
 
 impl fmt::Debug for People {
@@ -613,7 +618,14 @@ impl People {
             client,
             pool,
             st: std::sync::Mutex::new(PeopleSt::default()),
+            drain: None,
         }
+    }
+
+    /// C2: every request to the Hub goes through `d`'s send point.
+    pub fn with_drain(mut self, d: Arc<crate::drain::Drain>) -> People {
+        self.drain = Some(d);
+        self
     }
 
     /// `People`: the person's session to `/mcp/people`. `resource` must be
@@ -659,6 +671,7 @@ impl People {
             client: client.to_string(),
             resource: resource.to_string(),
             pool: self.pool.clone(),
+            drain: self.drain.clone(),
         });
         let endpoint = String::from_utf8_lossy(&self.client.endpoint.string()).into_owned();
         let max_event = usize::try_from(self.client.max_result)
@@ -785,6 +798,7 @@ struct PeopleRt {
     client: String,
     resource: String,
     pool: Option<crate::limits::Pool>,
+    drain: Option<Arc<crate::drain::Drain>>,
 }
 
 use crate::mcpsdk::client::ClientSession;
@@ -837,15 +851,22 @@ impl RoundTrip for PeopleRt {
             body: req.body.clone(),
         };
         drop(req);
-        let (http, max, pool, user) = (
+        let (http, max, pool, user, drain) = (
             self.http.clone(),
             self.max_result,
             self.pool.clone(),
             self.user.clone(),
+            self.drain.clone(),
         );
         Box::pin(async move {
             if !ok {
                 return Err(rt_text("portcullis: unexpected Hub URL"));
+            }
+            // C2: the send point (nothing new after SIGTERM).
+            match crate::drain::at_send(drain.as_deref()) {
+                crate::drain::At::Send => {}
+                crate::drain::At::Hold => return std::future::pending().await,
+                crate::drain::At::Refuse => return Err(crate::drain::refused()),
             }
             let mut resp = http.send(out, deadline).await?;
             resp.header.del(b"Set-Cookie");

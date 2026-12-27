@@ -65,6 +65,9 @@ pub struct Config {
     /// R8 / E2 (tests): start as if the RNG had failed, with no cursor
     /// key, so every non-empty cursor both ways is refused.
     pub no_cursor_key: bool,
+    /// Task 19 (C2): the gate's shutdown; every upstream request goes
+    /// through its send point (None = never stopped).
+    pub drain: Option<Arc<crate::drain::Drain>>,
 }
 
 /// Tests only: production builds every field, so the pool can't be left
@@ -87,6 +90,7 @@ impl Default for Config {
             log: None,
             pool: Pool::default(),
             no_cursor_key: false,
+            drain: None,
         }
     }
 }
@@ -271,7 +275,13 @@ impl Bridge {
         } else {
             cfg.idle_timeout
         };
-        let base = cfg.base.clone().unwrap_or_else(default_base);
+        let mut base = cfg.base.clone().unwrap_or_else(default_base);
+        if let Some(d) = &cfg.drain {
+            base = Arc::new(crate::drain::DrainRt {
+                drain: Arc::clone(d),
+                inner: base,
+            });
+        }
         let gate = Arc::new(MintGate::new(
             cfg.minter.clone(),
             cfg.mint_wait,
@@ -305,6 +315,15 @@ impl Bridge {
 
     pub(crate) fn snapshot(&self) -> Option<Arc<Snapshot>> {
         (self.0.cfg.snapshot)()
+    }
+
+    /// C2: a claim for the upstream requests of a request whose context
+    /// is `cancel` (None = no drain).
+    pub(crate) fn claim(
+        &self,
+        cancel: &gocompat::http::server::Ctx,
+    ) -> Option<crate::drain::Claim> {
+        self.0.cfg.drain.as_ref().map(|d| d.claim(cancel.clone()))
     }
 
     pub(crate) fn emit(&self, e: Event) {

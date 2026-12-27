@@ -996,7 +996,7 @@ jobs:
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-rust ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 65
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
@@ -1032,21 +1032,40 @@ jobs:
           bash .github/ci/rust-hardening.sh install-deny
           bash .github/ci/rust-hardening.sh deny mcp-gate
           bash .github/ci/rust-hardening.sh locks mcp-gate
+      # The output is kept for the next step: tests/secrets.rs's markers
+      # in the gate's real output (its log lines reach stderr uncaptured).
       - name: Format check, Clippy, Tests (mcp-gate)
         timeout-minutes: 15
         env:
           RUST_CHECK_REQUIRE_TESTS: cli_usage_exit_2 no_secret_markers_anywhere worker_threads_capped startup_order_and_texts
-        run: bash .github/ci/rust-crate-check.sh mcp-gate
+        run: |
+          set -o pipefail
+          bash .github/ci/rust-crate-check.sh mcp-gate 2>&1 | tee "${RUNNER_TEMP:?}/mcp-gate-test.log"
+      # tests/secrets.rs (I2): no fixture secret (RDSECRET<n>), bearer
+      # token (eyJ), age identity or sign-in cookie anywhere in the test
+      # output. Only the line numbers are printed, never a matching line.
+      - name: No secret markers in the mcp-gate test output
+        run: |
+          log="${RUNNER_TEMP:?}/mcp-gate-test.log"
+          [ -s "$log" ] || { echo "::error::no test output at $log"; exit 1; }
+          if grep -qE 'RDSECRET|eyJ|AGE-SECRET-KEY|_oauth2_proxy' "$log"; then
+            echo "::error::secret markers in the mcp-gate test output, at lines:"
+            grep -nE 'RDSECRET|eyJ|AGE-SECRET-KEY|_oauth2_proxy' "$log" | cut -d: -f1 | head -50
+            exit 1
+          fi
+          echo "no secret markers in $(wc -l < "$log") lines"
       # Task 19 stack carry: the decoders on every request path, with
       # inputs nested 10,000 deep and more, on worker threads of exactly
-      # cli::THREAD_STACK_SIZE, in the release profile the image ships
-      # (debug assertions on, so arithmetic checks stay in).
+      # cli::THREAD_STACK_SIZE. First in the release profile exactly as
+      # the image builds it (Cargo.toml's [profile.release]: overflow
+      # checks, no debug assertions; the host triple, not the image's
+      # musl one), then with debug assertions on too (M5).
       - name: Stack depth on the worker's stack (mcp-gate, release)
-        timeout-minutes: 20
+        timeout-minutes: 30
         working-directory: mcp-gate
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
-        run: cargo test --locked --release --test stack -- --ignored
+        run: |
+          cargo test --locked --release --test stack -- --ignored
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --locked --release --test stack -- --ignored
       # Every Go test (and literal subtest) has a PORTING.md row, none
       # TODO or PARTIAL (strict since Task 19).
       - name: porting-go-tests.sh, rust-toolchains-match.sh, gocompat-copies.sh

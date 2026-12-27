@@ -154,29 +154,45 @@ pub fn serve(env: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         Ok(rt) => rt,
         Err(e) => return fatal(&format!("runtime: {e}")),
     };
-    rt.block_on(async move {
-        let state = match crate::server::start(cfg, crate::server::Hooks::default()).await {
-            Ok(s) => s,
-            Err(e) => return fatal(&e.0),
-        };
-        let (gate, server) = match crate::server::serve(state) {
-            Ok(v) => v,
-            Err(e) => return fatal(&e.0),
-        };
-        let mut server = server;
-        tokio::select! {
-            () = crate::server::signalled() => {
-                crate::server::shutdown(&gate, server).await;
-                0
-            }
-            r = &mut server => {
-                // The listener failed (Go's ListenAndServe error).
-                let _ = r;
-                gate.close().await;
-                1
-            }
+    // M4: everything, start-up included, on a worker (its fixed
+    // THREAD_STACK_SIZE stack), never on the main thread's.
+    let code = rt.block_on(async {
+        match tokio::spawn(serve_on_worker(cfg)).await {
+            Ok(code) => code,
+            Err(_) => fatal("the serving task failed"),
         }
-    })
+    });
+    // M6: what is left (supervised loops, blocking reads) gets a bounded
+    // end, never an unbounded runtime drop.
+    rt.shutdown_timeout(RUNTIME_DROP);
+    code
+}
+
+/// How long the runtime's drop waits for the tasks left after the
+/// shutdown (M6).
+pub const RUNTIME_DROP: std::time::Duration = std::time::Duration::from_secs(1);
+
+async fn serve_on_worker(cfg: crate::server::Config) -> i32 {
+    let state = match crate::server::start(cfg, crate::server::Hooks::default()).await {
+        Ok(s) => s,
+        Err(e) => return fatal(&e.0),
+    };
+    let (gate, mut server) = match crate::server::serve(state) {
+        Ok(v) => v,
+        Err(e) => return fatal(&e.0),
+    };
+    tokio::select! {
+        () = crate::server::signalled() => {
+            crate::server::shutdown(&gate, server).await;
+            0
+        }
+        r = &mut server => {
+            // The listener failed (Go's ListenAndServe error).
+            let _ = r;
+            gate.close().await;
+            1
+        }
+    }
 }
 
 fn fatal(msg: &str) -> i32 {

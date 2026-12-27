@@ -39,6 +39,9 @@ pub(crate) struct RespState {
     /// `w.conn.server.doKeepAlives()` (true unless the server disabled
     /// keep-alives; set by the server loop).
     pub(crate) keep_alives: bool,
+    /// [`super::ServerOptions::shutdown`]: `doKeepAlives` is false once
+    /// it is cancelled (read at `WriteHeader`).
+    pub(crate) shutdown: Option<super::Ctx>,
     pub(crate) close_after_reply: bool,
     pub(crate) handler_done: bool,
     wrote_header: bool,
@@ -80,6 +83,7 @@ impl RespState {
             wants10_keep_alive: req.wants_http10_keep_alive(),
             wants_close: req.wants_close(),
             keep_alives: true,
+            shutdown: None,
             close_after_reply: h2_upgrade,
             handler_done: false,
             wrote_header: false,
@@ -546,7 +550,14 @@ impl W<'_> {
 
         // If this was an HTTP/1.0 request with keep-alive and we sent a
         // Content-Length back, we can make this a keep-alive response.
-        let keep_alives = self.ex.resp.keep_alives;
+        // Server.doKeepAlives (server.go:3643): off while shutting down.
+        let keep_alives = self.ex.resp.keep_alives
+            && !self
+                .ex
+                .resp
+                .shutdown
+                .as_ref()
+                .is_some_and(super::Ctx::is_done);
         if self.ex.resp.wants10_keep_alive && keep_alives {
             let sent_length = !hget(&header, b"Content-Length").is_empty();
             if sent_length && hget(&header, b"Connection") == b"keep-alive" {

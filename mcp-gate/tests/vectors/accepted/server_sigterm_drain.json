@@ -1,0 +1,27 @@
+{
+  "class": "C2",
+  "go_allows": false,
+  "approved": "main ruling 2026-12-27 (Task 19 fix round 1, review C2), user to confirm",
+  "what": "SIGTERM / SIGINT. Go (main.go:198-208): srv.Shutdown starts on its own goroutine and ListenAndServe returns ErrServerClosed at once, so main returns and the process ends with whatever was in flight: no request is started after the signal, a call waiting on a mint or a budget never reaches its companion, and a call already forwarded loses its answer and its access-log line. Rust (src/drain.rs, server::shutdown) drains for SHUTDOWN_GRACE (10 s) instead, under these rules: no connection starts another request (gocompat's ServerOptions::shutdown = Go's inShutdown: an idle or half-read connection is closed without an answer, the answer being written carries Connection: close, the listener is closed); nothing new goes upstream (every upstream request of a call is sent under its claim; a claim not yet sent at the signal is cancelled, Go's cancel path and its decision for a cancelled call; any later send is held for that cancel or, with no claim, refused); the standalone GET streams end; only a call already forwarded keeps its answer and its line within the drain. The difference to Go is the cancelled call's line (Go writes none) and the forwarded call's answer and line (Go loses both); nothing reaches a companion that Go would not have sent.",
+  "test": "mcp-gate/tests/shutdown.rs sigterm_keep_alive_starts_nothing, sigterm_mint_wait_never_forwarded, sigterm_forwarded_call_answered_and_logged; rust-shared/gocompat/tests/http_server_stream.rs shutdown_starts_no_request_and_ends_keep_alive",
+  "cases": [
+    {
+      "name": "a kept-alive connection's next request after the signal",
+      "go_allows": false,
+      "go": "the process has ended: nothing is answered or sent",
+      "rust": {"answer": "none: the connection closes", "upstream": "nothing", "decisions": []}
+    },
+    {
+      "name": "a tools/call waiting on a mint at the signal",
+      "go_allows": false,
+      "go": "the process ends during the wait: nothing sent upstream, no line",
+      "rust": {"upstream": "nothing", "decisions": [["deny:mint_pending"]]}
+    },
+    {
+      "name": "a tools/call forwarded before the signal, its answer on its way",
+      "go_allows": true,
+      "go": "forwarded; the process ends before the answer: no answer, no line",
+      "rust": {"answer": "the companion's result", "upstream": "the one call, sent before the signal", "decisions": [["allow"]]}
+    }
+  ]
+}

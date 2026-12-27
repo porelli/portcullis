@@ -13,6 +13,7 @@ StatefulSet, one access log per replica, served to the Hub on :8092
 {{- $s := dict
   "name" "mcp-gate" "uid" .Values.uids.mcpGate "gid" .Values.uids.mcpGate "groups" (list .Values.uids.hub) "pin" true
   "memory" "1Gi" "nets" (list "portcullis-mcp" "portcullis-proxy") "egress" true
+  "grace" 15
   "dnsSearches" (list (printf "%s.svc.cluster.local" .Values.appsNamespace))
   "hashes" (list "secrets-mcp-gate")
   "health" (dict "test" (list "mcp-gate" "healthcheck") "interval" 10 "timeout" 5 "retries" 3)

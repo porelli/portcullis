@@ -758,6 +758,7 @@ impl Aggregate {
         let (dctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
             .with_deadline(deadline)
             .with_keep(ctx.keep.clone())
+            .with_claim(self.0.cfg.bridge.claim(&ctx.cancel))
             .with_budget(Some(&id.key.user));
         let start = self.now();
         if !self.allow(id, &u.res.url, false) {

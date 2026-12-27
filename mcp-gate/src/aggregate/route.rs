@@ -264,6 +264,7 @@ impl Aggregate {
         let (cctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
             .with_timeout(self.call_timeout(self.snapshot().as_ref()))
             .with_keep(ctx.keep.clone())
+            .with_claim(self.0.cfg.bridge.claim(&ctx.cancel))
             .with_budget(Some(&id.key.user));
         // Status 0 when the connect's initialize was refused, 200 once the
         // Hub answered the call (the bridge's, bridge_i3_result_budget.json).

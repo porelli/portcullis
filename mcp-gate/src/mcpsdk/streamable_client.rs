@@ -844,7 +844,11 @@ impl StreamConn {
         if let Some(k) = ctx.err() {
             return Err(SendError::Do(ctx_url_error(method, &u, k)));
         }
-        let rt = self.rt.round_trip(method, req, ctx.deadline());
+        // C2: the transport's send point reads the context's claim.
+        let rt = crate::drain::scope(
+            ctx.claim().cloned(),
+            self.rt.round_trip(method, req, ctx.deadline()),
+        );
         // Go's `client.Do` returns whatever `RoundTrip` returns, so a
         // round trip that answers at the deadline (an identity refusal
         // from its own wait on the same deadline) wins over the context's

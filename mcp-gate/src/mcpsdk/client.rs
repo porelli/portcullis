@@ -432,9 +432,22 @@ pub struct Ctx {
     /// I3: the call's share of the pool (its responses' refusal cancels
     /// this context alone).
     budget: Option<Budget>,
+    /// Task 19 (C2): the claim its upstream requests are sent under.
+    claim: Option<crate::drain::Claim>,
 }
 
 impl Ctx {
+    /// The context whose upstream requests are sent under `c`.
+    pub fn with_claim(mut self, c: Option<crate::drain::Claim>) -> Ctx {
+        self.claim = c;
+        self
+    }
+
+    /// The claim of this context's upstream requests.
+    pub(crate) fn claim(&self) -> Option<&crate::drain::Claim> {
+        self.claim.as_ref()
+    }
+
     /// The context whose calls keep their results' charges in `k`.
     pub fn with_keep(mut self, k: Keep) -> Ctx {
         self.keep = Some(k);
@@ -515,6 +528,9 @@ impl Ctx {
             // Nothing left to cancel: a response here waits for room up
             // to BUDGET_WAIT (fix round 2), then its body errors.
             budget: None,
+            // No claim: a send held for its claim's cancel would never
+            // end here; once stopping it is refused instead (C2).
+            claim: None,
         }
     }
 

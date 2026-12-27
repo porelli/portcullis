@@ -1574,6 +1574,9 @@ services:
       context: ./mcp-gate
     image: portcullis-mcp-gate
     <<: *hardening
+    # SIGTERM: the calls already forwarded get up to 10 s to answer and
+    # log, the access log 2 s more to flush; then the gate exits.
+    stop_grace_period: 15s
     read_only: true
     # USER 10005:10005 in mcp-gate/Dockerfile; group 10001 only: the shared
     # hub-secret, the Hub's files in hub_data (mcp-gate.json,
@@ -1591,9 +1594,11 @@ services:
       MCP_GATE_HUB_SECRET_FILE: /run/portcullis/mcp-gate/hub-secret
       MCP_GATE_JWKS_URL: http://keycloak:8080/realms/portcullis/protocol/openid-connect/certs
       MCP_GATE_HUB_URL: http://hub:8890
-      # The gate stays under mem_limit (final review I3: request bodies and
-      # upstream results in flight share one 896 MiB pool gate-wide, 6
-      # POSTs per person).
+      # Final review I3: the request bodies (every request with one,
+      # whatever its method) and the decoded upstream results in flight
+      # share one 896 MiB pool gate-wide, at most 6 POSTs in flight per
+      # person. The request headers (up to 64 KiB per connection, as Go)
+      # are not charged to it.
       GOMEMLIMIT: 900MiB
     volumes:
       - hub_data:/hub-data:ro

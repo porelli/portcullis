@@ -118,6 +118,13 @@ pub struct HubSt {
     /// The secret the Hub expects (Go's "wrong secret" swaps the gate's
     /// client; here the Hub stops accepting the gate's).
     pub expect: String,
+    /// A mint is answered but its entry never published (the call waits
+    /// on the mint).
+    pub hold_publish: bool,
+    /// /mcp/admin and /mcp/people tools/calls wait while it is set
+    /// (`held` counts them).
+    pub hold_calls: bool,
+    pub held: usize,
 }
 
 pub struct FakeHub {
@@ -237,6 +244,17 @@ impl HttpHandler for HubServe {
                 } else {
                     &self.people
                 };
+                if self.st.lock().unwrap().hold_calls {
+                    // A tools/call is held until hold_calls is cleared.
+                    let (b, _) = read_all(&mut *body).await;
+                    if b.windows(10).any(|w| w == b"tools/call") {
+                        self.st.lock().unwrap().held += 1;
+                        while self.st.lock().unwrap().hold_calls {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    }
+                    body.set_body(Zeroizing::new(b.to_vec()));
+                }
                 return h.serve(req, body, None).await;
             }
             let (b, _) = read_all(body).await;
@@ -245,8 +263,14 @@ impl HttpHandler for HubServe {
             };
             match path.as_str() {
                 "/internal/credentials" => {
-                    self.st.lock().unwrap().mints.push(v);
-                    (self.publish)();
+                    let hold = {
+                        let mut s = self.st.lock().unwrap();
+                        s.mints.push(v);
+                        s.hold_publish
+                    };
+                    if !hold {
+                        (self.publish)();
+                    }
                     json_answer(200, r#"{"id":"8"}"#)
                 }
                 "/internal/confirmations" => {
@@ -347,6 +371,8 @@ pub struct Env {
     pub addr: SocketAddr,
     pub log_path: PathBuf,
     pub busy: Arc<AtomicI64>,
+    /// The gate's server (its accept loop): [`Env::sigterm`] takes it.
+    pub server: Option<tokio::task::JoinHandle<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _dir: Scratch,
 }
@@ -354,6 +380,9 @@ pub struct Env {
 impl Drop for Env {
     fn drop(&mut self) {
         for t in &self.tasks {
+            t.abort();
+        }
+        if let Some(t) = &self.server {
             t.abort();
         }
         let g = self.gate.clone();
@@ -429,7 +458,7 @@ impl Env {
         .await
         .unwrap_or_else(|e| panic!("newGate: {e}"));
         let gate = Arc::new(gate);
-        let mut tasks = gate.run();
+        let tasks = gate.run();
         let busy = Arc::new(AtomicI64::new(0));
         let h = Arc::new(Busy {
             h: gate.handler.clone(),
@@ -437,8 +466,11 @@ impl Env {
         });
         let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = ln.local_addr().unwrap();
-        tasks.push(tokio::spawn(async move {
-            let _ = http_server::serve(ln, h, gate_server::server_options()).await;
+        // serve_with's settings: the gate's shutdown context too (C1).
+        let mut opts = gate_server::server_options();
+        opts.shutdown = Some(gate.drain.shutdown_ctx());
+        let server = Some(tokio::spawn(async move {
+            let _ = http_server::serve(ln, h, opts).await;
         }));
         Env {
             sn,
@@ -450,9 +482,18 @@ impl Env {
             addr,
             log_path,
             busy,
+            server,
             tasks,
             _dir: dir,
         }
+    }
+
+    /// SIGTERM: `server::shutdown` on its own task (the drain, then the
+    /// gate closed); the handle ends with it.
+    pub fn sigterm(&mut self) -> tokio::task::JoinHandle<()> {
+        let srv = self.server.take().expect("served");
+        let g = self.gate.clone();
+        tokio::spawn(async move { gate_server::shutdown(&g, srv).await })
     }
 
     /// Publishes the vector with `mutate` (no minted credential).
@@ -809,6 +850,7 @@ pub fn handler(
         } else {
             body_read_timeout
         },
+        drain: None,
     }))
 }
 

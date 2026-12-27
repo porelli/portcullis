@@ -15,8 +15,10 @@
 //! (`_oauth2_proxy`) sent through every path — allowed, minted,
 //! confirmed, refused, rate limited, unloggable, the aggregate, the
 //! Portcullis resources, the Hub failing, the binary's refusals — never
-//! show in stderr (the log), the access log or an answer. CI greps the
-//! same markers (`eyJ|AGE-SECRET-KEY|_oauth2_proxy`) in the test output.
+//! show in stderr (the log), the access log or an answer. CI's
+//! mcp-gate-rust step "No secret markers in the mcp-gate test output"
+//! greps the same markers (`RDSECRET|eyJ|AGE-SECRET-KEY|_oauth2_proxy`)
+//! in the whole `cargo test` output, printing only line numbers.
 
 mod common;
 mod gate_env;
@@ -45,9 +47,13 @@ impl Write for Capture {
     }
 }
 
+/// M7: a failure names the marker and its byte offset only, never the
+/// text around it (it would print the secret).
 fn scan(what: &str, text: &str) {
     for m in MARKERS {
-        assert!(!text.contains(m), "{m:?} in {what}:\n{text}");
+        if let Some(at) = text.find(m) {
+            panic!("{m:?} in {what} at byte {at} (of {})", text.len());
+        }
     }
 }
 

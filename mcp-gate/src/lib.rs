@@ -21,6 +21,8 @@ pub mod bridge;
 pub mod canon;
 pub mod config;
 pub mod confirm;
+/// What SIGTERM stops (Task 19 fix round 1).
+pub mod drain;
 pub mod hubapi;
 pub mod jose;
 pub mod limits;

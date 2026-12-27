@@ -700,6 +700,68 @@ async fn tools_call_unloggable_never_forwarded() {
     assert!(ds.contains(&"deny:unloggable".to_string()), "{ds:?}");
 }
 
+/// M2 (Task 19 review): the writer really stuck (its write hook stalled
+/// past the 5 s `stallAfter` on one line): a tools/call is refused 503
+/// unloggable, never forwarded, and its in-flight slot is given back (one
+/// slot per person: the next call, once the writer moves, is forwarded).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_call_stuck_writer_never_forwarded() {
+    let jwks = Jwks::start().await;
+    let snap = snap_source(vector());
+    let stall = Stall::default();
+    let rel = ReleaseOnDrop(stall.clone());
+    let d = deps_with(
+        &snap,
+        accesslog::Options {
+            write_hook: Some(stall.hook()),
+            ..accesslog::Options::default()
+        },
+    )
+    .await;
+    let fw = Arc::new(Recording::default());
+    let f2: Arc<dyn Forward> = fw.clone();
+    let inf = InFlight::with(1, limits::inflight::POOL_BYTES, Duration::from_millis(50));
+    let (addr, _t) = serve(handler(
+        &snap,
+        &jwks,
+        Some(f2),
+        &d,
+        Some(inf.clone()),
+        Duration::ZERO,
+    ))
+    .await;
+    // A refused request's line: the writer takes it and stalls.
+    let bad = token(&jwks, "bob", GITEA_URL, "mcp:grafana.grafana");
+    assert_eq!(
+        post(addr, "gitea.example.com", &bad, CALL).await.status,
+        403
+    );
+    tokio::time::sleep(accesslog::log::STALL_AFTER + Duration::from_millis(500)).await;
+    assert_eq!(
+        d.log.reserve().err(),
+        Some(accesslog::log::LogError::Unloggable),
+        "the writer isn't stuck"
+    );
+    let tok = token(&jwks, "alice", GITEA_URL, "mcp:gitea.gitea");
+    let r = post(addr, "gitea.example.com", &tok, CALL).await;
+    assert_eq!(r.status, 503);
+    assert!(
+        r.body.contains("AI activity can't be logged right now"),
+        "{:?}",
+        r.body
+    );
+    assert_eq!(fw.n.load(Ordering::SeqCst), 0, "forwarded");
+    assert!(inf.people().is_empty(), "slot held: {:?}", inf.people());
+    assert_eq!(inf.pool().share_of("alice"), 0, "pool share held");
+    drop(rel);
+    assert!(support::eventually(5, || d.log.reserve().is_ok()).await);
+    assert_eq!(
+        post(addr, "gitea.example.com", &tok, CALL).await.status,
+        299
+    );
+    assert_eq!(fw.n.load(Ordering::SeqCst), 1);
+}
+
 /// `blockingForwarder`: holds every forwarded request until released.
 struct Blocking {
     entered: AtomicI64,
@@ -1577,6 +1639,10 @@ async fn inflight_person_key_is_line_user() {
         tokio::spawn(async move { post(addr, "gitea.example.com", &t1, LIST).await.status });
     assert!(support::eventually(5, || fw.entered.load(Ordering::SeqCst) == 1).await);
     assert_eq!(inf.people().keys().cloned().collect::<Vec<_>>(), ["alice"]);
+    // M1: the pool's share is the same key (the body's charge, held
+    // while the call is forwarded).
+    assert!(inf.pool().share_of("alice") > 0, "no pool share for alice");
+    assert_eq!(inf.pool().share_of("Alice"), 0);
     let t2 = token(&jwks, "alice", GITEA_URL, "mcp:gitea.gitea");
     assert_eq!(post(addr, "gitea.example.com", &t2, LIST).await.status, 429);
     fw.open.store(true, Ordering::SeqCst);
@@ -1586,6 +1652,189 @@ async fn inflight_person_key_is_line_user() {
     for l in read_lines(&d.path) {
         assert_eq!(s(&l, "user"), "alice", "{l}");
     }
+}
+
+/// M1 (Task 19 review): an aggregate People call of "Alice" holds its
+/// in-flight slot and its pool share as "alice" (the line's user), and
+/// the Hub's people session (whose answers the pool charges as its
+/// person's) is alice's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inflight_person_key_aggregate_people() {
+    let e = Env::new(|_| {}).await;
+    let (cs, _) = e
+        .connect_to(
+            "mcp.example.com",
+            &e.token("Alice", MCP_URL, "mcp:all"),
+            "",
+            None,
+        )
+        .await
+        .unwrap_or_else(|er| panic!("{}", er.text()));
+    e.hub.st.lock().unwrap().hold_calls = true;
+    let cs = Arc::new(cs);
+    let c2 = cs.clone();
+    let t = tokio::spawn(async move { call(&c2, "portcullis__my_apps", Some("{}")).await });
+    assert!(support::eventually(5, || e.hub.st.lock().unwrap().held == 1).await);
+    let inf = e.gate.handler.deps().inflight.clone().unwrap();
+    assert_eq!(inf.people().keys().cloned().collect::<Vec<_>>(), ["alice"]);
+    assert!(inf.pool().share_of("alice") > 0, "no pool share for alice");
+    assert_eq!(inf.pool().share_of("Alice"), 0);
+    for h in e.hub.seen_mcp().1 {
+        assert_eq!(h.get(b"X-Forwarded-User"), b"alice");
+    }
+    e.hub.st.lock().unwrap().hold_calls = false;
+    assert_eq!(text(&t.await.unwrap()), "hub my_apps");
+    for l in e.lines().await {
+        assert_eq!(s(&l, "user"), "alice", "{l}");
+    }
+}
+
+/// I1 (Task 19 review, deny-side, PORTING): a request with a body is
+/// admitted and charged whatever its method (Go: POSTs only). Sends
+/// `method` with an 8 MiB Content-Length and the first KiB, then reads
+/// the pool while the gate reads the rest.
+async fn body_held(
+    addr: std::net::SocketAddr,
+    method: &str,
+    tok: &str,
+) -> (tokio::net::TcpStream, Vec<u8>) {
+    let n: usize = 8 << 20;
+    let head = format!(
+        "{method} /mcp HTTP/1.1\r\nHost: gitea.example.com\r\nAuthorization: Bearer {tok}\r\nMcp-Protocol-Version: 2025-11-25\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n"
+    );
+    let mut body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"x":"{}"}}}}"#,
+        "a".repeat(n - 70)
+    )
+    .into_bytes();
+    body.resize(n, b' ');
+    let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    c.write_all(head.as_bytes()).await.unwrap();
+    c.write_all(&body[..1024]).await.unwrap();
+    (c, body.split_off(1024))
+}
+
+async fn answer_of(mut c: tokio::net::TcpStream, rest: Vec<u8>) -> String {
+    let (mut rd, mut wr) = c.split();
+    let w = async move {
+        let _ = wr.write_all(&rest).await;
+    };
+    let mut out = Vec::new();
+    let r = async {
+        let _ = tokio::time::timeout(Duration::from_secs(20), rd.read_to_end(&mut out)).await;
+    };
+    tokio::join!(w, r);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn any_body_admitted_and_charged() {
+    let jwks = Jwks::start().await;
+    let snap = snap_source(vector());
+    let d = deps_with(&snap, accesslog::Options::default()).await;
+    let fw = Arc::new(Blocking {
+        entered: AtomicI64::new(0),
+        release: tokio::sync::Notify::new(),
+        open: AtomicBool::new(false),
+    });
+    let f2: Arc<dyn Forward> = fw.clone();
+    let inf = InFlight::new();
+    let (addr, _t) = serve(handler(
+        &snap,
+        &jwks,
+        Some(f2),
+        &d,
+        Some(inf.clone()),
+        Duration::ZERO,
+    ))
+    .await;
+    let tok = token(&jwks, "alice", GITEA_URL, "mcp:gitea.gitea");
+    let want = limits::inflight::charge(8 << 20);
+    let pin = common::load_obj("accepted/server_i1_any_body_charged.json");
+    let case = &pin["cases"][0];
+    let methods: Vec<&str> = case["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
+    assert_eq!(methods, ["PUT", "GET", "DELETE"]);
+    let status = case["rust"]["status"].as_u64().unwrap();
+    for (i, m) in methods.into_iter().enumerate() {
+        let (mut c, rest) = body_held(addr, m, &tok).await;
+        // Charged before the rest of the body is read.
+        assert!(
+            support::eventually(5, || inf.pool().share_of("alice") == want).await,
+            "{m}: the body is read outside the pool (share {})",
+            inf.pool().share_of("alice")
+        );
+        c.write_all(&rest).await.unwrap();
+        // ... and for the forwarded request's life (a GET's stream).
+        assert!(
+            support::eventually(10, || fw.entered.load(Ordering::SeqCst) == i as i64 + 1).await
+        );
+        assert_eq!(inf.pool().share_of("alice"), want, "{m}: released early");
+        fw.open.store(true, Ordering::SeqCst);
+        fw.release.notify_waiters();
+        let a = answer_of(c, Vec::new()).await;
+        assert!(a.starts_with(&format!("HTTP/1.1 {status} ")), "{m}: {a}");
+        fw.open.store(false, Ordering::SeqCst);
+        assert!(
+            support::eventually(5, || inf.pool().share_of("alice") == 0).await,
+            "{m}: the charge was kept"
+        );
+    }
+}
+
+/// I1: with the pool full (bob's 8 MiB POST held in the forwarder), a GET
+/// with an 8 MiB body (a stream it would open) waits the 100 ms, then is
+/// refused 503 `deny:busy` before its body is read; nothing forwarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_get_refused_when_pool_full() {
+    let jwks = Jwks::start().await;
+    let snap = snap_source(vector());
+    let d = deps_with(&snap, accesslog::Options::default()).await;
+    let fw = Arc::new(Blocking {
+        entered: AtomicI64::new(0),
+        release: tokio::sync::Notify::new(),
+        open: AtomicBool::new(false),
+    });
+    let f2: Arc<dyn Forward> = fw.clone();
+    let want = limits::inflight::charge(8 << 20);
+    let inf = InFlight::with(6, want + (1 << 20), Duration::from_millis(100));
+    let (addr, _t) = serve(handler(
+        &snap,
+        &jwks,
+        Some(f2),
+        &d,
+        Some(inf.clone()),
+        Duration::ZERO,
+    ))
+    .await;
+    let bob = token(&jwks, "bob", GITEA_URL, "mcp:gitea.gitea");
+    let (mut c, rest) = body_held(addr, "POST", &bob).await;
+    c.write_all(&rest).await.unwrap();
+    assert!(support::eventually(10, || fw.entered.load(Ordering::SeqCst) == 1).await);
+    let alice = token(&jwks, "alice", GITEA_URL, "mcp:gitea.gitea");
+    let pin = common::load_obj("accepted/server_i1_any_body_charged.json");
+    let r = &pin["cases"][1]["rust"];
+    let (c2, rest2) = body_held(addr, "GET", &alice).await;
+    let a = answer_of(c2, rest2).await;
+    let status = r["status"].as_u64().unwrap();
+    assert!(a.starts_with(&format!("HTTP/1.1 {status} ")), "{a}");
+    assert!(a.ends_with(r["body"].as_str().unwrap()), "{a}");
+    assert_eq!(fw.entered.load(Ordering::SeqCst), 1, "forwarded");
+    assert_eq!(inf.pool().share_of("alice"), 0);
+    fw.open.store(true, Ordering::SeqCst);
+    fw.release.notify_waiters();
+    let _ = answer_of(c, Vec::new()).await;
+    assert!(d.log.flush(Duration::from_secs(5)).await);
+    let ds: Vec<(String, String)> = read_lines(&d.path)
+        .iter()
+        .map(|l| (s(l, "user"), s(l, "decision")))
+        .collect();
+    let dec = r["decision"].as_str().unwrap().to_string();
+    assert!(ds.contains(&("alice".to_string(), dec)), "{ds:?}");
 }
 
 /// `Reply` is in scope for the forwarders above.

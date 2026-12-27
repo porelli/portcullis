@@ -988,3 +988,98 @@ fn set_body_and_writer_status() {
         );
     });
 }
+
+/// Answers "ok"; `/slow` first waits 500 ms. Counts the requests served.
+struct Served {
+    n: AtomicUsize,
+}
+
+impl Handler for Served {
+    fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, _body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            self.n.fetch_add(1, Ordering::SeqCst);
+            if req.url.path == b"/slow" {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Reply::from(gocompat::http::Answer {
+                status: 200,
+                header: gocompat::http::Header::new(),
+                body: gocompat::http::Body::Plain(b"ok".to_vec()),
+            })
+        })
+    }
+}
+
+/// Reads until EOF (or an error) within 2 s: what came.
+async fn read_to_close(c: &mut tokio::net::TcpStream) -> (String, &'static str) {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    let end = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match c.read(&mut buf).await {
+                Ok(0) => return "eof",
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(_) => return "error",
+            }
+        }
+    })
+    .await
+    .unwrap_or("open");
+    (String::from_utf8_lossy(&out).into_owned(), end)
+}
+
+/// `Server.Shutdown`: no connection starts a request once it began. An
+/// idle keep-alive connection is closed at once (closeIdleConns); one
+/// whose next request is only partly read is closed without an answer;
+/// a request sent after it on a connection still open is never served;
+/// the answer of a handler already running is written with
+/// `Connection: close` (doKeepAlives false) and the connection closes.
+#[test]
+fn shutdown_starts_no_request_and_ends_keep_alive() {
+    paced(async {
+        let h = Arc::new(Served {
+            n: AtomicUsize::new(0),
+        });
+        let sd = server::Ctx::new();
+        let opts = ServerOptions {
+            shutdown: Some(sd.clone()),
+            ..ServerOptions::default()
+        };
+        let addr = listen(opts, h.clone()).await;
+        let mut buf = [0u8; 1024];
+        // idle: one answer kept alive.
+        let mut idle = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        idle.write_all(GET.as_bytes()).await.unwrap();
+        let n = idle.read(&mut buf).await.unwrap();
+        let first = String::from_utf8_lossy(&buf[..n]).into_owned();
+        assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first}");
+        assert!(!first.contains("Connection: close"), "{first}");
+        // partial: half a request head.
+        let mut partial = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        partial.write_all(b"GET / HTTP/1.1\r\nHo").await.unwrap();
+        // busy: a handler running.
+        let mut busy = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        busy.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(h.n.load(Ordering::SeqCst), 2);
+        sd.cancel();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // A request after the signal on the kept-alive connection.
+        let _ = idle.write_all(GET.as_bytes()).await;
+        let _ = partial.write_all(b"st: x\r\n\r\n").await;
+        // Closed: EOF, or a reset for the bytes written after the close.
+        for c in [&mut idle, &mut partial] {
+            let (out, end) = read_to_close(c).await;
+            assert_eq!(out, "", "no answer");
+            assert_ne!(end, "open", "closed");
+        }
+        let (out, end) = read_to_close(&mut busy).await;
+        assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+        assert!(out.contains("\r\nConnection: close\r\n"), "{out}");
+        assert!(out.ends_with("\r\n\r\nok"), "{out}");
+        assert_eq!(end, "eof");
+        assert_eq!(h.n.load(Ordering::SeqCst), 2, "nothing served after it");
+    });
+}

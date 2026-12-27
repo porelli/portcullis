@@ -134,6 +134,13 @@ pub struct ServerOptions {
     /// of the connection is clamped to this long after its start, and the
     /// wrapped connection has no `CloseWrite` (None = a plain connection).
     pub per_conn_deadline: Option<Duration>,
+    /// `Server.Shutdown`'s `inShutdown` (server.go:3093) as a context:
+    /// once it is cancelled no connection starts another request (one
+    /// still being read, or idle between requests, is closed without an
+    /// answer: `closeIdleConns`), and the answer being written carries
+    /// `Connection: close` (`doKeepAlives` is false while shutting down).
+    /// A handler already running goes on. None = never shut down.
+    pub shutdown: Option<Ctx>,
 }
 
 impl From<Config> for ServerOptions {
@@ -163,6 +170,27 @@ impl ServerOptions {
     /// Go `Server.idleTimeout` (server.go:3772).
     fn idle_timeout(&self) -> Option<Duration> {
         self.config.idle_timeout.or(self.read_timeout)
+    }
+
+    /// Go `Server.shuttingDown` (server.go:3647).
+    fn shutting_down(&self) -> bool {
+        self.shutdown.as_ref().is_some_and(Ctx::is_done)
+    }
+
+    /// `f`, or None once the server shuts down first (`closeIdleConns`
+    /// closing a connection that is between requests).
+    async fn unless_shutdown<F: Future>(&self, f: F) -> Option<F::Output> {
+        let Some(sd) = self.shutdown.as_ref() else {
+            return Some(f.await);
+        };
+        if sd.is_done() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = sd.done() => None,
+            r = f => Some(r),
+        }
     }
 }
 
@@ -314,13 +342,19 @@ pub async fn serve(
     let mut temp_delay = Duration::ZERO;
     loop {
         let permit = match &sem {
-            Some(s) => match s.clone().acquire_owned().await {
-                Ok(p) => Some(p),
-                Err(_) => return io::Error::other("connection limit closed"),
+            Some(s) => match cfg.unless_shutdown(s.clone().acquire_owned()).await {
+                None => return server_closed(),
+                Some(Ok(p)) => Some(p),
+                Some(Err(_)) => return io::Error::other("connection limit closed"),
             },
             None => None,
         };
-        let (stream, _) = match listener.accept().await {
+        // Shutdown closes the listeners (server.go:3093): Serve returns
+        // ErrServerClosed and the listener is dropped.
+        let Some(accepted) = cfg.unless_shutdown(listener.accept()).await else {
+            return server_closed();
+        };
+        let (stream, _) = match accepted {
             Ok(c) => c,
             Err(e) => {
                 let errno = e.raw_os_error().unwrap_or(0);
@@ -361,6 +395,28 @@ pub async fn serve(
             serve_tcp(stream, permit, handler, &cfg).await;
         });
     }
+}
+
+/// Go `ErrServerClosed` (server.go:3198): what [`serve`] returns once
+/// [`ServerOptions::shutdown`] is cancelled ([`is_server_closed`]).
+#[derive(Debug)]
+pub struct ServerClosed;
+
+impl std::fmt::Display for ServerClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("http: Server closed")
+    }
+}
+
+impl std::error::Error for ServerClosed {}
+
+fn server_closed() -> io::Error {
+    io::Error::other(ServerClosed)
+}
+
+/// `errors.Is(err, http.ErrServerClosed)`.
+pub fn is_server_closed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|x| x.is::<ServerClosed>())
 }
 
 /// Go `numLeadingCRorLF` (server.go:2240).
@@ -712,12 +768,25 @@ async fn serve_io(
         io.cr.set_read_limit(cfg.initial_read_limit());
         if last_method == b"POST" {
             // RFC 7230 section 3 tolerance for old buggy clients.
-            let (k, _) = io.peek(4).await;
+            let Some((k, _)) = cfg.unless_shutdown(io.peek(4)).await else {
+                return;
+            };
             let n = num_leading_cr_or_lf(io.window(k));
             let _ = io.discard(n).await;
         }
         let max_headers = i64::try_from(DEFAULT_MAX_HEADER_VALUE_COUNT).unwrap_or(i64::MAX);
-        let read = match io.read_request_limit(max_headers).await {
+        // The connection is StateIdle until its request is read
+        // (server.go:2049): a shutdown closes it without an answer.
+        let Some(read) = cfg
+            .unless_shutdown(io.read_request_limit(max_headers))
+            .await
+        else {
+            return;
+        };
+        if cfg.shutting_down() {
+            return;
+        }
+        let read = match read {
             Ok(rr) => {
                 if !request::http1_server_supports_request(&rr.req) {
                     Err(Err::Status(505, "unsupported protocol version"))
@@ -799,6 +868,7 @@ async fn serve_io(
             replaced: None,
         };
         ex.resp.keep_alives = !cfg.disable_keep_alives;
+        ex.resp.shutdown = cfg.shutdown.clone();
 
         // Expect 100 Continue support
         if req.expects_continue() {
@@ -934,7 +1004,7 @@ async fn serve_io(
             }
             return;
         }
-        if cfg.disable_keep_alives {
+        if cfg.disable_keep_alives || cfg.shutting_down() {
             // !doKeepAlives() (server.go:2179).
             return;
         }
@@ -944,7 +1014,9 @@ async fn serve_io(
         // to read the next request. This prevents a ReadHeaderTimeout
         // from starting until the first bytes of the next request have
         // been received.
-        let (_, err) = io.peek(4).await;
+        let Some((_, err)) = cfg.unless_shutdown(io.peek(4)).await else {
+            return;
+        };
         if err.is_some() {
             return;
         }
