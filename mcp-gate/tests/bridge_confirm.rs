@@ -702,3 +702,353 @@ async fn confirm_outcome_decision() {
         ]
     );
 }
+
+/// What a person typed (the arguments, an elicitation answer's content)
+/// never shows in `Call`'s or `InputResponse`'s Debug.
+#[test]
+fn person_answers_never_in_debug() {
+    let raw =
+        br#"{"inputResponses":{"0":{"action":"accept","content":{"name":"RDSECRET9-typed"}}}}"#;
+    let irs = mcp_gate::mcpsdk::params::input_responses(raw).unwrap();
+    let d = format!("{irs:?}");
+    assert!(d.contains("accept") && !d.contains("RDSECRET"), "{d}");
+    let Some(mcp_gate::mcpsdk::params::InputResponse::Elicit(answer)) = irs.into_values().next()
+    else {
+        panic!("not an elicitation answer")
+    };
+    let sn = snapshot(|_| {}, false);
+    let c = Call {
+        user: "alice".to_string(),
+        client: "c".to_string(),
+        resource: sn.resource("gitea.example.com", "/mcp").unwrap().r.clone(),
+        tool: "delete_repo".to_string(),
+        args: mcp_gate::canon::arguments(br#"{"repo":"RDSECRET8-arg"}"#).unwrap(),
+        reason: "confirm",
+        elicited: Some(answer),
+    };
+    let d = format!("{c:?}");
+    assert!(d.contains("delete_repo") && !d.contains("RDSECRET"), "{d}");
+}
+
+// ---- bridge_4_test.go: continuations and the gate-state store ----
+
+/// `stateRecorder`: `delete_rec` reports the request state and input
+/// responses it got; `delete_ask` (confirm-caught) asks the person a form
+/// question first, with the companion's own state "up1".
+fn state_recorder(rec: &Arc<fake_companion::Rec>, s: &server::Server) {
+    let r1 = rec.clone();
+    let delete_rec: server::ToolHandler = Arc::new(move |_ctx, req| -> BoxFuture<_> {
+        r1.calls
+            .lock()
+            .unwrap()
+            .push(("delete_rec".to_string(), Vec::new()));
+        let p: serde_json::Value = req
+            .params
+            .as_deref()
+            .and_then(|p| serde_json::from_slice(p).ok())
+            .unwrap_or_default();
+        let st = p["requestState"].as_str().unwrap_or_default().to_string();
+        let n = p["inputResponses"].as_object().map_or(0, |o| o.len());
+        Box::pin(async move {
+            Ok(fake_companion::text_result(&format!(
+                "state={st:?} inputs={n}"
+            )))
+        })
+    });
+    s.add_tool(tool("delete_rec"), Some(delete_rec)).unwrap();
+    let r2 = rec.clone();
+    let delete_ask: server::ToolHandler = Arc::new(move |_ctx, req| -> BoxFuture<_> {
+        r2.calls
+            .lock()
+            .unwrap()
+            .push(("delete_ask".to_string(), Vec::new()));
+        let p: serde_json::Value = req
+            .params
+            .as_deref()
+            .and_then(|p| serde_json::from_slice(p).ok())
+            .unwrap_or_default();
+        let r = match p.get("inputResponses") {
+            None | Some(serde_json::Value::Null) => {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert(
+                    "f".to_string(),
+                    InputRequest::Elicit(ElicitParams {
+                        mode: "form".to_string(),
+                        message: "sure?".to_string(),
+                        requested_schema: fake_companion::any(
+                            r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#,
+                        ),
+                        ..ElicitParams::default()
+                    }),
+                );
+                CallToolResult {
+                    input_requests: mcp_gate::mcpsdk::protocol::InputRequestMap(Some(m)),
+                    request_state: "up1".to_string(),
+                    ..CallToolResult::default()
+                }
+            }
+            Some(ir) => {
+                let action = ir["f"]["action"].as_str().unwrap_or("missing").to_string();
+                let st = p["requestState"].as_str().unwrap_or_default();
+                fake_companion::text_result(&format!("done state={st} f={action}"))
+            }
+        };
+        Box::pin(async move { Ok(r) })
+    });
+    s.add_tool(tool("delete_ask"), Some(delete_ask)).unwrap();
+}
+
+fn proceed(id: &'static str) -> impl Fn(&Call) -> Outcome + Send + Sync + 'static {
+    move |_| Outcome {
+        proceed: true,
+        confirmation_id: id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+/// A Harness on the default companion with `state_recorder`, the
+/// confirmer, and a settable clock (seconds; None = the real clock).
+async fn state_harness(
+    sc: &Arc<ScriptConfirmer>,
+    clock: Option<Arc<Mutex<i64>>>,
+) -> (fake_companion::Companion, Harness, mcpclient::ClientSession) {
+    let up = fake_companion::start(&[], state_recorder).await;
+    let sc2: Arc<dyn Confirmer> = sc.clone();
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], move |c| {
+        c.confirm = Some(sc2);
+        if let Some(clk) = clock {
+            c.now = Some(Arc::new(move || {
+                gocompat::gotime::Time::from_unix(*clk.lock().unwrap(), 0)
+            }));
+        }
+    })
+    .await;
+    let (cs, _) = h
+        .connect(
+            "alice",
+            ClientOpts {
+                version: "2026-07-28".to_string(),
+                opts: Some(ClientOptions {
+                    capabilities: url_caps(),
+                    ..ClientOptions::default()
+                }),
+                ..ClientOpts::default()
+            },
+        )
+        .await;
+    (up, h, cs)
+}
+
+async fn call_with(
+    cs: &mcpclient::ClientSession,
+    tool: &str,
+    answers: &str,
+    state: &str,
+) -> Result<CallToolResult, mcpclient::ClientError> {
+    cs.call_tool(
+        &ctx10(),
+        &CallToolParams {
+            name: tool.to_string(),
+            arguments: Some(br#"{"repo":"x"}"#.to_vec()),
+            input_responses: Some(answers.as_bytes().to_vec()),
+            request_state: state.to_string(),
+            ..CallToolParams::default()
+        },
+    )
+    .await
+}
+
+fn has_input(r: &CallToolResult, key: &str) -> bool {
+    r.input_requests.requests().any(|(k, _)| k == key)
+}
+
+/// TestConfirmContinuation: a confirmed call whose companion asks for
+/// input goes down with the gate's state wrapping the companion's; the
+/// continuation needs no new confirmation and reaches the companion with
+/// its own state; single use (a replay needs a confirmation again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn confirm_continuation() {
+    let sc = ScriptConfirmer::new(proceed(""));
+    let (up, _h, cs) = state_harness(&sc, None).await;
+    let r = call(&cs, "delete_ask", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(r.needs_input() && has_input(&r, "f"), "first");
+    assert!(
+        r.request_state != "up1" && r.request_state.starts_with("portcullis-gate:"),
+        "the companion's state went down unwrapped: {}",
+        r.request_state
+    );
+    let st = r.request_state.clone();
+    sc.set(new_confirmation);
+    let again = || {
+        call_with(
+            &cs,
+            "delete_ask",
+            r#"{"f":{"action":"accept","content":{"ok":true}}}"#,
+            &st,
+        )
+    };
+    let r = again().await.unwrap();
+    assert_eq!(result_text(&r), "done state=up1 f=accept");
+    assert_eq!(sc.calls.lock().unwrap().len(), 1, "confirmer asked again");
+    let r = again().await.unwrap();
+    assert!(r.needs_input() && !has_input(&r, "f"), "replay");
+    assert_eq!(up.rec.called(), ["delete_ask", "delete_ask"]);
+}
+
+/// TestContinuationLogsConfirmation: the consumed confirmation's id is in
+/// the events of the call that consumed it and of its continuation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn continuation_logs_confirmation() {
+    let sc = ScriptConfirmer::new(proceed("C1"));
+    let (_up, h, cs) = state_harness(&sc, None).await;
+    let r = call(&cs, "delete_ask", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(r.needs_input());
+    sc.set(new_confirmation);
+    let r = call_with(
+        &cs,
+        "delete_ask",
+        r#"{"f":{"action":"accept"}}"#,
+        &r.request_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result_text(&r), "done state=up1 f=accept");
+    let got: Vec<String> = h
+        .event_list()
+        .into_iter()
+        .filter(|e| e.tool == "delete_ask")
+        .map(|e| format!("{}/{}", e.decision, e.confirmation))
+        .collect();
+    assert_eq!(got, ["allow/C1", "allow/C1"]);
+}
+
+/// TestGateStateExpiry: a confirmation state past its 10 minutes isn't
+/// applied, and an expired continuation needs a new confirmation; only
+/// the first delete_ask reached the companion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_state_expiry() {
+    use mcp_gate::bridge::gatestate::{CONFIRM_INPUT_KEY, GATE_STATE_TTL_SECS};
+    // 2026-11-05T10:00:00Z.
+    let clk = Arc::new(Mutex::new(1_793_008_800_i64));
+    let sc = ScriptConfirmer::new(new_confirmation);
+    let (up, _h, cs) = state_harness(&sc, Some(clk.clone())).await;
+    let r = call(&cs, "delete_repo", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(r.needs_input());
+    *clk.lock().unwrap() += GATE_STATE_TTL_SECS + 1;
+    call_with(
+        &cs,
+        "delete_repo",
+        &format!(r#"{{"{CONFIRM_INPUT_KEY}":{{"action":"accept"}}}}"#),
+        &r.request_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sc.last_elicited(), None, "an expired state was applied");
+
+    sc.set(proceed("C1"));
+    let r = call(&cs, "delete_ask", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(r.needs_input() && has_input(&r, "f"));
+    let n = sc.calls.lock().unwrap().len();
+    *clk.lock().unwrap() += GATE_STATE_TTL_SECS + 1;
+    sc.set(new_confirmation);
+    let r2 = call_with(
+        &cs,
+        "delete_ask",
+        r#"{"f":{"action":"accept"}}"#,
+        &r.request_state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sc.calls.lock().unwrap().len(), n + 1);
+    assert!(has_input(&r2, CONFIRM_INPUT_KEY), "expired continuation");
+    assert_eq!(up.rec.called(), ["delete_ask"]);
+}
+
+/// `fillStates`: n live states for user straight into the store.
+fn fill_states(h: &Harness, user: &str, n: usize) {
+    use mcp_gate::bridge::gatestate::{Kind, State};
+    let (states, now) = h.bridge.gate_states();
+    for i in 0..n {
+        states
+            .put(
+                State::new(Kind::Confirm, user, &format!("{user}{i}"), "", ""),
+                now,
+            )
+            .unwrap_or_else(|_| panic!("put {user} {i} refused"));
+    }
+}
+
+/// `checkFallbacks`: a new confirmation falls back to the text, a
+/// confirmed call's continuation answers busy.
+async fn check_fallbacks(sc: &Arc<ScriptConfirmer>, cs: &mcpclient::ClientSession) {
+    sc.set(new_confirmation);
+    let r = call(cs, "delete_repo", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(
+        !r.needs_input()
+            && r.is_error
+            && result_text(&r).starts_with("This needs your confirmation in your browser: open "),
+        "confirmation fallback: {}",
+        result_text(&r)
+    );
+    sc.set(proceed("C1"));
+    let e = call(cs, "delete_ask", Some(r#"{"repo":"x"}"#))
+        .await
+        .expect_err("continuation fallback answered");
+    assert!(e.text().contains("busy"), "{}", e.text());
+}
+
+/// TestGateStatePerUserCap: at most 16 live states per person; another
+/// person's don't count; expired ones don't either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_state_per_user_cap() {
+    use mcp_gate::bridge::gatestate::{Kind, State, GATE_STATE_TTL_SECS, MAX_STATES_PER_USER};
+    let clk = Arc::new(Mutex::new(1_793_008_800_i64));
+    let sc = ScriptConfirmer::new(new_confirmation);
+    let (_up, h, cs) = state_harness(&sc, Some(clk.clone())).await;
+    fill_states(&h, "carol", MAX_STATES_PER_USER);
+    let (states, now) = h.bridge.gate_states();
+    assert!(
+        states
+            .put(State::new(Kind::Confirm, "carol", "one more", "", ""), now)
+            .is_err(),
+        "a 17th state for one person"
+    );
+    let r = call(&cs, "delete_repo", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(r.needs_input(), "someone else's states counted");
+    fill_states(&h, "alice", MAX_STATES_PER_USER - 1);
+    check_fallbacks(&sc, &cs).await;
+    // Expired ones don't count (Go backdates alice's; here the clock
+    // moves past every state's 10 minutes).
+    *clk.lock().unwrap() += GATE_STATE_TTL_SECS + 1;
+    sc.set(new_confirmation);
+    let r = call(&cs, "delete_repo", Some(r#"{"repo":"x"}"#))
+        .await
+        .unwrap();
+    assert!(r.needs_input(), "expired states counted");
+}
+
+/// TestGateStateStoreFull: the whole store full of other people's live
+/// states gives the same fallbacks; one delete_ask reached the companion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_state_store_full() {
+    use mcp_gate::bridge::gatestate::MAX_GATE_STATES;
+    let sc = ScriptConfirmer::new(new_confirmation);
+    let (up, h, cs) = state_harness(&sc, None).await;
+    for i in 0..MAX_GATE_STATES {
+        fill_states(&h, &format!("u{i}"), 1);
+    }
+    check_fallbacks(&sc, &cs).await;
+    assert_eq!(up.rec.called(), ["delete_ask"]);
+}

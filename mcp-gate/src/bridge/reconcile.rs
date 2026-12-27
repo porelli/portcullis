@@ -96,6 +96,13 @@ impl Bridge {
         pooled.saturating_add(sessions)
     }
 
+    /// Test hook (bridge_4_test.go's `h.b.states` and `h.b.now()`): the
+    /// gate's request-state store and the bridge's clock.
+    #[cfg(feature = "test-hooks")]
+    pub fn gate_states(&self) -> (&super::gatestate::States, gocompat::gotime::Time) {
+        (&self.0.states, self.now())
+    }
+
     /// `DropUser`: closes all of the person's sessions: pooled upstream
     /// sessions, downstream sessions and their upstream sessions.
     pub async fn drop_user(&self, user: &str) {

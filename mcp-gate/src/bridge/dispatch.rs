@@ -108,13 +108,13 @@ impl Bridge {
             return Ok(String::new());
         }
         let Some(k) = &self.0.cursor_key else {
-            return Err(Fail::Rpc(rpc_error(
+            return Err(Fail::Cursor(rpc_error(
                 CODE_INTERNAL,
                 "Portcullis is busy; try again",
             )));
         };
         envelope::wrap_next(k, &c.scope(), next)
-            .map_err(|_| Fail::Rpc(rpc_error(CODE_INTERNAL, "Portcullis is busy; try again")))
+            .map_err(|_| Fail::Cursor(rpc_error(CODE_INTERNAL, "Portcullis is busy; try again")))
     }
 }
 

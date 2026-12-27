@@ -1,9 +1,17 @@
 //! inflight.go: the memory caps in front of every body read (final review
 //! I3). `PerPersonInFlight` (6) POSTs per person at once across every
-//! resource (over it: 429), and a gate-wide body budget (512 MiB): each POST
-//! holds `BodyFactor` (3) × its body (Content-Length, else the maximum
-//! until the body is read), at least 64 KiB, until it ends; no room within
+//! resource (over it: 429), and a gate-wide budget: each POST holds
+//! `BodyFactor` (3) × its body (Content-Length, else the maximum until the
+//! body is read), at least 64 KiB, until it ends; no room within
 //! `BudgetWait` (2 s) = 503.
+//!
+//! Task 17's I3 ruling (option c): the budget is ONE gate-wide [`Pool`] of
+//! [`POOL_BYTES`] (896 MiB) that the downstream bodies (3× each, here) and
+//! the decoded upstream results ([`RESULT_FACTOR`] = 28× each, the bridge's
+//! [`PoolLease`]s) share; Go's separate 512 MiB body budget is gone. A
+//! result lease never waits ([`PoolLease::grow`] takes the bytes at once or
+//! refuses), so a call holding a body charge can't deadlock on its result;
+//! a body still waits up to `BudgetWait` and is refused 503 no later.
 //!
 //! The budget is x/sync v0.25.0's `semaphore.Weighted` as a tokio
 //! semaphore: both are FIFO (a large waiter at the head holds back smaller
@@ -24,8 +32,13 @@ use tokio::sync::Semaphore;
 pub const PER_PERSON_IN_FLIGHT: i64 = 6;
 /// `BodyFactor`.
 pub const BODY_FACTOR: i64 = 3;
-/// `BodyBudget`: 512 MiB.
-pub const BODY_BUDGET: i64 = 512 << 20;
+/// The shared pool (I3): 896 MiB of weighted bytes. One maximal body
+/// charge (8 MiB × 3 = 24 MiB) and one maximal result charge (16 MiB × 28 =
+/// 448 MiB) fit together.
+pub const POOL_BYTES: i64 = 896 << 20;
+/// What a decoded upstream result holds per raw byte (Task 16's probe b:
+/// 28.2× on a 4 MB page of numbers).
+pub const RESULT_FACTOR: i64 = 28;
 /// `BudgetWait`.
 pub const BUDGET_WAIT: Duration = Duration::from_secs(2);
 /// `minCharge`: what an empty or tiny body holds.
@@ -121,22 +134,35 @@ impl Default for InFlight {
 }
 
 impl InFlight {
-    /// `NewInFlight`: the caps above.
+    /// `NewInFlight`: the caps above, on a new shared [`Pool`] of
+    /// [`POOL_BYTES`] (hand [`InFlight::pool`] to the bridge).
     pub fn new() -> InFlight {
-        InFlight::with(PER_PERSON_IN_FLIGHT, BODY_BUDGET, BUDGET_WAIT)
+        InFlight::with(PER_PERSON_IN_FLIGHT, POOL_BYTES, BUDGET_WAIT)
     }
 
-    /// `NewInFlightWith` (tests).
+    /// `NewInFlightWith` (tests): a pool of `budget` bytes of its own.
     pub fn with(per_person: i64, budget: i64, wait: Duration) -> InFlight {
-        let permits = usize::try_from(budget.max(0)).unwrap_or(0);
+        InFlight::with_pool(per_person, Pool::new(budget), wait)
+    }
+
+    /// The caps on an existing pool.
+    pub fn with_pool(per_person: i64, pool: Pool, wait: Duration) -> InFlight {
         InFlight {
             inner: Arc::new(Inner {
                 per_person,
-                budget: Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS))),
-                max: budget,
+                budget: pool.sem.clone(),
+                max: pool.max,
                 wait,
                 people: Mutex::new(BTreeMap::new()),
             }),
+        }
+    }
+
+    /// The pool the bodies charge (the bridge's results charge it too).
+    pub fn pool(&self) -> Pool {
+        Pool {
+            sem: self.inner.budget.clone(),
+            max: self.inner.max,
         }
     }
 
@@ -280,5 +306,117 @@ impl Drop for Charge {
         let c = *self.held();
         self.f.release(c);
         self.f.leave(&self.user);
+    }
+}
+
+/// The gate-wide pool (I3): the bodies' [`InFlight`] and the bridge's
+/// result leases charge the same bytes. Cloning shares it.
+#[derive(Clone)]
+pub struct Pool {
+    sem: Arc<Semaphore>,
+    max: i64,
+}
+
+impl std::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pool")
+    }
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Pool::new(POOL_BYTES)
+    }
+}
+
+impl Pool {
+    /// A pool of `bytes` weighted bytes (≤ the semaphore's maximum).
+    pub fn new(bytes: i64) -> Pool {
+        let permits = usize::try_from(bytes.max(0)).unwrap_or(0);
+        Pool {
+            sem: Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS))),
+            max: bytes,
+        }
+    }
+
+    /// An empty lease on the pool.
+    pub fn lease(&self) -> PoolLease {
+        PoolLease {
+            sem: self.sem.clone(),
+            held: 0,
+        }
+    }
+
+    /// The pool's free bytes.
+    pub fn available(&self) -> usize {
+        self.sem.available_permits()
+    }
+
+    /// The pool's size.
+    pub fn size(&self) -> i64 {
+        self.max
+    }
+}
+
+/// Bytes of the [`Pool`] held for a decoded upstream result (or one SSE
+/// event's message); given back on drop.
+#[must_use = "dropping the lease gives its bytes back at once"]
+pub struct PoolLease {
+    sem: Arc<Semaphore>,
+    held: u32,
+}
+
+impl std::fmt::Debug for PoolLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PoolLease({})", self.held)
+    }
+}
+
+impl PoolLease {
+    /// Takes `raw` × [`RESULT_FACTOR`] more bytes at once, never waiting
+    /// (I3 condition 2): false = the pool has no room (nothing taken).
+    pub fn grow(&mut self, raw: usize) -> bool {
+        let Some(n) = u64::try_from(raw)
+            .ok()
+            .and_then(|r| r.checked_mul(RESULT_FACTOR.unsigned_abs()))
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        let Some(total) = self.held.checked_add(n) else {
+            return false;
+        };
+        match self.sem.try_acquire_many(n) {
+            Ok(p) => {
+                p.forget();
+                self.held = total;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The bytes held.
+    pub fn bytes(&self) -> u32 {
+        self.held
+    }
+
+    /// Moves `other`'s bytes into this lease.
+    pub fn absorb(&mut self, mut other: PoolLease) {
+        self.held = self.held.saturating_add(other.held);
+        other.held = 0;
+    }
+}
+
+impl Drop for PoolLease {
+    fn drop(&mut self) {
+        if self.held > 0 {
+            if let Ok(n) = usize::try_from(self.held) {
+                self.sem.add_permits(n);
+            }
+        }
     }
 }

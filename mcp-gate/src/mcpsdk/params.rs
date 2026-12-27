@@ -367,12 +367,23 @@ fn input_response(data: &[u8]) -> Result<(), DecodeError> {
 
 /// One downstream input response, typed as `unmarshalInputResponse` types
 /// it (the bridge forwards only elicitation answers).
-#[derive(Debug)]
 pub enum InputResponse {
     /// `*ElicitResult` (the probe found `action` and no `roots`).
     Elicit(super::protocol::ElicitResult),
     /// `*ListRootsResult` or `*CreateMessageWithToolsResult`.
     Other,
+}
+
+impl std::fmt::Debug for InputResponse {
+    // An elicitation answer is what the person typed: only its action.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputResponse::Elicit(e) => {
+                write!(f, "Elicit(action {:?}, content redacted)", e.action)
+            }
+            InputResponse::Other => f.write_str("Other"),
+        }
+    }
 }
 
 go_struct! {

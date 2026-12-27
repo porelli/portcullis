@@ -10,6 +10,7 @@
 //! the refusals, the answer's header and body, the limit's refusals and
 //! the mint counts.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -24,9 +25,9 @@ use zeroize::Zeroizing;
 
 use crate::config::{CredKey, Res, Snapshot, KIND_COMPANION};
 use crate::hubapi::{self, HubError, MintRequest};
-use crate::limits::Limits;
+use crate::limits::{Limits, Pool, PoolLease};
 use crate::mcpsdk::client::Ctx;
-use crate::mcpsdk::streamable_client::{BoxFuture, RoundTrip, RtBody, RtError, RtResponse};
+use crate::mcpsdk::streamable_client::{BoxFuture, Lease, RoundTrip, RtBody, RtError, RtResponse};
 use crate::singleflight::Group;
 
 /// `DefaultMintWait`: how long a request waits for a minted credential.
@@ -519,6 +520,11 @@ pub struct TransportOpts {
     pub max_bytes: u64,
     /// Called when a response exceeds `max_bytes`.
     pub too_large: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// I3: the gate-wide pool every response's bytes are charged to (28×,
+    /// as they arrive, never waiting); `None` = no charge.
+    pub pool: Option<Pool>,
+    /// Called when the pool had no room for a response's bytes.
+    pub busy: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Inner {
@@ -531,6 +537,8 @@ struct Inner {
     now: Clock,
     max_bytes: u64,
     too_large: Option<Arc<dyn Fn() + Send + Sync>>,
+    pool: Option<Pool>,
+    busy: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Identity of the last request: only for the session's DELETE.
     last: Mutex<Option<Headers>>,
 }
@@ -572,6 +580,8 @@ impl IdentityTransport {
             now: o.now,
             max_bytes: o.max_bytes,
             too_large: o.too_large,
+            pool: o.pool,
+            busy: o.busy,
             last: Mutex::new(None),
         }))
     }
@@ -733,9 +743,9 @@ impl Inner {
         let mut resp = self.base.round_trip(method, out, deadline).await?;
         resp.header.del(b"Set-Cookie");
         resp.header.del(b"Set-Cookie2");
+        let ct = strings::to_lower(resp.header.get(b"Content-Type"));
+        let sse = strings::trim_space(&ct).starts_with(b"text/event-stream");
         if self.max_bytes > 0 {
-            let ct = strings::to_lower(resp.header.get(b"Content-Type"));
-            let sse = strings::trim_space(&ct).starts_with(b"text/event-stream");
             let body = std::mem::replace(&mut resp.body, Box::new(Ended));
             resp.body = if sse {
                 Box::new(SseLimit {
@@ -754,7 +764,236 @@ impl Inner {
                 })
             };
         }
+        if let Some(pool) = &self.pool {
+            // Outside the limit: a response Go refuses as too large is
+            // refused so before any charge (Go's outcome, Go's label).
+            let body = std::mem::replace(&mut resp.body, Box::new(Ended));
+            resp.body = Box::new(PoolCharge {
+                body,
+                pool: pool.clone(),
+                sse,
+                cur: pool.lease(),
+                done: VecDeque::new(),
+                mirror: SseMirror::default(),
+                ended: false,
+                busy: false,
+                on_busy: self.busy.clone(),
+            });
+        }
         Ok(resp)
+    }
+}
+
+/// The I3 refusal's text (a body that found no room in the pool).
+pub const ERR_RESULT_BUDGET: &str =
+    "Portcullis is busy with other large answers; try again in a moment";
+
+/// I3: a response's bytes charged to the gate-wide pool as they arrive
+/// (28× each, at once or refused: never waiting, so a call holding a body
+/// charge can't deadlock on its result). A JSON body is one lease; an SSE
+/// stream one per event the client's parser yields (the bytes up to and
+/// including its blank line), handed on by [`RtBody::take_lease`] with the
+/// event's message, so a long stream doesn't build up charges; an event
+/// the parser skips (comments, fields without a value) gives its bytes
+/// back at its blank line (n1). No room = the body ends with
+/// [`ERR_RESULT_BUDGET`] (never a partial result) and `on_busy` runs.
+struct PoolCharge {
+    body: Box<dyn RtBody>,
+    pool: Pool,
+    sse: bool,
+    cur: PoolLease,
+    done: VecDeque<PoolLease>,
+    mirror: SseMirror,
+    ended: bool,
+    busy: bool,
+    on_busy: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// `mcpsdk::sse::Parser`'s event boundaries without its buffers: lines end
+/// at `\n`, trailing `\r` / `\n` are trimmed, a blank line ends an event,
+/// and only an event with a non-empty `event` / `id` / `retry` / joined
+/// `data` is yielded (the parser's `is_empty`). The field name is kept up
+/// to 8 bytes (longer is no field); values only by length.
+#[derive(Default)]
+struct SseMirror {
+    only_cr: bool,
+    started: bool,
+    colon: bool,
+    field: [u8; 8],
+    field_len: usize,
+    field_cr: usize,
+    value_len: usize,
+    value_space: bool,
+    value_cr: usize,
+    name: usize,
+    id: usize,
+    retry: usize,
+    data: Option<usize>,
+}
+
+impl SseMirror {
+    /// One byte: at a blank line's `\n`, `Some(the event is yielded)`.
+    fn feed(&mut self, b: u8) -> Option<bool> {
+        if b == b'\n' {
+            return self.end_line();
+        }
+        if !self.started {
+            self.started = true;
+            self.only_cr = true;
+        }
+        if b != b'\r' {
+            self.only_cr = false;
+        }
+        if !self.colon {
+            if b == b':' {
+                self.colon = true;
+            } else {
+                if let Some(s) = self.field.get_mut(self.field_len) {
+                    *s = b;
+                }
+                self.field_len = self.field_len.saturating_add(1);
+                self.field_cr = if b == b'\r' {
+                    self.field_cr.saturating_add(1)
+                } else {
+                    0
+                };
+            }
+            return None;
+        }
+        if self.value_len == 0 {
+            self.value_space = b == b' ';
+        }
+        self.value_len = self.value_len.saturating_add(1);
+        self.value_cr = if b == b'\r' {
+            self.value_cr.saturating_add(1)
+        } else {
+            0
+        };
+        None
+    }
+
+    fn end_line(&mut self) -> Option<bool> {
+        let blank = !self.started || self.only_cr;
+        let (colon, flen, fcr) = (self.colon, self.field_len, self.field_cr);
+        let mut v = self.value_len.saturating_sub(self.value_cr);
+        if self.value_space && v > 0 {
+            v = v.saturating_sub(1);
+        }
+        self.started = false;
+        self.colon = false;
+        self.field_len = 0;
+        self.field_cr = 0;
+        self.value_len = 0;
+        self.value_space = false;
+        self.value_cr = 0;
+        if blank {
+            let yields =
+                self.name > 0 || self.id > 0 || self.retry > 0 || self.data.is_some_and(|d| d > 0);
+            self.name = 0;
+            self.id = 0;
+            self.retry = 0;
+            self.data = None;
+            return Some(yields);
+        }
+        let n = if colon {
+            flen
+        } else {
+            flen.saturating_sub(fcr)
+        };
+        if !colon {
+            v = 0;
+        }
+        let field = if n <= self.field.len() {
+            self.field.get(..n).unwrap_or_default()
+        } else {
+            &[][..]
+        };
+        match field {
+            b"event" => self.name = v,
+            b"id" => self.id = v,
+            b"retry" => self.retry = v,
+            b"data" => {
+                self.data = Some(match self.data {
+                    None => v,
+                    Some(d) => d.saturating_add(1).saturating_add(v),
+                });
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+impl PoolCharge {
+    fn refuse(&mut self) -> HttpError {
+        if !self.busy {
+            self.busy = true;
+            if let Some(f) = &self.on_busy {
+                f();
+            }
+        }
+        HttpError::Text(ERR_RESULT_BUDGET.as_bytes().to_vec())
+    }
+
+    /// Charges `c`, splitting an SSE chunk at its events' ends.
+    fn charge(&mut self, c: &[u8]) -> bool {
+        if !self.sse {
+            return self.cur.grow(c.len());
+        }
+        let mut run = 0usize;
+        for &b in c {
+            run = run.saturating_add(1);
+            if let Some(yields) = self.mirror.feed(b) {
+                if !self.cur.grow(run) {
+                    return false;
+                }
+                run = 0;
+                let next = self.pool.lease();
+                let ev = std::mem::replace(&mut self.cur, next);
+                if yields {
+                    self.done.push_back(ev);
+                }
+                // else: a skipped event's bytes go back now (n1).
+            }
+        }
+        self.cur.grow(run)
+    }
+}
+
+impl RtBody for PoolCharge {
+    fn next_chunk(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> BoxFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, HttpError>> {
+        Box::pin(async move {
+            if self.busy {
+                return Err(self.refuse());
+            }
+            let c = self.body.next_chunk(deadline).await?;
+            let Some(c) = c else {
+                self.ended = true;
+                return Ok(None);
+            };
+            if !self.charge(&c) {
+                return Err(self.refuse());
+            }
+            Ok(Some(c))
+        })
+    }
+
+    fn take_lease(&mut self) -> Option<Lease> {
+        if !self.sse {
+            let next = self.pool.lease();
+            return Some(Box::new(std::mem::replace(&mut self.cur, next)));
+        }
+        if let Some(l) = self.done.pop_front() {
+            return Some(Box::new(l));
+        }
+        if self.ended {
+            let next = self.pool.lease();
+            return Some(Box::new(std::mem::replace(&mut self.cur, next)));
+        }
+        None
     }
 }
 
@@ -885,5 +1124,66 @@ impl RtBody for SseLimit {
             }
             Ok(Some(c))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::SseMirror;
+    use crate::mcpsdk::sse::Parser;
+
+    /// I3 n1: the pool's event boundaries are the client parser's. Fed the
+    /// same bytes one at a time, the mirror says "an event is yielded"
+    /// exactly where `sse::Parser` yields one (comments, value-less
+    /// fields, `\r` endings, field-less lines and repeated blank lines
+    /// included), over 4000 random streams of a fixed seed.
+    #[test]
+    fn sse_mirror_yields_where_the_parser_does() {
+        const PARTS: [&[u8]; 16] = [
+            b"data:",
+            b"data: x",
+            b"data",
+            b"id:",
+            b"id: 7",
+            b"retry:",
+            b"retry: 9",
+            b"event:",
+            b"event: message",
+            b": comment",
+            b":",
+            b" ",
+            b"x",
+            b"\r",
+            b"\n",
+            b"\r\n",
+        ];
+        let mut seed: u64 = 0x5eed_1717;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(seed >> 33).unwrap()
+        };
+        let mut yields = 0usize;
+        for _ in 0..4000 {
+            let mut p = Parser::new(1 << 20);
+            let mut m = SseMirror::default();
+            let n = 1 + next() % 40;
+            for _ in 0..n {
+                for &b in PARTS[next() % PARTS.len()] {
+                    let parser = p.push(&[b]).into_iter().filter(|e| e.is_ok()).count();
+                    let mirror = usize::from(m.feed(b) == Some(true));
+                    assert_eq!(parser, mirror);
+                    yields += mirror;
+                }
+            }
+        }
+        assert!(yields > 500, "{yields}");
     }
 }

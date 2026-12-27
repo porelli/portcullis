@@ -70,6 +70,7 @@ fn deps(base: Arc<dyn RoundTrip>, snaps: &Snaps, events: &Events) -> LinkDeps {
         timeout: Duration::from_secs(10),
         on_event: Some(Arc::new(move |e| ev.lock().unwrap().push(e))),
         connect_limits: None,
+        pool: None,
     }
 }
 

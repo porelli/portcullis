@@ -24,6 +24,7 @@ use crate::config::{
     self, Res, Snapshot, FIXED_MAX_REQUEST_BYTES, FIXED_MAX_RESULT_BYTES, FIXED_UPSTREAM_TIMEOUT_S,
     KIND_COMPANION, SUPPORTED_PROTOCOLS,
 };
+use crate::limits::Pool;
 use crate::mcpsdk::auth::{self, TokenInfo, VerifyError};
 use crate::mcpsdk::client::{ClientSession, Ctx};
 use crate::mcpsdk::cursor::envelope;
@@ -57,6 +58,13 @@ pub struct Config {
     pub now: Option<Clock>,
     /// Go's standard logger (`log.Printf`); None = `gocompat::log::printf`.
     pub log: Option<config::Log>,
+    /// I3: the gate-wide memory pool (the server's `InFlight::pool()`, so
+    /// the bodies and the decoded results share it). None = a pool of the
+    /// bridge's own of `limits::POOL_BYTES` (tests).
+    pub pool: Option<Pool>,
+    /// R8 / E2 (tests): start as if the RNG had failed, with no cursor
+    /// key, so every non-empty cursor both ways is refused.
+    pub no_cursor_key: bool,
 }
 
 impl Default for Config {
@@ -74,6 +82,8 @@ impl Default for Config {
             max_result_bytes: 0,
             now: None,
             log: None,
+            pool: None,
+            no_cursor_key: false,
         }
     }
 }
@@ -135,6 +145,8 @@ pub(crate) struct Inner {
     /// R8: the per-process cursor key (None: the RNG failed, E2; every
     /// cursor both ways is then refused, never a weak key).
     pub(crate) cursor_key: Option<envelope::Key>,
+    /// I3: the gate-wide pool the upstream results are charged to.
+    pub(crate) pool: Pool,
 }
 
 /// `Bridge`: serves companion resources.
@@ -262,7 +274,14 @@ impl Bridge {
             cfg.mint_wait,
             cfg.mint_poll,
         ));
+        let pool = cfg.pool.clone().unwrap_or_default();
+        let cursor_key = if cfg.no_cursor_key {
+            None
+        } else {
+            envelope::Key::generate().ok()
+        };
         Bridge(Arc::new(Inner {
+            pool,
             cfg,
             base,
             gate,
@@ -273,7 +292,7 @@ impl Bridge {
             warned: Mutex::new(HashSet::new()),
             states: States::new(),
             stop: gocompat::http::server::Ctx::new(),
-            cursor_key: envelope::Key::generate().ok(),
+            cursor_key,
         }))
     }
 
@@ -463,6 +482,7 @@ impl Bridge {
                 }
             })),
             connect_limits: Some(Arc::new(move || (lim2.max_result(), lim2.timeout()))),
+            pool: Some(self.0.pool.clone()),
         };
         let down = ss.map(|s| {
             let d: Arc<ServerSession> = Arc::clone(s);

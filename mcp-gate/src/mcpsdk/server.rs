@@ -55,6 +55,7 @@ use super::protocol::{
     Implementation, ListChanged, Meta, Prompt, ReadResourceResult, Resource, ResourceCapabilities,
     ResourceTemplate, ServerCapabilities, Tool,
 };
+pub use super::streamable_client::Keep;
 
 /// A boxed, sendable future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -234,6 +235,9 @@ pub struct Ctx {
     pub request_id: Id,
     pub header_version: String,
     pub log_level: String,
+    /// I3: memory charges held until this request's answer is written
+    /// (the bridge keeps its upstream results' leases here).
+    pub keep: Keep,
 }
 
 impl Ctx {
@@ -1833,6 +1837,9 @@ impl ServerSession {
         // done unless the transport propagates the HTTP request's).
         let hctx = Ctx {
             cancel: ctx.cancel.child(),
+            // I3: this request's own charges, dropped with the last clone
+            // of its context (after `finish` wrote the answer).
+            keep: Keep::default(),
             ..ctx
         };
         self.busy_add(1);
@@ -2204,6 +2211,41 @@ impl ServerSession {
             params: Some(params),
         };
         self.write(ctx.clone(), msg, !ctx.cancel.is_done()).await
+    }
+
+    /// Test hook (the fake companions): a server-to-client request with
+    /// raw params (go-sdk's `CreateMessage` / `ListRoots`, which the gate
+    /// never sends itself). `Ok` = the result's bytes, `Err` = the error's
+    /// message or the transport's failure.
+    #[cfg(feature = "test-hooks")]
+    pub async fn request_raw(
+        &self,
+        ctx: &Ctx,
+        method: &str,
+        params: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        let n = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let (tx, rx) = oneshot::channel();
+        lock(&self.outgoing).insert(n, tx);
+        self.busy_add(1);
+        let call = Message::Request {
+            id: Id::Int(n),
+            method: method.to_string(),
+            params: Some(params),
+        };
+        let out = match self.write(ctx.clone(), call, !ctx.cancel.is_done()).await {
+            Err(e) => Err(e),
+            Ok(()) => match tokio::time::timeout(timeout, rx).await {
+                Ok(Ok(Message::Response { error: Some(e), .. })) => Err(e.message),
+                Ok(Ok(Message::Response { result, .. })) => Ok(result.unwrap_or_default()),
+                Ok(_) => Err("connection closed".to_string()),
+                Err(_) => Err("context deadline exceeded".to_string()),
+            },
+        };
+        lock(&self.outgoing).remove(&n);
+        self.busy_add(-1);
+        out
     }
 
     /// `assertServerInitiatedRequestAllowed`.

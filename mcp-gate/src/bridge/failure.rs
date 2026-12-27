@@ -29,6 +29,10 @@ pub(crate) enum Fail {
     Rpc(RpcError),
     /// The gate's own plain error (the default branch).
     Gate(String),
+    /// R8 (deny-side, Rust only): the upstream's `nextCursor` couldn't be
+    /// wrapped (no key, or the envelope would pass its size bound): the
+    /// answer is refused, logged `deny:cursor`.
+    Cursor(RpcError),
 }
 
 impl Fail {
@@ -81,7 +85,7 @@ impl Fail {
                 e.message.clone()
             }
             Fail::Ann(AnnotationError::TooManyPages) => "too many tool pages".to_string(),
-            Fail::Rpc(e) => crate::mcpsdk::protocol::quote_clipped(&e.message),
+            Fail::Rpc(e) | Fail::Cursor(e) => crate::mcpsdk::protocol::quote_clipped(&e.message),
             Fail::Gate(t) => t.clone(),
             Fail::Link(LinkError::Client(e))
             | Fail::Client(e)
@@ -91,6 +95,28 @@ impl Fail {
 }
 
 impl Bridge {
+    /// I3 (deny-side: Go has no such pool): a response found no room in
+    /// the gate-wide pool. `deny:result_budget`; a tools/call answers an
+    /// isError result, other methods -32603, with the fixed text; the
+    /// session is dropped as for a result too large (its stream was cut).
+    pub(crate) fn result_budget(
+        &self,
+        ev: &mut Event,
+        method: &str,
+        l: &Link,
+        cs: Option<&ClientSession>,
+    ) -> HandlerResult {
+        ev.decision = "deny:result_budget".to_string();
+        if let Some(cs) = cs {
+            l.broken(cs);
+        }
+        let text = super::identity::ERR_RESULT_BUDGET;
+        if method == "tools/call" {
+            return Ok(Some(ServerResult::CallTool(is_error_result(text))));
+        }
+        Err(rpc_error(CODE_INTERNAL, text))
+    }
+
     /// `failure`.
     pub(crate) fn failure(
         &self,
@@ -101,6 +127,12 @@ impl Bridge {
         cs: Option<&ClientSession>,
         err: Fail,
     ) -> HandlerResult {
+        if let Fail::Cursor(e) = err {
+            // R8: the upstream answered (its status stays); the answer
+            // isn't passed on.
+            ev.decision = "deny:cursor".to_string();
+            return Err(e);
+        }
         if err.is_tools_cache() {
             // R15 (deny-only): the session stays (not `l.broken`).
             ev.decision = "deny:tools_cache".to_string();
@@ -135,6 +167,9 @@ impl Bridge {
             ev.decision = "deny:too_large".to_string();
             broken(cs);
             return Err(rpc_error(CODE_INTERNAL, "result too large"));
+        }
+        if l.take_result_budget() {
+            return self.result_budget(ev, method, l, cs);
         }
         if err.is_deadline() {
             ev.decision = "deny:timeout".to_string();

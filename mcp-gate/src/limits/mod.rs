@@ -7,8 +7,9 @@
 //!   confirmation and per-minute mint budgets. The values are read from
 //!   the current snapshot on every call; a refusal consumes nothing.
 //! - [`retry_after`] = gate.go's `retryAfter` (the 429's `Retry-After`).
-//! - [`inflight::InFlight`]: 6 POSTs per person, a 512 MiB body budget at
-//!   3× each body (minimum 64 KiB), a 2 s wait.
+//! - [`inflight::InFlight`]: 6 POSTs per person, 3× each body (minimum
+//!   64 KiB) charged to the gate-wide 896 MiB [`inflight::Pool`] that the
+//!   bridge's decoded results share (I3), a 2 s wait.
 //!
 //! The clock is read under the lock, as Go reads `l.now()` there, so each
 //! window stays in time order. Pinned by `tests/vectors/oracle/
@@ -24,7 +25,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::config::{
     self, FIXED_MAX_REQUEST_BYTES, FIXED_MAX_RESULT_BYTES, FIXED_UPSTREAM_TIMEOUT_S,
 };
-pub use inflight::{charge, request_charge, Charge, InFlight, InFlightRefusal};
+pub use inflight::{
+    charge, request_charge, Charge, InFlight, InFlightRefusal, Pool, PoolLease, POOL_BYTES,
+    RESULT_FACTOR,
+};
 use rate::{sub, Duration, Nanos};
 use window::Window;
 

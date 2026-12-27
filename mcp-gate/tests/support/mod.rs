@@ -15,6 +15,8 @@
 )]
 
 pub mod fake_companion;
+pub mod fake_hub;
+pub mod jwks;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -293,6 +295,8 @@ impl Harness {
             extra: o.extra.clone(),
             set_cookies: Arc::default(),
             session_ids: Arc::default(),
+            statuses: Arc::default(),
+            exchanges: Arc::default(),
         });
         let tr = Transport::with_round_trip(&format!("http://{}/mcp", self.addr), rt.clone(), 0)
             .max_retries(-1);
@@ -336,6 +340,75 @@ pub struct ClientRt {
     extra: Vec<(String, String)>,
     pub set_cookies: Arc<Mutex<Vec<String>>>,
     pub session_ids: Arc<Mutex<Vec<String>>>,
+    /// Every answer's (HTTP method, status), in order.
+    pub statuses: Arc<Mutex<Vec<(String, u16)>>>,
+    /// Every exchange: the request body and the answer's bytes the client
+    /// read (oracle_transcript_test.go's `otTee`).
+    pub exchanges: Arc<Mutex<Vec<Arc<Exchange>>>>,
+}
+
+pub struct Exchange {
+    pub req: String,
+    pub ct: String,
+    pub resp: Mutex<Vec<u8>>,
+}
+
+struct NoBody;
+
+impl mcp_gate::mcpsdk::streamable_client::RtBody for NoBody {
+    fn next_chunk(
+        &mut self,
+        _deadline: Option<Instant>,
+    ) -> BoxFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, goclient::ClientError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+struct TeeBody {
+    inner: Box<dyn mcp_gate::mcpsdk::streamable_client::RtBody>,
+    x: Arc<Exchange>,
+}
+
+impl mcp_gate::mcpsdk::streamable_client::RtBody for TeeBody {
+    fn next_chunk(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> BoxFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, goclient::ClientError>> {
+        Box::pin(async move {
+            let r = self.inner.next_chunk(deadline).await;
+            if let Ok(Some(b)) = &r {
+                self.x.resp.lock().unwrap().extend_from_slice(b);
+            }
+            r
+        })
+    }
+
+    fn take_lease(&mut self) -> Option<mcp_gate::mcpsdk::streamable_client::Lease> {
+        self.inner.take_lease()
+    }
+}
+
+impl ClientRt {
+    /// `otTee.calls`: the answers to the tools/call POSTs, as messages (an
+    /// SSE answer's data payloads, a JSON answer's body).
+    pub fn tool_calls(&self) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        for x in self.exchanges.lock().unwrap().iter() {
+            if !x.req.contains(r#""method":"tools/call""#) {
+                continue;
+            }
+            let body = String::from_utf8_lossy(&x.resp.lock().unwrap()).into_owned();
+            let msgs = if x.ct.starts_with("text/event-stream") {
+                body.lines()
+                    .filter_map(|l| l.strip_prefix("data: ").map(str::to_string))
+                    .collect()
+            } else {
+                vec![body.strip_suffix('\n').unwrap_or(&body).to_string()]
+            };
+            out.push(msgs);
+        }
+        out
+    }
 }
 
 impl RoundTrip for ClientRt {
@@ -360,11 +433,28 @@ impl RoundTrip for ClientRt {
             }
             req.header.add(k.as_bytes(), v.as_bytes());
         }
+        let req_body = match &req.body {
+            goclient::Body::InMemory(b)
+            | goclient::Body::Opaque(b)
+            | goclient::Body::Unknown(b) => String::from_utf8_lossy(b).into_owned(),
+            goclient::Body::None => String::new(),
+        };
         let fut = RoundTrip::round_trip(&self.http, method, req, deadline);
         let (c2, s2) = (self.set_cookies.clone(), self.session_ids.clone());
+        let st2 = self.statuses.clone();
+        let ex2 = self.exchanges.clone();
         Box::pin(async move {
-            let r = fut.await;
-            if let Ok(resp) = &r {
+            let mut r = fut.await;
+            if let Ok(resp) = &mut r {
+                let x = Arc::new(Exchange {
+                    req: req_body,
+                    ct: String::from_utf8_lossy(resp.header.get(b"Content-Type")).into_owned(),
+                    resp: Mutex::default(),
+                });
+                ex2.lock().unwrap().push(x.clone());
+                let inner = std::mem::replace(&mut resp.body, Box::new(NoBody));
+                resp.body = Box::new(TeeBody { inner, x });
+                st2.lock().unwrap().push((method.to_string(), resp.status));
                 for v in resp.header.values(b"Set-Cookie") {
                     c2.lock()
                         .unwrap()

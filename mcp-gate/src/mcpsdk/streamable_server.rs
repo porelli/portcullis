@@ -965,6 +965,7 @@ impl Handler {
             request_id: Id::None,
             header_version: header_version.clone(),
             log_level: String::new(),
+            keep: Default::default(),
         };
         if post.calls.is_empty() {
             for m in post.incoming {

@@ -71,6 +71,8 @@ fn transport(
         too_large: Some(Arc::new(move || {
             exceed.fetch_add(1, Ordering::SeqCst);
         })),
+        pool: None,
+        busy: None,
     })
 }
 
@@ -741,6 +743,8 @@ async fn mint_first_of_64_cancels_63_still_served() {
         now: Arc::new(|| Time::from_unix(NOW, 0)),
         max_bytes: 0,
         too_large: None,
+        pool: None,
+        busy: None,
     });
     let tr1 = tr.clone();
     let first = tokio::spawn(async move {

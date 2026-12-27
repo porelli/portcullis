@@ -66,7 +66,7 @@ use super::server::{
     META_KEY_CLIENT_INFO, META_KEY_PROTOCOL_VERSION, META_KEY_SERVER_INFO, MISSING_PARAMS_OK,
     NOTIFICATION, V20241105, V20250326, V20250618, V20251125, V20260728,
 };
-use super::streamable_client::{self, Incoming, StreamConn, Transport};
+use super::streamable_client::{self, Incoming, Keep, Lease, StreamConn, Transport};
 
 /// `supportedProtocolVersions`, newest first.
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] =
@@ -420,9 +420,18 @@ pub struct Ctx {
     deadline: Option<Instant>,
     header_version: Option<String>,
     tool: Option<Arc<Tool>>,
+    /// I3: where the charges of the results this context's calls decode
+    /// are kept (the bridge's: the downstream request's).
+    keep: Option<Keep>,
 }
 
 impl Ctx {
+    /// The context whose calls keep their results' charges in `k`.
+    pub fn with_keep(mut self, k: Keep) -> Ctx {
+        self.keep = Some(k);
+        self
+    }
+
     /// `context.Background()`.
     pub fn background() -> Ctx {
         Ctx::default()
@@ -457,6 +466,7 @@ impl Ctx {
             deadline: None,
             header_version: self.header_version.clone(),
             tool: self.tool.clone(),
+            keep: self.keep.clone(),
         }
     }
 
@@ -1067,6 +1077,9 @@ struct State {
     closer_used: bool,
     close_err: Option<ClientError>,
     outgoing: HashMap<i64, oneshot::Sender<CallResult>>,
+    /// I3: where an outgoing call's answer's charge goes (its context's
+    /// [`Keep`]); a call without one drops the charge at once.
+    outgoing_keep: HashMap<i64, Keep>,
     outgoing_notifications: i64,
     incoming: i64,
     incoming_by_id: HashMap<Id, CancelCtx>,
@@ -1200,11 +1213,15 @@ impl Conn {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             .wrapping_add(1);
         let (tx, rx) = oneshot::channel();
+        let keep = ctx.keep.clone();
         let refused = self
             .update(|s| match s.shutting_down() {
                 Some(e) => Err((tx, e)),
                 None => {
                     s.outgoing.insert(id, tx);
+                    if let Some(k) = keep {
+                        s.outgoing_keep.insert(id, k);
+                    }
                     Ok(())
                 }
             })
@@ -1227,6 +1244,7 @@ impl Conn {
     /// `Retire`.
     async fn retire(&self, id: i64, err: ClientError) {
         self.update(|s| {
+            s.outgoing_keep.remove(&id);
             if let Some(tx) = s.outgoing.remove(&id) {
                 let _ = tx.send(Err(err));
             }
@@ -2052,15 +2070,19 @@ impl SessionInner {
     async fn read_incoming(self: Arc<Self>) {
         let err = loop {
             match self.conn.t.read().await {
-                Ok(Incoming::Msg(Message::Request { id, method, params })) => {
+                Ok(Incoming::Msg(Message::Request { id, method, params }, lease)) => {
                     self.accept_request(id, method, params).await;
+                    // I3 n1: a request (an elicitation, a notification)
+                    // never becomes a result: its charge ends once it is
+                    // dispatched.
+                    drop(lease);
                 }
-                Ok(Incoming::Msg(Message::Response { id, result, error })) => {
+                Ok(Incoming::Msg(Message::Response { id, result, error }, lease)) => {
                     let r = match error {
                         Some(we) => Err(ClientError::wire(we)),
                         None => Ok(result.unwrap_or_else(|| b"null".to_vec())),
                     };
-                    self.answer(&id, r).await;
+                    self.answer_leased(&id, r, lease).await;
                 }
                 Ok(Incoming::Fail { id, err }) => self.answer(&id, Err(err)).await,
                 Err(e) => break e,
@@ -2070,6 +2092,7 @@ impl SessionInner {
             .update(|s| {
                 s.reading = false;
                 s.read_err = Some(err.clone());
+                s.outgoing_keep.clear();
                 for (_, tx) in s.outgoing.drain() {
                     let _ = tx.send(Err(ClientError::wrap2(
                         ClientError::conn_closing(),
@@ -2084,11 +2107,22 @@ impl SessionInner {
     }
 
     async fn answer(&self, id: &Id, r: CallResult) {
+        self.answer_leased(id, r, None).await;
+    }
+
+    /// The answer, with its I3 charge handed to the call's [`Keep`] (kept
+    /// until the call's own answer downstream is written); an answer no
+    /// call waits for drops it at once.
+    async fn answer_leased(&self, id: &Id, r: CallResult, lease: Option<Lease>) {
         let Id::Int(n) = id else { return };
         let n = *n;
         self.conn
             .update(|s| {
+                let keep = s.outgoing_keep.remove(&n);
                 if let Some(tx) = s.outgoing.remove(&n) {
+                    if let (Some(k), Some(l)) = (keep, lease) {
+                        k.push(l);
+                    }
                     let _ = tx.send(r);
                 }
             })

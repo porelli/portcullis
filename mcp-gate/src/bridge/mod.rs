@@ -91,7 +91,6 @@ impl Event {
 }
 
 /// `Call`: a tools/call that needs a confirmation (§15.6).
-#[derive(Debug)]
 pub struct Call {
     pub user: String,
     pub client: String,
@@ -103,6 +102,25 @@ pub struct Call {
     /// The person's answer to the gate's own URL elicitation of this
     /// call's confirmation (a 2026-07-28 retry carrying the gate's state).
     pub elicited: Option<ElicitResult>,
+}
+
+impl std::fmt::Debug for Call {
+    // The elicitation answer is what the person typed: only its action
+    // in Debug (the arguments are CanonArgs', redacted too).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("user", &self.user)
+            .field("client", &self.client)
+            .field("resource", &self.resource)
+            .field("tool", &self.tool)
+            .field("args", &self.args)
+            .field("reason", &self.reason)
+            .field(
+                "elicited",
+                &self.elicited.as_ref().map(|e| e.action.as_str()),
+            )
+            .finish()
+    }
 }
 
 /// `Outcome`: a [`Confirmer`]'s decision. `proceed` only when a matching

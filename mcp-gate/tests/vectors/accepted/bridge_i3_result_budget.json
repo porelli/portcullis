@@ -1,0 +1,27 @@
+{
+  "class": "I3",
+  "what": "The gate-wide 896 MiB pool (limits::POOL_BYTES) that the downstream bodies (3x) and the decoded upstream results (28x, per JSON body or per SSE event, charged as the bytes arrive, never waiting) share. Go has no result budget: it decodes any answer within the result cap. A response that finds no room is cut with the text below (never a partial result), the session dropped as for a result too large; a tools/call answers an isError result, any other method -32603; decision deny:result_budget",
+  "test": "mcp-gate/tests/bridge_pool.rs result_budget_refusal_through_bridge",
+  "cases": [
+    {
+      "name": "tools/call result over the pool",
+      "go_allows": true,
+      "go": "the 200 KiB result relayed (allow, 200)",
+      "rust": {
+        "text": "Portcullis is busy with other large answers; try again in a moment",
+        "is_error": true,
+        "decision": "deny:result_budget"
+      }
+    },
+    {
+      "name": "tools/list result over the pool",
+      "go_allows": true,
+      "go": "the tools list (a 200 KiB description) relayed (allow, 200)",
+      "rust": {
+        "code": -32603,
+        "message": "Portcullis is busy with other large answers; try again in a moment",
+        "decision": "deny:result_budget"
+      }
+    }
+  ]
+}

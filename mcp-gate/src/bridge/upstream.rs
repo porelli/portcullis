@@ -21,6 +21,7 @@ use super::identity::{
 };
 use super::policy::{fold, url_elicitation_allowed, valid_tool_name};
 use crate::config::{Res, Resource, Snapshot, SUPPORTED_PROTOCOLS};
+use crate::limits::Pool;
 use crate::mcpsdk::client::{
     self, Client, ClientError, ClientOptions, ClientSession, Ctx, ElicitationCapabilities,
     ListParams, SUPPORTED_PROTOCOL_VERSIONS,
@@ -139,6 +140,9 @@ pub struct LinkDeps {
     /// transport keeps `max_result` from the link's creation). None =
     /// `max_result` and `timeout` above (tests).
     pub connect_limits: Option<Arc<dyn Fn() -> (u64, Duration) + Send + Sync>>,
+    /// I3: the gate-wide pool the responses are charged to (None = none,
+    /// tests).
+    pub pool: Option<Pool>,
 }
 
 /// Why [`Link::session`] has no session.
@@ -225,6 +229,8 @@ struct LinkInner {
     st: Mutex<State>,
     ann: Mutex<Ann>,
     too_large: Arc<AtomicBool>,
+    /// I3: a response through this link found no room in the pool.
+    result_busy: Arc<AtomicBool>,
     next_inflight: AtomicU64,
 }
 
@@ -263,7 +269,11 @@ impl Link {
     pub fn new(deps: LinkDeps, user: &str, res: &Res<'_>, ss: Option<Arc<dyn Downstream>>) -> Link {
         let too_large = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&too_large);
+        let result_busy = Arc::new(AtomicBool::new(false));
+        let busy = Arc::clone(&result_busy);
         let idt = IdentityTransport::new(TransportOpts {
+            pool: deps.pool.clone(),
+            busy: Some(Arc::new(move || busy.store(true, Ordering::SeqCst))),
             base: Arc::clone(&deps.base),
             snapshot: Arc::clone(&deps.snapshot),
             resource_url: res.url.clone(),
@@ -293,6 +303,7 @@ impl Link {
             }),
             ann: Mutex::new(Ann::default()),
             too_large,
+            result_busy,
             next_inflight: AtomicU64::new(1),
             deps,
         }))
@@ -318,6 +329,12 @@ impl Link {
     /// atomic step (a flag set meanwhile is never lost).
     pub fn take_too_large(&self) -> bool {
         self.0.too_large.swap(false, Ordering::SeqCst)
+    }
+
+    /// I3: whether a response through this link found no room in the
+    /// gate-wide pool since the last take (cleared in the same step).
+    pub fn take_result_budget(&self) -> bool {
+        self.0.result_busy.swap(false, Ordering::SeqCst)
     }
 
     /// When the link was last used.

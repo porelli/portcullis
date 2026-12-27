@@ -101,11 +101,17 @@ async fn session_id_of_other_person_404() {
             "the client saw the upstream's session id"
         );
     }
+    let seen = up.rec.headers.lock().unwrap().len();
     let (s, _, body) = raw_post(&h, "gitea.example.com", "bob", &cs.id(), "2025-11-25", LIST).await;
     assert_eq!(
         (s, body.as_str()),
         (404, "session not found\n"),
         "bob with alice's session"
+    );
+    assert_eq!(
+        up.rec.headers.lock().unwrap().len(),
+        seen,
+        "bob's 404 sent something upstream"
     );
     let (s, _, _) = raw_post(
         &h,
@@ -417,16 +423,23 @@ async fn sixteen_sessions_per_key_evicts_oldest() {
     call(&csb, "list_issues", None).await.unwrap();
 }
 
-/// Review Focus 5 (TestLeaverPooledSessionClosed + a call in flight): a
-/// person dropped from the population loses every session at the next
-/// reconcile and nothing of hers is allowed afterwards. A call already
-/// running when she leaves is Go's: Reconcile closes the link with
-/// go-sdk's graceful `ClientSession.Close` (jsonrpc2 waits for the
-/// outgoing call), so the call finishes and its answer (allow, 200)
-/// reaches her before her downstream session closes (checked against Go
-/// with a throwaway probe of bridge_test.go's harness on 2026-12-26:
-/// "reconcile took 3.0s", "err=<nil> text=HELD", "event allow status
-/// 200"); nothing newer gets through.
+/// Review Focus 5, the streaming case (TestLeaverPooledSessionClosed + a
+/// call in flight). Despite the name, Go does NOT cut a stream that is
+/// already answering, and neither does this: what it asserts is Go's
+/// behaviour. A person dropped from the population while her tools/call's
+/// SSE answer is held open by the companion:
+/// - Reconcile takes her links out of the maps at once and closes them
+///   with go-sdk's graceful `ClientSession.Close` (jsonrpc2 waits for the
+///   outgoing call), so Reconcile waits for the call;
+/// - the in-flight answer finishes, reaches her and is logged allow 200;
+/// - after the cut the companion sees nothing of hers but the DELETEs of
+///   the closed links (the recorder, by her credential);
+/// - every later request of hers is refused (403 at the resource, the
+///   client's call fails) and nothing of hers is logged allow.
+/// Checked against Go with throwaway probes of bridge_test.go's harness
+/// (2026-12-26): "reconcile took 3.0s", "err=<nil> text=HELD", "event
+/// allow status 200", then one DELETE and no other upstream request.
+/// The elicitation-wait case is `leaver_mid_elicitation_cut`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaver_mid_stream_cut() {
     let started = Arc::new(AtomicUsize::new(0));
@@ -465,6 +478,7 @@ async fn leaver_mid_stream_cut() {
     let cs2 = cs.clone();
     let inflight = tokio::spawn(async move { call(&cs2, "hold", None).await });
     assert!(eventually(5, || started.load(Ordering::SeqCst) == 1).await);
+    let alice_at_cut = up.rec.methods_of(ALICE_TOKEN).len();
     h.store(snapshot(
         |f| {
             let g = res_mut(f, "gitea");
@@ -518,9 +532,150 @@ async fn leaver_mid_stream_cut() {
             assert_ne!(e.decision, "allow", "{e:?}");
         }
     }
+    let after: Vec<String> = up.rec.methods_of(ALICE_TOKEN)[alice_at_cut..].to_vec();
+    assert!(
+        !after.is_empty() && after.iter().all(|m| m == "DELETE"),
+        "alice's upstream requests after the cut: {after:?}"
+    );
     call(&csb, "list_issues", None).await.unwrap();
     h.bridge.drop_user("bob").await;
     assert_eq!(h.bridge.live_pooled("bob"), 0);
+}
+
+/// Review Focus 5, the elicitation-wait case: a 2025-11-25 companion's
+/// tools/call waits on an `elicitation/create` the gate passed to the
+/// person, and she leaves the population while she is being asked. What
+/// Go does (throwaway probe of bridge_test.go's harness, 2026-12-26):
+/// her answer POST is refused 403 by ServeResource (her client: "sending
+/// jsonrpc response #1: Forbidden"), the companion receives nothing more
+/// of hers (no elicitation answer, no DELETE, no new request), its Elicit
+/// never returns, Reconcile stays blocked in the graceful close (still
+/// running after 80 s) and no tools/call line is logged. The test pins
+/// the observable parts with bounded waits: the 403, nothing of hers
+/// upstream after the cut, the companion never got an answer, no allow
+/// of hers, and Reconcile still waiting (it is aborted at the end).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaver_mid_elicitation_cut() {
+    let outcome: Arc<Mutex<Option<String>>> = Arc::default();
+    let o2 = outcome.clone();
+    let up = fake_companion::start(&["2025-11-25"], move |_, s| {
+        let ask: ToolHandler = Arc::new(move |ctx, req| -> BoxFuture<_> {
+            let o3 = o2.clone();
+            Box::pin(async move {
+                let p = ElicitParams {
+                    message: "name?".to_string(),
+                    requested_schema: any(
+                        r#"{"type":"object","properties":{"name":{"type":"string"}}}"#,
+                    ),
+                    ..ElicitParams::default()
+                };
+                let r = req.session.elicit(&ctx, &p, Duration::from_secs(600)).await;
+                let got = match r {
+                    Ok(r) => r.action,
+                    Err(_) => "error".to_string(),
+                };
+                *o3.lock().unwrap() = Some(got.clone());
+                Ok(text_result(&format!("ELICITED {got}")))
+            })
+        });
+        s.add_tool(tool("ask"), Some(ask)).unwrap();
+    })
+    .await;
+    let h = Harness::new(snapshot(|_| {}, true), &[(GITEA_UP, up.port)], |_| {}).await;
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let (s2, a2) = (seen.clone(), answer.clone());
+    let eh: ElicitationHandler = Arc::new(move |_ctx, p| {
+        s2.lock().unwrap().push(format!("elicit:{}", p.message));
+        let a3 = a2.clone();
+        Box::pin(async move {
+            a3.notified().await;
+            let mut c = BTreeMap::new();
+            c.insert("name".to_string(), any(r#""Al""#));
+            Ok(ElicitResult {
+                action: "accept".to_string(),
+                content: gocompat::json::GoMap(Some(c)),
+                ..ElicitResult::default()
+            })
+        })
+    });
+    let (cs, rt) = h
+        .connect(
+            "alice",
+            ClientOpts {
+                version: "2025-11-25".to_string(),
+                opts: Some(ClientOptions {
+                    elicitation_handler: Some(eh),
+                    ..ClientOptions::default()
+                }),
+                ..ClientOpts::default()
+            },
+        )
+        .await;
+    call(&cs, "list_issues", None).await.unwrap();
+    let (csb, _) = h.connect("bob", v("2025-11-25")).await;
+    call(&csb, "list_issues", None).await.unwrap();
+
+    let cs2 = cs.clone();
+    let inflight = tokio::spawn(async move {
+        cs2.call_tool(
+            &mcp_gate::mcpsdk::client::Ctx::background().with_timeout(Duration::from_secs(120)),
+            &CallToolParams {
+                name: "ask".to_string(),
+                ..CallToolParams::default()
+            },
+        )
+        .await
+    });
+    assert!(eventually(5, || !seen.lock().unwrap().is_empty()).await);
+    assert_eq!(*seen.lock().unwrap(), vec!["elicit:name?".to_string()]);
+    let alice_at_cut = up.rec.methods_of(ALICE_TOKEN).len();
+    h.store(snapshot(
+        |f| {
+            let g = res_mut(f, "gitea");
+            g["population"] = serde_json::json!(["bob"]);
+            g["expiring"] = serde_json::json!({});
+        },
+        true,
+    ));
+    let b2 = h.bridge.clone();
+    let rec = tokio::spawn(async move { b2.reconcile().await });
+    assert!(eventually(5, || h.bridge.live_pooled("alice") == 0).await);
+    let posts_before = rt.statuses.lock().unwrap().len();
+    answer.notify_one();
+    // Her answer POST is refused at the resource.
+    assert!(
+        eventually(5, || rt.statuses.lock().unwrap()[posts_before..]
+            .iter()
+            .any(|(m, s)| m == "POST" && *s == 403))
+        .await,
+        "her answer wasn't refused 403: {:?}",
+        rt.statuses.lock().unwrap()
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after: Vec<String> = up.rec.methods_of(ALICE_TOKEN)[alice_at_cut..].to_vec();
+    assert!(
+        after.is_empty(),
+        "alice's upstream requests after the cut: {after:?}"
+    );
+    assert_ne!(
+        outcome.lock().unwrap().as_deref(),
+        Some("accept"),
+        "her answer reached the companion"
+    );
+    assert!(
+        !rec.is_finished(),
+        "Reconcile didn't wait for the call (Go's blocks)"
+    );
+    for e in h.event_list() {
+        if e.user == "alice" && e.tool == "ask" {
+            assert_ne!(e.decision, "allow", "{e:?}");
+        }
+    }
+    // Bob is untouched.
+    call(&csb, "list_issues", None).await.unwrap();
+    rec.abort();
+    inflight.abort();
 }
 
 /// Stress: calls racing population flips and reconciles never deadlock,
@@ -1104,6 +1259,199 @@ async fn mint_refusals_through_gate() {
     for e in h.event_list() {
         assert_eq!(e.upstream_status, 0);
     }
+}
+
+/// TestMintWaitSharedPerPerson's minter: every mint waits for the release,
+/// then publishes bob's credential (a snapshot with it) and succeeds.
+struct HeldMinter {
+    calls: AtomicUsize,
+    release: tokio::sync::watch::Receiver<bool>,
+    /// The harness's snapshot cell (set once the harness exists).
+    sn: std::sync::OnceLock<Arc<Mutex<Option<Arc<mcp_gate::config::Snapshot>>>>>,
+}
+
+impl Minter for HeldMinter {
+    fn mint(
+        &self,
+        _resource: &str,
+        _user: &str,
+        _deadline: tokio::time::Instant,
+    ) -> RtFuture<'static, Result<(), MintError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut rx = self.release.clone();
+        let sn = self.sn.get().cloned().expect("the harness's snapshot");
+        Box::pin(async move {
+            let _ = rx.wait_for(|r| *r).await;
+            *sn.lock().unwrap() = Some(Arc::new(snapshot(|_| {}, true)));
+            Ok(())
+        })
+    }
+}
+
+/// TestMintWaitSharedPerPerson: four concurrent first requests of a
+/// person without a credential share one mint, through `Bridge::upstream`
+/// and through four client sessions at once; all of them then succeed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mint_wait_shared_per_person() {
+    for through_sessions in [false, true] {
+        let up = fake_companion::start(&[], |_, _| {}).await;
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let m = Arc::new(HeldMinter {
+            calls: AtomicUsize::new(0),
+            release: rx,
+            sn: std::sync::OnceLock::new(),
+        });
+        let m2: Arc<dyn Minter> = m.clone();
+        let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
+            c.minter = Some(m2);
+        })
+        .await;
+        let _ = m.sn.set(h.sn.clone());
+        let mut tasks = Vec::new();
+        if through_sessions {
+            for _ in 0..4 {
+                let (cs, _) = h.connect("bob", v("2025-11-25")).await;
+                tasks.push(tokio::spawn(async move {
+                    call(&cs, "list_issues", None)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.text())
+                }));
+            }
+        } else {
+            let res = {
+                let s = h.sn.lock().unwrap().clone().unwrap();
+                s.resource("gitea.example.com", "/mcp").unwrap().r.clone()
+            };
+            for _ in 0..4 {
+                let (b, res) = (h.bridge.clone(), res.clone());
+                tasks.push(tokio::spawn(async move {
+                    let cs = b
+                        .upstream(&ctx10(), "bob", &res)
+                        .await
+                        .map_err(|e| e.text())?;
+                    cs.list_tools(&ctx10(), &Default::default())
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.text())
+                }));
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tx.send(true).unwrap();
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+        assert_eq!(
+            m.calls.load(Ordering::SeqCst),
+            1,
+            "mints for 4 concurrent requests (sessions: {through_sessions})"
+        );
+    }
+}
+
+/// The real `HubMinter` and `hubapi::Client` against tests/support's fake
+/// Hub: a 409 no_account is deny:no_account with Go's text and nothing
+/// sent upstream; a 200 whose credential lands in the file lets the call
+/// through with bob's own token. Each mint is one POST
+/// /internal/credentials with the gate's secret and `{resource, user}`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_minter_through_gate() {
+    use mcp_gate::bridge::identity::HubMinter;
+    use mcp_gate::limits::Limits;
+    use support::fake_hub::FakeHub;
+    let up = fake_companion::start(&[], |_, _| {}).await;
+    let hub = FakeHub::start().await;
+    let m: Arc<dyn Minter> = Arc::new(HubMinter::new(
+        Arc::new(hub.client()),
+        Arc::new(Limits::new(None, None)),
+    ));
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
+        c.minter = Some(m);
+    })
+    .await;
+    let (cs, _) = h.connect("bob", v("2025-11-25")).await;
+    hub.set(|_, _| {
+        (
+            409,
+            r#"{"code":"no_account","app_url":"https://gitea.example.com"}"#.to_string(),
+        )
+    });
+    let e = call(&cs, "list_issues", None).await.unwrap_err();
+    assert!(
+        e.text().contains(
+            "Open Gitea (https://gitea.example.com) in your browser once, then try again"
+        ),
+        "{}",
+        e.text()
+    );
+    assert!(up.rec.headers.lock().unwrap().is_empty());
+    hub.set(|_, _| (200, r#"{"id":"8"}"#.to_string()));
+    let sn = h.sn.clone();
+    hub.after(move || *sn.lock().unwrap() = Some(Arc::new(snapshot(|_| {}, true))));
+    let r = call(&cs, "list_issues", None).await.unwrap();
+    assert_eq!(result_text(&r), "ok list_issues");
+    let want = format!("token {}", support::BOB_TOKEN).into_bytes();
+    assert!(up
+        .rec
+        .headers
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, hd)| hd.values(b"Authorization") == [want.clone()]));
+    let reqs = hub.requests();
+    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    for (path, body, authed) in reqs {
+        assert_eq!(path, "/internal/credentials");
+        assert!(authed, "the gate's secret");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            format!(r#"{{"resource":"{GITEA_URL}","user":"bob"}}"#)
+        );
+    }
+    assert_eq!(h.decisions("tools/call"), ["deny:no_account", "allow"]);
+}
+
+/// tests/support's JWKS fixture: the served document parses as the gate's
+/// key set and a token it signs verifies under it (and fails once
+/// tampered).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn jwks_fixture_verifies() {
+    use mcp_gate::jose;
+    let j = support::jwks::Jwks::start().await;
+    let http = gocompat::http::client::Client::new(gocompat::http::client::ClientConfig::default());
+    let resp = http
+        .send(
+            gocompat::http::client::Request {
+                method: "GET",
+                url: gocompat::url::parse(j.url().as_bytes()).unwrap(),
+                host: Vec::new(),
+                header: gocompat::http::Header::default(),
+                secret_header: Vec::new(),
+                body: gocompat::http::client::Body::None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    let mut body = Vec::new();
+    let mut b = resp.body;
+    while let Some(c) = b.next_chunk(None).await.unwrap() {
+        body.extend_from_slice(&c);
+    }
+    assert_eq!(body, support::jwks::document());
+    assert_eq!(j.fetches.load(Ordering::SeqCst), 1);
+    let set = jose::parse_jwks(&body).unwrap();
+    let claims = r#"{"iss":"https://auth.example.com/realms/portcullis","sub":"s","aud":"mcp"}"#;
+    let tok = j.token(claims);
+    let jws = jose::parse_compact(tok.as_bytes()).unwrap();
+    assert_eq!(jose::verify(&jws, &set).unwrap(), claims.as_bytes());
+    let mut bad = tok.into_bytes();
+    let i = bad.len() - 3;
+    bad[i] = if bad[i] == b'A' { b'B' } else { b'A' };
+    let jws = jose::parse_compact(&bad).unwrap();
+    assert!(jose::verify(&jws, &set).is_err());
 }
 
 /// TestEventRequestID: every forwarded event names the HTTP request it

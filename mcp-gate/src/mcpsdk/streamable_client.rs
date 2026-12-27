@@ -104,6 +104,62 @@ pub trait RtBody: Send {
         &mut self,
         deadline: Option<Instant>,
     ) -> BoxFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, HttpError>>;
+
+    /// I3: the memory charge of the next message read from this body (a
+    /// JSON body: the whole body; SSE: the oldest event finished so far,
+    /// or, once the body ended, what is left). The client hands it on
+    /// with the decoded message; `None` = nothing charged.
+    fn take_lease(&mut self) -> Option<Lease> {
+        None
+    }
+}
+
+/// A memory charge that lives as long as the value it covers (I3).
+pub type Lease = Box<dyn std::any::Any + Send + Sync>;
+
+/// Charges kept until a request's answer is written (I3): the server's
+/// handler context holds one per request; a client call's context may
+/// name one, and the leases of the results it decodes go into it.
+#[derive(Clone, Default)]
+pub struct Keep(Arc<Mutex<Vec<Lease>>>);
+
+impl std::fmt::Debug for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keep")
+    }
+}
+
+impl Keep {
+    /// Keeps `l` until every clone of this Keep is dropped (or
+    /// [`Keep::release`]).
+    pub fn push(&self, l: Lease) {
+        match self.0.lock() {
+            Ok(mut g) => g.push(l),
+            Err(p) => p.into_inner().push(l),
+        }
+    }
+
+    /// Drops every lease kept so far.
+    pub fn release(&self) {
+        let v = match self.0.lock() {
+            Ok(mut g) => std::mem::take(&mut *g),
+            Err(p) => std::mem::take(&mut *p.into_inner()),
+        };
+        drop(v);
+    }
+
+    /// How many leases are kept (tests).
+    pub fn len(&self) -> usize {
+        match self.0.lock() {
+            Ok(g) => g.len(),
+            Err(p) => p.into_inner().len(),
+        }
+    }
+
+    /// No lease kept.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 impl RtBody for BodyStream {
@@ -233,8 +289,12 @@ impl Transport {
 /// What the reader gets: a decoded message, or a call failed by the
 /// transport (`failCall`: a Response whose Error is any Go error).
 pub(crate) enum Incoming {
-    Msg(Message),
-    Fail { id: Id, err: ClientError },
+    /// With its I3 charge ([`RtBody::take_lease`]).
+    Msg(Message, Option<Lease>),
+    Fail {
+        id: Id,
+        err: ClientError,
+    },
 }
 
 #[derive(Default)]
@@ -710,6 +770,7 @@ impl StreamConn {
                 return;
             }
         };
+        let lease = resp.body.take_lease();
         drop(resp);
         let msg = match jsonrpc::decode_message(&body) {
             Ok(m) => m,
@@ -729,7 +790,7 @@ impl StreamConn {
         tokio::select! {
             biased;
             () = self.done.done() => {}
-            _ = self.incoming_tx.send(Incoming::Msg(msg)) => {}
+            _ = self.incoming_tx.send(Incoming::Msg(msg, lease)) => {}
         }
     }
 
@@ -926,6 +987,9 @@ impl StreamConn {
                 }
             };
             for ev in events {
+                // I3: this event's charge; dropped below with any event
+                // that carries no message (n1).
+                let lease = resp.body.take_lease();
                 let evt = match ev {
                     Ok(e) => e,
                     Err(e) => {
@@ -972,7 +1036,7 @@ impl StreamConn {
                 tokio::select! {
                     biased;
                     () = self.done.done() => return (Vec::new(), 0, true),
-                    r = self.incoming_tx.send(Incoming::Msg(msg)) => {
+                    r = self.incoming_tx.send(Incoming::Msg(msg, lease)) => {
                         if r.is_err() {
                             return (Vec::new(), 0, true);
                         }

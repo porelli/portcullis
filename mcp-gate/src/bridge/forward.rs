@@ -258,9 +258,18 @@ impl Bridge {
                 &format!("you no longer have access to {}", r.label),
             ));
         }
+        let ss = Arc::clone(&req.session);
+        // The aggregate uses the pooled link: one aggregate session reaches
+        // many upstreams.
+        let lss = (rt.via != "aggregate").then_some(&ss);
+        let l = self.link_for(k, &r, lss);
+        let _leave = l.enter(ctx, &ev.client, &ev.request_id);
+
         // R8 (deny-only): a direct list request's cursor must be one this
         // process issued for this method, person, session and upstream;
-        // refused before anything is sent (or minted). Never echoed.
+        // refused before anything is sent (or minted). Never echoed. The
+        // link is made first, as Go's linkFor makes it (it connects
+        // lazily: nothing goes upstream).
         let mut cursors = None;
         if rt.via == "direct" && LIST_METHODS.contains(&method) {
             let mut c = Cursors {
@@ -279,12 +288,6 @@ impl Bridge {
             }
             cursors = Some(c);
         }
-        let ss = Arc::clone(&req.session);
-        // The aggregate uses the pooled link: one aggregate session reaches
-        // many upstreams.
-        let lss = (rt.via != "aggregate").then_some(&ss);
-        let l = self.link_for(k, &r, lss);
-        let _leave = l.enter(ctx, &ev.client, &ev.request_id);
 
         // Policy first for tools/call: a refused call never needs the
         // upstream.
@@ -344,7 +347,9 @@ impl Bridge {
 
         // Upstream calls get the downstream's cancellation but none of its
         // values (`detach`).
-        let uctx = ClientCtx::from_cancel(ctx.cancel.clone());
+        // I3: the results' charges are kept with the downstream request
+        // until its answer is written.
+        let uctx = ClientCtx::from_cancel(ctx.cancel.clone()).with_keep(ctx.keep.clone());
         let res: Resource = r.r.clone();
         drop(sn);
         let cs = match l.session(&uctx).await {
@@ -369,6 +374,9 @@ impl Bridge {
             )
             .await
         {
+            // I3: a response that found no room in the pool on the way
+            // (a resumed stream may still have answered) is refused.
+            Ok(_) if l.take_result_budget() => self.result_budget(ev, method, &l, Some(&cs)),
             Ok(out) => Ok(Some(out)),
             Err(f) => self.failure(ev, method, &res, &l, Some(&cs), f),
         }

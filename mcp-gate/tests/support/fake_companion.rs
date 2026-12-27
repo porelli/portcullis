@@ -53,6 +53,19 @@ impl Rec {
             .count()
     }
 
+    /// The HTTP methods of every request carrying `Authorization: token
+    /// <token>` (one person's app_token requests), in order.
+    pub fn methods_of(&self, token: &str) -> Vec<String> {
+        let want = format!("token {token}").into_bytes();
+        self.headers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, h)| h.values(b"Authorization").contains(&want))
+            .map(|(m, _)| m.clone())
+            .collect()
+    }
+
     pub fn called(&self) -> Vec<String> {
         self.calls
             .lock()

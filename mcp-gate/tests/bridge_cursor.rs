@@ -113,6 +113,16 @@ fn r8_pin_matches_the_checks() {
             serde_json::json!({"code": -32602, "message_prefix": "cursor ", "decision": "deny:cursor", "upstream_status": 0})
         );
     }
+    assert_eq!(v["band"]["go_allows"], true);
+    assert_eq!(
+        v["band"]["rust"],
+        serde_json::json!({"status": 413, "client_text_contains": "Request Entity Too Large", "upstream_requests": 0})
+    );
+    assert_eq!(v["no_key"]["go_allows"], true);
+    assert_eq!(
+        v["no_key"]["rust"],
+        serde_json::json!({"code": -32603, "message": "Portcullis is busy; try again", "decision": "deny:cursor", "upstream_status": 200})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -215,5 +225,102 @@ async fn r8_cursor_envelope_through_bridge() {
     // Never echoed into a log line.
     for l in h.log_lines().iter().chain(other.log_lines().iter()) {
         assert!(!l.contains("up:"), "{l}");
+    }
+}
+
+/// R8's cost band (I2, accepted/bridge_r8_cursor.json `band`): an
+/// upstream `nextCursor` of 7 MiB (in the band above 6,291,423 bytes) is
+/// relayed wrapped, but its envelope is over the 8 MiB request cap, so
+/// sending it back is refused and nothing reaches the companion. Go
+/// relays the bare 7 MiB cursor, whose request still fits under 8 MiB,
+/// and forwards it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r8_cursor_band_6_to_8_mib() {
+    use mcp_gate::mcpsdk::cursor::envelope::{MAX_ENVELOPE_LEN, OVERHEAD};
+    const INNER: usize = 7 << 20;
+    let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let s2 = seen.clone();
+    let up = fake_companion::start_with(&["2025-11-25"], caps(), move |_, s| {
+        let mw: Middleware = Arc::new(move |ctx, method, req, next| -> BoxFuture<_> {
+            if method != "tools/list" {
+                return next(ctx, method, req);
+            }
+            s2.lock()
+                .unwrap()
+                .push(req.params.as_deref().map_or(0, Vec::len));
+            let body = format!(r#"{{"tools":[],"nextCursor":"{}"}}"#, "c".repeat(INNER));
+            Box::pin(async move { Ok(Some(ServerResult::Raw(body.into_bytes()))) })
+        });
+        s.add_receiving_middleware(mw);
+    })
+    .await;
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |_| {}).await;
+    let (alice, _) = h.connect("alice", v("2025-11-25")).await;
+    let first = list(&alice, "tools/list", "").await.unwrap();
+    // Wrapped: base64url (no padding) of version ‖ tag ‖ the 7 MiB.
+    assert_eq!(first.len(), ((OVERHEAD + INNER) * 4).div_ceil(3));
+    assert!(first.len() > MAX_ENVELOPE_LEN, "{}", first.len());
+    assert!(!first.contains("ccccccccc"));
+    // Go's bare cursor back would fit the 8 MiB body cap.
+    let go_body = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{"cursor":"{}"}}}}"#,
+        "c".repeat(INNER)
+    );
+    assert!(go_body.len() < 8 << 20);
+    let before = seen.lock().unwrap().len();
+    let e = list(&alice, "tools/list", &first)
+        .await
+        .expect_err("the band's envelope was accepted");
+    // The request body is over the cap: the handler's 413 (and the SDK
+    // client then closes its connection, as go-sdk's does).
+    assert!(
+        e.text().contains("Request Entity Too Large"),
+        "{}",
+        e.text()
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        before,
+        "the band's cursor reached the companion"
+    );
+}
+
+/// E2 through the bridge (accepted/bridge_r8_cursor.json `no_key`): with
+/// no cursor key (the RNG failed at start) an upstream's non-empty
+/// `nextCursor` can't be wrapped, so the answer is refused -32603
+/// "Portcullis is busy; try again" and logged deny:cursor with the
+/// upstream's status (it answered); a client cursor is refused before
+/// anything is sent; an empty cursor both ways passes. Go has no
+/// envelope and relays the cursor (allow, 200).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r8_no_key_refuses_every_cursor() {
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let up = fake_companion::start_with(&["2025-11-25"], caps(), lists(seen.clone())).await;
+    let h = Harness::new(snapshot(|_| {}, false), &[(GITEA_UP, up.port)], |c| {
+        c.no_cursor_key = true;
+    })
+    .await;
+    let (alice, _) = h.connect("alice", v("2025-11-25")).await;
+    for (method, _) in METHODS {
+        let e = list(&alice, method, "").await.expect_err("relayed");
+        let w = e.rpc_error().unwrap_or_else(|| panic!("{}", e.text()));
+        assert_eq!(
+            (w.code, w.message.as_str()),
+            (-32603, "Portcullis is busy; try again"),
+            "{method}"
+        );
+        let ev = h
+            .event_list()
+            .into_iter()
+            .rfind(|e| e.method == method)
+            .unwrap();
+        assert_eq!(
+            (ev.decision.as_str(), ev.upstream_status),
+            ("deny:cursor", 200),
+            "{method}"
+        );
+        let n = seen.lock().unwrap().len();
+        refused(list(&alice, method, "AQ").await, "no key");
+        assert_eq!(seen.lock().unwrap().len(), n, "{method}");
     }
 }
