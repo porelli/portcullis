@@ -2655,7 +2655,7 @@ def main() -> int:
             assert rd.code() is None, "fresh-auth issued a code while impersonating"
             print(f"    banners checked {imp_elapsed(imp['doc']['id'])}", flush=True)
         check("imp_banner_everywhere: \"You are signed in as alice (by root) · reason “checking quota” · … min left\" "
-              "with Stop on the portal, people.<d>/ and /signin (impersonation.js), group-gate's needs page (echo-file; "
+              "with Stop on the portal, people.<d>/ and /signin (the people app's banner), group-gate's needs page (echo-file; "
               "no step-up, no X-Stepup-URL) and the extension's page (fresh-auth refused, no code)", imp_banner_everywhere)
 
         def imp_call5():
