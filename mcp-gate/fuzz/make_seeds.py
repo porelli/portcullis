@@ -190,13 +190,21 @@ def jsonrpc_decode():
 
 
 def gob_cursor():
+    # Only canonical padded base64url cursors (Go's URLEncoding): the
+    # base64 module's leniency (stray characters, wrong padding, data after
+    # padding, trailing bits) differs between Python releases, and the
+    # seeds must be the same on every one.
+    alphabet = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
     out = []
     for c in spread(vec("cursor.json.gz")["cases"], 40):
-        text = segs(c["cursor"]).decode()
-        try:
-            out.append(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-        except ValueError:
+        text = segs(c["cursor"])
+        body = text.rstrip(b"=")
+        if not text or len(text) % 4 or len(text) - len(body) > 2 or not set(body) <= alphabet:
             continue
+        raw = base64.urlsafe_b64decode(text)
+        if base64.urlsafe_b64encode(raw) != text:
+            continue
+        out.append(raw)
     return out
 
 
