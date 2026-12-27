@@ -51,7 +51,72 @@ const SEND_POINTS: &[(&str, &str)] = &[
         "base=Arc::new(crate::drain::DrainRt{",
     ),
     ("src/bridge/serve.rs", ".with_drain(cfg.drain.clone())"),
+    // via_hub ignores its claim's result: Hub::serve's biased select on
+    // the request's context is what sends nothing once it is cancelled.
+    ("src/portcullis.rs", "biased;()=inbound.client_gone()=>"),
+    // Task 17W: a stalled answer cuts its request's claims; what Go's
+    // cancel path would send then goes through a watching claim (the
+    // call's notifications/cancelled) or isn't answered at all (a
+    // companion's in-band request relayed to the person).
+    ("src/drain.rs", "ifc.is_cut(){returnAt::Refuse;}"),
+    (
+        "src/mcpsdk/client.rs",
+        ".with_claim(ctx.claim().map(crate::drain::Claim::watch))",
+    ),
+    (
+        "src/mcpsdk/client.rs",
+        "letanswer=!matches!(&res,Err(e)ife.is_unanswered());",
+    ),
+    (
+        "src/bridge/upstream.rs",
+        ".ok_or_else(server::RpcError::unanswered)",
+    ),
+    (
+        "src/bridge/forward.rs",
+        "letclaim=self.claim_for(&ctx.cancel,&ev.request_id);",
+    ),
+    ("src/server.rs", "a2.write_timeout(rid);d2.cut(rid);"),
 ];
+
+/// R-1: every HTTP client the gate builds, (file, construction, count).
+/// A new client (so a new way to send outside the reviewed round trips)
+/// fails until it is reviewed.
+const CLIENT_SITES: &[(&str, &str, usize)] = &[
+    // The Hub API (credentials, confirmations): its callers decide
+    // (MintGate, confirm::under).
+    ("src/hubapi.rs", "goclient::Client::new(", 1),
+    // The Hub proxy and the people transport (PeopleRt).
+    ("src/portcullis.rs", "goclient::Client::new(", 1),
+    // The companions' base round trip (default_base), under DrainRt.
+    ("src/bridge/serve.rs", "HttpClient::new(", 1),
+    ("src/bridge/serve.rs", "Client::new(ClientConfig", 1),
+    // The JWKS fetch (read-only, Keycloak; outside the drain: PORTING C2).
+    ("src/authz/keyset.rs", "Client::new(ClientConfig", 1),
+    // `mcp-gate healthcheck` (its own process, the gate's /healthz).
+    ("src/cli.rs", "Client::new(ClientConfig", 1),
+    // #[cfg(test)] only.
+    (
+        "src/mcpsdk/streamable_client.rs",
+        "goclient::Client::new(",
+        1,
+    ),
+];
+
+/// R-1: the direct sends on those clients, (file, call): each exactly
+/// once, and no other `http.` / `client.` send in src/.
+const DIRECT_SENDS: &[(&str, &str)] = &[
+    ("src/hubapi.rs", "self.http.send(req,Some(dl))"),
+    (
+        "src/portcullis.rs",
+        "self.http.send_method(method,out,Some(dl))",
+    ),
+    ("src/portcullis.rs", "http.send(out,deadline)"),
+    ("src/authz/keyset.rs", "self.client.send(req,deadline)"),
+    ("src/cli.rs", "client.send(req,Some(deadline))"),
+];
+
+/// R-1: hubapi's requests to the Hub, each decided by its caller.
+const HUBAPI_METHODS: &[&str] = &["credentials", "create_confirmation", "consume"];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
@@ -99,6 +164,128 @@ fn every_round_trip_is_reviewed() {
     assert_eq!(
         found, want,
         "a RoundTrip impl outside the reviewed send points (C2: decide it with drain::at)"
+    );
+}
+
+/// Every src/ file, relative to the crate, with its text squeezed.
+fn sources() -> Vec<(String, String)> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rs_files(&root.join("src"), &mut files);
+    files
+        .into_iter()
+        .map(|f| {
+            let rel = f
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            (rel, squeeze(&std::fs::read_to_string(&f).unwrap()))
+        })
+        .collect()
+}
+
+#[test]
+fn every_http_client_is_reviewed() {
+    let mut found = Vec::new();
+    for (rel, src) in sources() {
+        for needle in [
+            "goclient::Client::new(",
+            "HttpClient::new(",
+            "Client::new(ClientConfig",
+        ] {
+            let n = src.matches(needle).count();
+            if n > 0 {
+                found.push((rel.clone(), needle.to_string(), n));
+            }
+        }
+    }
+    found.sort();
+    let mut want: Vec<(String, String, usize)> = CLIENT_SITES
+        .iter()
+        .map(|(f, n, c)| ((*f).to_string(), (*n).to_string(), *c))
+        .collect();
+    want.sort();
+    assert_eq!(
+        found, want,
+        "an HTTP client outside the reviewed sites (C2: its sends need a drain::at decision)"
+    );
+}
+
+/// The call starting at `i` up to its closing parenthesis.
+fn call_at(src: &str, i: usize) -> String {
+    let rest = src.get(i..).unwrap();
+    let open = rest.find('(').unwrap();
+    let mut depth = 0usize;
+    for (k, c) in rest.char_indices().skip(open) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return rest.get(..=k).unwrap().to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    rest.to_string()
+}
+
+#[test]
+fn every_direct_send_is_reviewed() {
+    let mut found = Vec::new();
+    for (rel, src) in sources() {
+        for recv in ["http", "client"] {
+            for m in [".send(", ".send_method("] {
+                let needle = format!("{recv}{m}");
+                for (i, _) in src.match_indices(&needle) {
+                    // The receiver is the whole identifier (not `xhttp`).
+                    let before = src.get(..i).unwrap().chars().last();
+                    if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let start = if src.get(..i).unwrap().ends_with("self.") {
+                        i - "self.".len()
+                    } else {
+                        i
+                    };
+                    found.push((rel.clone(), call_at(&src, start)));
+                }
+            }
+        }
+    }
+    found.sort();
+    let mut want: Vec<(String, String)> = DIRECT_SENDS
+        .iter()
+        .map(|(f, c)| ((*f).to_string(), (*c).to_string()))
+        .collect();
+    want.sort();
+    assert_eq!(found, want, "a direct HTTP send outside the reviewed ones");
+}
+
+#[test]
+fn hubapi_methods_are_reviewed() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src = squeeze(&std::fs::read_to_string(root.join("src/hubapi.rs")).unwrap());
+    let found: Vec<String> = src
+        .match_indices("pubasyncfn")
+        .map(|(i, _)| {
+            src.get(i + "pubasyncfn".len()..)
+                .unwrap()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        found, HUBAPI_METHODS,
+        "a hubapi request to the Hub outside the reviewed ones (its callers decide it with drain::at)"
+    );
+    assert_eq!(
+        src.matches(".http.").count(),
+        1,
+        "hubapi's client used outside its one send"
     );
 }
 

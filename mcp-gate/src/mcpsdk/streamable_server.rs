@@ -56,6 +56,21 @@ pub struct HandlerOptions {
     pub max_body: u64,
     /// `StreamKeepAlive` (None = off).
     pub keep_alive: Option<Duration>,
+    /// Not go-sdk (mcp-gate Task 17W): called once per stream, with the
+    /// stream's request, when one of its writes stalled past the
+    /// listener's `write_stall` (the connection is closed), before the
+    /// write is acknowledged to the session. None = nothing called.
+    pub on_write_timeout: Option<OnWriteTimeout>,
+}
+
+/// [`HandlerOptions::on_write_timeout`].
+#[derive(Clone)]
+pub struct OnWriteTimeout(pub Arc<dyn Fn(&Request) + Send + Sync>);
+
+impl std::fmt::Debug for OnWriteTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnWriteTimeout")
+    }
 }
 
 impl Default for HandlerOptions {
@@ -65,6 +80,7 @@ impl Default for HandlerOptions {
             session_timeout: None,
             max_body: 4 << 20,
             keep_alive: Some(DEFAULT_STREAM_KEEP_ALIVE),
+            on_write_timeout: None,
         }
     }
 }
@@ -363,6 +379,7 @@ struct KeepAlive {
     wait_commit: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn pump(
     w: &mut ResponseWriter<'_>,
     req: &Request,
@@ -371,7 +388,18 @@ async fn pump(
     done: &CancelCtx,
     conn_done: &CancelCtx,
     ka: KeepAlive,
+    on_wt: Option<&OnWriteTimeout>,
 ) {
+    // Task 17W: the first stalled write calls the hook, before its ack.
+    let mut stalled = false;
+    let mut check_stall = |w: &ResponseWriter<'_>| {
+        if !stalled && w.write_timed_out() {
+            stalled = true;
+            if let Some(h) = on_wt {
+                (h.0)(req);
+            }
+        }
+    };
     let keep_alive = ka.every;
     let mut last_write: Option<Instant> = None;
     let mut ka_at = keep_alive
@@ -403,6 +431,7 @@ async fn pump(
                         w.write(&data).await.is_ok()
                     }
                 };
+                check_stall(w);
                 let now = Instant::now();
                 if last_write.is_none() {
                     if let Some(d) = keep_alive {
@@ -434,9 +463,11 @@ async fn pump(
                     let ok = w.write(b":\n\n").await.is_ok();
                     if ok {
                         let _ = w.flush().await;
+                        check_stall(w);
                         g.written = true;
                         last_write = Some(Instant::now());
                     } else {
+                        check_stall(w);
                         if let Some(dn) = g.done.take() {
                             dn.cancel();
                         }
@@ -782,7 +813,8 @@ impl Handler {
             every: None,
             wait_commit: false,
         };
-        pump(&mut w, req, &stream, rx, &done, &conn.done, ka).await;
+        let on_wt = self.inner.opts.on_write_timeout.as_ref();
+        pump(&mut w, req, &stream, rx, &done, &conn.done, ka, on_wt).await;
         let mut g = stream.st.lock().await;
         g.tx = None;
         g.done = None;
@@ -1049,6 +1081,7 @@ impl Handler {
                     every: conn.keep_alive,
                     wait_commit: post.is_listen,
                 },
+                self.inner.opts.on_write_timeout.as_ref(),
             )
             .await;
         }

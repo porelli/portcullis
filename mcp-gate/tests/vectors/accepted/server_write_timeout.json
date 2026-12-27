@@ -1,0 +1,39 @@
+{
+  "class": "B2",
+  "go_allows": true,
+  "approved": "Task 17W brief (the controller's binding behaviour), user to confirm",
+  "what": "A downstream client that stops reading an answer. Go has no WriteTimeout (main.go:217, \"No WriteTimeout: MCP answers may stream\"): its write blocks for ever, so the answer's memory, the person's in-flight slot and share, and (for a call still in flight) the upstream call stay held until the client reads or the TCP stack gives up; its access-log line is the call's own (allow) and nothing more. Rust: a write that makes no progress (no byte accepted by the socket) for server::WRITE_STALL (30 s) is a write timeout (gocompat ServerOptions::write_stall, the main listener only). The answer is dropped and the connection closed; every lease (the result charge, the body's charge, the in-flight slot, the person's share) is given back; the call's upstream work is ended on Go's cancel path (its context, Drain::cut) with nothing new sent upstream (the same rule as the C2 drain: no notifications/cancelled, no answer to a companion's in-band request, no session drop or DELETE, no further round); the access log gets deny:write_timeout, a second line when the request's own line was already written (allow). A client that reads, however slowly, is never cut, and its bytes, framing and flushes are Go's; an idle SSE stream with nothing to send is never a stall.",
+  "test": "mcp-gate/tests/write_timeout.rs slow_reader_released_after_stall, slow_sse_reader_released, reading_client_unaffected, no_upstream_after_write_timeout; rust-shared/gocompat/tests/http_server_write_stall.rs stopped_reader_cut_after_the_stall, slow_reader_never_cut, no_rule_waits",
+  "cases": [
+    {
+      "name": "a tools/call answer (12 MiB) whose client stops reading, through a companion (2026-07-28 stateless, 2025-11-25 session)",
+      "go_allows": true,
+      "go": "the write blocks for ever: the result's charge, the request's in-flight slot and the person's share held; one line, allow",
+      "rust": {"after": "WRITE_STALL", "answer": "dropped, the connection closed", "pool": "back to its size, the person's share 0", "upstream": "nothing after the call", "decisions": ["allow", "deny:write_timeout"]}
+    },
+    {
+      "name": "the Hub's SSE answer relayed through the Portcullis route, its client not reading",
+      "go_allows": true,
+      "go": "copyBounded's write blocks for ever: the request's charge held; one line, allow",
+      "rust": {"after": "WRITE_STALL", "answer": "dropped, the connection closed", "pool": "back", "decisions": ["allow", "deny:write_timeout"]}
+    },
+    {
+      "name": "a 2025-11-25 standalone GET stream with nothing to send",
+      "go_allows": true,
+      "go": "open",
+      "rust": {"answer": "open: no write, no stall"}
+    },
+    {
+      "name": "a reader taking one byte at a time inside the stall",
+      "go_allows": true,
+      "go": "the whole answer",
+      "rust": {"answer": "the whole answer, byte-equal to a listener without the rule (Date aside)", "decisions": ["allow"]}
+    },
+    {
+      "name": "a 2025-11-25 tools/call still in flight: the companion's in-band elicitation (8 MiB) relayed to a client that doesn't read",
+      "go_allows": true,
+      "go": "the relay's write blocks for ever: the companion's elicitation is never answered, no notifications/cancelled, no DELETE; no line while it waits",
+      "rust": {"after": "WRITE_STALL", "answer": "dropped, the connection closed", "pool": "back", "upstream": "nothing after the elicitation: no answer to it, no notifications/cancelled, no DELETE", "decisions": ["deny:write_timeout"]}
+    }
+  ]
+}

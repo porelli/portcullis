@@ -947,4 +947,12 @@ impl<'b> ResponseWriter<'b> {
         self.w.io.set_read_deadline(t);
         super::body::post_bg_deadline(&self.w.ex.bg_deadline, self.w.io.cr.deadline);
     }
+
+    /// Whether a write to the connection failed because it made no
+    /// progress for [`super::ServerOptions::write_stall`] (not a Go API;
+    /// the connection is then dead, its context cancelled). Read it after
+    /// a failed [`ResponseWriter::write`] / [`ResponseWriter::flush`].
+    pub fn write_timed_out(&self) -> bool {
+        self.w.io.wtimeout
+    }
 }

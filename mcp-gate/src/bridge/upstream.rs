@@ -196,6 +196,8 @@ struct Inflight {
     ctx: server::Ctx,
     client: String,
     request_id: String,
+    /// Task 17W: the request's upstream claim ([`Entered::set_claim`]).
+    claim: Option<crate::drain::Claim>,
 }
 
 #[derive(Default)]
@@ -261,6 +263,19 @@ impl fmt::Debug for Link {
 pub struct Entered {
     link: Weak<LinkInner>,
     id: u64,
+}
+
+impl Entered {
+    /// Task 17W: the in-flight request's upstream claim, which
+    /// [`Link::elicit`] reads.
+    pub fn set_claim(&self, c: Option<&crate::drain::Claim>) {
+        if let Some(l) = self.link.upgrade() {
+            let mut st = lock(&l.st);
+            if let Some(a) = st.active.iter_mut().find(|a| a.id == self.id) {
+                a.claim = c.cloned();
+            }
+        }
+    }
 }
 
 impl Drop for Entered {
@@ -426,7 +441,10 @@ impl Link {
                 let Some(l) = w.upgrade() else {
                     return Ok(decline());
                 };
-                Ok(Link(l).elicit(params).await)
+                Link(l)
+                    .relay_elicit(params)
+                    .await
+                    .ok_or_else(server::RpcError::unanswered)
             })
         });
         Client::new(
@@ -557,6 +575,7 @@ impl Link {
             ctx: ctx.clone(),
             client: client.to_string(),
             request_id: request_id.to_string(),
+            claim: None,
         });
         st.last_use = Some(now);
         Entered {
@@ -567,11 +586,17 @@ impl Link {
 
     /// `downstream`: the session and the newest in-flight request's
     /// context.
-    fn downstream(&self) -> Option<(Arc<dyn Downstream>, server::Ctx)> {
+    fn downstream(
+        &self,
+    ) -> Option<(
+        Arc<dyn Downstream>,
+        server::Ctx,
+        Option<crate::drain::Claim>,
+    )> {
         let st = lock(&self.0.st);
         let ss = self.0.ss.as_ref()?;
         let last = st.active.last()?;
-        Some((Arc::clone(ss), last.ctx.clone()))
+        Some((Arc::clone(ss), last.ctx.clone(), last.claim.clone()))
     }
 
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
@@ -640,18 +665,29 @@ impl Link {
         }
     }
 
-    /// `elicit`: an in-band elicitation/create from a 2025-x companion.
+    /// `elicit`: an in-band elicitation/create from a 2025-x companion
+    /// (a cut request's [`Link::relay_elicit`] declines here).
     pub async fn elicit(&self, params: ElicitParams) -> ElicitResult {
+        self.relay_elicit(params).await.unwrap_or_else(decline)
+    }
+
+    /// [`Link::elicit`] as the client's handler runs it. None (Task 17W):
+    /// never answered. The downstream request was cut (its write stalled
+    /// past WRITE_STALL while this was relayed): Go's relay is still
+    /// blocked on that write and never answers.
+    pub(crate) async fn relay_elicit(&self, params: ElicitParams) -> Option<ElicitResult> {
         if !self.screen_elicit(&params) {
-            return decline();
+            return Some(decline());
         }
         // Nobody to ask: a sessionless client or no call in flight.
-        let Some((ss, dctx)) = self.downstream() else {
-            return decline();
+        let Some((ss, dctx, claim)) = self.downstream() else {
+            return Some(decline());
         };
-        ss.elicit(&dctx, &params, ELICIT_WAIT)
-            .await
-            .unwrap_or_else(decline)
+        let r = ss.elicit(&dctx, &params, ELICIT_WAIT).await;
+        if r.is_none() && claim.as_ref().is_some_and(crate::drain::Claim::is_cut) {
+            return None;
+        }
+        Some(r.unwrap_or_else(decline))
     }
 
     // ---- annotations (G23): the gate's own cached tools/list per link

@@ -124,6 +124,14 @@ fn request_id(req: &Request) -> String {
         .unwrap_or_default()
 }
 
+/// Task 17W: what a cut request's handler returns (never written: its
+/// connection is closed); its event is marked so that it isn't emitted
+/// (the gate wrote the request's line at the cut).
+fn write_timeout(ev: &mut Event) -> server::RpcError {
+    ev.decision = crate::server::DENY_WRITE_TIMEOUT.to_string();
+    rpc_error(CODE_INTERNAL, "the answer could not be written in time")
+}
+
 /// `refusal`.
 pub(crate) fn refusal(reason: &str, tool: &str, label: &str) -> String {
     match reason {
@@ -245,7 +253,11 @@ impl Bridge {
             .forward_inner(&ctx, k, method, &req, &rt, call, &mut ev)
             .await;
         ev.duration_ns = super::sub_ns(self.now(), start);
-        self.emit(ev);
+        // Task 17W: a cut request's line is the gate's own
+        // (`deny:write_timeout`, written at the cut): no event.
+        if ev.decision != crate::server::DENY_WRITE_TIMEOUT {
+            self.emit(ev);
+        }
         out
     }
 
@@ -388,9 +400,14 @@ impl Bridge {
         // cancels this call alone (Go's cancel path), never its link.
         // C2: its upstream requests are sent under one claim; SIGTERM
         // before the first one cancels the call (Go's cancel path).
+        // Task 17W: the claim is the request's (its gate id): a stalled
+        // answer cuts it (Drain::cut).
+        let claim = self.claim_for(&ctx.cancel, &ev.request_id);
+        _leave.set_claim(claim.as_ref());
+        let cut = || claim.as_ref().is_some_and(crate::drain::Claim::is_cut);
         let (mut uctx, budget) = ClientCtx::from_cancel(ctx.cancel.clone())
             .with_keep(ctx.keep.clone())
-            .with_claim(self.claim(&ctx.cancel))
+            .with_claim(claim.clone())
             .with_budget(Some(&ev.user));
         // The aggregate's fan-out deadline (Go's detach keeps it): the
         // connect and the call end there.
@@ -401,6 +418,9 @@ impl Bridge {
         drop(sn);
         let cs = match l.session(&uctx).await {
             Ok(cs) => cs,
+            // Task 17W: the request was cut; its line is written
+            // (`deny:write_timeout`) and its session kept (no DELETE).
+            Err(_) if cut() => return Err(write_timeout(ev)),
             Err(_) if budget.is_refused() => return self.result_budget(ev, method, &l, None),
             Err(e) => return self.failure(ev, method, &res, &l, None, Fail::Link(e)),
         };
@@ -423,6 +443,9 @@ impl Bridge {
             )
             .await
         {
+            // Task 17W: cut while in flight: no failure handling (it would
+            // drop the session, a DELETE Go never sends), no answer read.
+            _ if cut() => Err(write_timeout(ev)),
             // I3: one of this call's responses found no room in the pool:
             // the call was cancelled (whatever it answered) and is refused.
             _ if budget.is_refused() => self.result_budget(ev, method, &l, Some(&cs)),

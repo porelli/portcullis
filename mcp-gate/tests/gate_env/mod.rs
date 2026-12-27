@@ -451,6 +451,16 @@ impl Env {
         mutate: impl Fn(&mut Value) + Send + Sync + 'static,
         tweak: impl FnOnce(&mut Hooks),
     ) -> Env {
+        Env::with_server(mutate, tweak, |_| {}).await
+    }
+
+    /// [`Env::with_hooks`] with the main listener's settings edited
+    /// (`server::server_options()` first).
+    pub async fn with_server(
+        mutate: impl Fn(&mut Value) + Send + Sync + 'static,
+        tweak: impl FnOnce(&mut Hooks),
+        server: impl FnOnce(&mut http_server::ServerOptions),
+    ) -> Env {
         let mutate: Mutate = Arc::new(mutate);
         let m1 = mutate.clone();
         let sn = Arc::new(Mutex::new(Arc::new(support::snapshot(|v| m1(v), false))));
@@ -506,6 +516,7 @@ impl Env {
         // serve_with's settings: the gate's shutdown context too (C1).
         let mut opts = gate_server::server_options();
         opts.shutdown = Some(gate.drain.shutdown_ctx());
+        server(&mut opts);
         let server = Some(tokio::spawn(async move {
             let _ = http_server::serve(ln, h, opts).await;
         }));
@@ -532,6 +543,17 @@ impl Env {
         let srv = self.server.take().expect("served");
         let g = self.gate.clone();
         tokio::spawn(async move { gate_server::shutdown(&g, srv).await })
+    }
+
+    /// The gate's handler as the listener serves it (counted in
+    /// [`Env::busy`] / [`Env::gets`]), for a connection served by hand
+    /// (`http_server::serve_conn`).
+    pub fn counted(&self) -> Arc<dyn HttpHandler> {
+        Arc::new(Busy {
+            h: self.gate.handler.clone(),
+            n: self.busy.clone(),
+            gets: self.gets.clone(),
+        })
     }
 
     /// Publishes the vector with `mutate` (no minted credential).

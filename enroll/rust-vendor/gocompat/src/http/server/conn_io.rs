@@ -15,7 +15,7 @@
 //! deadline is clamped to (wg's status port `slotConn.clamp`,
 //! statusport.go:101).
 
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -405,6 +405,12 @@ pub(crate) struct ConnIo {
     pub(crate) werr: bool,
     /// The socket's write deadline (`SetWriteDeadline`; None = zero time).
     write_deadline: Option<Instant>,
+    /// [`super::ServerOptions::write_stall`]: how long one write may make
+    /// no progress (None = no limit).
+    pub(crate) write_stall: Option<std::time::Duration>,
+    /// A write to the socket failed because it made no progress for
+    /// `write_stall` (then `werr` is set too).
+    pub(crate) wtimeout: bool,
     /// The per-connection end every deadline is clamped to (None = no
     /// clamp).
     end: Option<Instant>,
@@ -444,6 +450,8 @@ impl ConnIo {
             due: 0,
             werr: false,
             write_deadline: end,
+            write_stall: None,
+            wtimeout: false,
             end,
             log,
         }
@@ -831,13 +839,8 @@ impl ConnIo {
         }
         if !self.werr {
             let head = self.out.get(..due).unwrap_or_default();
-            if write_all(&self.cr.stream, head, self.write_deadline)
-                .await
-                .is_err()
-            {
-                self.werr = true;
-                self.cr.ctx.cancel();
-            }
+            let res = write_all(&self.cr.stream, head, self.write_deadline, self.write_stall).await;
+            self.write_failed(res);
         }
         if self.werr {
             self.out.zeroize();
@@ -857,11 +860,14 @@ impl ConnIo {
     /// The buffer is zeroed after the write either way.
     pub(crate) async fn flush(&mut self) {
         if !self.werr && !self.out.is_empty() {
-            let res = write_all(&self.cr.stream, &self.out, self.write_deadline).await;
-            if res.is_err() {
-                self.werr = true;
-                self.cr.ctx.cancel();
-            }
+            let res = write_all(
+                &self.cr.stream,
+                &self.out,
+                self.write_deadline,
+                self.write_stall,
+            )
+            .await;
+            self.write_failed(res);
         }
         self.out.zeroize();
         self.out.clear();
@@ -869,9 +875,20 @@ impl ConnIo {
         self.due = 0;
     }
 
+    /// A buffered write's outcome: the first error is kept and cancels
+    /// the connection's context; a stall ([`WriteFail::Stalled`]) is also
+    /// kept as `wtimeout`.
+    fn write_failed(&mut self, res: Result<(), WriteFail>) {
+        if let Err(e) = res {
+            self.werr = true;
+            self.wtimeout = matches!(e, WriteFail::Stalled);
+            self.cr.ctx.cancel();
+        }
+    }
+
     /// `fmt.Fprintf(c.rwc, …)`: straight to the socket, the error ignored.
     pub(crate) async fn write_direct(&mut self, p: &[u8]) {
-        let _ = write_all(&self.cr.stream, p, self.write_deadline).await;
+        let _ = write_all(&self.cr.stream, p, self.write_deadline, self.write_stall).await;
     }
 }
 
@@ -891,31 +908,64 @@ pub(crate) fn zeroizing_extend(b: &mut Zeroizing<Vec<u8>>, p: &[u8]) {
     }
 }
 
+/// Why [`write_all`] failed.
+#[derive(Debug)]
+pub(crate) enum WriteFail {
+    /// The socket's error, or its write deadline passed.
+    Io(io::Error),
+    /// One step (a write or the flush) made no progress for the stall
+    /// limit ([`super::ServerOptions::write_stall`]).
+    Stalled,
+}
+
 /// Every byte of `p` to the socket (Go's `netFD.Write` loops on short
 /// writes), then the stream flushed; past `deadline` (the socket's write
-/// deadline) it fails with a timeout.
+/// deadline) it fails with a timeout, and with `stall` set any one step
+/// that accepts no byte (or doesn't finish the flush) for that long fails
+/// as [`WriteFail::Stalled`]: each byte accepted starts the wait again.
 pub(crate) async fn write_all(
     stream: &Shared,
     p: &[u8],
     deadline: Option<Instant>,
-) -> io::Result<()> {
-    let timeout = || io::Error::from(io::ErrorKind::TimedOut);
+    stall: Option<std::time::Duration>,
+) -> Result<(), WriteFail> {
+    let timeout = || WriteFail::Io(io::Error::from(io::ErrorKind::TimedOut));
     // Go's prepareWrite: a passed deadline fails before any byte.
     if deadline.is_some_and(|d| Instant::now() >= d) {
         return Err(timeout());
     }
+    async fn step<T>(
+        stall: Option<std::time::Duration>,
+        f: impl Future<Output = io::Result<T>>,
+    ) -> Result<T, WriteFail> {
+        match stall {
+            Some(s) => match tokio::time::timeout(s, f).await {
+                Ok(r) => r.map_err(WriteFail::Io),
+                Err(_) => Err(WriteFail::Stalled),
+            },
+            None => f.await.map_err(WriteFail::Io),
+        }
+    }
     let all = async {
         let mut p = p;
         while !p.is_empty() {
-            let n = poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_write(cx, p)).await;
+            let n = step(
+                stall,
+                poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_write(cx, p)),
+            )
+            .await;
             match n {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Ok(0) => return Err(WriteFail::Io(io::Error::from(io::ErrorKind::WriteZero))),
                 Ok(n) => p = p.get(n..).unwrap_or_default(),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(WriteFail::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
-        poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_flush(cx)).await
+        step(
+            stall,
+            poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_flush(cx)),
+        )
+        .await
     };
     match deadline {
         Some(d) => tokio::time::timeout_at(d, all)

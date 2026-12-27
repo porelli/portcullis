@@ -141,6 +141,14 @@ pub struct ServerOptions {
     /// `Connection: close` (`doKeepAlives` is false while shutting down).
     /// A handler already running goes on. None = never shut down.
     pub shutdown: Option<Ctx>,
+    /// Not a Go field (Go has no such rule; mcp-gate's Task 17W): a write
+    /// to the socket that makes no progress (no byte accepted, no flush
+    /// done) for this long fails as a timeout, like a passed write
+    /// deadline: the connection's context is cancelled, the connection
+    /// closed, and [`ResponseWriter::write_timed_out`] /
+    /// [`Body::write_timed_out`] say so. A reader that takes bytes, however
+    /// slowly, is never cut. None = no such rule (Go's behaviour).
+    pub write_stall: Option<Duration>,
 }
 
 impl From<Config> for ServerOptions {
@@ -758,6 +766,7 @@ async fn serve_io(
         end,
         cfg.error_log,
     );
+    io.write_stall = cfg.write_stall;
     if let Some(d) = cfg.read_header_timeout() {
         io.set_read_deadline(Instant::now().checked_add(d));
     }

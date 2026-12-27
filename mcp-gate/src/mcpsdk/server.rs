@@ -100,6 +100,9 @@ pub const NOTIFICATION_RESOURCE_LIST_CHANGED: &str = "notifications/resources/li
 
 // ------------------------------------------------------------------ errors
 
+/// [`RpcError::unanswered`]'s code: only ever made locally, never sent.
+const UNANSWERED: i64 = i64::MIN;
+
 /// A Go `error` as jsonrpc2 answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcError {
@@ -145,6 +148,21 @@ impl RpcError {
             not_handled: false,
             data: None,
         }
+    }
+
+    /// Task 17W (not go-sdk): a client handler's "never answer this
+    /// request" (Go's handler is still blocked on a write that never
+    /// returns): `processResult` writes no response.
+    pub(crate) fn unanswered() -> RpcError {
+        RpcError {
+            code: UNANSWERED,
+            ..RpcError::plain("unanswered")
+        }
+    }
+
+    /// [`RpcError::unanswered`].
+    pub(crate) fn is_unanswered(&self) -> bool {
+        self.code == UNANSWERED && !self.wire && !self.not_handled
     }
 
     /// `fmt.Errorf("%w: …", jsonrpc2.ErrX)`: `base` is ErrX's message.

@@ -12,7 +12,9 @@
 # access log must stay readable by group 10001 only). The image itself is
 # read (`docker save`, its manifest.json, every layer tar), never a
 # container: a container adds what the engine creates for every one. Fail
-# closed: an unreadable save, manifest or layer is a failure.
+# closed: an unreadable save, manifest or layer is a failure. Then the
+# binary runs once (`--help`, no network): exit 2 with the usage line, so
+# a build with test-hooks (exit 1, "… (refused)") never passes.
 # rust-image-check.sh then checks the binary itself. CI mcp-gate-rust,
 # after each image build (BuildKit and buildah).
 set -euo pipefail
@@ -90,9 +92,27 @@ if not d.isdir() or (d.mode & 0o7777) != 0o750 or (d.uid, d.gid) != (10005, 1000
     fail(f"/data must be drwxr-x--- 10005/10001 (got type {d.type!r}, mode {d.mode & 0o7777:o}, {d.uid}/{d.gid})")
 PY
 
+# The binary run once (Task 19 re-review R-2, a belt for the release stack
+# test's escape hatch): `--help` is the usage line on stderr and exit 2;
+# a build with test-hooks would print `mcp-gate: a release build with
+# test-hooks (refused)` and exit 1. No network, nothing mounted.
+platform="$(docker image inspect "$img" --format '{{.Os}}/{{.Architecture}}')"
+rc=0
+docker run --rm --platform "$platform" --network none "$img" --help >"$tmp/help.out" 2>"$tmp/help.err" || rc=$?
+if grep -q 'test-hooks (refused)' "$tmp/help.err"; then
+  echo "mcp-gate image: the binary was built with test-hooks (exit $rc):" >&2
+  cat "$tmp/help.err" >&2
+  exit 1
+fi
+[ "$rc" = 2 ] || { echo "mcp-gate image --help: exit $rc, want 2; stderr:" >&2; cat "$tmp/help.err" >&2; exit 1; }
+[ "$(cat "$tmp/help.err")" = "usage: mcp-gate [serve|keygen|healthcheck]" ] && [ "$(wc -l <"$tmp/help.err" | tr -d ' ')" = 1 ] \
+  || { echo "mcp-gate image --help: stderr is not the usage line:" >&2; cat "$tmp/help.err" >&2; exit 1; }
+[ ! -s "$tmp/help.out" ] || { echo "mcp-gate image --help: stdout not empty" >&2; exit 1; }
+
 echo "✓ User: $user"
 echo "✓ Entrypoint/Cmd: $cmd"
 echo "✓ Env: $env_json"
 echo "✓ Healthcheck: $health"
 echo "✓ ExposedPorts: $ports, Volumes: $volumes"
 echo "✓ Layers: exactly /usr/local/bin/mcp-gate and /data (drwxr-x--- 10005/10001)"
+echo "✓ --help: the usage line, exit 2 (no test-hooks build)"

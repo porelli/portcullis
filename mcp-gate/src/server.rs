@@ -71,6 +71,15 @@ pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// SIGTERM / SIGINT: the in-flight requests get this long (Go's
 /// `Shutdown` context).
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// Task 17W (deny side, Rust only; Go has no WriteTimeout, main.go:217,
+/// and waits for ever): a downstream write that makes no progress (no
+/// byte accepted by the socket) for this long is a write timeout. The
+/// answer is dropped, the connection closed, every lease given back, the
+/// call's upstream work ended on Go's cancel path with nothing new sent
+/// upstream (`Drain::cut`), and the access log gets `deny:write_timeout`.
+pub const WRITE_STALL: Duration = Duration::from_secs(30);
+/// The decision of [`WRITE_STALL`].
+pub const DENY_WRITE_TIMEOUT: &str = "deny:write_timeout";
 /// E6: the main listener's connection cap (Go: none).
 pub const MAX_CONNS: usize = 8192;
 /// The route E1's line names for the main listener.
@@ -402,6 +411,9 @@ struct SlotSt {
     done: bool,
     id: Option<String>,
     ri: Option<ReqInfo>,
+    /// Task 17W: its `deny:write_timeout` line is written; later events
+    /// of the request are dropped.
+    timed_out: bool,
 }
 
 impl Slot {
@@ -521,6 +533,10 @@ impl Activity {
             let slot = lock(&self.pending).get(&ev.request_id).cloned();
             if let Some(slot) = slot {
                 let mut st = slot.st();
+                if st.timed_out {
+                    // Task 17W: the request's line is its write timeout.
+                    return;
+                }
                 st.done = true;
                 if ev.method == "tools/call" {
                     // The call's own line goes into its reserved slot.
@@ -584,6 +600,42 @@ impl Activity {
             lock(&self.pending).remove(&id);
         }
         (st.done, st.res.take())
+    }
+
+    /// Task 17W: the bridge's and the aggregate's write-timeout hook for
+    /// the request registered as `rid` ([`Activity::timeout`]).
+    pub fn write_timeout(&self, rid: &str) {
+        if rid.is_empty() {
+            return;
+        }
+        let slot = lock(&self.pending).get(rid).cloned();
+        if let Some(slot) = slot {
+            self.timeout(&slot);
+        }
+    }
+
+    /// Task 17W, the explicit second-line API: the request's answer
+    /// stalled past [`WRITE_STALL`]. Once per request, its
+    /// `deny:write_timeout` line: in its reserved slot when no event used
+    /// it (the call's one line), else as the request's line when none was
+    /// written yet, else a second line after the one already written (an
+    /// `allow`: Go's line stays as it was). Every later event of the
+    /// request is dropped, and the fallback line isn't written.
+    fn timeout(&self, slot: &Slot) {
+        let mut st = slot.st();
+        if st.timed_out {
+            return;
+        }
+        st.timed_out = true;
+        let ri = st.ri.clone().unwrap_or_else(ReqInfo::new);
+        let l = line(&ri, DENY_WRITE_TIMEOUT);
+        st.done = true;
+        match st.res.take() {
+            Some(r) => r.write(l),
+            None => {
+                let _ = self.log.write_low(l);
+            }
+        }
     }
 
     /// The request ended without its pipeline finishing: a reserved slot
@@ -1158,6 +1210,11 @@ impl GateHandler {
         r2.header.set(REQUEST_ID_HEADER.as_bytes(), id.as_bytes());
         body.set_body(c.body);
         let reply = f.serve(r2, body, &c.d).await;
+        if body.write_timed_out() {
+            // Task 17W: the SDK's hook wrote it already unless the stall
+            // was outside its streams (once per request either way).
+            self.d.act.timeout(slot);
+        }
         let status = go_status(body, &reply);
         let (wrote, left) = self.d.act.end(slot);
         match left {
@@ -1228,6 +1285,11 @@ impl GateHandler {
             } else {
                 self.d.act.refused(ri, dec);
             }
+        }
+        if body.write_timed_out() {
+            // Task 17W: Go's line as it was, then the second line.
+            slot.set_info(ri);
+            self.d.act.timeout(slot);
         }
         Reply::default()
     }
@@ -1397,6 +1459,13 @@ impl Gate {
         let drain = Drain::new();
         let a1 = Arc::clone(&act);
         let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |e| a1.event(e));
+        // Task 17W: the line first (the call's later event is dropped),
+        // then the cut (which ends the call).
+        let (a2, d2) = (Arc::clone(&act), Arc::clone(&drain));
+        let on_write_timeout: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |rid| {
+            a2.write_timeout(rid);
+            d2.cut(rid);
+        });
         let bridge = Bridge::new(bridge::Config {
             snapshot: o.snapshot.clone(),
             minter: Some(minter),
@@ -1413,6 +1482,7 @@ impl Gate {
             pool: inflight.pool(),
             no_cursor_key: false,
             drain: Some(Arc::clone(&drain)),
+            on_write_timeout: Some(on_write_timeout),
         });
         let mut acfg = aggregate::Config::new(o.snapshot.clone(), bridge.clone());
         acfg.limits = Some(Arc::clone(&lim));
@@ -1511,6 +1581,7 @@ pub fn server_options() -> ServerOptions {
         },
         max_header_bytes: Some(64 << 10),
         read_timeout: Some(Duration::from_secs(60)),
+        write_stall: Some(WRITE_STALL),
         ..ServerOptions::default()
     }
 }

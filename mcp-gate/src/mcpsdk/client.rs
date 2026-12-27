@@ -1986,8 +1986,11 @@ impl SessionInner {
         if let Some(k) = ctx.err() {
             let ce = Ctx::err_value(k);
             self.conn.retire(id, ce.clone()).await;
+            // Task 17W: claimless as before, but never for a call whose
+            // downstream request was cut (`Claim::watch`).
             let nctx = ctx
                 .without_cancel()
+                .with_claim(ctx.claim().map(crate::drain::Claim::watch))
                 .with_timeout(NOTIFY_CANCELLATION_TIMEOUT);
             let mut o = Obj::new();
             o.str("reason", k.ctx_text());
@@ -2413,7 +2416,18 @@ impl SessionInner {
     /// `processResult`: a call's response written (a notification's
     /// result dropped).
     async fn process_result(&self, req: InReq, res: HandlerResult) {
-        if req.id.is_valid() {
+        // Task 17W: a handler that says the request is never answered
+        // (`RpcError::unanswered`: Go's handler is still blocked there).
+        let answer = !matches!(&res, Err(e) if e.is_unanswered());
+        if req.id.is_valid() && !answer {
+            let id = req.id.clone();
+            self.conn
+                .update(|s| {
+                    s.incoming_by_id.remove(&id);
+                })
+                .await;
+        }
+        if req.id.is_valid() && answer {
             let msg = match res {
                 Ok(Some(r)) => Message::Response {
                     id: req.id.clone(),

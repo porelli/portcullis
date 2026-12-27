@@ -607,6 +607,13 @@ impl Body<'_> {
         self.ex.last_read_timeout
     }
 
+    /// [`super::ResponseWriter::write_timed_out`] once the handler's writer
+    /// is dropped: a write of this connection stalled past
+    /// [`super::ServerOptions::write_stall`] (not a Go API).
+    pub fn write_timed_out(&self) -> bool {
+        self.io.wtimeout
+    }
+
     /// Go `r.Body = io.NopCloser(bytes.NewReader(b))` in a handler that
     /// read the body itself and hands the request on: every later
     /// [`Body::read`] returns `b` (then `io.EOF`), never the connection's

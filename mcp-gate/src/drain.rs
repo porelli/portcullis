@@ -54,6 +54,10 @@ enum St {
     Unsent,
     Sent,
     Cancelled,
+    /// Task 17W: the downstream answer's write stalled past
+    /// [`crate::server::WRITE_STALL`] ([`Drain::cut`]): cancelled, sent or
+    /// not, and nothing of it goes upstream again.
+    Cut,
 }
 
 #[derive(Debug)]
@@ -61,12 +65,17 @@ struct ClaimInner {
     st: Mutex<St>,
     cancel: Ctx,
     drain: Arc<Drain>,
+    /// The gate's id of the downstream request ("" = none: never cut).
+    rid: String,
 }
 
 /// The upstream sends of one downstream request (or one fan-out leg):
-/// `cancel` is its context.
+/// `cancel` is its context. A watching copy ([`Claim::watch`]) is the
+/// claim of what Go's cancel path sends after the request ended (its
+/// `notifications/cancelled`, the answer to a companion's request made
+/// during it): claimless, except that a cut request never sends it.
 #[derive(Debug, Clone)]
-pub struct Claim(Arc<ClaimInner>);
+pub struct Claim(Arc<ClaimInner>, bool);
 
 impl Drain {
     pub fn new() -> Arc<Drain> {
@@ -96,11 +105,21 @@ impl Drain {
     /// The claim of a request whose context is `cancel` (cancelled at
     /// once when the gate is already stopping).
     pub fn claim(self: &Arc<Self>, cancel: Ctx) -> Claim {
-        let c = Claim(Arc::new(ClaimInner {
-            st: Mutex::new(St::Unsent),
-            cancel,
-            drain: Arc::clone(self),
-        }));
+        self.claim_for(cancel, "")
+    }
+
+    /// [`Drain::claim`] of the downstream request the gate knows as `rid`
+    /// (its `X-Portcullis-Gate-Request`): [`Drain::cut`] finds it.
+    pub fn claim_for(self: &Arc<Self>, cancel: Ctx, rid: &str) -> Claim {
+        let c = Claim(
+            Arc::new(ClaimInner {
+                st: Mutex::new(St::Unsent),
+                cancel,
+                drain: Arc::clone(self),
+                rid: rid.to_string(),
+            }),
+            false,
+        );
         {
             let mut v = lock(&self.claims);
             v.retain(|w| w.strong_count() > 0);
@@ -138,7 +157,7 @@ impl Drain {
         let claims: Vec<_> = lock(&self.claims).drain(..).collect();
         for w in claims {
             if let Some(c) = w.upgrade() {
-                Claim(c).cancel_unsent();
+                Claim(c, false).cancel_unsent();
             }
         }
         let streams: Vec<_> = lock(&self.streams).drain(..).collect();
@@ -146,9 +165,44 @@ impl Drain {
             c.cancel();
         }
     }
+
+    /// Task 17W: the downstream request `rid`'s answer stalled past
+    /// [`crate::server::WRITE_STALL`] and its connection is closed. Each of
+    /// its live claims is cut: cancelled (its context: Go's cancel path)
+    /// and refused from then on, sent or not, with what its cancel path
+    /// would send ([`Claim::watch`]). Nothing new goes upstream for it.
+    pub fn cut(&self, rid: &str) {
+        if rid.is_empty() {
+            return;
+        }
+        let live: Vec<_> = {
+            let mut v = lock(&self.claims);
+            v.retain(|w| w.strong_count() > 0);
+            v.iter().filter_map(Weak::upgrade).collect()
+        };
+        for c in live.into_iter().filter(|c| c.rid == rid) {
+            let mut g = lock(&c.st);
+            let was = *g;
+            *g = St::Cut;
+            drop(g);
+            if was != St::Cut {
+                c.cancel.cancel();
+            }
+        }
+    }
 }
 
 impl Claim {
+    /// The watching copy of this claim ([`Claim`]).
+    pub fn watch(&self) -> Claim {
+        Claim(Arc::clone(&self.0), true)
+    }
+
+    /// The claim's downstream request was cut ([`Drain::cut`]).
+    pub fn is_cut(&self) -> bool {
+        *lock(&self.0.st) == St::Cut
+    }
+
     fn cancel_unsent(&self) {
         let mut claim = lock(&self.0.st);
         if *claim == St::Unsent {
@@ -177,7 +231,7 @@ impl Claim {
     /// claim is refused.
     fn check(&self, phase: Phase) -> bool {
         let mut claim = lock(&self.0.st);
-        if *claim == St::Cancelled {
+        if matches!(*claim, St::Cancelled | St::Cut) {
             return false;
         }
         if self.0.drain.stopping() {
@@ -259,7 +313,14 @@ pub fn at(phase: Phase, drain: Option<&Drain>, method: &str) -> At {
         };
     }
     if let Some(c) = CLAIM.try_with(Clone::clone).ok().flatten() {
-        return if c.check(phase) { At::Send } else { At::Hold };
+        if !c.1 {
+            return if c.check(phase) { At::Send } else { At::Hold };
+        }
+        // A watching claim (Task 17W): a cut request's cancel path sends
+        // nothing; otherwise the claimless rule.
+        if c.is_cut() {
+            return At::Refuse;
+        }
     }
     match drain {
         Some(d) if d.stopping() => At::Refuse,

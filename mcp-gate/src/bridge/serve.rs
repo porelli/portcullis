@@ -68,6 +68,27 @@ pub struct Config {
     /// Task 19 (C2): the gate's shutdown; every upstream request goes
     /// through its send point (None = never stopped).
     pub drain: Option<Arc<crate::drain::Drain>>,
+    /// Task 17W: a downstream write of the request with this gate id (its
+    /// `X-Portcullis-Gate-Request`) stalled past the listener's
+    /// `write_stall` (None = nothing called).
+    pub on_write_timeout: Option<WriteTimeoutFn>,
+}
+
+/// [`Config::on_write_timeout`]: called with the request's gate id.
+pub type WriteTimeoutFn = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// [`Config::on_write_timeout`] as the SDK handler's hook: the request's
+/// gate id from its header.
+pub(crate) fn write_timeout_hook(
+    f: Option<&WriteTimeoutFn>,
+) -> Option<crate::mcpsdk::streamable_server::OnWriteTimeout> {
+    let f = Arc::clone(f?);
+    Some(crate::mcpsdk::streamable_server::OnWriteTimeout(Arc::new(
+        move |req: &gocompat::http::server::Request| {
+            let id = req.header.get(super::REQUEST_ID_HEADER.as_bytes());
+            f(&String::from_utf8_lossy(id));
+        },
+    )))
 }
 
 /// Tests only: production builds every field, so the pool can't be left
@@ -91,6 +112,7 @@ impl Default for Config {
             pool: Pool::default(),
             no_cursor_key: false,
             drain: None,
+            on_write_timeout: None,
         }
     }
 }
@@ -325,6 +347,28 @@ impl Bridge {
         self.0.cfg.drain.as_ref().map(|d| d.claim(cancel.clone()))
     }
 
+    /// [`Bridge::claim`] of the downstream request `rid` (Task 17W:
+    /// [`crate::drain::Drain::cut`] finds it).
+    pub(crate) fn claim_for(
+        &self,
+        cancel: &gocompat::http::server::Ctx,
+        rid: &str,
+    ) -> Option<crate::drain::Claim> {
+        self.0
+            .cfg
+            .drain
+            .as_ref()
+            .map(|d| d.claim_for(cancel.clone(), rid))
+    }
+
+    /// Task 17W: the SDK handlers' write-timeout hook (the bridge's and
+    /// the aggregate's: [`Config::on_write_timeout`]).
+    pub(crate) fn write_timeout_hook(
+        &self,
+    ) -> Option<crate::mcpsdk::streamable_server::OnWriteTimeout> {
+        write_timeout_hook(self.0.cfg.on_write_timeout.as_ref())
+    }
+
     pub(crate) fn emit(&self, e: Event) {
         if let Some(f) = &self.0.cfg.on_event {
             f(e);
@@ -447,6 +491,7 @@ impl Bridge {
                 stateless: false,
                 session_timeout: Some(self.0.idle_timeout),
                 max_body,
+                on_write_timeout: self.write_timeout_hook(),
                 ..HandlerOptions::default()
             },
         );
@@ -463,6 +508,7 @@ impl Bridge {
                 stateless: true,
                 session_timeout: None,
                 max_body,
+                on_write_timeout: self.write_timeout_hook(),
                 ..HandlerOptions::default()
             },
         );
