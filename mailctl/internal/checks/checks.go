@@ -2,10 +2,10 @@
 // GET /v1/checks): every 6 h and on refresh (one run at a time; a refresh
 // within 60 s answers the last result). A run that couldn't reach Stalwart
 // (the adapter starting before it after a host reboot) is retried after
-// RetryFirst, doubling up to RetryMax, until one reaches it. No check ever dials port 25 of
-// anyone: port25 reads Stalwart's queue only, and the certificate check
-// dials mail's own listeners on portcullis-mail (10025 / 10465 / 10587 /
-// 10993).
+// RetryFirst, doubling up to RetryMax, until one reaches it. No check
+// ever dials port 25 of anyone: port25 reads Stalwart's queue only, and
+// the certificate check dials mail's own listeners on portcullis-mail
+// (10025 / 10465 / 10587 / 10993).
 package checks
 
 import (
