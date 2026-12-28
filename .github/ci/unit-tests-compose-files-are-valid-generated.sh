@@ -188,9 +188,25 @@ echo "$CFG" | jq -e --arg d "${PORTCULLIS_DOMAIN:-ci.example.org}" '.services["g
     and $h["traefik.http.services.\($h["traefik.http.routers.people.service"]).loadbalancer.server.port"] == "8889"
     and $h["traefik.http.services.\($h["traefik.http.routers.hub.service"]).loadbalancer.server.port"] == "8888"
     and .services.lldap.labels["traefik.http.middlewares.directory-redirect.redirectregex.replacement"] == "https://people.\($d)/"
+    # auth.<domain>/ goes to the Hub, not to /admin/ of Keycloak (the
+    # console login of the master realm); the console keeps its router.
+    and .services.keycloak.labels["traefik.http.routers.keycloak-root.rule"] == "Host(`auth.\($d)`) && Path(`/`)"
+    and .services.keycloak.labels["traefik.http.routers.keycloak-root.middlewares"] == "rate-limit@file,security-headers@file,auth-root-redirect@docker"
+    and .services.keycloak.labels["traefik.http.middlewares.auth-root-redirect.redirectregex.replacement"] == "https://hub.\($d)/"
+    and (.services.keycloak.labels["traefik.http.routers.keycloak-root.priority"] | tonumber)
+        > (.services.keycloak.labels["traefik.http.routers.keycloak.priority"] | tonumber)
+    and .services.keycloak.labels["traefik.http.routers.keycloak-admin.rule"] == "Host(`auth.\($d)`) && (PathPrefix(`/admin`) || PathPrefix(`/realms/master`))"
     and .services["forward-auth"].environment.OAUTH2_PROXY_COOKIE_REFRESH == "1m"
-    and (.services["forward-auth"].environment.OAUTH2_PROXY_COOKIE_EXPIRE // null) == null' >/dev/null \
-  || { echo "FAIL: attribute-header regex / people router / directory redirect / forward-auth cookie refresh wiring"; exit 1; }
+    and (.services["forward-auth"].environment.OAUTH2_PROXY_COOKIE_EXPIRE // null) == null
+    and .services["forward-auth"].environment.OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST == "true"
+    and .services["forward-auth"].environment.OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT == "8"
+    # Per-request CSRF cookies (parallel sign-in starts kept their own PKCE
+    # verifier) on both proxies, and no other CSRF name: oauth2-proxy
+    # silently ignores an env var that is not OAUTH2_PROXY_<cfg name>
+    # (OAUTH2_PROXY_CSRF_PER_REQUEST would do nothing).
+    and ([.services["forward-auth", "forward-auth-ext"].environment | keys[] | select(test("CSRF"))] | sort
+         == ["OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST", "OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST", "OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT", "OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT"])' >/dev/null \
+  || { echo "FAIL: attribute-header regex / people router / directory redirect / auth.<domain>/ redirect / forward-auth cookie refresh / per-request CSRF cookie wiring"; exit 1; }
 # Every HTTPS router names its Host: Traefik cannot pick TLS options
 # (default / protected / public) for a host-less rule and answers
 # 421 on it (that broke /oauth2/start on app hosts).
@@ -258,6 +274,8 @@ echo "$CFG" | jq -e '.services["forward-auth"] as $m | .services["forward-auth-e
     and $x.environment.FORWARD_AUTH_CLIENT_SECRET == $m.environment.FORWARD_AUTH_CLIENT_SECRET
     and $x.environment.OAUTH2_PROXY_TRUSTED_PROXY_IPS == $m.environment.OAUTH2_PROXY_TRUSTED_PROXY_IPS
     and $x.environment.OAUTH2_PROXY_COOKIE_REFRESH == "1m"
+    and $x.environment.OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST == $m.environment.OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST
+    and $x.environment.OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT == $m.environment.OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT
     and ($x.environment.OAUTH2_PROXY_COOKIE_EXPIRE // null) == null' >/dev/null \
   || { echo "FAIL: forward-auth-ext / portcullis-auth-ext wiring (contract §5)"; exit 1; }
 # Contract §5 "Sign out": /oauth2/sign_out only behind the guard (router
@@ -715,6 +733,6 @@ bash -c 'source scripts/lib/common.sh; source scripts/lib/network.sh; env_load; 
 # three set to distinct values, every router shows its own class.
 EP_ROUTERS="$(PORTCULLIS_EP_CORE=x-core PORTCULLIS_EP_ADMIN=x-admin PORTCULLIS_EP_ENROL=x-enrol PORTCULLIS_WEB_CORE=w-core PORTCULLIS_WEB_ADMIN=w-admin PORTCULLIS_WEB_ENROL=w-enrol docker compose -f docker-compose.yml --profile '*' config --format json \
     | jq -r '[.services[].labels // {} | to_entries[] | select(.key | test("^traefik\\.http\\.routers\\.[^.]+\\.entrypoints$")) | "\(.key | split(".")[3])=\(.value)"] | sort | join(" ")')"
-WANT_EP="core-vpn-required=websecure dashboard-vpn=vpnsecure dashboard=w-admin enroll-invite-assets=x-enrol enroll-invite=x-enrol grafana-metrics-vpn=vpnsecure grafana-metrics=w-admin hub-mcp=x-admin hub-vpn=vpnsecure hub=w-admin keycloak-admin-vpn-required=websecure keycloak-admin-vpn=vpnsecure keycloak-admin=w-admin keycloak-resources=x-enrol keycloak=x-enrol lldap=x-admin mcp=x-admin oauth2-callback=x-enrol oauth2-signout=x-enrol people-cli=x-enrol people-mcp=x-admin people-vpn-enrol-vpn=vpnsecure people-vpn-enrol=w-enrol people-vpn=vpnsecure people=w-core portal-vpn=vpnsecure portal=w-core signed-out=x-enrol"
+WANT_EP="core-vpn-required=websecure dashboard-vpn=vpnsecure dashboard=w-admin enroll-invite-assets=x-enrol enroll-invite=x-enrol grafana-metrics-vpn=vpnsecure grafana-metrics=w-admin hub-mcp=x-admin hub-vpn=vpnsecure hub=w-admin keycloak-admin-vpn-required=websecure keycloak-admin-vpn=vpnsecure keycloak-admin=w-admin keycloak-resources=x-enrol keycloak-root=x-enrol keycloak=x-enrol lldap=x-admin mcp=x-admin oauth2-callback=x-enrol oauth2-signout=x-enrol people-cli=x-enrol people-mcp=x-admin people-vpn-enrol-vpn=vpnsecure people-vpn-enrol=w-enrol people-vpn=vpnsecure people=w-core portal-vpn=vpnsecure portal=w-core signed-out=x-enrol"
 [ "$EP_ROUTERS" = "$WANT_EP" ] || { echo "FAIL: core router entrypoint classes: got $EP_ROUTERS, want $WANT_EP"; exit 1; }
 echo "PASS: socket proxies, hub proxy secret, hardening, auth network, monitoring wiring, domains service, mcp-gate, session store"

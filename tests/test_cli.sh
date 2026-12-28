@@ -1749,7 +1749,7 @@ BAD=""
 for r in $ROUTERS; do
   grep -qE "^[[:space:]]+traefik\.http\.routers\.$r\.tls\.options: default$" "$ROOT_DIR/docker-compose.yml" || BAD="$BAD $r"
 done
-expect_eq "every core router in docker-compose.yml uses default" "${BAD:-none}:$(printf '%s\n' "$ROUTERS" | grep -c .)" "none:28"
+expect_eq "every core router in docker-compose.yml uses default" "${BAD:-none}:$(printf '%s\n' "$ROUTERS" | grep -c .)" "none:29"
 expect_eq "no other tls.options in docker-compose.yml" "$(grep -E 'tls\.options:' "$ROOT_DIR/docker-compose.yml" | grep -vcE 'tls\.options: default$' || true)" 0
 # Traefik's default options are the core pages' (and the Hub's optional
 # tier's) one name: a name without a router gets them, and Traefik answers
@@ -2085,7 +2085,7 @@ for r in dashboard keycloak-admin hub grafana-metrics; do EP_WANT="$EP_WANT$r \$
 for r in portal people; do EP_WANT="$EP_WANT$r \${PORTCULLIS_WEB_CORE:-websecure}"$'\n'; done
 EP_WANT="${EP_WANT}people-vpn-enrol \${PORTCULLIS_WEB_ENROL:-websecure}"$'\n'
 for r in lldap mcp hub-mcp people-mcp; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ADMIN:-websecure,vpnsecure}"$'\n'; done
-for r in keycloak keycloak-resources oauth2-callback oauth2-signout signed-out enroll-invite enroll-invite-assets people-cli; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}"$'\n'; done
+for r in keycloak keycloak-resources keycloak-root oauth2-callback oauth2-signout signed-out enroll-invite enroll-invite-assets people-cli; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}"$'\n'; done
 for r in dashboard keycloak-admin hub grafana-metrics portal people people-vpn-enrol; do EP_WANT="$EP_WANT$r-vpn vpnsecure"$'\n'; done
 for r in core-vpn-required keycloak-admin-vpn-required; do EP_WANT="$EP_WANT$r websecure"$'\n'; done
 EP_WANT="$(printf '%s' "$EP_WANT" | LC_ALL=C sort | tr '\n' ';')"

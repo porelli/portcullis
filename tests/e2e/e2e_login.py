@@ -425,15 +425,19 @@ def main() -> int:
             # Refresh tokens and concurrency (contract §8 "Connection length
             # and rotation", G51). oauth2-proxy refreshes the forward-auth
             # session once it is older than a minute
-            # (OAUTH2_PROXY_COOKIE_REFRESH=1m, cookie sessions, no lock): the
+            # (OAUTH2_PROXY_COOKIE_REFRESH=1m). Sessions live in the redis
+            # session store (`sessions`): the browser holds only a ticket
+            # cookie, a refresh rewrites the session under the same ticket
+            # id, and oauth2-proxy takes the store's lock (<ticket>.lock)
+            # around it, so concurrent requests don't refresh twice. The
             # session must survive two refreshes, each with two requests on
-            # the same old cookie at once (concurrent fetches, then two tabs),
-            # without a new sign-in. Traefik's forwardAuth doesn't pass
-            # oauth2-proxy's Set-Cookie on to the browser, so the cookie keeps
-            # the first refresh token and every request after the first minute
-            # refreshes with it again: realm-wide rotation (revokeRefreshToken)
-            # fails this at once. The workflow checks oauth2-proxy's log for
-            # the refreshes (and no refresh error) after this script.
+            # the same ticket at once (concurrent fetches, then two tabs),
+            # without a new sign-in. Refresh-token rotation stays off
+            # (revokeRefreshToken: false) until a run proves the lock makes
+            # it safe: before the store, cookie sessions refreshed without a
+            # lock and rotation sent the second concurrent request to sign
+            # in. The workflow checks oauth2-proxy's log for the refreshes
+            # (and no refresh error) after this script.
             asserted = key.asserted
             page.goto(APP + "/", wait_until="domcontentloaded")
             for rnd in (1, 2):

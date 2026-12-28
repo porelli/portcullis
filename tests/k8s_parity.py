@@ -186,6 +186,17 @@ def check_services(comp, docs):
         for k in sorted(kk - ck):
             if not delta("env-extra", name, k):
                 F.add(f"{name}: env {k} only in the chart")
+        # Values too for the settings whose drift would silently bring a
+        # bug back: oauth2-proxy's per-request CSRF cookies (parallel
+        # sign-in starts overwrote one fixed cookie's PKCE verifier) and
+        # their limit.
+        ce = svc.get("environment") or {}
+        if isinstance(ce, list):
+            ce = dict(x.split("=", 1) for x in ce)
+        kv = {e["name"]: e.get("value") for e in c.get("env", [])}
+        for k in sorted(k for k in ck & kk if k.startswith("OAUTH2_PROXY_COOKIE_CSRF_")):
+            if str(interp(ce[k])) != str(kv[k]):
+                F.add(f"{name}: env {k} = {kv[k]!r} in the chart, {ce[k]!r} in compose")
         # mounts
         mounts = c.get("volumeMounts", [])
         vols = {v["name"]: v for v in pod.get("volumes", [])}
@@ -355,6 +366,7 @@ DOCKER_TO_K8S = {
     "vpn-required-path": "vpn-required-path@file",
     "hub-proxy-secret": "hub-proxy-secret", "hub-cli-proxy-secret": "hub-cli-proxy-secret", "portcullis-auth-console": "portcullis-auth-console",
     "portal-path": "portal-path", "portcullis-signout-guard": "portcullis-signout-guard", "portal-vpn-path": "portal-vpn-path", "directory-redirect": "directory-redirect",
+    "auth-root-redirect": "auth-root-redirect",
 }
 
 
@@ -907,6 +919,85 @@ def check_invite_assets(comp, docs):
         mut(next(x for x in d if x.get("kind") == "IngressRoute" and x["metadata"]["name"] == "enroll-invite-assets"))
         if not invite_assets_problems(chart_routers(d), "enroll.ci.example.org", assets):
             F.add(f"invite_assets_problems misses a mutated render ({label})")
+
+
+def auth_root_problems(routers, host, redirects, hub):
+    """routers: [(name, rule, priority, [middlewares], [entrypoints])] of one
+    side; redirects: {middleware name: (regex, replacement)}. auth.<d>/
+    (exactly) goes to the Hub through keycloak-root's redirect, on every
+    entrypoint Keycloak's own router has; the console paths stay on
+    keycloak-admin; nothing else on auth.<d> reaches keycloak-root."""
+    out = []
+    by = {r[0]: r for r in routers}
+    root, kc = by.get("keycloak-root"), by.get("keycloak")
+    if not root or not kc:
+        return [f"routers keycloak-root / keycloak missing ({sorted(by)})"]
+    if root[4] != kc[4]:
+        out.append(f"keycloak-root entrypoints {root[4]} != keycloak's {kc[4]}")
+    red = [m for m in root[3] if m.split("@")[0] == "auth-root-redirect"]
+    if len(red) != 1 or redirects.get(red[0].split("@")[0]) != ("^https?://[^/]+(/.*)?$", f"https://{hub}/"):
+        out.append(f"keycloak-root middlewares {root[3]}: want one auth-root-redirect to https://{hub}/ (got {redirects.get('auth-root-redirect')})")
+    for ep in sorted(set(kc[4])):
+        def winner(path):
+            best = None
+            for r in routers:
+                if ep in r[4] and rule_matches(r[1], host, path) and (best is None or r[2] > best[2]):
+                    best = r
+            return best and best[0]
+        if winner("/") != "keycloak-root":
+            out.append(f"{ep}: auth.<d>/ answered by {winner('/')}, want keycloak-root")
+        for p in ("/admin", "/admin/", "/admin/master/console/", "/realms/master/protocol/openid-connect/auth"):
+            if winner(p) not in ("keycloak-admin", "keycloak-admin-vpn", "keycloak-admin-vpn-required"):
+                out.append(f"{ep}: {p} answered by {winner(p)}, want the console's router")
+        for p in ("/x", "//", "/realms/portcullis/account", "/resources/x", "/oauth2/sign_in", "/oauth2/callback"):
+            if winner(p) == "keycloak-root":
+                out.append(f"{ep}: {p} answered by keycloak-root (only / is redirected)")
+    return out
+
+
+def check_auth_root(comp, docs):
+    """auth.<domain>/ → https://hub.<domain>/ (keycloak-root), never
+    Keycloak's /admin/ (the master realm's console login), in compose and
+    the chart."""
+    cr = compose_routers(comp, {})
+    labels = {}
+    for svc in comp["services"].values():
+        lb = svc.get("labels") or {}
+        labels.update(dict(x.split("=", 1) for x in lb) if isinstance(lb, list) else lb)
+    reds = {}
+    for k, v in labels.items():
+        m = re.match(r"traefik\.http\.middlewares\.([^.]+)\.redirectregex\.(regex|replacement)$", k)
+        if m:
+            # $$ is compose's escaped $ (Traefik sees one).
+            reds.setdefault(m.group(1), ["", ""])[1 if m.group(2) == "replacement" else 0] = interp(str(v)).replace("$$", "$")
+    crs = [(n, interp(r.get("rule", "")), int(r["priority"]) if r.get("priority") else len(interp(r.get("rule", ""))),
+            [x for x in r.get("middlewares", "").split(",") if x], interp(r.get("entrypoints", "websecure")).split(","))
+           for n, r in cr.items() if r.get("rule")]
+    for p in auth_root_problems(crs, "auth.portcullis.local", {k: tuple(v) for k, v in reds.items()}, "hub.portcullis.local"):
+        F.add(f"compose: {p}")
+    d = K.domain()
+
+    def chart(ds):
+        rs = [(ir["metadata"]["name"], ir["spec"]["routes"][0]["match"],
+               ir["spec"]["routes"][0].get("priority", len(ir["spec"]["routes"][0]["match"])),
+               [m["name"] for m in ir["spec"]["routes"][0].get("middlewares", [])], ir["spec"]["entryPoints"])
+              for ir in K.by_kind(ds, "IngressRoute")]
+        reds = {m["metadata"]["name"]: (m["spec"]["redirectRegex"].get("regex"), m["spec"]["redirectRegex"].get("replacement"))
+                for m in K.by_kind(ds, "Middleware") if "redirectRegex" in m.get("spec", {})}
+        return auth_root_problems(rs, f"auth.{d}", reds, f"hub.{d}")
+    for p in chart(docs):
+        F.add(f"chart: {p}")
+    # The check bites: a prefix rule, the priority under keycloak's, another target.
+    for label, mut in (("PathPrefix", lambda ds: next(x for x in ds if x.get("kind") == "IngressRoute" and x["metadata"]["name"] == "keycloak-root")
+                        ["spec"]["routes"][0].__setitem__("match", f"Host(`auth.{d}`) && PathPrefix(`/`)")),
+                       ("priority", lambda ds: next(x for x in ds if x.get("kind") == "IngressRoute" and x["metadata"]["name"] == "keycloak-root")
+                        ["spec"]["routes"][0].__setitem__("priority", 10000)),
+                       ("target", lambda ds: next(x for x in ds if x.get("kind") == "Middleware" and x["metadata"]["name"] == "auth-root-redirect")
+                        ["spec"]["redirectRegex"].__setitem__("replacement", f"https://auth.{d}/admin/"))):
+        ds = copy.deepcopy(docs)
+        mut(ds)
+        if not chart(ds):
+            F.add(f"auth_root_problems misses a mutated render ({label})")
 
 
 MIN_READY_S = 15
@@ -1791,6 +1882,7 @@ def main():
     check_chart_images(comp, docs)
     check_routers(comp)
     check_invite_assets(comp, docs)
+    check_auth_root(comp, docs)
     check_traefik(comp, docs)
     check_published()
     check_ha()
