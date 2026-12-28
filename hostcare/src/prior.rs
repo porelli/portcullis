@@ -279,14 +279,19 @@ pub struct Stopped {
     pub error: PriorError,
 }
 
-/// [`restore`]'s outcome: the notes (a recorded-missing directory left
-/// because something else is in it now), in order.
+/// [`restore`]'s notes (a recorded-missing directory left because
+/// something else is in it now), in order.
 pub type Notes = Vec<String>;
 
-/// Restores `p` (§21.9): files, then units, then the packages.
-pub fn restore(sys: &dyn Sys, a: &dyn Adapter, p: &Prior) -> std::result::Result<Notes, Stopped> {
-    let mut notes = Vec::new();
-    let done = restore_files(sys, p, &mut notes).map_err(|(files_done, error)| Stopped {
+/// Restores `p` (§21.9): files, then units, then the packages. `notes`
+/// gets the notes as they come, so a caller prints them on a failure too.
+pub fn restore(
+    sys: &dyn Sys,
+    a: &dyn Adapter,
+    p: &Prior,
+    notes: &mut Notes,
+) -> std::result::Result<(), Stopped> {
+    let done = restore_files(sys, p, notes).map_err(|(files_done, error)| Stopped {
         step: 3,
         files_done,
         error,
@@ -300,7 +305,7 @@ pub fn restore(sys: &dyn Sys, a: &dyn Adapter, p: &Prior) -> std::result::Result
     };
     restore_units(sys, p).map_err(stop(4))?;
     remove_packages(sys, a, p).map_err(stop(5))?;
-    Ok(notes)
+    Ok(())
 }
 
 /// Restores every recorded file, last recorded first (a file before the
@@ -395,7 +400,12 @@ fn restore_unit(sys: &dyn Sys, u: &PriorUnit) -> Result<()> {
     let name = u.name.as_str();
     let enabled_ok = cur.enabled == u.enabled
         || match w {
-            Want::Disabled => matches!(cur.enabled.as_str(), "disabled" | "not-found"),
+            // Not enableable now (static, indirect, generated) is as
+            // disabled as it gets: no call.
+            Want::Disabled => matches!(
+                cur.enabled.as_str(),
+                "disabled" | "not-found" | "static" | "indirect" | "generated"
+            ),
             Want::Leave => cur.enabled != "masked" && cur.enabled != "enabled",
             Want::Enabled | Want::Masked => false,
         };

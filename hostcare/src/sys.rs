@@ -87,6 +87,10 @@ pub trait Sys {
     /// a `FakeSys` logs it and may run a test's hook (a writer adding a
     /// file).
     fn fs_event(&self, _ev: &FsEvent<'_>) {}
+    /// `/proc/self/mountinfo` (the mount points as the kernel names them,
+    /// octal-escaped): `disable` refuses a mount at or under what it
+    /// removes.
+    fn mountinfo(&self) -> io::Result<String>;
 }
 
 /// A filesystem change [`Sys::fs_event`] is told about.
@@ -325,7 +329,26 @@ impl Sys for RealSys {
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
+
+    fn mountinfo(&self) -> io::Result<String> {
+        // procfs reports a size of 0: read to the end, capped.
+        let f = std::fs::File::open("/proc/self/mountinfo")?;
+        let mut buf = String::new();
+        let n =
+            std::io::Read::read_to_string(&mut std::io::Read::take(f, MOUNTINFO_CAP), &mut buf)?;
+        if u64::try_from(n).map_or(true, |n| n >= MOUNTINFO_CAP) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "/proc/self/mountinfo is over 4 MiB",
+            ));
+        }
+        Ok(buf)
+    }
 }
+
+/// The most of `/proc/self/mountinfo` read (a host with thousands of
+/// mounts stays well under it).
+const MOUNTINFO_CAP: u64 = 4 << 20;
 
 #[cfg(test)]
 mod tests {

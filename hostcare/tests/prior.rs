@@ -1137,3 +1137,367 @@ fn enable_refuses_unrecordable_files_and_units() {
     assert!(m.contains("enabled-runtime"), "{m}");
     assert_eq!(h.snapshot(), before);
 }
+
+// ---- fix round 1 ----------------------------------------------------------------------
+
+/// `disable`'s result and the notes it gave, also on a failure.
+fn disable_notes(h: &Host, cfg: &Config) -> (Result<(), DisableError>, Vec<String>) {
+    let mut notes = Vec::new();
+    let r = run::disable(&h.sys, cfg, &mut notes);
+    (r, notes)
+}
+
+fn enable_failed(e: EnableError) -> String {
+    match e {
+        EnableError::Failed(m) => m,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A `/proc/self/mountinfo` with the root mount and one more at `at` (a
+/// host path below the fake root, escaped as the kernel does).
+fn mountinfo(h: &Host, at: &str) -> String {
+    let root = h.root.display();
+    format!(
+        "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+         36 22 8:1 /etc {root}{at} rw,relatime shared:9 - ext4 /dev/sda1 rw\n"
+    )
+}
+
+#[test]
+fn disable_refuses_a_mount_under_a_tree_or_the_state_dir() {
+    for (at, named) in [
+        (
+            "/srv/portcullis/hostcare-data/hub/etc",
+            "/srv/portcullis/hostcare-data/hub/etc",
+        ),
+        (
+            "/srv/portcullis/hostcare-data/host",
+            "/srv/portcullis/hostcare-data/host",
+        ),
+        (
+            "/srv/portcullis/hostcare-data",
+            "/srv/portcullis/hostcare-data",
+        ),
+        (
+            "/var/lib/portcullis-hostcare/x",
+            "/var/lib/portcullis-hostcare/x",
+        ),
+        // mountinfo's octal escapes (a space, a backslash).
+        (
+            "/srv/portcullis/hostcare-data/hub/my\\040disk\\134x",
+            "/srv/portcullis/hostcare-data/hub/my disk\\x",
+        ),
+    ] {
+        let h = Host::debian();
+        let cfg = primary();
+        h.enable(&cfg).unwrap();
+        h.sys.set_mountinfo(Some(mountinfo(&h, at)));
+        let before = h.snapshot();
+        let units = h.units();
+        h.sys.clear_log();
+        let calls = h.calls().len();
+        let e = h.disable(&cfg).unwrap_err();
+        assert_eq!(e.exit_code(), 1);
+        let m = failed(e);
+        assert!(m.contains(named) && m.contains("mount"), "{at}: {m}");
+        assert!(m.contains("nothing was changed"), "{m}");
+        assert_eq!(h.snapshot(), before, "{at}");
+        assert_eq!(h.units(), units);
+        assert!(h.sys.fs_events().is_empty(), "{:?}", h.sys.fs_events());
+        // Only queries ran (none, in fact: the check comes first).
+        assert_eq!(h.calls().len(), calls, "{:?}", h.calls());
+    }
+    // A mount elsewhere (or at a parent) is fine.
+    let h = Host::debian();
+    h.enable(&primary()).unwrap();
+    h.sys
+        .set_mountinfo(Some(mountinfo(&h, "/srv/portcullis/monitoring")));
+    h.disable(&primary()).unwrap();
+    // mountinfo unreadable: refused (fail closed).
+    let h = Host::debian();
+    h.enable(&primary()).unwrap();
+    h.sys.set_mountinfo(None);
+    let before = h.snapshot();
+    let m = failed(h.disable(&primary()).unwrap_err());
+    assert!(m.contains("mountinfo"), "{m}");
+    assert_eq!(h.snapshot(), before);
+}
+
+#[test]
+fn shape_guard_good_shapes_pass() {
+    for cfg in [primary(), worker(), kubernetes()] {
+        let h = Host::debian();
+        h.enable(&cfg).unwrap();
+        h.disable(&cfg).unwrap();
+    }
+}
+
+/// Configs whose paths aren't the shape §21.1/§21.2 give them.
+fn bad_shapes() -> Vec<(Config, &'static str)> {
+    let mut out = Vec::new();
+    let p = primary();
+    let mut c = p.clone();
+    c.in_dir = "/srv/portcullis".to_owned();
+    out.push((c, "/srv/portcullis"));
+    let mut c = p.clone();
+    c.in_dir = "/srv/portcullis/hostcare-data2/hub".to_owned();
+    out.push((c, "/srv/portcullis/hostcare-data2/hub"));
+    let mut c = p.clone();
+    c.out_dir = "/srv/portcullis/hostcare-data2/host".to_owned();
+    out.push((c, "/srv/portcullis/hostcare-data2/host"));
+    let mut c = p.clone();
+    c.in_dir = "/".to_owned();
+    c.out_dir = "/".to_owned();
+    out.push((c, "in_dir /"));
+    let mut c = p.clone();
+    c.textfile_dir = Some("/srv/portcullis/monitoring".to_owned());
+    out.push((c, "/srv/portcullis/monitoring"));
+    let mut c = p.clone();
+    c.checkout = Some("/".to_owned());
+    c.in_dir = "/hostcare-data/hub".to_owned();
+    c.out_dir = "/hostcare-data/host".to_owned();
+    c.textfile_dir = Some("/monitoring/textfile".to_owned());
+    out.push((c, "checkout /"));
+    let mut c = p;
+    c.checkout = None;
+    out.push((c, "checkout"));
+    let w = worker();
+    let mut c = w.clone();
+    c.in_dir = "/srv/portcullis/worker-data".to_owned();
+    c.out_dir = "/srv/portcullis/worker-data".to_owned();
+    out.push((c, "/srv/portcullis/worker-data"));
+    let mut c = w;
+    c.out_dir = "/srv/portcullis/worker-data/other".to_owned();
+    out.push((c, "/srv/portcullis/worker-data/other"));
+    let k = kubernetes();
+    let mut c = k.clone();
+    c.in_dir = "/var/lib/portcullis/nodeagent".to_owned();
+    c.out_dir = "/var/lib/portcullis/nodeagent".to_owned();
+    out.push((c, "/var/lib/portcullis/nodeagent"));
+    let mut c = k;
+    c.out_dir = "/var/lib/portcullis".to_owned();
+    out.push((c, "/var/lib/portcullis"));
+    out
+}
+
+#[test]
+fn shape_guard_refuses_enable_and_disable() {
+    for (bad, named) in bad_shapes() {
+        // enable: refused before anything changes.
+        let h = Host::debian();
+        let before = h.snapshot();
+        let e = h.enable(&bad).unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{named}");
+        let m = enable_failed(e);
+        assert!(
+            m.contains(named) && m.contains("nothing was changed"),
+            "{named}: {m}"
+        );
+        assert_eq!(h.snapshot(), before, "{named}");
+        assert!(!h.p(STATE).exists());
+
+        // disable (after a good enable): refused right after reading
+        // prior.json, nothing changed.
+        let good = match bad.carrier {
+            hostcare::docs::Carrier::Primary => primary(),
+            hostcare::docs::Carrier::Worker => worker(),
+            hostcare::docs::Carrier::Kubernetes => kubernetes(),
+        };
+        h.enable(&good).unwrap();
+        let before = h.snapshot();
+        let units = h.units();
+        h.sys.clear_log();
+        let (r, notes) = disable_notes(&h, &bad);
+        let e = r.unwrap_err();
+        assert_eq!(e.exit_code(), 1);
+        let m = failed(e);
+        assert!(
+            m.contains(named) && m.contains("nothing was changed"),
+            "{named}: {m}"
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(h.snapshot(), before, "{named}");
+        assert_eq!(h.units(), units);
+        assert!(h.sys.fs_events().is_empty());
+        h.disable(&good).unwrap();
+    }
+}
+
+/// One of the test user's groups other than its egid (`None`: only one).
+fn other_group() -> Option<u32> {
+    let egid = rustix::process::getegid().as_raw();
+    if rustix::process::geteuid().is_root() {
+        return Some(4321);
+    }
+    rustix::process::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.as_raw())
+        .find(|g| *g != egid)
+}
+
+#[test]
+fn disable_restores_the_exact_owner() {
+    let Some(gid) = other_group() else {
+        eprintln!("SKIP disable_restores_the_exact_owner: the test user has a single group");
+        return;
+    };
+    let uid = if rustix::process::geteuid().is_root() {
+        1234
+    } else {
+        rustix::process::geteuid().as_raw()
+    };
+    let h = Host::debian();
+    h.write(APT_CONF, b"// the admin's own drop-in\n", 0o640);
+    std::os::unix::fs::chown(h.p(APT_CONF), Some(uid), Some(gid)).unwrap();
+    let before = without(h.snapshot(), "srv/portcullis/hostcare-data");
+    h.enable(&primary()).unwrap();
+    let m = fs::metadata(h.p(APT_CONF)).unwrap();
+    assert_eq!((m.uid(), m.gid()), hostcare::sys::Sys::own_ids(&h.sys));
+    let p = h.prior();
+    let b = p.files[0].before.as_ref().unwrap();
+    assert_eq!((b.uid, b.gid), (uid, gid));
+    h.disable(&primary()).unwrap();
+    let m = fs::metadata(h.p(APT_CONF)).unwrap();
+    assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (uid, gid, 0o640));
+    assert_eq!(h.snapshot(), before);
+}
+
+#[test]
+fn disable_unit_recorded_disabled_now_static_gets_no_call() {
+    for word in ["static", "indirect", "generated"] {
+        let h = Host::debian();
+        h.enable(&primary()).unwrap();
+        h.sim.lock().unwrap().units.insert(
+            "apt-daily-upgrade.timer".to_owned(),
+            (word.to_owned(), false),
+        );
+        h.sys.clear_log();
+        let calls = h.calls().len();
+        h.disable(&primary()).unwrap();
+        let unit_calls: Vec<String> = h.calls()[calls..]
+            .iter()
+            .filter(|c| c.contains("apt-daily-upgrade.timer") && !c.contains(" is-"))
+            .cloned()
+            .collect();
+        assert!(unit_calls.is_empty(), "{word}: {unit_calls:?}");
+    }
+}
+
+#[test]
+fn enable_settings_refusal_says_why() {
+    let h = Host::debian();
+    h.enable(&primary()).unwrap();
+    let mut s = settings();
+    s.grace_days = 9;
+    let before = h.snapshot();
+    let m = enable_failed(run::enable(&h.sys, &primary(), Some(s)).unwrap_err());
+    assert!(m.contains("seq_not_newer"), "{m}");
+    assert!(
+        m.contains("seq 3 is not newer than the stored seq 3"),
+        "{m}"
+    );
+    assert_eq!(h.snapshot(), before);
+}
+
+#[test]
+fn enable_refuses_a_foreign_prior() {
+    let h = Host::debian();
+    h.enable(&primary()).unwrap();
+    let mut p = h.prior();
+    p.files.push(hostcare::docs::PriorFile {
+        path: "/etc/shadow".to_owned(),
+        before: None,
+    });
+    fs::write(h.p(&format!("{STATE}/prior.json")), p.to_bytes().unwrap()).unwrap();
+    let before = h.snapshot();
+    h.sys.clear_log();
+    let m = enable_failed(h.enable(&primary()).unwrap_err());
+    assert!(m.contains("(/etc/shadow: bad_path)"), "{m}");
+    assert!(m.contains("nothing was changed"), "{m}");
+    assert_eq!(h.snapshot(), before);
+    assert!(h.sys.fs_events().is_empty(), "{:?}", h.sys.fs_events());
+}
+
+#[test]
+fn disable_failure_keeps_the_notes() {
+    let mut sim = Sim::default();
+    sim.installed
+        .extend(["dnf5-plugin-automatic", "dnf5-plugins"].map(str::to_owned));
+    sim.units.insert(
+        "dnf5-automatic.timer".to_owned(),
+        ("disabled".to_owned(), false),
+    );
+    let h = Host::new("fedora-44", sim);
+    fs::write(h.p("usr/bin/dnf5"), "").unwrap();
+    fs::create_dir_all(h.p("etc/dnf")).unwrap();
+    h.enable(&primary()).unwrap();
+    h.write("etc/dnf/automatic.conf.d/10-admin.conf", b"x\n", 0o644);
+    // Step 4 fails (the timer's stop).
+    h.sim.lock().unwrap().fail_once = Some("stop".to_owned());
+    let (r, notes) = disable_notes(&h, &primary());
+    let m = failed(r.unwrap_err());
+    assert!(m.contains("step 4"), "{m}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("left /etc/dnf/automatic.conf.d")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn disable_enotempty_budget_is_shared_by_the_tree() {
+    // <in>/sub refills three times, <in> always: 5 failures in all, 4
+    // pauses (a per-directory budget would pause 3 + 4 times).
+    let h = Host::debian();
+    let cfg = primary();
+    h.enable(&cfg).unwrap();
+    fs::create_dir(h.p(&format!("{PRIMARY_IN}/sub"))).unwrap();
+    let in_host = PathBuf::from(format!("/{PRIMARY_IN}"));
+    let sub_host = in_host.join("sub");
+    let in_dir = h.p(PRIMARY_IN);
+    let left = Arc::new(Mutex::new(3_u32));
+    {
+        let (in_host, sub_host, in_dir, left) = (
+            in_host.clone(),
+            sub_host.clone(),
+            in_dir.clone(),
+            left.clone(),
+        );
+        h.sys.on_fs(move |ev| {
+            if *ev == FsEvent::Rmdir(&sub_host) {
+                let mut l = left.lock().unwrap();
+                if *l > 0 {
+                    *l -= 1;
+                    fs::write(in_dir.join("sub/x"), "1").unwrap();
+                }
+            } else if *ev == FsEvent::Rmdir(&in_host) {
+                fs::write(in_dir.join("y"), "1").unwrap();
+            }
+        });
+    }
+    let m = failed(h.disable(&cfg).unwrap_err());
+    assert!(m.contains("still not empty"), "{m}");
+    assert_eq!(h.sys.sleeps(), 4);
+}
+
+#[test]
+fn second_enable_failure_keeps_the_first_record_and_says_what_is_left() {
+    let h = Host::debian();
+    h.enable(&primary()).unwrap();
+    let first = fs::read(h.p(&format!("{STATE}/prior.json"))).unwrap();
+    h.sim.lock().unwrap().fail_once = Some("enable".to_owned());
+    let e = h.enable(&primary()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    let m = enable_failed(e);
+    assert!(m.contains("step 6"), "{m}");
+    assert!(m.contains("nothing was rolled back"), "{m}");
+    assert!(m.contains("left:"), "{m}");
+    assert!(m.contains("first record"), "{m}");
+    assert_eq!(
+        fs::read(h.p(&format!("{STATE}/prior.json"))).unwrap(),
+        first
+    );
+}

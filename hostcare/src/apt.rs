@@ -177,6 +177,55 @@ fn overridden(dump: &str, patterns: &[&str]) -> Result<Vec<String>> {
     Ok(bad)
 }
 
+/// `apt.conf.d`, where host care's drop-in is.
+const APT_CONF_DIR: &str = "/etc/apt/apt.conf.d";
+/// apt's main file, read after `apt.conf.d`.
+const APT_MAIN: &str = "/etc/apt/apt.conf";
+/// The most of one configuration file searched for a key.
+const CONF_SCAN_CAP: usize = 256 * 1024;
+
+/// An overridden key with the file that sets it (ruling C28): the last
+/// file apt reads that names the key (case-insensitively), among those
+/// it reads after host care's drop-in (for `APT::Periodic::Enable`,
+/// which host care doesn't write, any file). apt also reads nested
+/// `A { B "v"; };` blocks, which this search doesn't see: then the key
+/// alone, "set in a later apt.conf.d file". Never an error: the refusal
+/// stands either way.
+fn name_file(sys: &dyn Sys, key: &str) -> String {
+    let ours = Path::new(APT_CONF)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let any = key == "APT::Periodic::Enable";
+    let needle = key.to_ascii_lowercase();
+    let holds = |dir: &safefs::Dir, name: &str| {
+        safefs::read_regular(dir, name, CONF_SCAN_CAP).is_ok_and(|(b, _)| {
+            String::from_utf8_lossy(&b)
+                .to_ascii_lowercase()
+                .contains(&needle)
+        })
+    };
+    let mut found: Option<String> = None;
+    if let Ok(dir) = safefs::open_dir(sys, Path::new(APT_CONF_DIR)) {
+        let mut names = safefs::list_utf8(&dir).unwrap_or_default();
+        names.sort_unstable();
+        for n in names {
+            if (any || n.as_str() > ours) && n != ours && holds(&dir, &n) {
+                found = Some(format!("{APT_CONF_DIR}/{n}"));
+            }
+        }
+    }
+    if let Ok(dir) = safefs::open_dir(sys, Path::new("/etc/apt")) {
+        if holds(&dir, "apt.conf") {
+            found = Some(APT_MAIN.to_owned());
+        }
+    }
+    match found {
+        Some(f) => format!("{key} (in {f})"),
+        None => format!("{key} (set in a later apt.conf.d file)"),
+    }
+}
+
 /// A runtime package's `Package-Blacklist` entry: an anchored Python
 /// regex; `[.]` rather than `\.` (apt's parser and the regex would both
 /// read a backslash).
@@ -313,7 +362,8 @@ impl Adapter for Apt {
             .timeout(QUERY_TIMEOUT)
             .out_cap(LIST_CAP);
         let out = run_ok(sys, &cmd, &[0])?;
-        overridden(text(&out)?, self.patterns(s))
+        let keys = overridden(text(&out)?, self.patterns(s))?;
+        Ok(keys.iter().map(|k| name_file(sys, k)).collect())
     }
 
     fn pending(&self, sys: &dyn Sys) -> Result<Pending> {

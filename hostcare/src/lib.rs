@@ -20,6 +20,7 @@ pub mod exec;
 pub mod fakesys;
 pub mod kernel;
 pub mod lock;
+pub mod mounts;
 pub mod prior;
 pub mod run;
 pub mod safefs;

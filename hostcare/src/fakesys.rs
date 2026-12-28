@@ -52,6 +52,7 @@ struct State {
     reboot_fails: bool,
     fs_events: Vec<String>,
     sleeps: usize,
+    mountinfo: Option<String>,
     hooks: Hooks,
 }
 
@@ -76,6 +77,9 @@ fn key(cmd: &Cmd) -> Key {
     (p.to_owned(), a)
 }
 
+/// [`FakeSys`]'s default `mountinfo`: the root mount only.
+const ROOT_MOUNT: &str = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
+
 impl FakeSys {
     /// A fake host rooted at `root` (a temp dir) with the clock at `now`,
     /// euid 0, boot id `00…01`, uname `6.1.0-test`, no filesystems and no
@@ -96,6 +100,7 @@ impl FakeSys {
                 reboot_fails: false,
                 fs_events: Vec::new(),
                 sleeps: 0,
+                mountinfo: Some(ROOT_MOUNT.to_owned()),
                 hooks: Hooks::default(),
             }),
         }
@@ -119,6 +124,12 @@ impl FakeSys {
     /// Sets the boot id (`None`: `boot_id()` fails).
     pub fn set_boot_id(&self, id: Option<&str>) {
         self.st().boot_id = id.map(str::to_owned);
+    }
+
+    /// Sets what `mountinfo()` answers (`None`: it fails). The default is
+    /// one line, the real root mount `/` (outside the fake root).
+    pub fn set_mountinfo(&self, text: Option<String>) {
+        self.st().mountinfo = text;
     }
 
     /// Sets the euid.
@@ -307,6 +318,13 @@ impl Sys for FakeSys {
             rustix::process::geteuid().as_raw(),
             rustix::process::getegid().as_raw(),
         )
+    }
+
+    fn mountinfo(&self) -> io::Result<String> {
+        self.st()
+            .mountinfo
+            .clone()
+            .ok_or_else(|| io::Error::other("no mountinfo"))
     }
 
     fn fs_event(&self, ev: &FsEvent<'_>) {

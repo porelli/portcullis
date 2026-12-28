@@ -1021,7 +1021,7 @@ fn apt_effective_overrides_from_apt_config_dump() {
     // The same dump read for other settings: the patterns differ.
     assert_eq!(
         deb.effective_overrides(&s, &settings("all")).unwrap(),
-        ["Unattended-Upgrade::Origins-Pattern"]
+        ["Unattended-Upgrade::Origins-Pattern (set in a later apt.conf.d file)"]
     );
     // Ubuntu's image disables the periodic run (docker-disable-periodic-update).
     s.on(
@@ -1031,7 +1031,31 @@ fn apt_effective_overrides_from_apt_config_dump() {
     );
     assert_eq!(
         ubu.effective_overrides(&s, &settings("all")).unwrap(),
-        ["APT::Periodic::Enable"]
+        ["APT::Periodic::Enable (set in a later apt.conf.d file)"]
+    );
+    // The file that sets it is named when one holds the key. For a key
+    // host care writes, only files apt reads after its drop-in count
+    // (Debian's 50unattended-upgrades sets Origins-Pattern before it).
+    let conf = _t.path().join("etc/apt/apt.conf.d");
+    fs::create_dir_all(&conf).unwrap();
+    fs::write(
+        conf.join("docker-disable-periodic-update"),
+        "APT::Periodic::Enable \"0\";\n",
+    )
+    .unwrap();
+    fs::write(
+        conf.join("50unattended-upgrades"),
+        "Unattended-Upgrade::Origins-Pattern { \"origin=Debian\"; };\nUnattended-Upgrade::Automatic-Reboot \"true\";\n",
+    )
+    .unwrap();
+    fs::write(
+        conf.join("99zz-admin"),
+        "Unattended-Upgrade::Automatic-Reboot \"true\";\n",
+    )
+    .unwrap();
+    assert_eq!(
+        ubu.effective_overrides(&s, &settings("all")).unwrap(),
+        ["APT::Periodic::Enable (in /etc/apt/apt.conf.d/docker-disable-periodic-update)"]
     );
     // A later file wins a scalar, drops a blacklist entry, adds an origin.
     let text = fx_text("debian-13", "apt-config-dump")
@@ -1045,9 +1069,9 @@ fn apt_effective_overrides_from_apt_config_dump() {
     assert_eq!(
         deb.effective_overrides(&s, &settings("security")).unwrap(),
         [
-            "Unattended-Upgrade::Automatic-Reboot",
-            "Unattended-Upgrade::Allowed-Origins",
-            "Unattended-Upgrade::Package-Blacklist"
+            "Unattended-Upgrade::Automatic-Reboot (in /etc/apt/apt.conf.d/99zz-admin)",
+            "Unattended-Upgrade::Allowed-Origins (set in a later apt.conf.d file)",
+            "Unattended-Upgrade::Package-Blacklist (set in a later apt.conf.d file)"
         ]
     );
     // A line of these keys that doesn't parse, a failed run: errors.

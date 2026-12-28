@@ -542,24 +542,47 @@ pub const RMDIR_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Removes `name` in `parent` with everything in it, through directory
 /// descriptors: a file or symlink is unlinked (a symlink's target is never
 /// touched), a directory is opened `O_NOFOLLOW|O_DIRECTORY`, emptied the
-/// same way, then removed. A directory on another filesystem than its
-/// parent is refused ([`FsError::Mount`]: never across a mount). A
-/// directory that is not empty at its removal (a writer added a file) is
-/// emptied again and retried, [`RMDIR_TRIES`] times [`RMDIR_PAUSE`] apart,
-/// then [`FsError::NotEmpty`]. Nothing there is ok.
+/// same way, then removed. A directory in another mount than its parent
+/// (another filesystem, or a bind mount of the same one) is refused
+/// ([`FsError::Mount`]): the whole tree is checked first, so a mount
+/// anywhere in it refuses before anything is removed, and again as it
+/// goes. A directory that is not empty at its removal (a writer added a
+/// file) is emptied again and retried; the tree shares one budget of
+/// [`RMDIR_TRIES`] such failures, [`RMDIR_PAUSE`] apart, then
+/// [`FsError::NotEmpty`]. Nothing there is ok.
 pub fn remove_tree(sys: &dyn Sys, parent: &Dir, name: &str) -> Result<(), FsError> {
+    check_tree(parent, name)?;
+    let mut failures: u32 = 0;
+    remove_in(sys, parent, name, &mut failures)
+}
+
+/// Refuses a mount anywhere in the tree at `name` (no change).
+fn check_tree(parent: &Dir, name: &str) -> Result<(), FsError> {
+    if lstat(parent, name)? != Some(Kind::Dir) {
+        return Ok(());
+    }
+    let sub = parent.subdir(name)?;
+    same_fs(parent, &sub)?;
+    for n in list(&sub)? {
+        check_tree(&sub, &n)?;
+    }
+    Ok(())
+}
+
+fn remove_in(sys: &dyn Sys, parent: &Dir, name: &str, failures: &mut u32) -> Result<(), FsError> {
     match lstat(parent, name)? {
         None => Ok(()),
         Some(Kind::Dir) => {
             let sub = parent.subdir(name)?;
             same_fs(parent, &sub)?;
-            let mut tries: u32 = 0;
             loop {
-                empty_dir(sys, &sub)?;
+                for n in list(&sub)? {
+                    remove_in(sys, &sub, &n, failures)?;
+                }
                 match rmdir(sys, parent, name) {
                     Err(FsError::NotEmpty) => {
-                        tries = tries.saturating_add(1);
-                        if tries >= RMDIR_TRIES {
+                        *failures = failures.saturating_add(1);
+                        if *failures >= RMDIR_TRIES {
                             return Err(FsError::NotEmpty);
                         }
                         sys.sleep(RMDIR_PAUSE);
@@ -580,7 +603,33 @@ pub fn empty_dir(sys: &dyn Sys, dir: &Dir) -> Result<(), FsError> {
     Ok(())
 }
 
+/// [`FsError::Mount`] unless both directories are in one mount: on Linux
+/// the same `statx` mount id (a bind mount shares its source's `st_dev`;
+/// a kernel that doesn't report the id refuses), elsewhere the same
+/// `st_dev`.
+#[cfg(target_os = "linux")]
+fn same_fs(a: &Dir, b: &Dir) -> Result<(), FsError> {
+    use rustix::fs::{statx, StatxFlags};
+    let id = |d: &Dir| -> Result<u64, FsError> {
+        let st = statx(&d.fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
+            .map_err(|e| FsError::Io("statx", io::Error::from(e)))?;
+        if st.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+            return Err(FsError::Io(
+                "statx",
+                io::Error::new(io::ErrorKind::Unsupported, "no mount id"),
+            ));
+        }
+        Ok(st.stx_mnt_id)
+    };
+    if id(a)? == id(b)? {
+        Ok(())
+    } else {
+        Err(FsError::Mount)
+    }
+}
+
 /// [`FsError::Mount`] unless both directories are on one filesystem.
+#[cfg(not(target_os = "linux"))]
 fn same_fs(a: &Dir, b: &Dir) -> Result<(), FsError> {
     let sa = rustix::fs::fstat(&a.fd).map_err(|e| FsError::Io("stat", io::Error::from(e)))?;
     let sb = rustix::fs::fstat(&b.fd).map_err(|e| FsError::Io("stat", io::Error::from(e)))?;
@@ -936,5 +985,37 @@ mod tests {
         let d = open_dir(&sys, Path::new("/in")).unwrap();
         assert!(matches!(list(&d), Err(FsError::BadPath)));
         assert_eq!(list_utf8(&d).unwrap(), ["settings.json"]);
+    }
+
+    /// A bind mount on the same filesystem has the parent's `st_dev`: the
+    /// mount id tells it apart. The Linux test container mounts `/target`
+    /// and `/cargo-home` from one filesystem (equal `st_dev`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_fs_tells_a_bind_mount_by_its_mount_id() {
+        let sys = FakeSys::new(Path::new("/"), now());
+        let Ok(root) = open_dir(&sys, Path::new("/")) else {
+            return;
+        };
+        let (Ok(target), Ok(cargo_home)) = (root.subdir("target"), root.subdir("cargo-home"))
+        else {
+            eprintln!("SKIP same_fs_tells_a_bind_mount_by_its_mount_id: no /target and /cargo-home mounts");
+            return;
+        };
+        let (a, b) = (
+            rustix::fs::fstat(&target.fd).unwrap(),
+            rustix::fs::fstat(&cargo_home.fd).unwrap(),
+        );
+        if a.st_dev != b.st_dev {
+            eprintln!("SKIP same_fs_tells_a_bind_mount_by_its_mount_id: /target and /cargo-home differ in st_dev");
+            return;
+        }
+        assert!(matches!(same_fs(&target, &cargo_home), Err(FsError::Mount)));
+        // Two directories in one mount pass.
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("sub")).unwrap();
+        let top = open_dir(&sys, t.path()).unwrap();
+        let sub = top.subdir("sub").unwrap();
+        same_fs(&top, &sub).unwrap();
     }
 }

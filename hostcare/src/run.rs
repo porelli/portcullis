@@ -13,6 +13,7 @@ use crate::docs::{
     self, Carrier, Config, Prior, Settings, SettingsContent, SettingsSource, StoredSettings, V1,
 };
 use crate::lock::{self, LockError, RunLock};
+use crate::mounts;
 use crate::prior::{self, PriorError, ReadError, Stopped, CREATABLE_DIRS};
 use crate::safefs::{self, Dir, FsError};
 use crate::state::{self, StateError, STATE_DIR, STATE_DIR_NAME, STATE_PARENT};
@@ -161,8 +162,8 @@ fn settings_doc(c: &SettingsContent, seq: u64, now: Timestamp) -> Settings {
 /// already there (enable run again), nothing is undone: host care stays
 /// on with its first record, and the message says so.
 pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result<(), EnableError> {
-    let _ = cfg;
     let host = check_host(sys).map_err(EnableError::Unsupported)?;
+    check_shape(cfg).map_err(|e| EnableError::Failed(format!("{e}; nothing was changed")))?;
     let a = host.adapter.as_ref();
     let _lock: RunLock = lock::take(sys).map_err(|e| match e {
         LockError::Busy => EnableError::Busy,
@@ -179,10 +180,7 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
     if let Some(s) = &settings {
         docs::settings_apply(st.settings.as_ref(), s).map_err(|e| {
             undo_dir(sys, made_dir);
-            EnableError::Failed(format!(
-                "the settings were refused ({}): a newer seq is stored",
-                e.id()
-            ))
+            EnableError::Failed(settings_refusal(e.id(), s, st.settings.as_ref()))
         })?;
     }
     let (mut record, fresh) = match prior::read(sys, Some(&dir)) {
@@ -201,6 +199,16 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
             )))
         }
     };
+    if !fresh {
+        // The same check as disable's: never act on a record naming
+        // something this adapter doesn't manage (edited by hand).
+        if let Some((what, field)) = prior::foreign(&record, a) {
+            return Err(EnableError::Failed(format!(
+                "{} is invalid ({what}: {field}): fix it by hand (or put back a copy of it), then run the enable again; nothing was changed",
+                prior_path()
+            )));
+        }
+    }
     if !fresh && record.family != host.distro.family {
         return Err(EnableError::Failed(format!(
             "{} was recorded on {}, this host is {}: run hostcare disable first; nothing was changed",
@@ -248,19 +256,41 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
         return Ok(());
     };
     if !fresh {
+        // Ruling C29, an exception to §21.14's "exit 1 = what it changed
+        // was restored": an enable run again on a host that already has
+        // host care on rolls nothing back. Rolling back would mean a
+        // restore from the first record, i.e. a disable the admin didn't
+        // ask for; the first record is the one that matters, and it is
+        // kept, so `hostcare disable` still puts back the host as it was
+        // before the first enable.
         return Err(EnableError::Failed(format!(
-            "enable failed at {e}; host care stays on with its first record ({}) kept: fix the cause and run the enable again, or run hostcare disable",
+            "enable failed at {e}; nothing was rolled back (host care was already on): left: what this run changed before it stopped (the tooling it installed, the drop-ins it wrote, the units it switched on) and host care on; the first record {} is kept: fix the cause and run the enable again, or run hostcare disable to put the host back as it was before the first enable",
             prior_path()
         )));
     }
     match rollback(sys, a, &dir, made_dir, &record) {
-        Ok(()) => Err(EnableError::Failed(format!(
+        Ok(notes) if notes.is_empty() => Err(EnableError::Failed(format!(
             "enable failed at {e}; everything it changed was restored"
+        ))),
+        Ok(notes) => Err(EnableError::Failed(format!(
+            "enable failed at {e}; everything it changed was restored but: {}",
+            notes.join("; ")
         ))),
         Err(r) => Err(EnableError::Failed(format!(
             "enable failed at {e}, and putting the host back failed too ({r}); {} is kept: run hostcare disable",
             prior_path()
         ))),
+    }
+}
+
+/// Why `enable` refused its settings, from the fault id.
+fn settings_refusal(id: &str, s: &Settings, stored: Option<&StoredSettings>) -> String {
+    match (id, stored) {
+        ("seq_not_newer", Some(l)) => format!(
+            "the settings were refused (seq_not_newer): seq {} is not newer than the stored seq {} and the content differs; nothing was changed",
+            s.seq, l.seq
+        ),
+        (id, _) => format!("the settings were refused ({id}); nothing was changed"),
     }
 }
 
@@ -392,13 +422,14 @@ fn rollback(
     dir: &Dir,
     made_dir: bool,
     record: &Prior,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     // Step 7 is the last one and writes state.json atomically: a failed
     // enable never wrote it.
-    prior::restore(sys, a, record).map_err(|s| s.error.0)?;
+    let mut notes = Vec::new();
+    prior::restore(sys, a, record, &mut notes).map_err(|s| s.error.0)?;
     prior::remove(sys, dir).map_err(|e| e.0)?;
     undo_dir(sys, made_dir);
-    Ok(())
+    Ok(notes)
 }
 
 // ---- disable ---------------------------------------------------------------------------
@@ -417,45 +448,98 @@ fn adapter_for_family(sys: &dyn Sys, family: Family) -> Box<dyn Adapter> {
 }
 
 /// The trees `disable` removes (§21.1): `<in>` and `<out>` (one on a
-/// worker and on kubernetes), and the primary's common parent when it is
-/// named `hostcare-data`.
+/// worker and on kubernetes), and on a primary their parent
+/// `<checkout>/hostcare-data`.
 struct Trees {
     dirs: Vec<String>,
     parent: Option<String>,
-    notes: Vec<String>,
 }
 
-fn trees(cfg: &Config) -> Trees {
-    let mut dirs = vec![cfg.in_dir.clone()];
-    if cfg.out_dir != cfg.in_dir {
-        dirs.push(cfg.out_dir.clone());
-    }
-    let mut notes = Vec::new();
-    let mut parent = None;
-    if cfg.carrier == Carrier::Primary {
-        let pin = Path::new(&cfg.in_dir).parent();
-        let pout = Path::new(&cfg.out_dir).parent();
-        match (pin, pout) {
-            (Some(a), Some(b))
-                if a == b
-                    && cfg.in_dir != cfg.out_dir
-                    && a.file_name().is_some_and(|n| n == "hostcare-data") =>
-            {
-                parent = a.to_str().map(str::to_owned);
+/// The kubernetes carrier's `<in>` = `<out>` (§21.1).
+const KUBE_DIR: &str = "/var/lib/portcullis/nodeagent/hostcare";
+
+/// Ruling C28: `disable` removes `<in>` / `<out>` (and a primary's
+/// `hostcare-data`) whole, so their paths must be exactly the ones
+/// §21.1 / §21.2 give each carrier (string equality on the clean paths
+/// `config.json`'s check already holds): `<checkout>/hostcare-data/hub`
+/// and `/host` and `<checkout>/monitoring/textfile` on a primary,
+/// `<checkout>/worker-data/hostcare` on a worker,
+/// [`KUBE_DIR`] on kubernetes; a checkout `/` (or none, on a primary or
+/// a worker) refuses. `Err` names the path.
+fn check_shape(cfg: &Config) -> Result<Trees, String> {
+    let checkout = || -> Result<&str, String> {
+        match cfg.checkout.as_deref() {
+            None => Err(
+                "config.json's checkout is null: host care can't tell where its directories are"
+                    .to_owned(),
+            ),
+            Some("/") => {
+                Err("config.json's checkout / can't hold host care's directories".to_owned())
             }
-            (Some(a), _) => notes.push(format!(
-                "left {}: not the common hostcare-data parent of {} and {}",
-                a.display(),
-                cfg.in_dir,
-                cfg.out_dir
-            )),
-            (None, _) => {}
+            Some(c) => Ok(c),
+        }
+    };
+    let want = |key: &str, got: &str, want: &str| -> Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!(
+                "config.json's {key} {got} isn't {want}: disable removes it whole, so host care only takes the path its carrier gives it"
+            ))
+        }
+    };
+    match cfg.carrier {
+        Carrier::Primary => {
+            let c = checkout()?;
+            let data = format!("{c}/hostcare-data");
+            want("in_dir", &cfg.in_dir, &format!("{data}/hub"))?;
+            want("out_dir", &cfg.out_dir, &format!("{data}/host"))?;
+            want(
+                "textfile_dir",
+                cfg.textfile_dir.as_deref().unwrap_or("null"),
+                &format!("{c}/monitoring/textfile"),
+            )?;
+            Ok(Trees {
+                dirs: vec![cfg.in_dir.clone(), cfg.out_dir.clone()],
+                parent: Some(data),
+            })
+        }
+        Carrier::Worker => {
+            let c = checkout()?;
+            let dir = format!("{c}/worker-data/hostcare");
+            want("in_dir", &cfg.in_dir, &dir)?;
+            want("out_dir", &cfg.out_dir, &dir)?;
+            Ok(Trees {
+                dirs: vec![dir],
+                parent: None,
+            })
+        }
+        Carrier::Kubernetes => {
+            want("in_dir", &cfg.in_dir, KUBE_DIR)?;
+            want("out_dir", &cfg.out_dir, KUBE_DIR)?;
+            Ok(Trees {
+                dirs: vec![KUBE_DIR.to_owned()],
+                parent: None,
+            })
         }
     }
-    Trees {
-        dirs,
-        parent,
-        notes,
+}
+
+/// Refuses a mount at or under a tree `disable` removes, or the state dir
+/// (§21.15), before anything changes.
+fn check_mounts(sys: &dyn Sys, t: &Trees) -> Result<(), String> {
+    let mut roots: Vec<&str> = t.dirs.iter().map(String::as_str).collect();
+    roots.extend(t.parent.as_deref());
+    roots.push(STATE_DIR);
+    match mounts::first_under(sys, &roots) {
+        Ok(None) => Ok(()),
+        Ok(Some(p)) => Err(format!(
+            "{} is a mount point inside what disable removes: host care never removes across a mount; unmount it (or move it), then run the disable again; nothing was changed",
+            p.display()
+        )),
+        Err(e) => Err(format!(
+            "the mounts can't be listed ({e}): disable refuses without knowing none is inside what it removes; nothing was changed"
+        )),
     }
 }
 
@@ -508,6 +592,8 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
         Err(ReadError::Missing) => return Err(missing_prior(sys)),
         Err(ReadError::Invalid { file, field }) => return Err(bad(&file, &field)),
     };
+    let t =
+        check_shape(cfg).map_err(|e| DisableError::Failed(format!("{e}; nothing was changed")))?;
     let a = adapter_for_family(sys, record.family);
     if let Some((what, field)) = prior::foreign(&record, a.as_ref()) {
         return Err(bad(&what, field));
@@ -515,7 +601,7 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
     let Some(dir) = dir else {
         return Err(missing_prior(sys));
     };
-    let t = trees(cfg);
+    check_mounts(sys, &t).map_err(DisableError::Failed)?;
     let host_prom = cfg
         .textfile_dir
         .as_ref()
@@ -547,11 +633,10 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
     };
 
     // Steps 3–5.
-    let mut restore_notes = prior::restore(sys, a.as_ref(), &record).map_err(|s| {
+    prior::restore(sys, a.as_ref(), &record, notes).map_err(|s| {
         let l = left(s.step);
         stopped(s, l)
     })?;
-    notes.append(&mut restore_notes);
 
     // Step 6.
     let step6 = |e: String, left: String| {
@@ -584,7 +669,6 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
     if let Some(p) = &t.parent {
         remove_path(sys, p).map_err(|e| step6(e, left6(done)))?;
     }
-    notes.extend(t.notes.iter().cloned());
     for name in safefs::list(&dir).map_err(|e| step6(format!("{STATE_DIR}: {e}"), left6(done)))? {
         if name != prior::PRIOR_NAME {
             safefs::remove_tree(sys, &dir, &name)

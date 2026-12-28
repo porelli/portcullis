@@ -83,7 +83,11 @@ pub fn open(sys: &dyn Sys) -> Result<Option<Dir>, StateError> {
 pub fn create(sys: &dyn Sys) -> Result<(Dir, bool), StateError> {
     let parent = safefs::open_dir(sys, Path::new(STATE_PARENT))?;
     let (uid, gid) = sys.own_ids();
-    let created = safefs::mkdir(sys, &parent, STATE_DIR_NAME, 0o700, uid, gid)?;
+    // Only an absent dir is made (a present one gets no mkdir attempt).
+    let created = match safefs::lstat(&parent, STATE_DIR_NAME)? {
+        None => safefs::mkdir(sys, &parent, STATE_DIR_NAME, 0o700, uid, gid)?,
+        Some(_) => false,
+    };
     let dir = parent.subdir(STATE_DIR_NAME)?;
     check_ours(sys, &dir)?;
     Ok((dir, created))
