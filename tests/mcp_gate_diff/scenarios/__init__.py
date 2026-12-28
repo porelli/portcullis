@@ -22,8 +22,18 @@ ACCEPT = "application/json, text/event-stream"
 
 class Step:
     def __init__(self, name, request=None, before=None, pin=None, timeout=20.0, stream=None,
-                 linger=0.5, wait=0.0, target="main", expect=None, fanout=False, client=None):
+                 linger=0.5, wait=0.0, target="main", expect=None, fanout=False, client=None, parallel=0,
+                 replay=True):
         self.target = target      # "main" | "log" (the log port)
+        # False: diff_fixed.rs can't replay it (meta "replay": false; also
+        # every client and parallel step).
+        self.replay = replay and not client and not parallel
+        # N > 0: the request sent N times at once (a barrier), compared as
+        # the multiset of outcomes (run.parallel_answer) with the backend,
+        # lines and stderr unordered (fanout).
+        self.parallel = parallel
+        if parallel:
+            fanout = True
         # A whole tests/e2e/mcpclient flow instead of one request (the
         # official SDK client, as Claude Code would drive the gate):
         # {"host", "token", "method", "protocol"?, "tool"?, "args"?,

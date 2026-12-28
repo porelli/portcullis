@@ -26,7 +26,8 @@
 //!
 //! Not replayable, counted and named (`SKIP_GROUPS`): g28 (a tmpfs the
 //! harness mounted with sudo, the disk filling up) and the perf group
-//! (no export).
+//! (no export); and every scenario with a step marked
+//! `"replay": false` (`replayable`: an mcpclient flow, a parallel step).
 
 #![allow(
     dead_code,
@@ -60,6 +61,13 @@ use mcp_gate::server::{self, Config, Hooks};
 
 /// Groups whose scenarios can't be replayed (see the module doc).
 pub const SKIP_GROUPS: [&str; 1] = ["g28"];
+
+/// A step the harness marked `"meta": {"replay": false}`: an mcpclient
+/// flow or a parallel step, not one raw request. Its scenario is skipped
+/// (counted).
+pub fn replayable(st: &Map<String, Value>) -> bool {
+    st.get("meta").and_then(|m| m.get("replay")) != Some(&Value::Bool(false))
+}
 
 /// The secrets the scenarios hold besides the committed fixture files
 /// (fixtures.py `CREDENTIALS`, `CALLER_SECRET`, `FOREIGN`, `FORGED`,

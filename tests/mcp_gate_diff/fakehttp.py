@@ -160,6 +160,7 @@ class _Handler(BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128  # a parallel step's upstream connections arrive at once
 
     def __init__(self, addr, recorder, default=None):
         self.routes = {}

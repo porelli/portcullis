@@ -40,6 +40,7 @@ DEFAULTS = {
     "set_cookie": True,           # try to set a cookie through the gate
     "list_changed": True,         # capabilities.tools.listChanged
     "fault": None,                # every POST: "reset" | "500" | "redirect" | "not_json" | "html"
+    "list_delay": 0.0,            # seconds before each tools/list answer (the aggregate's fan-out order)
 }
 
 
@@ -230,6 +231,8 @@ class Companion(Fake):
                  "prompts/list": ("prompts", [{"name": "p%d" % i} for i in range(3)])}
         if method in lists:
             k, items = lists[method]
+            if method == "tools/list" and self.script["list_delay"]:
+                time.sleep(self.script["list_delay"])
             res = self.page(items, params.get("cursor", ""), k)
             if res is None:
                 return rpc_error(mid, -32602, "invalid cursor")

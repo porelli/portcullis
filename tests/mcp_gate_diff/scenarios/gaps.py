@@ -16,12 +16,14 @@ gaps" 12), each in the group whose leg runs it:
 - reloads: a leaver mid-session (the person dropped from the population
   while a session is open: the next call and list are refused).
 
+- concurrency (round 2): mint single flight (confirmations) and the
+  per-person in-flight 429 (pipeline) as parallel steps.
+
 Each side sends its own states and session ids (ctx). Not here, with the
-reason (PORTING.md, the report): concurrency classes (in-flight 429 /
-503, mint single flight, the 4-connection log-port bound) need parallel
-clients the step model doesn't have, and stay with the unit tests; the
-log port's 410 / 503 need pruning that the harness can't trigger in a
-leg's time.
+reason (PORTING.md "Not driven by the live harness"): the body budget's
+503 (its 2 s wait against the gate-wide pool: perf's budget row measures
+it), the log port's 4-connection bound and its 410 / 503 while pruning
+stay with the unit tests.
 """
 
 import time
@@ -178,5 +180,31 @@ def leaver():
     return [Scenario("reloads_leaver_mid_session", "reloads", st, needs_companions=True)]
 
 
+def _stateless_call(token, mid):
+    """A 2026-07-28 tools/call (no session: every copy of a parallel step
+    is the same request)."""
+    return post(G, rpc("tools/call", meta2026({"name": "list_issues", "arguments": {}}), mid=mid), token=token,
+                version=V2026)
+
+
+def concurrency():
+    """Round 2 (the controller's ruling): the concurrency classes as
+    bounded parallel steps, N copies past a barrier on each side, compared
+    as the outcome multiset (run.parallel_answer):
+
+    - mint single flight: carol has no credential (confirmations'
+      _carol_member) and 4 calls at once while the Hub's mint takes 1 s:
+      one mint (the fake Hub's count is in the answer), every call 200;
+    - the per-person in-flight cap (6 POSTs): 8 calls at once while the
+      companion takes 2 s each: 6 answered, 2 refused 429."""
+    from scenarios.confirmations import _carol_member
+    mint = [Step("mint_parallel", _stateless_call("carol_gitea", 2), parallel=4, timeout=40, expect="allow",
+                 before=_hub(mint={"kind": "ok", "delay": 1.0}))]
+    busy = [Step("busy_parallel", _stateless_call("alice_gitea", 3), parallel=8, timeout=30)]
+    return [Scenario("mint_single_flight", "confirmations", mint, needs_companions=True, gate=_carol_member),
+            Scenario("pipeline_person_in_flight", "pipeline", busy, needs_companions=True,
+                     companions={C: {"behaviour": {"list_issues": {"kind": "slow", "seconds": 2.0}}}})]
+
+
 def scenarios():
-    return body_timeout() + call_decoys() + server_requests() + confirm_2026() + leaver()
+    return body_timeout() + call_decoys() + server_requests() + confirm_2026() + leaver() + concurrency()

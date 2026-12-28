@@ -149,6 +149,61 @@ def answered(events):
     return False
 
 
+def parallel_requests(addr, raw, n, timeout, linger):
+    """The request sent n times at once (every thread past a barrier
+    before any sends): the n answers, in no set order."""
+    import threading
+    gate = threading.Barrier(n)
+    out = [None] * n
+
+    def one(k):
+        try:
+            gate.wait(timeout)
+        except threading.BrokenBarrierError:
+            pass
+        out[k] = clients.request(addr, raw, timeout=timeout, idle_after=answered, linger=linger)
+    ts = [threading.Thread(target=one, args=(k,)) for k in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout + 5)
+    return out
+
+
+def _outcome(a):
+    """One parallel answer as "<status> <JSON-RPC error code | ok>"."""
+    if a is None:
+        return "none"
+    sl = a.status_line.decode("latin-1")  # clients.Answer: bytes
+    st = sl.split(" ")[1] if len(sl.split(" ")) > 1 else a.end
+    texts = [e.get("data") or "" for e in a.events] or [a.body.decode("utf-8", "replace")]
+    code = "ok"
+    for t in texts:
+        try:
+            v = json.loads(t)
+        except ValueError:
+            continue
+        if isinstance(v, dict) and isinstance(v.get("error"), dict) and "method" not in v:
+            code = str(v["error"].get("code"))
+        elif isinstance(v, dict) and isinstance(v.get("result"), dict) and v["result"].get("isError"):
+            code = "isError"
+    return "%s %s" % (st, code)
+
+
+def parallel_answer(answers, mints):
+    """A parallel step's comparable answer: the outcome multiset and the
+    fake Hub's mint count (the order of the answers is the race's)."""
+    counts = {}
+    for a in answers:
+        k = _outcome(a)
+        counts[k] = counts.get(k, 0) + 1
+    body = json.dumps({"outcomes": dict(sorted(counts.items())), "mints": mints}, sort_keys=True)
+    ok = all(k.startswith("200 ") for k in counts)
+    # As clients.Answer.to_dict(): text, the length in bytes.
+    return {"status_line": "HTTP/1.1 200 OK" if ok else "HTTP/1.1 599 parallel",
+            "headers": [], "body": body, "body_len": len(body.encode()), "events": [], "end": "closed"}
+
+
 def settle(net, tree, fakes, before_lines, quiet=0.25, cap=4.0):
     """Waits until the access log and the backend record stop growing."""
     end = time.monotonic() + cap
@@ -267,7 +322,17 @@ def run_side(side, sc, net, fakes, root):
             if changes:
                 s["tree_changes"] = changes
             last_tree = now_tree
-            if st.client:
+            if not st.replay:
+                s["meta"]["replay"] = False  # diff_fixed.rs skips the scenario
+            if st.parallel:
+                raw = st.request(ctx) if callable(st.request) else st.request
+                s["input"] = raw
+                answers = parallel_requests(gate.addr, raw, st.parallel, st.timeout, st.linger)
+                mints = sum(1 for b in net.recorder.of_step(i) if b["target"] == "hub"
+                            and b["path"].split("?")[0] == "/internal/credentials")
+                s["answer"] = parallel_answer(answers, mints)
+                s["t_first_event"] = None
+            elif st.client:
                 s["input"] = json.dumps(clients.mcpclient_argv(st.client) + ["--token", st.client["token"]]).encode()
                 a = clients.mcpclient(mcpclient_binary(), gate.addr, st.client,
                                       fixtures.token(st.client["token"]), timeout=st.timeout)
@@ -613,7 +678,7 @@ def tally(report):
 # fails (`coverage`) unless the mode couldn't run it (`unsupported`, itself
 # a failure in container mode). The floors are today's marks: dropping a
 # mark, or a run where the fakes were unreachable, fails.
-MIN_ALLOWED = {"pipeline": 34, "companions": 73, "aggregate": 25, "portcullis": 10, "confirmations": 24,
+MIN_ALLOWED = {"pipeline": 34, "companions": 82, "aggregate": 45, "portcullis": 10, "confirmations": 25,
                "g28": 4, "reloads": 10, "protocol": 4, "logport": 5}
 
 

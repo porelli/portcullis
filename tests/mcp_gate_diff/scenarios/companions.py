@@ -128,6 +128,25 @@ def scenarios():
     ]
     out.append(Scenario("companion_pagination_r8", "companions", pg, needs_companions=True,
                         companions={C: {"page_size": 2}}))
+    # R8 replayed (round 2): alice's first page's cursor sent from another
+    # session of hers, by bob, and to grafana. Go forwards it as sent (the
+    # companion's own "page-2" pages on); Rust's envelope binds it to its
+    # method, person, session and resource: the pin's tools/list case.
+    rp = allow(handshake(G, "alice_gitea", prefix="c_") + handshake(G, "alice_gitea", prefix="d_") +
+               handshake(G, "bob_gitea", prefix="b_") +
+               handshake("grafana.example.com", "alice_grafana", prefix="g_"))
+    rp.append(Step("c_page1", s(rpc("tools/list", mid=2)), expect="allow"))
+
+    def replayed(token, init, host=G):
+        return in_session(host, token, init, lambda ctx: rpc("tools/list", {"cursor": ((ctx.result("c_page1") or {})
+                                                                                      .get("result") or {})
+                                                                         .get("nextCursor", "")}, mid=3))
+    rp += [Step("r8_other_session", replayed("alice_gitea", "d_initialize"), pin=r8("tools/list")),
+           Step("r8_other_person", replayed("bob_gitea", "b_initialize"), pin=r8("tools/list")),
+           Step("r8_other_upstream", replayed("alice_grafana", "g_initialize", "grafana.example.com"),
+                pin=r8("tools/list"))]
+    out.append(Scenario("companion_r8_replayed", "companions", rp, needs_companions=True,
+                        companions={C: {"page_size": 2}, "grafana/grafana": {"page_size": 2}}))
     # Upstream faults (E3 may relabel a deny; the transcript up to the fault
     # must match).
     for fault in ("500", "reset", "redirect", "html", "not_json"):

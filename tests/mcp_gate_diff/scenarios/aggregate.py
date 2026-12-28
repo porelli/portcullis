@@ -1,10 +1,17 @@
 """The aggregate (mcp.<d>, spec "the aggregate"): eligibility per
-population (alice: gitea + grafana + people; bob: gitea; carol: people;
-root: none of the companions), calls routed by prefix, its own cursors
-(R8: Rust's envelope unwrapped; a forged one refused), an upstream down,
-list_changed, caching."""
+population (the contract vector: alice gitea + grafana + people, bob
+gitea + people, carol people only, root no companion; never the Hub's
+admin resource), calls routed by prefix, the cached second list, its own
+cursors (R8: a client-made bare gob, the pin's case), an upstream down and
+back, its bounds (caps: items, pages, one upstream's and the total's
+bytes), and a gate-file change: the next list and list_changed on a GET
+stream (list_changed)."""
 
-from scenarios import Scenario, Step, allow, handshake, in_session, rpc
+import threading
+import time
+
+import fixtures
+from scenarios import Scenario, Step, allow, get, handshake, in_session, rpc
 
 A = "mcp.example.com"
 C = "gitea/gitea"
@@ -54,4 +61,70 @@ def scenarios():
     ]
     out.append(Scenario("aggregate_faults_and_cursor", "aggregate", st, needs_companions=True,
                         companions={C: {"page_size": 2}}))
-    return out
+    return out + caps() + list_changed()
+
+
+def _big_tools(n, prefix="big"):
+    """n tools of about 512 KiB each (their description)."""
+    return [{"name": "%s%d" % (prefix, k), "description": "x" * (512 << 10), "inputSchema": {"type": "object"}}
+            for k in range(n)]
+
+
+def _alice_list(prefix):
+    st = handshake(A, "alice_mcp", prefix=prefix)
+    st.append(Step(prefix + "tools", in_session(A, "alice_mcp", prefix + "initialize", rpc("tools/list", mid=2)),
+                   fanout=True, timeout=60))
+    return allow(st)
+
+
+def caps():
+    """The aggregate's bounds (aggregate.go maxItems, maxPages,
+    maxUpstreamBytes, maxTotalBytes; round 2): alice's list with gitea
+    scripted past one of them. The upstream over a bound drops out (its
+    stderr line, the instructions' "unavailable" note); the list itself is
+    allowed."""
+    many = [{"name": "t%04d" % k, "inputSchema": {"type": "object"}} for k in range(1001)]
+    pages = [{"name": "t%04d" % k, "inputSchema": {"type": "object"}} for k in range(101)]
+    # Over the total: three upstreams of 3 MiB; the people resource's list
+    # is held 1.5 s so it is always the one that crosses 8 MiB (the running
+    # total is shared by the concurrent fan-out).
+    def people_big(h):
+        h.people.configure(tools=_big_tools(6, "pbig"), list_delay=1.5)
+    return [
+        Scenario("aggregate_cap_items", "aggregate", _alice_list("i_"), needs_companions=True,
+                 companions={C: {"tools": many, "page_size": 500}}),
+        Scenario("aggregate_cap_pages", "aggregate", _alice_list("p_"), needs_companions=True,
+                 companions={C: {"tools": pages, "page_size": 1}}),
+        Scenario("aggregate_cap_upstream_bytes", "aggregate", _alice_list("u_"), needs_companions=True,
+                 companions={C: {"tools": _big_tools(9)}}),
+        Scenario("aggregate_cap_total_bytes", "aggregate", _alice_list("t_"), needs_companions=True,
+                 companions={C: {"tools": _big_tools(6, "gbig")}, "grafana/grafana": {"tools": _big_tools(6, "fbig")}},
+                 hub=people_big),
+    ]
+
+
+def _drop_grafana(ctx):
+    g = fixtures.base_gate()
+    fixtures.resource(g, "grafana")["aggregate"] = False
+    try:
+        ctx.tree.write_gate(g)
+    except OSError:
+        pass  # the Timer outlived a side that ended early (its tree is gone)
+
+
+def list_changed():
+    """The aggregate follows the gate file (round 2): a list, the file
+    rewritten (grafana taken out of the aggregate), the next list without
+    grafana's tools; and on a 2025-11-25 session's GET stream, the file
+    rewritten about 1 s into the stream: notifications/tools/list_changed
+    on it."""
+    st = _alice_list("v_")
+    st += allow([Step("v_tools_after", in_session(A, "alice_mcp", "v_initialize", rpc("tools/list", mid=3)),
+                      fanout=True, before=lambda ctx: (_drop_grafana(ctx), time.sleep(2.5)))])
+    inval = Scenario("aggregate_list_after_reload", "aggregate", st, needs_companions=True)
+    st = _alice_list("n_")
+    st += allow([Step("n_stream", get(A, token="alice_mcp", accept="text/event-stream", session="n_initialize"),
+                      timeout=5, before=lambda ctx: threading.Timer(1.0, _drop_grafana, (ctx,)).start(),
+                      replay=False)])  # the rewrite lands mid-step: no tree_changes for diff_fixed
+    note_ = Scenario("aggregate_list_changed_on_stream", "aggregate", st, needs_companions=True)
+    return [inval, note_]

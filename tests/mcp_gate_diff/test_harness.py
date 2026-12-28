@@ -111,6 +111,10 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             return 502, b"{}"
 os.makedirs(os.environ["MCP_GATE_DATA"], exist_ok=True)
+# A client that resets mid-request (the trickled body) is no output: the
+# socketserver traceback would land on whichever side saw the reset.
+ThreadingHTTPServer.handle_error = lambda *a: None
+ThreadingHTTPServer.request_queue_size = 128  # parallel steps connect at once
 srv = ThreadingHTTPServer((host, int(port)), H)
 log("mcp-gate: listening on " + os.environ["MCP_GATE_LISTEN"])
 import signal
@@ -326,8 +330,13 @@ class FakeGates(unittest.TestCase):
             # A pinned step on two equal gates: a pin that no longer
             # differs (an allow), or equal (both refuse alike).
             pinned = {s.name for s in sc.steps if s.pin}
+            # The fake gates forward every POST and serve no GET, log port
+            # or refusal: a step's expect= is about Go, checked by the real
+            # run, so its coverage outcome here is no harness fault.
+            marked = {s.name for s in sc.steps if s.expect}
             bad = [r for r in res if r["outcome"] not in (
-                ("pin-now-allows", "equal") if r["step"] in pinned else ("equal",))]
+                ("pin-now-allows", "equal") if r["step"] in pinned else ("equal",))
+                and not (r["outcome"] == "coverage" and r["step"] in marked)]
             self.assertEqual(bad, [], sc.name)
             # I5: the scenario's export and report entries, as run.py
             # writes them, carry no secret (forged values, token
@@ -450,6 +459,25 @@ class Units(unittest.TestCase):
                       access=('{"decision":"allow","a":2}', '{"decision":"allow","a":1}'))
         self.assertEqual(compare.classify({"fanout": True}, g, r, {})[0], "equal")
         self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
+
+    def test_parallel_answer(self):
+        """Round 2: a parallel step compares the outcome multiset and the
+        mint count, not the race's order; such steps aren't replayed."""
+        class A:
+            def __init__(self, status, body):
+                self.status_line, self.body, self.events, self.end = status, body, [], "closed"
+        ok = A(b"HTTP/1.1 200 OK", b'{"jsonrpc":"2.0","id":2,"result":{"content":[]}}')
+        busy = A(b"HTTP/1.1 429 Too Many Requests", b'{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"x"}}')
+        x = run.parallel_answer([ok, busy, ok], 1)
+        y = run.parallel_answer([busy, ok, ok], 1)
+        self.assertEqual(x, y)
+        self.assertEqual(json.loads(x["body"]), {"outcomes": {"200 ok": 2, "429 -32000": 1}, "mints": 1})
+        self.assertNotEqual(x, run.parallel_answer([busy, ok, ok], 3))
+        self.assertTrue(run.parallel_answer([ok, ok], 1)["status_line"].startswith("HTTP/1.1 200 "))
+        steps = [st for s in scenarios.load() for st in s.steps if st.parallel]
+        self.assertEqual(sorted(st.name for st in steps), ["busy_parallel", "mint_parallel"])
+        self.assertTrue(all(st.fanout and not st.replay for st in steps))
+        self.assertTrue(all(not st.replay for s in scenarios.load() for st in s.steps if st.client))
 
     def test_expect_deny_go_allowed_fails(self):
         """Round 2: a step marked expect="deny" that Go allowed (a reload

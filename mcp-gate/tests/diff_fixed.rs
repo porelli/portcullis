@@ -987,7 +987,9 @@ fn replay_all(doc: &Value, tag: &str) -> (usize, usize, usize) {
             Some("serve") => {
                 let steps = by_sc.remove(name).unwrap_or_default();
                 assert!(!steps.is_empty(), "serve scenario {name} without steps");
-                if diff_replay::SKIP_GROUPS.contains(&sc["group"].as_str().unwrap_or_default()) {
+                if diff_replay::SKIP_GROUPS.contains(&sc["group"].as_str().unwrap_or_default())
+                    || steps.iter().any(|st| !diff_replay::replayable(st))
+                {
                     skipped += 1;
                     continue;
                 }
