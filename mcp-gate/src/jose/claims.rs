@@ -60,9 +60,12 @@ fn json_number(raw: &[u8]) -> Result<String, String> {
             if Number::new(&s).is_some() {
                 Ok(s)
             } else {
+                // Go puts the raw bytes in the text; where it is written
+                // (encoding/json) each byte of an invalid sequence is one
+                // U+FFFD, not from_utf8_lossy's one per maximal subpart.
                 Err(format!(
                     "json: cannot unmarshal string {} into Go value of type json.Number: invalid syntax",
-                    String::from_utf8_lossy(raw)
+                    crate::mcpsdk::server::go_lossy(raw)
                 ))
             }
         }

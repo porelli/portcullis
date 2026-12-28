@@ -467,6 +467,25 @@ fn opt_raw(v: &Option<Vec<u8>>) -> Value {
     }
 }
 
+/// A jsonTime string that isn't a number: Go's text carries the raw
+/// bytes, written as encoding/json does (each byte of an invalid
+/// sequence one U+FFFD; the truncated f3 9d bb is three, not
+/// from_utf8_lossy's one). Fuzz differential, CI 52260487127
+/// (fuzz/regressions/jwt_claims/b1ce2428…, ddc55a91…).
+#[test]
+fn claims_number_text_replaces_each_invalid_byte() {
+    let payload = b"{\"iat\":\"\xfe\xff\xff\xf3\x9d\xbbD\"}";
+    let e = jose::id_token(payload).expect_err("refused");
+    let f = "\u{FFFD}";
+    assert_eq!(
+        e,
+        format!(
+            "oidc: failed to unmarshal claims: json: cannot unmarshal string \"{}D\" into Go value of type json.Number: invalid syntax",
+            f.repeat(6)
+        )
+    );
+}
+
 #[test]
 fn claims_vectors() {
     let v = load("claims.json");
