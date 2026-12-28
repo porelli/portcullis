@@ -1,7 +1,7 @@
 # Reviewed differences between charts/portcullis and docker-compose.yml
 # (tests/k8s_parity.py). Every entry needs a reason; one that no longer
 # applies fails the check. Kinds: user, caps, env-missing, env-extra, mount,
-# bind, tmpfs-mode, kube-probe. Postgres has no compose-shaped form on
+# bind, tmpfs-mode, kube-ready, kube-live, kube-probe. Postgres has no compose-shaped form on
 # Kubernetes at all ("postgres: CNPG on Kubernetes", plan Task 23): it is the
 # CloudNativePG Cluster portcullis-pg, held to its own rules by
 # k8s_parity.py check_postgres.
@@ -103,6 +103,11 @@ kube-ready:
   # A readiness exec in place of the compose healthcheck (liveness and
   # startup stay compose's): checked by ready_login_problems.
   - {service: lldap, item: "unknown-user login", reason: "Task 33b ruling: a login as portcullis-readiness-none (never exists) is answered 401 only after LLDAP's database lookup, so a pod whose Postgres pool is stuck after a failover leaves the Service; compose has no Service to leave"}
+
+kube-live:
+  # A reviewed liveness failureThreshold instead of compose retries × 2
+  # (the chart's health.liveFailures).
+  - {service: keycloak, item: "failureThreshold 24", reason: "liveness stays 240 s (24 × 10 s) as before: /health/ready needs the database and a Postgres failover of up to a minute must not restart Keycloak, while Docker's retries are 5 (unhealthy after 150 s instead of 6 min)"}
 
 kube-probe:
   # Distroless images without a compose healthcheck: a readiness httpGet

@@ -47,7 +47,7 @@ user") and writes no row. */ -}}
   "hashes" (list "portcullis-env" "secrets-lldap")
   "command" (list "tini" "--" "/app/lldap")
   "args" (list "run" "--config-file" "/dev/null")
-  "health" (dict "test" (list "sh" "-c" `wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890 | tr -c "a-zA-Z" "\n" | grep -qx top`) "interval" 30 "timeout" 3 "retries" 3 "startPeriod" 60 "startInterval" 2
+  "health" (dict "test" (list "sh" "-c" `wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890 | tr -c "a-zA-Z" "\n" | grep -qx top`) "interval" 30 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2
     "ready" (dict "command" (list "sh" "-c" $ready) "period" 5 "timeout" 3 "failures" 2))
   "ports" (list (dict "name" "http" "port" 17170) (dict "name" "ldap" "port" 3890))
   "env" (list

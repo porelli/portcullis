@@ -4530,12 +4530,13 @@ case "$OUT" in
 esac
 expect_eq "stack_compose_up never healthy: one up only" "$(printf '%s\n' "$OUT" | grep -c '^compose up ')" "1"
 # Keycloak's healthcheck budget: start_period 300 s at a 2 s start cadence,
-# then every 30 s, retries 12 (K8s liveness stays 240 s).
-expect_eq "keycloak healthcheck: start_period 300s, start_interval 2s, interval 30s, retries 12, CMD-SHELL" \
+# then every 30 s, retries 5 (K8s liveness stays 240 s: the chart's own
+# liveFailures, a kube-live delta).
+expect_eq "keycloak healthcheck: start_period 300s, start_interval 2s, interval 30s, retries 5, CMD-SHELL" \
   "$(awk '/^  keycloak:/{k=1} k && /^  [a-z]/ && !/^  keycloak:/{k=0} k' "$HERE/../docker-compose.yml" | grep -E '^      (test|interval|retries|start_period|start_interval):' | sed -E 's/^ +//; s/^(test: \["CMD-SHELL").*/\1/')" \
   'test: ["CMD-SHELL"
 interval: 30s
-retries: 12
+retries: 5
 start_period: 300s
 start_interval: 2s'
 

@@ -552,7 +552,8 @@ services:
       # into words first (busybox grep doesn't match in non-UTF-8 lines).
       test: ["CMD-SHELL", 'wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890 | tr -c "a-zA-Z" "\n" | grep -qx top']
       interval: 30s
-      timeout: 3s
+      # 5 s: wget -T 2 plus nc -w 2, with room for a busy host.
+      timeout: 5s
       retries: 3
       start_period: 60s
       start_interval: 2s
@@ -643,11 +644,11 @@ services:
       test: ["CMD-SHELL", "bash -c '{ printf \"HEAD /health/ready HTTP/1.0\\r\\n\\r\\n\" >&0; grep \"HTTP/1.0 200\"; } 0<>/dev/tcp/localhost/9000'"]
       interval: 30s
       timeout: 5s
-      # 12, as before start_interval: /health/ready needs the database, and
-      # on Kubernetes (K17: readiness every 10 s × retries, liveness × 2)
-      # a Postgres failover of up to a minute must not restart Keycloak
-      # (liveness 240 s, readiness 120 s, as before).
-      retries: 12
+      # 5: unhealthy after 150 s on Docker. On Kubernetes the chart sets
+      # its own liveness threshold (liveFailures 24: 240 s, as before), so
+      # a Postgres failover of up to a minute never restarts Keycloak
+      # (tests/k8s_parity_deltas.yaml kube-live).
+      retries: 5
       # 300 s: Keycloak's `start` re-augments on every start, and a busy
       # 2-vCPU host needed ~160 s after an image change (test server
       # 2026-11-13). A check that passes during start_period marks it

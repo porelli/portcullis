@@ -32,16 +32,19 @@ healthcheck), labelled with its component and its compose networks.
 {{- end }}
 
 {{/*
-portcullis.httpCheck <argv> — the httpGet of an exec-form HTTP healthcheck
-as JSON ({} = none; K17): `wget` with only -q, --spider, -O /dev/null|-,
--T <n> and either -O or --spider, or `curl` with only -f/-s/-S/-L (combined
-or long), -o /dev/null|-, -m / --max-time <n> and a fail flag, then a URL
-http://127.0.0.1|localhost:<port>[/<printable path>] last. The probe sends
-the URL's host:port as Host. The Hub's translator (httpProbe) and
-tests/k8s_parity.py use the same rule.
+portcullis.httpCheck (dict "argv" <argv> "served" <ports>) — the httpGet of
+an exec-form HTTP healthcheck as JSON ({} = none; K17): `wget` with only -q,
+--spider, -O /dev/null|-, -T <n> and either -O or --spider, or `curl` with
+only -f/-s/-S/-L (combined or long), -o /dev/null|-, -m / --max-time <n> and
+a fail flag (<n>: 1–5 digits, at most 65535), then a URL
+http://127.0.0.1|localhost:<port>[/<printable path>] last, whose port is one
+the container serves to others (served: its declared ports, what its
+Service carries) — a health endpoint on a loopback-only port stays an exec.
+The probe sends the URL's host:port as Host. The Hub's translator
+(httpProbe) and tests/k8s_parity.py use the same rule.
 */}}
 {{- define "portcullis.httpCheck" -}}
-{{- $a := . -}}{{- $n := len $a -}}
+{{- $a := .argv -}}{{- $n := len $a -}}{{- $served := .served | default list -}}
 {{- $st := dict "ok" false "bad" false "need" "" -}}
 {{- $url := "" -}}
 {{- if and (ge $n 2) (has (index $a 0) (list "wget" "curl")) -}}
@@ -52,7 +55,7 @@ tests/k8s_parity.py use the same rule.
 {{- if eq $st.need "dest" -}}
 {{- if not (has $x (list "/dev/null" "-")) -}}{{- $_ := set $st "bad" true -}}{{- end -}}{{- $_ := set $st "need" "" -}}
 {{- else if eq $st.need "num" -}}
-{{- if not (regexMatch "^[0-9]{1,5}$" $x) -}}{{- $_ := set $st "bad" true -}}{{- end -}}{{- $_ := set $st "need" "" -}}
+{{- if not (and (regexMatch "^[0-9]{1,5}$" $x) (le (atoi $x) 65535)) -}}{{- $_ := set $st "bad" true -}}{{- end -}}{{- $_ := set $st "need" "" -}}
 {{- else if and $wget (eq $x "-q") -}}
 {{- else if and $wget (eq $x "--spider") -}}{{- $_ := set $st "ok" true -}}
 {{- else if and $wget (eq $x "-O") -}}{{- $_ := set $st "need" "dest" -}}{{- $_ := set $st "ok" true -}}
@@ -70,13 +73,14 @@ tests/k8s_parity.py use the same rule.
 {{- end -}}
 {{- $port := 0 -}}
 {{- if not $st.bad -}}{{- $port = atoi (regexReplaceAll "^http://[^:/]+:([0-9]+).*$" $url "${1}") -}}{{- end -}}
-{{- if and $st.ok (not $st.bad) (ge $port 1) (le $port 65535) -}}
+{{- if and $st.ok (not $st.bad) (ge $port 1) (le $port 65535) (has $port $served) -}}
 {{- $path := regexReplaceAll "^http://[^/]+" $url "" | default "/" -}}
 {{- dict "path" $path "port" $port "host" (regexReplaceAll "^http://([^/]+).*$" $url "${1}") | toJson -}}
 {{- else -}}{}{{- end -}}
 {{- end }}
 
-{{/* portcullis.probeHandler <argv> — httpGet (portcullis.httpCheck) or exec. */}}
+{{/* portcullis.probeHandler (dict "argv" <argv> "served" <ports>) — httpGet
+(portcullis.httpCheck) or exec. */}}
 {{- define "portcullis.probeHandler" -}}
 {{- $get := include "portcullis.httpCheck" . | fromJson -}}
 {{- if $get.port }}
@@ -89,7 +93,7 @@ httpGet:
       value: {{ $get.host | quote }}
 {{- else }}
 exec:
-  command: {{ toJson . }}
+  command: {{ toJson .argv }}
 {{- end }}
 {{- end }}
 
@@ -109,7 +113,7 @@ tests/k8s_parity.py use the same mapping.
 */}}
 {{- define "portcullis.probes" -}}
 {{- $h := . -}}
-{{- $cmd := $h.test -}}
+{{- $cmd := dict "argv" $h.test "served" ($h.served | default list) -}}
 {{- $iv := int $h.interval -}}{{- $to := int $h.timeout -}}{{- $re := int $h.retries -}}
 {{- $p := min $iv 10 -}}
 readinessProbe:
@@ -159,7 +163,10 @@ livenessProbe:
   {{- include "portcullis.probeHandler" $cmd | nindent 2 }}
   periodSeconds: {{ $p }}
   timeoutSeconds: {{ $to }}
-  failureThreshold: {{ mul $re 2 }}
+  {{- /* liveFailures: a reviewed liveness threshold instead of retries × 2
+  (Keycloak: liveness stays 240 s while its compose retries are 5; a
+  Postgres failover must not restart it — kube-live delta). */}}
+  failureThreshold: {{ $h.liveFailures | default (mul $re 2) }}
   {{- end }}
 {{- if $h.startPeriod }}
 {{- $si := int ($h.startInterval | default $p) }}
@@ -435,7 +442,8 @@ spec:
               add: {{ toJson . }}
               {{- end }}
           {{- with $s.health }}
-          {{- include "portcullis.probes" . | nindent 10 }}
+          {{- $served := list }}{{- range $s.ports }}{{- $served = append $served (int .port) }}{{- end }}
+          {{- include "portcullis.probes" (merge (dict "served" $served) .) | nindent 10 }}
           {{- end }}
           {{- with $s.probes }}
           {{- toYaml . | nindent 10 }}
