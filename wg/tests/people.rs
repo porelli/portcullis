@@ -560,20 +560,38 @@ async fn peers_sorted_no_endpoint_and_handshake() {
         .all(|p| p.endpoint.is_none() && p.keepalive == 0));
 }
 
+/// The deny-side pin `people-redirect-target`
+/// (`accepted/people_redirect_target.json`): name → its case.
+fn redirect_target_pins() -> std::collections::BTreeMap<String, Value> {
+    let v = vectors("accepted/people_redirect_target");
+    assert_eq!(v["class"], "people-redirect-target");
+    let mut out = std::collections::BTreeMap::new();
+    for c in v["cases"].as_array().unwrap() {
+        let prev = out.insert(c["name"].as_str().unwrap().to_string(), c.clone());
+        assert!(prev.is_none(), "{} pinned twice", c["name"]);
+    }
+    out
+}
+
 /// people_redirect.json: Go's RedirectHandler behind an http.Server with
 /// Serve's :80 settings, answering each raw request; here the same bytes
 /// go through the tunnel to `Role::serve`'s :80 server (G-W1 serve_conn on
-/// TunnelStream). Out (Date lines normalised) and the end must be Go's.
+/// TunnelStream). Out (Date lines normalised) and the end must be Go's,
+/// except the cases of the deny-side class `people-redirect-target`
+/// (`accepted/people_redirect_target.json`: Go's 308 put request-target
+/// bytes into the Location's authority), which must give exactly the
+/// pinned Rust answer, with Go's answer as pinned.
 #[tokio::test(flavor = "multi_thread")]
 async fn redirect_vectors() {
     let v = vectors("people_redirect");
+    let pins = Arc::new(redirect_target_pins());
     let sv = Arc::new(served(None).await);
     let cases = v["cases"].as_array().unwrap().clone();
     assert!(cases.len() >= 130, "{} cases", cases.len());
     let sem = Arc::new(tokio::sync::Semaphore::new(32));
     let mut set = tokio::task::JoinSet::new();
     for c in cases {
-        let (sv, sem) = (sv.clone(), sem.clone());
+        let (sv, sem, pins) = (sv.clone(), sem.clone(), pins.clone());
         set.spawn(async move {
             let _p = sem.acquire().await.unwrap();
             let name = c["name"].as_str().unwrap().to_string();
@@ -581,9 +599,21 @@ async fn redirect_vectors() {
             let wait = Duration::from_millis(c["wait_ms"].as_u64().unwrap());
             let conn = sv.dial(80).await;
             let (out, end) = exchange(conn, &req, c["shut"].as_bool().unwrap(), wait).await;
-            let want = hex::decode(c["out"].as_str().unwrap()).unwrap();
-            let got = norm_date(&out);
             let mut errs = Vec::new();
+            let (want_out, want_end) = match pins.get(&name) {
+                Some(p) => {
+                    if p["request"] != c["request"]
+                        || p["go_out"] != c["out"]
+                        || p["go_end"] != c["end"]
+                    {
+                        errs.push(format!("{name}: the pin's Go answer isn't the vector's"));
+                    }
+                    (&p["rust_out"], &p["rust_end"])
+                }
+                None => (&c["out"], &c["end"]),
+            };
+            let want = hex::decode(want_out.as_str().unwrap()).unwrap();
+            let got = norm_date(&out);
             if got != want {
                 errs.push(format!(
                     "{name}: out\n got  {:?}\n want {:?}",
@@ -591,15 +621,23 @@ async fn redirect_vectors() {
                     String::from_utf8_lossy(&want)
                 ));
             }
-            if end != c["end"].as_str().unwrap() {
-                errs.push(format!("{name}: end {end}, want {}", c["end"]));
+            if end != want_end.as_str().unwrap() {
+                errs.push(format!("{name}: end {end}, want {want_end}"));
             }
-            errs
+            (name, errs)
         });
     }
     let mut errs = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
     while let Some(r) = set.join_next().await {
-        errs.extend(r.unwrap());
+        let (name, e) = r.unwrap();
+        names.insert(name);
+        errs.extend(e);
+    }
+    for p in pins.keys() {
+        if !names.contains(p) {
+            errs.push(format!("pinned case {p} isn't in people_redirect.json"));
+        }
     }
     sv.ctx.cancel();
     assert!(
@@ -608,4 +646,57 @@ async fn redirect_vectors() {
         errs.len(),
         errs.join("\n")
     );
+}
+
+/// The answers a request target gets on :80 (Host app.example.org).
+async fn redirect_for(sv: &Served, target: &[u8]) -> (Vec<u8>, &'static str) {
+    let mut req = b"GET ".to_vec();
+    req.extend_from_slice(target);
+    req.extend_from_slice(b" HTTP/1.1\r\nHost: app.example.org\r\n\r\n");
+    let conn = sv.dial(80).await;
+    let (out, end) = exchange(conn, &req, false, Duration::from_millis(800)).await;
+    (norm_date(&out), end)
+}
+
+/// Deny-side class `people-redirect-target` (wg/PORTING.md): every
+/// redirect is `https://<validated host>` followed by a path that starts
+/// with exactly one `/`; any other request target is refused, either by
+/// the server (a target Go's server refuses) or by the handler's `no
+/// host` 400. Never a Location whose authority holds target bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_target_is_origin_safe() {
+    const NO_HOST: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 8\r\n\r\nno host\n";
+    const SERVER_400: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
+    fn redirect(loc: &str) -> Vec<u8> {
+        format!("HTTP/1.1 308 Permanent Redirect\r\nLocation: {loc}\r\nDate: *\r\nContent-Length: 0\r\n\r\n").into_bytes()
+    }
+    let sv = served(None).await;
+    let cases: Vec<(&[u8], Vec<u8>, &str)> = vec![
+        (b"@evil.example/x", SERVER_400.to_vec(), "eof"),
+        (b"http:@evil.example/x", NO_HOST.to_vec(), "open"),
+        (b"http:.evil.example/", NO_HOST.to_vec(), "open"),
+        (b"//evil.example/x", NO_HOST.to_vec(), "open"),
+        (b"\\\\evil.example", SERVER_400.to_vec(), "eof"),
+        (b"", SERVER_400.to_vec(), "eof"),
+        (
+            b"http://other.example/x",
+            redirect("https://other.example/x"),
+            "open",
+        ),
+        (b"/x?q", redirect("https://app.example.org/x?q"), "open"),
+    ];
+    let mut errs = Vec::new();
+    for (target, want, want_end) in cases {
+        let (got, end) = redirect_for(&sv, target).await;
+        if got != want || end != want_end {
+            errs.push(format!(
+                "{:?}: got {:?} ({end}), want {:?} ({want_end})",
+                String::from_utf8_lossy(target),
+                String::from_utf8_lossy(&got),
+                String::from_utf8_lossy(&want)
+            ));
+        }
+    }
+    sv.ctx.cancel();
+    assert!(errs.is_empty(), "{}", errs.join("\n"));
 }

@@ -1,0 +1,55 @@
+# HELP portcullis_host_info Host care on this server: carrier, OS and hostcare version.
+# TYPE portcullis_host_info gauge
+portcullis_host_info{carrier="primary",os="debian 12",version="0.1.0"} 1
+# HELP portcullis_host_status_timestamp_seconds When hostcare wrote the status.
+# TYPE portcullis_host_status_timestamp_seconds gauge
+portcullis_host_status_timestamp_seconds 1776675612
+# HELP portcullis_host_run_ok 1 when hostcare's last run finished.
+# TYPE portcullis_host_run_ok gauge
+portcullis_host_run_ok 1
+# HELP portcullis_host_updates_pending Pending package updates by kind (security, other, held).
+# TYPE portcullis_host_updates_pending gauge
+portcullis_host_updates_pending{kind="held"} 2
+portcullis_host_updates_pending{kind="other"} 11
+portcullis_host_updates_pending{kind="security"} 2
+# HELP portcullis_host_reboot_required 1 when the host needs a reboot.
+# TYPE portcullis_host_reboot_required gauge
+portcullis_host_reboot_required 1
+# HELP portcullis_host_reboot_required_since_timestamp_seconds Since when the host needs a reboot.
+# TYPE portcullis_host_reboot_required_since_timestamp_seconds gauge
+portcullis_host_reboot_required_since_timestamp_seconds 1775200500
+# HELP portcullis_host_reboot_mode The reboot mode in effect (A, B or C).
+# TYPE portcullis_host_reboot_mode gauge
+portcullis_host_reboot_mode{mode="C"} 1
+# HELP portcullis_host_reboot_grace_seconds The grace period: a pending reboot is due after it (mode C) or overdue (mode B).
+# TYPE portcullis_host_reboot_grace_seconds gauge
+portcullis_host_reboot_grace_seconds 1209600
+# HELP portcullis_host_reboot_scheduled_timestamp_seconds When the scheduled reboot starts, by kind.
+# TYPE portcullis_host_reboot_scheduled_timestamp_seconds gauge
+portcullis_host_reboot_scheduled_timestamp_seconds{kind="auto"} 1777165200
+# HELP portcullis_host_reboot_postponed 1 while the reboot is postponed, by reason.
+# TYPE portcullis_host_reboot_postponed gauge
+portcullis_host_reboot_postponed{reason="hold"} 1
+# HELP portcullis_host_reboot_hold 1 while a boot-loop hold stops automatic reboots.
+# TYPE portcullis_host_reboot_hold gauge
+portcullis_host_reboot_hold 1
+# HELP portcullis_host_check_severity Each host check's severity: 0 ok, 1 note, 2 warning, 3 critical.
+# TYPE portcullis_host_check_severity gauge
+portcullis_host_check_severity{check="boot_space"} 0
+portcullis_host_check_severity{check="disk_data"} 3
+portcullis_host_check_severity{check="disk_root"} 0
+portcullis_host_check_severity{check="failed_units"} 2
+portcullis_host_check_severity{check="os_eol"} 1
+portcullis_host_check_severity{check="reboot_pending"} 1
+portcullis_host_check_severity{check="run"} 0
+portcullis_host_check_severity{check="time_sync"} 0
+portcullis_host_check_severity{check="updates_tool"} 0
+# HELP portcullis_host_kernel_error_last_timestamp_seconds The newest kernel error by category and severity.
+# TYPE portcullis_host_kernel_error_last_timestamp_seconds gauge
+portcullis_host_kernel_error_last_timestamp_seconds{category="fs_readonly",severity="critical"} 1776567730
+portcullis_host_kernel_error_last_timestamp_seconds{category="io_error",severity="warning"} 1776673900
+portcullis_host_kernel_error_last_timestamp_seconds{category="oom_kill",severity="warning"} 1776424890
+portcullis_host_kernel_error_last_timestamp_seconds{category="segfault",severity="note"} 1776348333
+# HELP portcullis_host_os_eol_timestamp_seconds The OS release's end of life.
+# TYPE portcullis_host_os_eol_timestamp_seconds gauge
+portcullis_host_os_eol_timestamp_seconds 1781049600

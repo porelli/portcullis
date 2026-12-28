@@ -43,8 +43,58 @@ fn rule_set(v: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn pair(v: &Value) -> [bool; 2] {
+    let a = v.as_array().unwrap();
+    assert_eq!(a.len(), 2, "{v}");
+    [a[0].as_bool().unwrap(), a[1].as_bool().unwrap()]
+}
+
+/// The recorded `signin` answers that contract §4's new-UI Sign-in paths
+/// (plan 11 Task 2) flip, hand-written in `signin_new_ui_flips.json`:
+/// raw → (was, now). Each is allow-side only (false → true, never back).
+fn signin_flips() -> std::collections::BTreeMap<String, ([bool; 2], [bool; 2])> {
+    let f: Value = serde_json::from_str(include_str!("vectors/signin_new_ui_flips.json")).unwrap();
+    assert_eq!(
+        f["ruling"].as_str().unwrap(),
+        "contract §4 new-UI Sign-in paths, plan 11 Task 2"
+    );
+    let mut out = std::collections::BTreeMap::new();
+    for flip in f["flips"].as_array().unwrap() {
+        let raw = flip["raw"].as_str().unwrap().to_string();
+        let (was, now) = (pair(&flip["was"]), pair(&flip["now"]));
+        assert_ne!(was, now, "{raw:?}: not a flip");
+        for i in 0..2 {
+            assert!(
+                was[i] == now[i] || (!was[i] && now[i]),
+                "{raw:?}: deny-side flip {was:?} -> {now:?}"
+            );
+        }
+        assert!(
+            out.insert(raw.clone(), (was, now)).is_none(),
+            "{raw:?} twice"
+        );
+    }
+    out
+}
+
 #[test]
 fn paths_vectors() {
+    // The fixed vectors are never edited or regenerated.
+    assert_eq!(
+        sha256_hex(include_bytes!("vectors/paths.json")),
+        "7b3035ac5bcd5a8c13b17494bb736dbf5f4103766cb11ec3bba4b75da7c71b32"
+    );
+    let flips = signin_flips();
+    let mut flipped = std::collections::BTreeSet::new();
+    let mut differ = Vec::new();
     let v = vectors();
     let rule_sets: Vec<Vec<(String, String)>> = v["rule_sets"]
         .as_array()
@@ -75,16 +125,32 @@ fn paths_vectors() {
                     }
                 }
             }
-            let signin = case["signin"].as_array().unwrap();
-            for (imp, want) in [false, true].iter().zip(signin) {
-                assert_eq!(
-                    signin_path("example.com", "people.example.com", raw, *imp),
-                    want.as_bool().unwrap(),
-                    "{group}: signin {raw:?} impersonated={imp}"
-                );
+            let recorded = pair(&case["signin"]);
+            let want = match flips.get(raw) {
+                Some((was, now)) => {
+                    assert_eq!(recorded, *was, "{group}: flip {raw:?}: recorded pair");
+                    flipped.insert(raw.to_string());
+                    *now
+                }
+                None => recorded,
+            };
+            let got =
+                [false, true].map(|imp| signin_path("example.com", "people.example.com", raw, imp));
+            if got != want {
+                differ.push(format!(
+                    "{group}: signin {raw:?} recorded {recorded:?} want {want:?} got {got:?}"
+                ));
             }
         }
     }
+    assert!(
+        differ.is_empty(),
+        "{} differ:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+    let listed: std::collections::BTreeSet<String> = flips.keys().cloned().collect();
+    assert_eq!(flipped, listed, "every listed flip is in paths.json");
     assert!(total > 7500, "{total}");
 }
 
@@ -455,6 +521,101 @@ fn signin_needs_the_people_host_and_a_domain() {
         "/impersonation/stop",
         true
     ));
+}
+
+/// The new UI's Sign-in paths (contract §4 "Sign-in paths of the pages",
+/// plan 11 Task 2): exact, after the same normalising, every candidate.
+const NEW_UI_EXACT: [&str; 7] = [
+    "/signin/",
+    "/signin/index.txt",
+    "/signin/__next._tree.txt",
+    "/signin/__next.signin.__PAGE__.txt",
+    "/theme-init.js",
+    "/freshauth-callback.js",
+    "/api/session",
+];
+
+/// The new UI's Stop page, only on a live impersonation.
+const NEW_UI_STOP: [&str; 4] = [
+    "/impersonation/stop/",
+    "/impersonation/stop/index.txt",
+    "/impersonation/stop/__next._tree.txt",
+    "/impersonation/stop/__next.impersonation.stop.__PAGE__.txt",
+];
+
+fn on_people(p: &str, imp: bool) -> bool {
+    signin_path("example.com", "people.example.com", p, imp)
+}
+
+#[test]
+fn new_ui_signin_paths_exact_after_normalising() {
+    for p in NEW_UI_EXACT.iter().copied().chain([
+        "/_next/static/chunks/a.js",
+        "/_next/static/css/x.css",
+        "/./signin/",
+        "/signin/?code=a&state=b",
+        "/api/session?x",
+    ]) {
+        for imp in [false, true] {
+            assert!(on_people(p, imp), "{p:?} impersonated={imp}");
+        }
+    }
+    // An encoded separator.
+    assert!(!on_people("/signin%2F", false));
+    assert!(!on_people("/signin%2F", true));
+}
+
+#[test]
+fn new_ui_signin_paths_refused() {
+    for p in [
+        "/signin/x",
+        "/signin/index.html",
+        "/signin/__next.people.__PAGE__.txt",
+        "/people/__next._tree.txt",
+        "/__next._tree.txt",
+        "/index.txt",
+        "/",
+        "/_next/static",
+        "/_next/static/",
+        "/_next/data/x.json",
+        "/_next/static/../api/directory",
+        "/_next/static/%2e%2e/api/directory",
+        "/_next/static/x%2Fy",
+        "/_next/static\\x",
+        "/api/session/x",
+        "/api/sessions",
+        "/theme-init.js/x",
+        "/freshauth-callback.jsx",
+    ] {
+        for imp in [false, true] {
+            assert!(!on_people(p, imp), "{p:?} impersonated={imp}");
+        }
+    }
+    for host in ["hub.example.com", "example.com"] {
+        for p in NEW_UI_EXACT
+            .iter()
+            .chain(NEW_UI_STOP.iter())
+            .copied()
+            .chain(["/_next/static/chunks/a.js"])
+        {
+            for imp in [false, true] {
+                assert!(
+                    !signin_path("example.com", host, p, imp),
+                    "{host} {p:?} impersonated={imp}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn new_ui_imp_signin_paths() {
+    for p in NEW_UI_STOP {
+        assert!(!on_people(p, false), "{p:?}");
+        assert!(on_people(p, true), "{p:?}");
+    }
+    assert!(!on_people("/impersonation/stop/x", false));
+    assert!(!on_people("/impersonation/stop/x", true));
 }
 
 #[test]
