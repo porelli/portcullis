@@ -778,7 +778,7 @@ jsonschema-go v0.4.3 isn't a go-sdk module, so the script keys none of its funct
 
 ## Go test → Rust test mapping
 
-All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests, plus the oracle generators `TestOracle<Area>` (`oracle_<area>_test.go`, ruling MG2), each a row whose Rust cell is `none: an oracle generator …` (`.github/ci/porting-go-tests.sh` skips only the exact name `TestOracle`). The eight `TestFuzzDiff<Area>` (`oracle_fuzzdiff_test.go`, Task 20) are the fuzz differential's Go side, likewise rows whose Rust cell is `none: …`. The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
+All 161 `func Test…` of `mcp-gate/**/*_test.go` (158 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests, plus the oracle generators `TestOracle<Area>` (`oracle_<area>_test.go`, ruling MG2), each a row whose Rust cell is `none: an oracle generator …` (`.github/ci/porting-go-tests.sh` skips only the exact name `TestOracle`). The eight `TestFuzzDiff<Area>` (`oracle_fuzzdiff_test.go`, Task 20) are the fuzz differential's Go side, likewise rows whose Rust cell is `none: …`. The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
 
 | Go test | Rust test | Go file |
 |---------|-----------|---------|
@@ -975,6 +975,7 @@ All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationS
 | `TestFuzzDiffMCPSDK` | none: the fuzz differential's Go side (Task 20): jsonrpc_decode's DecodeMessage / EncodeMessage and Decode, Name, InitializeVersion, CallParams; Rust side tests/fuzz_diff.rs; deleted with the Go code | internal/mcpsdk/oracle_fuzzdiff_test.go |
 | `TestFuzzDiffBridge` | none: the fuzz differential's Go side (Task 20): policy_match's Match and ValidToolName; Rust side tests/fuzz_diff.rs; deleted with the Go code | internal/bridge/oracle_fuzzdiff_test.go |
 | `TestFuzzDiffHubAPI` | none: the fuzz differential's Go side (Task 20): hubapi_answers through the oracle's scripted Hub (haServer.run); Rust side tests/fuzz_diff.rs; deleted with the Go code | internal/hubapi/oracle_fuzzdiff_test.go |
+| `TestFixturesDiffHarness` | none: the differential harness's fixture generator (Task 22): run once into an empty `tests/mcp_gate_diff/fixtures/` (MCP_GATE_DIFF_FIXTURES_OUT) to make its age key, hub secret, credentials, JWKS keys and signed tokens; skipped otherwise; never regenerated; deleted with the Go code | oracle_fixtures_test.go |
 | `TestHandler` | tests/gate.rs `handler_basics` (the handler alone on its deps, the log captured through `gocompat::log::set_output`); the stage order is also pinned by tests/gate.rs `pipeline_order_vectors` | main_test.go |
 | `TestHubSecretLength` | tests/main.rs `hub_secret_length`; the binary's start-up refusals in main.go's order: tests/main.rs `startup_order_and_texts` | main_test.go |
 | `TestBodyReadDeadline` | tests/gate.rs `body_read_deadline` | main_test.go |
