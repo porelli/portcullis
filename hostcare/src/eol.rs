@@ -135,11 +135,13 @@ pub fn eol(d: &Distro) -> Option<EolEntry> {
 }
 
 /// The `version` column for a `VERSION_ID`: the RHEL family's rows are by
-/// major number (`9.5` is `9`).
+/// major number (`9.5` is `9`, when the minor is all digits; otherwise the
+/// whole string, which has no row).
 #[must_use]
 pub fn row_version(family: OsFamily, version_id: &str) -> &str {
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     match (family, version_id.split_once('.')) {
-        (OsFamily::Rhel, Some((major, _))) => major,
+        (OsFamily::Rhel, Some((major, minor))) if digits(minor) => major,
         _ => version_id,
     }
 }
@@ -224,15 +226,25 @@ mod tests {
         }
     }
 
-    /// A reminder, on the real clock: once every row is past, refresh the
-    /// table.
+    /// A reminder, on the real clock, to refresh the table: Fedora goes
+    /// stale first (a new release has no row, so `enable` refuses it). The
+    /// two newest Fedora rows are the current ones.
     #[test]
     fn table_newest_eol_in_future() {
-        let newest = TABLE.iter().filter_map(|r| parse_date(r.eol)).max();
+        let mut fedora: Vec<&Release> = TABLE
+            .iter()
+            .filter(|r| r.family == OsFamily::Fedora)
+            .collect();
+        fedora.sort_by_key(|r| std::cmp::Reverse(r.version.parse::<u32>().ok()));
         let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
-        assert!(
-            newest.is_some_and(|d| d > today),
-            "the end-of-life table is stale: refresh hostcare/src/eol.rs"
-        );
+        for r in fedora.iter().take(2) {
+            assert!(
+                parse_date(r.eol).is_some_and(|d| d >= today),
+                "refresh hostcare/src/eol.rs: Fedora {n} reached end of life on {date}; \
+                 add the next release and move {n} to past",
+                n = r.version,
+                date = r.eol,
+            );
+        }
     }
 }

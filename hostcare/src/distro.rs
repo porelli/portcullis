@@ -347,11 +347,32 @@ mod tests {
             "ID=fedora\nVERSION_ID=43\n",
             "ID=rhel\nVERSION_ID=8.10\n",
             "ID=rocky\nVERSION_ID=90\n",
+            "ID=rhel\nVERSION_ID=9.junk\n",
+            "ID=rhel\nVERSION_ID=9.\n",
+            "ID=rocky\nVERSION_ID=10.0junk\n",
+            "ID=almalinux\nVERSION_ID=9.5.1\n",
             "ID=linuxmint\nID_LIKE=ubuntu\nVERSION_ID=24.04\n",
         ] {
             let e = detect_text(text).unwrap_err();
             assert!(e.0.ends_with(LIST), "{text}: {e}");
         }
+    }
+
+    #[test]
+    fn detect_takes_the_rhel_family_major() {
+        for version_id in ["10", "10.0"] {
+            let d = detect_text(&format!("ID=rhel\nVERSION_ID={version_id}\n")).unwrap();
+            assert_eq!(d.version_id, version_id);
+            let e = eol::eol(&d).unwrap();
+            assert_eq!(e.date.to_string(), "2035-05-31");
+        }
+    }
+
+    #[test]
+    fn detect_takes_a_duplicate_keys_last_value() {
+        let d = detect_text("ID=centos\nVERSION_ID=12\nID=debian\nVERSION_ID=13\n").unwrap();
+        assert_eq!((d.id.as_str(), d.version_id.as_str()), ("debian", "13"));
+        assert!(detect_text("ID=debian\nVERSION_ID=13\nVERSION_ID=11\n").is_err());
     }
 
     #[test]
@@ -431,8 +452,21 @@ mod tests {
         fs::remove_file(&etc).unwrap();
         fs::create_dir(&etc).unwrap();
         assert!(detect(&sys).is_err());
-        // Neither file.
+        // The fallback file is itself a link: not followed, from either way in.
         fs::remove_dir(&etc).unwrap();
+        let lib = t.path().join("usr/lib/os-release");
+        fs::write(t.path().join("usr/lib/other"), content).unwrap();
+        fs::remove_file(&lib).unwrap();
+        symlink("other", &lib).unwrap();
+        for linked in [false, true] {
+            if linked {
+                symlink("../usr/lib/os-release", &etc).unwrap();
+            }
+            let e = detect(&sys).unwrap_err();
+            assert!(e.0.starts_with("os-release is unreadable"), "{e}");
+        }
+        // Neither file.
+        fs::remove_file(&etc).unwrap();
         fs::remove_file(t.path().join("usr/lib/os-release")).unwrap();
         let e = detect(&sys).unwrap_err();
         assert!(e.0.starts_with("os-release is missing"), "{e}");
