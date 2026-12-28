@@ -220,6 +220,70 @@ async fn run_case(f: &Fixture, c: &Value) -> Decision {
     authz::check(&authz::from_http(&r), &sn, &f.keys, now).await
 }
 
+/// Task 22 (5ed04d01): an admitted request holds the snapshot's own
+/// resource, the same `Arc` as `Res::shared` (a refcount, as Go's
+/// `*config.Resource`, never a copy of its roster), and keeps it across a
+/// reload: the new snapshot has its own Arcs, the old one stays whole
+/// after its snapshot is gone. Every allowed vector case.
+#[tokio::test]
+async fn admitted_shares_the_snapshots_resource_across_a_reload() {
+    let f = fixture();
+    let mut allowed = 0;
+    for c in f.v["cases"].as_array().unwrap() {
+        if c["decision"]["status"] != 200 {
+            continue;
+        }
+        let headers: Vec<(String, String)> = c["headers"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|h| {
+                (
+                    h[0].as_str().unwrap().to_string(),
+                    h[1].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let r = http_request(
+            "POST",
+            c["host"].as_str().unwrap(),
+            c["target"].as_str().unwrap(),
+            &headers,
+        );
+        let name = c["snapshot"].as_str().unwrap();
+        let sn = snapshot(&f.v, name);
+        let now = gotime::parse_rfc3339_nano(c["now"].as_str().unwrap().as_bytes()).unwrap();
+        let Decision::Allowed(a) = authz::check(&authz::from_http(&r), &sn, &f.keys, now).await
+        else {
+            panic!("{}: not allowed", c["name"]);
+        };
+        allowed += 1;
+        let url = a.resource().url.clone();
+        let of = |sn: &Snapshot| {
+            sn.file
+                .as_ref()
+                .unwrap()
+                .resources()
+                .find(|x| x.r.url == url)
+                .unwrap()
+                .shared()
+        };
+        let held = a.shared_resource();
+        assert!(Arc::ptr_eq(&held, &of(&sn)), "{}: a copy", c["name"]);
+        assert!(std::ptr::eq(a.resource(), &*held), "{}", c["name"]);
+        // The reload: a new snapshot from the same file, then the old one
+        // dropped; the request's resource is the old one, still whole.
+        let before = format!("{:?}", *held);
+        let next = snapshot(&f.v, name);
+        assert!(!Arc::ptr_eq(&held, &of(&next)), "{}", c["name"]);
+        drop(sn);
+        assert_eq!(format!("{:?}", *held), before, "{}", c["name"]);
+        assert_eq!(a.resource().url, url);
+    }
+    assert!(allowed > 0);
+}
+
 /// Replays the cases of `group` ("" = every case).
 async fn replay(group: &str) {
     let f = fixture();

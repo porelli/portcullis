@@ -1472,10 +1472,13 @@ mod tests {
     /// bytes, the client's largest read) is one end per byte. `step`
     /// hands them out one at a time, each after exactly its own byte, so
     /// `charge` grows and lets go of each before it looks for the next
-    /// and keeps nothing per end; through `PoolCharge` on a pool with
-    /// room for one byte's weight the chunk passes and leaves the pool
-    /// whole (every skipped event's bytes given back at its end).
-    #[tokio::test]
+    /// and keeps nothing per end. These 1-byte steps are the proof (a
+    /// collect-then-charge `charge` would pass the pool part too).
+    /// Through `PoolCharge` on a pool with room for one byte's weight the
+    /// chunk passes and leaves the pool whole (every skipped event's bytes
+    /// given back at its end); one byte under it is refused. Paused time:
+    /// that refusal is a body with no budget, which waits `BUDGET_WAIT`.
+    #[tokio::test(start_paused = true)]
     async fn blank_line_chunk_is_charged_one_end_at_a_time() {
         let chunk = vec![b'\n'; 4096];
         let mut m = SseMirror::default();
