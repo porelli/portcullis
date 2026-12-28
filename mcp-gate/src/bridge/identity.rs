@@ -809,9 +809,7 @@ impl Inner {
             resp.body = if sse {
                 Box::new(SseLimit {
                     body,
-                    max: self.max_bytes,
-                    cur: 0,
-                    nl: 0,
+                    count: SseCount::new(self.max_bytes),
                     over: false,
                     on_exceed: self.too_large.clone(),
                 })
@@ -910,6 +908,48 @@ struct SseMirror {
 }
 
 impl SseMirror {
+    /// `rest` up to and including its next event end: (the bytes taken,
+    /// `Some(the event is yielded)` at an end, None once `rest` is used
+    /// up without one). `rest` is left after the bytes taken. Byte for
+    /// byte [`SseMirror::feed`] (the tests hold it to that over random
+    /// chunk splits), with a run of a value's bytes that are neither `\n`
+    /// nor `\r` taken at once (CI 52336782773 sse_100x64k: the per-byte
+    /// state machine over every 64 KiB event). One end at a time, so the
+    /// caller charges each before the next is looked for and nothing is
+    /// collected per end (a chunk of only blank lines allocates nothing).
+    fn step(&mut self, rest: &mut &[u8]) -> (usize, Option<bool>) {
+        let mut n = 0usize;
+        while let Some((&b, tail)) = rest.split_first() {
+            if self.colon && b != b'\n' && b != b'\r' {
+                let cur: &[u8] = rest;
+                let (value, tail) = cur.split_at(plain_run(cur));
+                *rest = tail;
+                self.value_run(value);
+                n = n.saturating_add(value.len());
+                continue;
+            }
+            *rest = tail;
+            n = n.saturating_add(1);
+            if let Some(yields) = self.feed(b) {
+                return (n, Some(yields));
+            }
+        }
+        (n, None)
+    }
+
+    /// `feed` of each byte of `v`: a non-empty run of a value's bytes
+    /// (after the line's colon), none `\n` or `\r`. `feed` only counts
+    /// them: the line has started and isn't only `\r`, the value's
+    /// leading space is its first byte's, and its trailing `\r`s are none.
+    fn value_run(&mut self, v: &[u8]) {
+        if self.value_len == 0 {
+            self.value_space = v.first() == Some(&b' ');
+        }
+        self.only_cr = false;
+        self.value_len = self.value_len.saturating_add(v.len());
+        self.value_cr = 0;
+    }
+
     /// One byte: at a blank line's `\n`, `Some(the event is yielded)`.
     fn feed(&mut self, b: u8) -> Option<bool> {
         if b == b'\n' {
@@ -1033,23 +1073,24 @@ impl PoolCharge {
         if !self.sse {
             return self.grow(c.len()).await;
         }
-        let mut run = 0usize;
-        for &b in c {
-            run = run.saturating_add(1);
-            if let Some(yields) = self.mirror.feed(b) {
-                if !self.grow(run).await {
-                    return false;
-                }
-                run = 0;
-                let next = self.lease();
-                let ev = std::mem::replace(&mut self.cur, next);
-                if yields {
-                    self.done.push_back(ev);
-                }
-                // else: a skipped event's bytes go back now (n1).
+        let mut rest = c;
+        while !rest.is_empty() {
+            let (n, end) = self.mirror.step(&mut rest);
+            let Some(yields) = end else {
+                return self.grow(n).await;
+            };
+            if !self.grow(n).await {
+                return false;
             }
+            let next = self.lease();
+            let ev = std::mem::replace(&mut self.cur, next);
+            if yields {
+                self.done.push_back(ev);
+            }
+            // else: a skipped event's bytes go back now (n1).
         }
-        self.grow(run).await
+        // The chunk ended at an event's end (or was empty): grow(0), true.
+        true
     }
 }
 
@@ -1207,12 +1248,92 @@ impl RtBody for TotalLimit {
 /// results).
 struct SseLimit {
     body: Box<dyn RtBody>,
+    count: SseCount,
+    over: bool,
+    on_exceed: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// [`SseLimit`]'s count: the bytes of the current event and the line ends
+/// in a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SseCount {
     max: u64,
     cur: u64,
     /// Consecutive line ends seen (ignoring `\r`).
     nl: u32,
-    over: bool,
-    on_exceed: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// The length of `c`'s leading run with no `\n` or `\r`.
+fn plain_run(c: &[u8]) -> usize {
+    c.iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+        .unwrap_or(c.len())
+}
+
+impl SseCount {
+    fn new(max: u64) -> SseCount {
+        SseCount { max, cur: 0, nl: 0 }
+    }
+
+    /// One chunk: true once an event passes `max` (the stream's end).
+    /// Byte for byte the loop it replaced (`add_bytewise`, the tests'
+    /// oracle), with a run of bytes that are neither `\n` nor `\r` taken
+    /// at once (CI 52336782773 sse_100x64k: the per-byte loop over every
+    /// 64 KiB event). Such a run only resets the line ends and counts its
+    /// bytes, and the count passes `max` inside the run exactly when it
+    /// does at its end; past `max` nothing of the chunk is used.
+    fn add(&mut self, c: &[u8]) -> bool {
+        let mut rest = c;
+        while let Some((&b, tail)) = rest.split_first() {
+            if b != b'\n' && b != b'\r' {
+                let (run, tail) = rest.split_at(plain_run(rest));
+                rest = tail;
+                self.nl = 0;
+                let k = u64::try_from(run.len()).unwrap_or(u64::MAX);
+                self.cur = self.cur.saturating_add(k);
+                if self.cur > self.max {
+                    return true;
+                }
+                continue;
+            }
+            rest = tail;
+            if b == b'\n' {
+                self.nl = self.nl.saturating_add(1);
+                if self.nl >= 2 {
+                    self.cur = 0;
+                    continue;
+                }
+            }
+            self.cur = self.cur.saturating_add(1);
+            if self.cur > self.max {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The per-byte loop [`SseCount::add`] replaced (the tests' oracle).
+    #[cfg(test)]
+    fn add_bytewise(&mut self, c: &[u8]) -> bool {
+        for &b in c {
+            match b {
+                b'\n' => {
+                    self.nl = self.nl.saturating_add(1);
+                    if self.nl >= 2 {
+                        self.cur = 0;
+                        continue;
+                    }
+                }
+                b'\r' => {}
+                _ => self.nl = 0,
+            }
+            self.cur = self.cur.saturating_add(1);
+            if self.cur > self.max {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl RtBody for SseLimit {
@@ -1228,26 +1349,12 @@ impl RtBody for SseLimit {
             let Some(c) = c else {
                 return Ok(None);
             };
-            for &b in c.iter() {
-                match b {
-                    b'\n' => {
-                        self.nl = self.nl.saturating_add(1);
-                        if self.nl >= 2 {
-                            self.cur = 0;
-                            continue;
-                        }
-                    }
-                    b'\r' => {}
-                    _ => self.nl = 0,
+            if self.count.add(&c) {
+                self.over = true;
+                if let Some(f) = &self.on_exceed {
+                    f();
                 }
-                self.cur = self.cur.saturating_add(1);
-                if self.cur > self.max {
-                    self.over = true;
-                    if let Some(f) = &self.on_exceed {
-                        f();
-                    }
-                    return Err(too_large());
-                }
+                return Err(too_large());
             }
             Ok(Some(c))
         })
@@ -1262,8 +1369,231 @@ mod tests {
         clippy::arithmetic_side_effects
     )]
 
-    use super::SseMirror;
+    use super::{BoxFuture, HttpError, Instant, RtBody, SseCount, SseMirror, Zeroizing};
     use crate::mcpsdk::sse::Parser;
+
+    /// Random SSE-ish streams for the run-step twins: the mirror test's
+    /// parts plus long values, values with a `\r` inside, `\r` line ends
+    /// and colon-less fields.
+    const RUN_PARTS: [&[u8]; 22] = [
+        b"data:",
+        b"data: x",
+        b"data",
+        b"id:",
+        b"id: 7",
+        b"retry:",
+        b"retry: 9",
+        b"event:",
+        b"event: message",
+        b": comment",
+        b":",
+        b" ",
+        b"x",
+        b"\r",
+        b"\n",
+        b"\r\n",
+        b"data: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        b"data:  two spaces",
+        b"data: a\rb\r",
+        b"datadatadatadata",
+        b"event: m\r",
+        b"\n\n",
+    ];
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap()
+        }
+
+        fn stream(&mut self) -> Vec<u8> {
+            let mut s = Vec::new();
+            for _ in 0..1 + self.next() % 40 {
+                s.extend_from_slice(RUN_PARTS[self.next() % RUN_PARTS.len()]);
+            }
+            s
+        }
+
+        /// `s` cut at random points (empty chunks too).
+        fn split<'a>(&mut self, s: &'a [u8]) -> Vec<&'a [u8]> {
+            let mut out = Vec::new();
+            let mut rest = s;
+            while !rest.is_empty() {
+                let k = (self.next() % 12).min(rest.len());
+                let (a, b) = rest.split_at(k);
+                out.push(a);
+                rest = b;
+            }
+            out
+        }
+    }
+
+    /// Each event end as (its bytes since the previous end, yielded),
+    /// then the bytes after the last end: byte at a time through `feed`.
+    fn ends_bytewise(s: &[u8]) -> (Vec<(usize, bool)>, usize) {
+        let mut m = SseMirror::default();
+        let (mut ends, mut run) = (Vec::new(), 0usize);
+        for &b in s {
+            run += 1;
+            if let Some(y) = m.feed(b) {
+                ends.push((run, y));
+                run = 0;
+            }
+        }
+        (ends, run)
+    }
+
+    /// The same through `step`, chunk after chunk (what `charge` grows).
+    fn ends_scanned(chunks: &[&[u8]]) -> (Vec<(usize, bool)>, usize) {
+        let mut m = SseMirror::default();
+        let (mut ends, mut carry) = (Vec::new(), 0usize);
+        for c in chunks {
+            let mut rest = *c;
+            while !rest.is_empty() {
+                let before = rest.len();
+                let (n, end) = m.step(&mut rest);
+                assert_eq!(n, before - rest.len());
+                carry += n;
+                if let Some(y) = end {
+                    ends.push((carry, y));
+                    carry = 0;
+                }
+            }
+        }
+        (ends, carry)
+    }
+
+    /// The security review's case: a chunk of only blank lines (4096
+    /// bytes, the client's largest read) is one end per byte. `step`
+    /// hands them out one at a time, each after exactly its own byte, so
+    /// `charge` grows and lets go of each before it looks for the next
+    /// and keeps nothing per end; through `PoolCharge` on a pool with
+    /// room for one byte's weight the chunk passes and leaves the pool
+    /// whole (every skipped event's bytes given back at its end).
+    #[tokio::test]
+    async fn blank_line_chunk_is_charged_one_end_at_a_time() {
+        let chunk = vec![b'\n'; 4096];
+        let mut m = SseMirror::default();
+        let mut rest = &chunk[..];
+        let mut ends = 0usize;
+        while !rest.is_empty() {
+            let before = rest.len();
+            assert_eq!(m.step(&mut rest), (1, Some(false)));
+            assert_eq!(rest.len(), before - 1);
+            ends += 1;
+        }
+        assert_eq!(ends, 4096);
+
+        let weight = crate::limits::RESULT_FACTOR;
+        let pool = crate::limits::Pool::new(weight);
+        let body: Box<dyn RtBody> = Box::new(Chunks(vec![chunk.clone()]));
+        let mut b = super::pool_charge(body, &pool, true, "alice");
+        let got = b.next_chunk(None).await.ok().flatten().unwrap();
+        assert_eq!(&got[..], &chunk[..]);
+        assert_eq!(pool.available(), usize::try_from(weight).unwrap());
+        assert_eq!(pool.share_of("alice"), 0);
+        // One more byte than that weight per event is refused: the
+        // review's chunk is charged, never waved through.
+        let small = crate::limits::Pool::new(weight - 1);
+        let body: Box<dyn RtBody> = Box::new(Chunks(vec![b"\n".to_vec()]));
+        let mut b = super::pool_charge(body, &small, true, "alice");
+        assert!(b.next_chunk(None).await.is_err());
+    }
+
+    /// A body of fixed chunks.
+    struct Chunks(Vec<Vec<u8>>);
+
+    impl RtBody for Chunks {
+        fn next_chunk(
+            &mut self,
+            _deadline: Option<Instant>,
+        ) -> BoxFuture<'_, Result<Option<Zeroizing<Vec<u8>>>, HttpError>> {
+            let c = (!self.0.is_empty()).then(|| Zeroizing::new(self.0.remove(0)));
+            Box::pin(async move { Ok(c) })
+        }
+    }
+
+    /// The run step: `step` over random chunk splits ends the same events,
+    /// with the same yields and the same bytes per event, as `feed` byte
+    /// at a time (`\r` / `\r\n` / `\n` ends across chunk boundaries and
+    /// colon-less fields included), over 4000 streams of a fixed seed;
+    /// and a stream fed whole.
+    #[test]
+    fn sse_mirror_scan_matches_feed_over_random_splits() {
+        let mut r = Lcg(0x5eed_2828);
+        let mut yields = 0usize;
+        for _ in 0..4000 {
+            let s = r.stream();
+            let want = ends_bytewise(&s);
+            assert_eq!(
+                ends_scanned(&r.split(&s)),
+                want,
+                "{:?}",
+                String::from_utf8_lossy(&s)
+            );
+            assert_eq!(ends_scanned(&[&s]), want);
+            yields += want.0.iter().filter(|e| e.1).count();
+        }
+        assert!(yields > 2000, "{yields}");
+        // The hard cases named in the ruling, fixed.
+        for chunks in [
+            &[&b"data: x\r"[..], b"\n\r", b"\n"][..],
+            &[b"data: x\r\n", b"\r\n"],
+            &[b"data: xx", b"x\n", b"\n"],
+            &[b"data", b"\n", b"\n"],
+            &[b"datax: y\n\n"],
+            &[b"data: ", b" y\r\r", b"\n\n"],
+        ] {
+            let whole: Vec<u8> = chunks.concat();
+            assert_eq!(ends_scanned(chunks), ends_bytewise(&whole), "{chunks:?}");
+        }
+    }
+
+    /// SseCount's run step refuses exactly the chunk the per-byte loop
+    /// refuses, and leaves the same count after every chunk before it
+    /// (`\r` at a chunk's end and `\r\n` split across chunks included),
+    /// over 4000 streams of a fixed seed and caps 0..48.
+    #[test]
+    fn sse_count_add_matches_bytewise_over_random_splits() {
+        let mut r = Lcg(0x5eed_3939);
+        let mut refused = 0usize;
+        for _ in 0..4000 {
+            let s = r.stream();
+            let max = u64::try_from(r.next() % 48).unwrap();
+            let (mut a, mut b) = (SseCount::new(max), SseCount::new(max));
+            for c in r.split(&s) {
+                let (x, y) = (a.add(c), b.add_bytewise(c));
+                assert_eq!(x, y, "max {max} {:?}", String::from_utf8_lossy(&s));
+                if x {
+                    refused += 1;
+                    break;
+                }
+                assert_eq!(a, b);
+            }
+        }
+        assert!(refused > 500, "{refused}");
+        for (max, chunks) in [
+            (3u64, &[&b"ab\r"[..], b"\n", b"\n", b"abc"][..]),
+            (3, &[b"ab\r", b"\nx"]),
+            (2, &[b"a\r", b"\n\r\n", b"ab"]),
+            (4, &[b"abcd", b"\r"]),
+        ] {
+            let (mut a, mut b) = (SseCount::new(max), SseCount::new(max));
+            for c in chunks {
+                let (x, y) = (a.add(c), b.add_bytewise(c));
+                assert_eq!(x, y, "{max} {chunks:?}");
+                if x {
+                    break;
+                }
+                assert_eq!(a, b);
+            }
+        }
+    }
 
     /// I3 n1: the pool's event boundaries are the client parser's. Fed the
     /// same bytes one at a time, the mirror says "an event is yielded"
