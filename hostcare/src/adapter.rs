@@ -144,6 +144,11 @@ pub enum AdapterError {
     BadPackage(String),
     /// A file check failed.
     Fs(String),
+    /// A removal would also remove this package (its dry run): refused.
+    WouldRemove(String),
+    /// These held runtime packages are still pending after their install
+    /// (`runtime_install_failed`).
+    StillPending(Vec<String>),
 }
 
 impl fmt::Display for AdapterError {
@@ -155,6 +160,10 @@ impl fmt::Display for AdapterError {
             AdapterError::Parse(what) => write!(f, "unexpected output: {what}"),
             AdapterError::BadPackage(p) => write!(f, "refused package name {p:?}"),
             AdapterError::Fs(e) => write!(f, "{e}"),
+            AdapterError::WouldRemove(p) => write!(f, "the removal would also remove {p:?}"),
+            AdapterError::StillPending(p) => {
+                write!(f, "still pending after the install: {}", p.join(", "))
+            }
         }
     }
 }
@@ -179,6 +188,10 @@ pub trait Adapter {
     fn managed_files(&self) -> Vec<ManagedFile>;
     /// The units `enable` enables and starts.
     fn units(&self) -> Vec<&'static str>;
+    /// Files the automatic tool reads after [`Adapter::managed_files`],
+    /// which could override them (host paths). Not empty: report them and
+    /// don't enable (fail closed); an `Err` likewise.
+    fn config_overrides(&self, sys: &dyn Sys) -> Result<Vec<String>>;
     /// Pending updates.
     fn pending(&self, sys: &dyn Sys) -> Result<Pending>;
     /// Reboot reasons (without `runtime_packages`, see
@@ -189,7 +202,9 @@ pub trait Adapter {
     /// The automatic tool's last run.
     fn auto_last_run(&self, sys: &dyn Sys) -> Result<AutoRun>;
     /// Installs exactly the held runtime packages (each must be a
-    /// [`RUNTIME_PACKAGES`] name); nothing runs when `held` is empty.
+    /// [`RUNTIME_PACKAGES`] name), then checks with [`Adapter::pending`]
+    /// that none of them is still pending ([`AdapterError::StillPending`]);
+    /// nothing runs when `held` is empty.
     fn install_runtime(&self, sys: &dyn Sys, held: &[Held]) -> Result<()>;
     /// Cleans the package cache; the bytes freed (0 when unknown).
     fn clean_cache(&self, sys: &dyn Sys) -> Result<u64>;
@@ -300,6 +315,31 @@ pub(crate) fn push_held(held: &mut Vec<Held>, name: &str, candidate: &str) -> Re
         });
     }
     Ok(())
+}
+
+/// After a runtime install: `Err(StillPending)` when any of `names` is
+/// still among `pending`'s held packages.
+pub(crate) fn still_pending(pending: &Pending, names: &[&'static str]) -> Result<()> {
+    let left: Vec<String> = pending
+        .held
+        .iter()
+        .filter(|h| names.contains(&h.name.as_str()))
+        .map(|h| h.name.clone())
+        .collect();
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(AdapterError::StillPending(left))
+    }
+}
+
+/// The `kernel` reason (§21.12): the running kernel is one of `kernels`
+/// and isn't the newest. A running release the list doesn't hold (a
+/// flavour such as `+64k`, `rt`, a debug kernel) is unidentifiable: no
+/// reason (ruling C12).
+pub(crate) fn kernel_mismatch(running: &str, kernels: &[Kernel]) -> bool {
+    kernels.iter().any(|k| k.version == running)
+        && kernels.last().is_some_and(|n| n.version != running)
 }
 
 pub(crate) fn push_reason(reasons: &mut Vec<RebootReason>, r: RebootReason) {
@@ -512,24 +552,48 @@ pub fn rpm_vr_cmp(a: &str, b: &str) -> Ordering {
 
 /// dpkg's version comparison (`dpkg --compare-versions`, lib/dpkg/version.c):
 /// `[epoch:]upstream[-revision]`, `~` before anything (the end included),
-/// letters before other characters, digit runs numerically.
-pub fn debvercmp(a: &str, b: &str) -> Ordering {
-    let (ea, ua, ra) = deb_split(a);
-    let (eb, ub, rb) = deb_split(b);
-    ea.cmp(&eb)
-        .then_with(|| verrevcmp(ua.as_bytes(), ub.as_bytes()))
-        .then_with(|| verrevcmp(ra.as_bytes(), rb.as_bytes()))
+/// letters before other characters, digit runs numerically. An epoch that
+/// isn't a number (or is out of range) is `Err(Parse)`, never 0.
+pub fn debvercmp(a: &str, b: &str) -> Result<Ordering> {
+    Ok(deb_split(a)?.cmp_with(&deb_split(b)?))
 }
 
-fn deb_split(v: &str) -> (u64, &str, &str) {
+/// A Debian version split into its parts (checked).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DebVersion<'a> {
+    epoch: u64,
+    upstream: &'a str,
+    revision: &'a str,
+}
+
+impl DebVersion<'_> {
+    pub(crate) fn cmp_with(&self, o: &DebVersion<'_>) -> Ordering {
+        self.epoch
+            .cmp(&o.epoch)
+            .then_with(|| verrevcmp(self.upstream.as_bytes(), o.upstream.as_bytes()))
+            .then_with(|| verrevcmp(self.revision.as_bytes(), o.revision.as_bytes()))
+    }
+}
+
+pub(crate) fn deb_split(v: &str) -> Result<DebVersion<'_>> {
     let (epoch, rest) = match v.split_once(':') {
-        Some((e, r)) => (e.parse().unwrap_or(0), r),
+        Some((e, r)) => {
+            if e.is_empty() || !e.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(AdapterError::Parse("version epoch"));
+            }
+            let epoch = e
+                .parse()
+                .map_err(|_| AdapterError::Parse("version epoch"))?;
+            (epoch, r)
+        }
         None => (0, v),
     };
-    match rest.rsplit_once('-') {
-        Some((u, r)) => (epoch, u, r),
-        None => (epoch, rest, ""),
-    }
+    let (upstream, revision) = rest.rsplit_once('-').unwrap_or((rest, ""));
+    Ok(DebVersion {
+        epoch,
+        upstream,
+        revision,
+    })
 }
 
 fn deb_order(c: Option<u8>) -> i32 {

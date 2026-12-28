@@ -173,7 +173,10 @@ fn adapter_for_each_family() {
     assert_eq!(f.tool(), UpdatesTool::DnfAutomatic);
     assert_eq!(f.units(), vec!["dnf5-automatic.timer"]);
     let paths: Vec<_> = f.managed_files().iter().map(|m| m.path).collect();
-    assert_eq!(paths, vec!["/etc/dnf/dnf5-plugins/automatic.conf"]);
+    assert_eq!(
+        paths,
+        vec!["/etc/dnf/automatic.conf.d/zz-portcullis-hostcare.conf"]
+    );
 
     let r = adapter_for(&for_dir("almalinux-9"));
     assert_eq!(r.tool(), UpdatesTool::DnfAutomatic);
@@ -330,8 +333,27 @@ fn apt_malformed_inst_line_fails_closed() {
 
 // ---- reboot facts -------------------------------------------------------------------
 
+/// `/boot/vmlinuz-<release>` in the fake root.
+fn boot_file(t: &tempfile::TempDir, release: &str) {
+    fs::create_dir_all(t.path().join("boot")).unwrap();
+    fs::write(t.path().join(format!("boot/vmlinuz-{release}")), "").unwrap();
+}
+
+/// The image of every installed `linux-image-<release>` of a fixture.
+fn apt_boot_files(t: &tempfile::TempDir, dir: &str) {
+    for l in fx_text(dir, "dpkg-query-linux-image").lines() {
+        let f: Vec<&str> = l.split('\t').collect();
+        let name = f[0].strip_prefix("linux-image-").unwrap();
+        let release = name.strip_prefix("unsigned-").unwrap_or(name);
+        if f[2].ends_with(" ok installed") && release.starts_with(|c: char| c.is_ascii_digit()) {
+            boot_file(t, release);
+        }
+    }
+}
+
 fn apt_reboot_sys(dir: &str, needrestart: &str) -> (tempfile::TempDir, FakeSys) {
     let (t, s) = fake();
+    apt_boot_files(&t, dir);
     s.on(
         DPKG_QUERY,
         &["-W", DPKG_FMT, "linux-image-*"],
@@ -486,6 +508,43 @@ fn dnf_needs_restarting_exit1() {
         f.newest_kernel.as_deref(),
         Some("5.14.0-741.38.1.el9_9.aarch64")
     );
+    // dnf4 exits 1 for a CLI error too (the plugin missing): exit 1
+    // without the "required" line fails closed.
+    s.on(
+        DNF,
+        &["needs-restarting", "-r"],
+        Ok(Output::failed(1, "No such command: needs-restarting.")),
+    );
+    let r = adapter_for(&for_dir("almalinux-9")).reboot_facts(&s);
+    assert!(matches!(r, Err(AdapterError::Parse(_))), "{r:?}");
+    // Exit 0 without the "not necessary" line, and the lines swapped.
+    s.on(
+        DNF,
+        &["needs-restarting", "-r"],
+        Ok(Output::ok("something else\n")),
+    );
+    let r = adapter_for(&for_dir("almalinux-9")).reboot_facts(&s);
+    assert!(matches!(r, Err(AdapterError::Parse(_))), "{r:?}");
+    s.on(
+        DNF,
+        &["needs-restarting", "-r"],
+        Ok(Output {
+            status: 1,
+            stdout: b"Reboot should not be necessary.\n".to_vec(),
+            ..Output::default()
+        }),
+    );
+    let r = adapter_for(&for_dir("almalinux-9")).reboot_facts(&s);
+    assert!(matches!(r, Err(AdapterError::Parse(_))), "{r:?}");
+    s.on(
+        DNF,
+        &["needs-restarting", "-r"],
+        Ok(Output::ok(
+            "Reboot is required to fully utilize these updates.\n",
+        )),
+    );
+    let r = adapter_for(&for_dir("almalinux-9")).reboot_facts(&s);
+    assert!(matches!(r, Err(AdapterError::Parse(_))), "{r:?}");
     // Any other exit fails closed.
     s.on(
         DNF,
@@ -618,7 +677,18 @@ fn version_comparisons() {
         ("1.0a", "1.0", Greater),
         ("1.0", "1.0-0", Equal),
     ] {
-        assert_eq!(debvercmp(a, b), o, "deb {a} {b}");
+        assert_eq!(debvercmp(a, b).unwrap(), o, "deb {a} {b}");
+    }
+    // An epoch that isn't a number is an error, never epoch 0.
+    for (a, b) in [
+        ("x:1.0", "1.0"),
+        ("1.0", ":1.0"),
+        ("99999999999999999999:1", "1"),
+    ] {
+        assert!(
+            matches!(debvercmp(a, b), Err(AdapterError::Parse(_))),
+            "{a} {b}"
+        );
     }
 }
 
@@ -682,6 +752,7 @@ fn install_and_remove_only_the_tooling() {
         "install",
         "-y",
         "-q",
+        "--no-remove",
         "--no-install-recommends",
         "-o",
         "Dpkg::Options::=--force-confold",
@@ -710,12 +781,57 @@ fn install_and_remove_only_the_tooling() {
         "unattended-upgrades",
         "needrestart",
     ];
+    let dry = [
+        "-s",
+        "-o",
+        "Debug::NoLocking=1",
+        "purge",
+        "unattended-upgrades",
+        "needrestart",
+    ];
+    s.on(
+        APT_GET,
+        &dry,
+        Ok(Output::ok(
+            "Reading package lists...\nPurg needrestart [3.6-4]\nPurg unattended-upgrades [2.12]\n",
+        )),
+    );
     s.on(APT_GET, &purge, Ok(Output::ok("")));
-    a.remove(
-        &s,
-        &["unattended-upgrades".to_owned(), "needrestart".to_owned()],
-    )
-    .unwrap();
+    let both = ["unattended-upgrades".to_owned(), "needrestart".to_owned()];
+    a.remove(&s, &both).unwrap();
+    let lines = s.call_lines();
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [
+            format!("{APT_GET} {}", dry.join(" ")),
+            format!("{APT_GET} {}", purge.join(" "))
+        ]
+    );
+    // The dry run would remove more than the named packages: refused,
+    // nothing purged.
+    s.on(
+        APT_GET,
+        &dry,
+        Ok(Output::ok(
+            "Purg needrestart [3.6-4]\nPurg unattended-upgrades [2.12]\nRemv libc6:arm64 [2.41]\n",
+        )),
+    );
+    let n = s.calls().len();
+    let r = a.remove(&s, &both);
+    assert!(
+        matches!(r, Err(AdapterError::WouldRemove(ref p)) if p == "libc6"),
+        "{r:?}"
+    );
+    assert_eq!(s.calls().len(), n + 1);
+    s.on(APT_GET, &dry, Ok(Output::ok("Purg ../x [1]\n")));
+    assert!(matches!(a.remove(&s, &both), Err(AdapterError::Parse(_))));
+    s.on(
+        APT_GET,
+        &dry,
+        Ok(Output::ok(
+            "Purg needrestart [3.6-4]\nPurg unattended-upgrades [2.12]\n",
+        )),
+    );
     s.on(APT_GET, &purge, Ok(Output::failed(100, "E: lock")));
     assert!(matches!(
         a.remove(
@@ -746,12 +862,45 @@ fn install_and_remove_only_the_tooling() {
     d.install(&s, &["dnf5-plugin-automatic", "dnf5-plugins"])
         .unwrap();
     assert!(d.install(&s, &["dnf-automatic"]).is_err());
-    s.on(
-        DNF5,
-        &["-y", "-q", "remove", "dnf5-plugin-automatic"],
-        Ok(Output::ok("")),
-    );
+    let remove = [
+        "-y",
+        "-q",
+        "--setopt=clean_requirements_on_remove=False",
+        "remove",
+        "dnf5-plugin-automatic",
+    ];
+    s.on(DNF5, &remove, Ok(Output::ok("")));
+    // The dry run: rpm's dependency check of removing exactly these.
+    let test = ["-e", "--test", "dnf5-plugin-automatic"];
+    s.on(RPM, &test, Ok(Output::ok("")));
     d.remove(&s, &["dnf5-plugin-automatic".to_owned()]).unwrap();
+    let lines = s.call_lines();
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [
+            format!("{RPM} {}", test.join(" ")),
+            format!("{DNF5} {}", remove.join(" "))
+        ]
+    );
+    // Another package needs it: refused, nothing removed.
+    s.on(
+        RPM,
+        &test,
+        Ok(Output::failed(
+            1,
+            "error: Failed dependencies:\n\tdnf5-plugin-automatic is needed by (installed) x-1.noarch\n",
+        )),
+    );
+    let n = s.calls().len();
+    let r = d.remove(&s, &["dnf5-plugin-automatic".to_owned()]);
+    assert!(matches!(r, Err(AdapterError::WouldRemove(_))), "{r:?}");
+    assert_eq!(s.calls().len(), n + 1);
+    s.on(RPM, &test, Ok(Output::failed(2, "")));
+    let r = d.remove(&s, &["dnf5-plugin-automatic".to_owned()]);
+    assert!(
+        matches!(r, Err(AdapterError::Exit { status: 2, .. })),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -762,7 +911,7 @@ fn install_runtime_exact_names() {
         "install",
         "-y",
         "-q",
-        "--only-upgrade",
+        "--no-remove",
         "-o",
         "Dpkg::Options::=--force-confold",
         "-o",
@@ -773,24 +922,50 @@ fn install_runtime_exact_names() {
         "containerd.io",
     ];
     s.on(APT_GET, &args, Ok(Output::ok("")));
-    a.install_runtime(
-        &s,
-        &[
-            held("docker-ce", "5:29.10.2-1~debian.13~trixie"),
-            held("containerd.io", "2.4.3-1~debian.13~trixie"),
-        ],
-    )
-    .unwrap();
+    // Afterwards the simulation lists neither of them.
+    s.on(
+        APT_GET,
+        APT_SIM,
+        Ok(Output::ok(
+            "Inst curl [8.1] (8.2 Debian:13/stable [arm64])\n\
+             Inst docker-ce-rootless-extras [1] (2 Docker CE:trixie [arm64])\n",
+        )),
+    );
+    let two = [
+        held("docker-ce", "5:29.10.2-1~debian.13~trixie"),
+        held("containerd.io", "2.4.3-1~debian.13~trixie"),
+    ];
+    a.install_runtime(&s, &two).unwrap();
     assert_eq!(
         s.call_lines(),
-        vec![format!("{APT_GET} {}", args.join(" "))]
+        vec![
+            format!("{APT_GET} {}", args.join(" ")),
+            format!("{APT_GET} {}", APT_SIM.join(" "))
+        ]
     );
+    // One is still pending after the install: runtime_install_failed.
+    s.on(
+        APT_GET,
+        APT_SIM,
+        Ok(Output::ok(
+            "Inst containerd.io [2.4.2-1] (2.4.4-1 Docker CE:trixie [arm64])\n",
+        )),
+    );
+    let r = a.install_runtime(&s, &two);
+    assert!(
+        matches!(r, Err(AdapterError::StillPending(ref p)) if p == &["containerd.io".to_owned()]),
+        "{r:?}"
+    );
+    // The check itself failing fails the install too.
+    s.on(APT_GET, APT_SIM, Err(ExecError::Timeout));
+    assert!(a.install_runtime(&s, &two).is_err());
+    let n = s.calls().len();
     // A held name that isn't a runtime package is refused, nothing runs.
     let r = a.install_runtime(&s, &[held("openssl", "3")]);
     assert!(matches!(r, Err(AdapterError::BadPackage(_))), "{r:?}");
-    assert_eq!(s.calls().len(), 1);
+    assert_eq!(s.calls().len(), n);
     a.install_runtime(&s, &[]).unwrap();
-    assert_eq!(s.calls().len(), 1);
+    assert_eq!(s.calls().len(), n);
 
     let (_t, s) = fake();
     let d = adapter_for(&for_dir("almalinux-10"));
@@ -804,6 +979,31 @@ fn install_runtime_exact_names() {
         matches!(r, Err(AdapterError::Exit { status: 1, .. })),
         "{r:?}"
     );
+    // dnf: the same check after the upgrade.
+    s.on(
+        DNF,
+        &["-y", "-q", "upgrade", "docker-ce"],
+        Ok(Output::ok("")),
+    );
+    s.on(DNF, &["-q", "check-update"], Ok(Output::ok("")));
+    d.install_runtime(&s, &[held("docker-ce", "3:29.10.2-1.el10")])
+        .unwrap();
+    s.on(
+        DNF,
+        &["-q", "check-update"],
+        Ok(Output {
+            status: 100,
+            stdout: b"\ndocker-ce.aarch64   3:29.10.3-1.el10   docker-ce-stable\n".to_vec(),
+            ..Output::default()
+        }),
+    );
+    s.on(
+        DNF,
+        &["-q", "updateinfo", "list", "--updates", "--security"],
+        Ok(Output::ok("")),
+    );
+    let r = d.install_runtime(&s, &[held("docker-ce", "3:29.10.2-1.el10")]);
+    assert!(matches!(r, Err(AdapterError::StillPending(_))), "{r:?}");
 }
 
 // ---- the automatic tool's last run -----------------------------------------------
@@ -960,7 +1160,7 @@ fn dnf4_automatic_conf_golden() {
 
 #[test]
 fn dnf5_dropin_golden() {
-    let p = "/etc/dnf/dnf5-plugins/automatic.conf";
+    let p = "/etc/dnf/automatic.conf.d/zz-portcullis-hostcare.conf";
     assert_eq!(
         content("fedora-44", p, "security"),
         golden("dnf5-automatic-security.conf")
@@ -970,4 +1170,222 @@ fn dnf5_dropin_golden() {
         .unwrap()
         .replace("upgrade_type = security", "upgrade_type = default");
     assert_eq!(all, want);
+}
+
+// ---- review round 1 ------------------------------------------------------------
+
+#[test]
+fn dnf_check_update_wrapped_line_is_joined() {
+    // dnf4 piped: a long name.arch on its own line, version and repo on
+    // the next, indented. A held runtime package wrapped so still counts.
+    let (_t, s) = fake();
+    s.on(
+        DNF,
+        &["-q", "check-update"],
+        Ok(Output {
+            status: 100,
+            stdout: concat!(
+                "\n",
+                "curl.aarch64                          7.76.1-44.el9_9.1         baseos\n",
+                "docker-compose-plugin.aarch64\n",
+                "                                      2.40.3-1.el9              docker-ce-stable\n",
+                "a-very-long-package-name-for-the-column.noarch\n",
+                "                                      1.2-3.el9                 appstream\n",
+            )
+            .as_bytes()
+            .to_vec(),
+            ..Output::default()
+        }),
+    );
+    s.on(
+        DNF,
+        &["-q", "updateinfo", "list", "--updates", "--security"],
+        Ok(Output::ok(
+            "ALSA-2026:1 Important/Sec. curl-7.76.1-44.el9_9.1.aarch64\n",
+        )),
+    );
+    let p = adapter_for(&for_dir("almalinux-9")).pending(&s).unwrap();
+    assert_eq!((p.security, p.other), (1, 1));
+    assert_eq!(p.held, vec![held("docker-compose-plugin", "2.40.3-1.el9")]);
+}
+
+#[test]
+fn dnf_check_update_unknown_lines_fail_closed() {
+    for out in [
+        // A stray indented line before any row.
+        "\n    grub2-tools.aarch64   1:2.06-92.el9   @baseos\n",
+        // A wrapped name with nothing after it.
+        "\ndocker-ce.aarch64\n",
+        // A wrapped name followed by another row, not its continuation.
+        "\ndocker-ce.aarch64\ncurl.aarch64  7.76.1-44.el9_9.1  baseos\n",
+        // A continuation with a wrong field count.
+        "\ndocker-ce.aarch64\n     3:29.10.2-1.el9\n",
+        // A line of a shape dnf never prints.
+        "\nError: something odd here today\n",
+        "\ncurl.aarch64 7.76.1-44.el9_9.1 baseos extra\n",
+    ] {
+        let (_t, s) = fake();
+        s.on(
+            DNF,
+            &["-q", "check-update"],
+            Ok(Output {
+                status: 100,
+                stdout: out.as_bytes().to_vec(),
+                ..Output::default()
+            }),
+        );
+        s.on(
+            DNF,
+            &["-q", "updateinfo", "list", "--updates", "--security"],
+            Ok(Output::ok("")),
+        );
+        let r = adapter_for(&for_dir("almalinux-9")).pending(&s);
+        assert!(matches!(r, Err(AdapterError::Parse(_))), "{out:?}: {r:?}");
+    }
+}
+
+#[test]
+fn apt_multiarch_inst_lines() {
+    let (_t, s) = fake();
+    s.on(
+        APT_GET,
+        APT_SIM,
+        Ok(Output::ok(
+            "Inst libc6:i386 [2.41-1] (2.41-2 Debian-Security:13/stable-security [i386])\n\
+             Inst libc6:amd64 [2.41-1] (2.41-2 Debian-Security:13/stable-security [amd64])\n\
+             Inst libc6:i386 [2.41-1] (2.41-2 Debian-Security:13/stable-security [i386])\n\
+             Inst runc:amd64 [1.1] (1.2 Debian:13/stable [amd64])\n\
+             Inst zlib1g:arm64 [1] (2 Debian:13/stable [arm64])\n",
+        )),
+    );
+    let p = adapter_for(&for_dir("debian-13")).pending(&s).unwrap();
+    assert_eq!((p.security, p.other), (2, 1));
+    assert_eq!(p.held, vec![held("runc", "1.2")]);
+    for bad in [
+        "Inst libc6:I386 [1] (2 Debian:13/stable [i386])\n",
+        "Inst libc6: [1] (2 Debian:13/stable [i386])\n",
+        "Inst libc6:i386:x [1] (2 Debian:13/stable [i386])\n",
+        "Inst :i386 [1] (2 Debian:13/stable [i386])\n",
+    ] {
+        s.on(APT_GET, APT_SIM, Ok(Output::ok(bad)));
+        let r = adapter_for(&for_dir("debian-13")).pending(&s);
+        assert!(matches!(r, Err(AdapterError::Parse(_))), "{bad:?}: {r:?}");
+    }
+}
+
+#[test]
+fn apt_kernels_skip_debug_and_need_an_image() {
+    let (t, s) = fake();
+    s.on(
+        DPKG_QUERY,
+        &["-W", DPKG_FMT, "linux-image-*"],
+        Ok(Output::ok(
+            "linux-image-6.12.86+deb13-arm64\t6.12.86-1\tinstall ok installed\n\
+             linux-image-6.12.86+deb13-arm64-dbg\t6.12.86-1\tinstall ok installed\n\
+             linux-image-6.12.122+deb13-arm64-dbg\t6.12.122-1\tinstall ok installed\n\
+             linux-image-6.12.122+deb13-arm64-dbgsym\t6.12.122-1\tinstall ok installed\n\
+             linux-image-6.12.99+deb13-arm64\t6.12.99-1\tinstall ok installed\n\
+             linux-image-6.12.63+deb13-arm64\t6.12.63-1\tinstall ok installed\n",
+        )),
+    );
+    boot_file(&t, "6.12.86+deb13-arm64");
+    // 6.12.63's image is gone from /boot, its modules are still there.
+    fs::create_dir_all(t.path().join("usr/lib/modules/6.12.63+deb13-arm64")).unwrap();
+    // 6.12.99: neither the image nor the modules (a package without files).
+    let k = adapter_for(&for_dir("debian-13")).kernels(&s).unwrap();
+    let v: Vec<_> = k.iter().map(|k| k.version.as_str()).collect();
+    assert_eq!(v, vec!["6.12.63+deb13-arm64", "6.12.86+deb13-arm64"]);
+    assert_eq!(k[1].packages, vec!["linux-image-6.12.86+deb13-arm64"]);
+}
+
+#[test]
+fn apt_kernel_version_with_bad_epoch_fails_closed() {
+    let (t, s) = fake();
+    s.on(
+        DPKG_QUERY,
+        &["-W", DPKG_FMT, "linux-image-*"],
+        Ok(Output::ok(
+            "linux-image-6.12.86+deb13-arm64\tx:6.12.86-1\tinstall ok installed\n\
+             linux-image-6.12.63+deb13-arm64\t6.12.63-1\tinstall ok installed\n",
+        )),
+    );
+    boot_file(&t, "6.12.86+deb13-arm64");
+    boot_file(&t, "6.12.63+deb13-arm64");
+    let r = adapter_for(&for_dir("debian-13")).kernels(&s);
+    assert!(matches!(r, Err(AdapterError::Parse(_))), "{r:?}");
+}
+
+#[test]
+fn unidentifiable_running_kernel_is_no_kernel_reason() {
+    // A flavour (+64k, rt, debug) the kernel list doesn't hold: unknown,
+    // never a mismatch (§21.12, ruling C12).
+    let (_t, s) = apt_reboot_sys("debian-13", "needrestart-b-clean");
+    s.set_uname(Some("6.12.86+deb13-rt-arm64"));
+    let f = adapter_for(&for_dir("debian-13")).reboot_facts(&s).unwrap();
+    assert!(f.reasons.is_empty(), "{:?}", f.reasons);
+    assert_eq!(f.newest_kernel.as_deref(), Some("6.12.122+deb13-arm64"));
+
+    let (_t, s) = dnf_reboot_sys("fedora-44", "dnf-needs-restarting-r-clean");
+    s.set_uname(Some("7.3.9-200.fc44.aarch64+64k"));
+    let f = adapter_for(&for_dir("fedora-44")).reboot_facts(&s).unwrap();
+    assert!(f.reasons.is_empty(), "{:?}", f.reasons);
+    assert_eq!(f.running_kernel, "7.3.9-200.fc44.aarch64+64k");
+}
+
+#[test]
+fn dnf5_dropin_is_read_last_and_later_files_are_reported() {
+    // dnf5 automatic reads /usr/share/…/automatic.conf(.d), the deprecated
+    // /etc/dnf/dnf5-plugins/automatic.conf, /etc/dnf/automatic.conf, then
+    // /etc/dnf/automatic.conf.d/*.conf in byte order: ours sorts last.
+    let (t, s) = fake();
+    let f = adapter_for(&for_dir("fedora-44"));
+    // No drop-in directory yet: nothing overrides.
+    assert!(f.config_overrides(&s).unwrap().is_empty());
+    let d = t.path().join("etc/dnf/automatic.conf.d");
+    fs::create_dir_all(&d).unwrap();
+    for n in [
+        "10-admin.conf",
+        "99-site.conf",
+        "zz-portcullis-hostcare.conf",
+        "zzz-late.conf.rpmsave",
+        "README",
+    ] {
+        fs::write(d.join(n), "[commands]\nreboot = when-needed\n").unwrap();
+    }
+    fs::write(t.path().join("etc/dnf/automatic.conf"), "[commands]\n").unwrap();
+    assert!(f.config_overrides(&s).unwrap().is_empty());
+    // A *.conf that sorts after ours would win: reported, whatever it sets.
+    fs::write(d.join("zzz-admin.conf"), "").unwrap();
+    std::os::unix::fs::symlink("/dev/null", d.join("~late.conf")).unwrap();
+    assert_eq!(
+        f.config_overrides(&s).unwrap(),
+        vec![
+            "/etc/dnf/automatic.conf.d/zzz-admin.conf",
+            "/etc/dnf/automatic.conf.d/~late.conf"
+        ]
+    );
+    // dnf4 and apt have no drop-in read after theirs.
+    let (_t, s) = fake();
+    assert!(adapter_for(&for_dir("almalinux-9"))
+        .config_overrides(&s)
+        .unwrap()
+        .is_empty());
+    assert!(adapter_for(&for_dir("debian-13"))
+        .config_overrides(&s)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn dnf5_dropin_dir_symlink_fails_closed() {
+    let (t, s) = fake();
+    fs::create_dir_all(t.path().join("etc/dnf")).unwrap();
+    fs::create_dir_all(t.path().join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(
+        t.path().join("elsewhere"),
+        t.path().join("etc/dnf/automatic.conf.d"),
+    )
+    .unwrap();
+    let r = adapter_for(&for_dir("fedora-44")).config_overrides(&s);
+    assert!(matches!(r, Err(AdapterError::Fs(_))), "{r:?}");
 }

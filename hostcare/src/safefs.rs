@@ -343,6 +343,24 @@ pub fn probe(dir: &Dir, name: &str) -> Result<Probe, FsError> {
     Ok(Probe::Present(mtime))
 }
 
+/// The names in `dir` (without `.` and `..`), sorted by byte. Nothing is
+/// opened or followed; a name that isn't UTF-8 refuses the listing
+/// (`BadPath`).
+pub fn list(dir: &Dir) -> Result<Vec<String>, FsError> {
+    let entries =
+        rustix::fs::Dir::read_from(&dir.fd).map_err(|e| FsError::from_errno("list", e))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| FsError::Io("list", io::Error::from(e)))?;
+        let name = entry.file_name().to_str().map_err(|_| FsError::BadPath)?;
+        if name != "." && name != ".." {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(

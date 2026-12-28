@@ -14,6 +14,7 @@
 //! list, so both are cleared and only `Origins-Pattern` is set. The
 //! blacklist is appended to (an admin's own entries stay).
 
+use std::path::Path;
 use std::time::Duration;
 
 use crate::adapter::{
@@ -23,6 +24,7 @@ use crate::adapter::{
 };
 use crate::docs::{Held, RebootReason, Settings, Updates};
 use crate::exec::Cmd;
+use crate::safefs::{self, FsError, Probe};
 use crate::sys::Sys;
 
 const APT_GET: &str = "/usr/bin/apt-get";
@@ -42,7 +44,9 @@ const APT_CONF: &str = "/etc/apt/apt.conf.d/52portcullis-hostcare";
 const NEEDRESTART_CONF: &str = "/etc/needrestart/conf.d/50-portcullis-hostcare.conf";
 
 /// The automatic tool's service: `apt-daily-upgrade.timer` runs it, and
-/// unattended-upgrades runs inside it.
+/// unattended-upgrades runs inside it. [`AutoRun::ok`] is this service's
+/// result only (informational): `apt-daily.service`'s list refresh and
+/// unattended-upgrades' own per-package outcome aren't in it.
 const AUTO_SERVICE: &str = "apt-daily-upgrade.service";
 
 /// Debian's security archive only.
@@ -98,10 +102,13 @@ fn apt_get(args: &[&str], pkgs: &[&'static str]) -> Cmd {
         .timeout(INSTALL_TIMEOUT)
 }
 
+/// `--no-remove`: apt aborts rather than remove any package to resolve
+/// the install.
 const INSTALL_ARGS: &[&str] = &[
     "install",
     "-y",
     "-q",
+    "--no-remove",
     "--no-install-recommends",
     "-o",
     "Dpkg::Options::=--force-confold",
@@ -111,11 +118,14 @@ const INSTALL_ARGS: &[&str] = &[
     LOCK_WAIT,
 ];
 
+/// The held runtime packages by name (the newest candidate; not
+/// `--only-upgrade`, which silently skips a package it can't upgrade: the
+/// pending check afterwards catches any left).
 const UPGRADE_ARGS: &[&str] = &[
     "install",
     "-y",
     "-q",
-    "--only-upgrade",
+    "--no-remove",
     "-o",
     "Dpkg::Options::=--force-confold",
     "-o",
@@ -157,6 +167,14 @@ impl Adapter for Apt {
         if names.is_empty() {
             return Ok(());
         }
+        // The dry run first: apt also removes what depends on them.
+        let dry = apt(APT_GET)
+            .args(["-s", "-o", "Debug::NoLocking=1", "purge"])
+            .args(names.iter().copied())
+            .timeout(QUERY_TIMEOUT)
+            .out_cap(LIST_CAP);
+        let out = run_ok(sys, &dry, &[0])?;
+        only_named_removed(text(&out)?, &names)?;
         let args = ["purge", "-y", "-q", "-o", LOCK_WAIT];
         run_ok(sys, &apt_get(&args, &names), &[0]).map(drop)
     }
@@ -183,6 +201,13 @@ impl Adapter for Apt {
         vec!["apt-daily.timer", "apt-daily-upgrade.timer"]
     }
 
+    fn config_overrides(&self, _: &dyn Sys) -> Result<Vec<String>> {
+        // apt.conf.d is read in order too, but stock hosts have later
+        // files (`70debconf`, `99update-notifier`, …) that don't touch
+        // these keys; telling them apart would need apt's own parser.
+        Ok(Vec::new())
+    }
+
     fn pending(&self, sys: &dyn Sys) -> Result<Pending> {
         // A simulation takes no lock (Debug::NoLocking): a running
         // apt-daily can't block it, only its timeout can end it.
@@ -199,7 +224,7 @@ impl Adapter for Apt {
         let kernels = self.kernels(sys)?;
         let newest = kernels.last().map(|k| k.version.clone());
         let mut reasons = Vec::new();
-        if newest.as_ref().is_some_and(|n| *n != running) {
+        if adapter::kernel_mismatch(&running, &kernels) {
             push_reason(&mut reasons, RebootReason::Kernel);
         }
         let mut since_hint = None;
@@ -227,7 +252,7 @@ impl Adapter for Apt {
             .out_cap(LIST_CAP);
         // Exit 1: no package matches (no kernel at all, a container).
         let out = run_ok(sys, &cmd, &[0, 1])?;
-        kernels_from(&dpkg_rows(text(&out)?)?)
+        kernels_from(sys, &dpkg_rows(text(&out)?)?)
     }
 
     fn auto_last_run(&self, sys: &dyn Sys) -> Result<AutoRun> {
@@ -239,7 +264,8 @@ impl Adapter for Apt {
         if names.is_empty() {
             return Ok(());
         }
-        run_ok(sys, &apt_get(UPGRADE_ARGS, &names), &[0]).map(drop)
+        run_ok(sys, &apt_get(UPGRADE_ARGS, &names), &[0])?;
+        adapter::still_pending(&self.pending(sys)?, &names)
     }
 
     fn clean_cache(&self, sys: &dyn Sys) -> Result<u64> {
@@ -265,11 +291,9 @@ fn parse_simulation(t: &str) -> Result<Pending> {
         let Some(rest) = line.strip_prefix("Inst ") else {
             continue;
         };
-        let name = rest
-            .split(' ')
-            .next()
-            .filter(|n| adapter::is_package_name(n))
-            .ok_or(AdapterError::Parse("Inst package name"))?;
+        // `name` or `name:arch` (multiarch); counted once per name:arch.
+        let full = rest.split(' ').next().unwrap_or_default();
+        let name = package_of(full).ok_or(AdapterError::Parse("Inst package name"))?;
         let inner = rest
             .split_once('(')
             .and_then(|(_, r)| r.split_once(')'))
@@ -278,10 +302,10 @@ fn parse_simulation(t: &str) -> Result<Pending> {
         let (candidate, origins) = inner
             .split_once(' ')
             .ok_or(AdapterError::Parse("Inst candidate"))?;
-        if seen.contains(&name) {
+        if seen.contains(&full) {
             continue;
         }
-        seen.push(name);
+        seen.push(full);
         if let Some(rt) = runtime_name(name) {
             push_held(&mut held, rt, candidate)?;
             continue;
@@ -299,6 +323,41 @@ fn parse_simulation(t: &str) -> Result<Pending> {
         other: count(other)?,
         held,
     })
+}
+
+/// The package of `name[:arch]` (apt's multiarch form), checked: the
+/// name a package name, the arch `[a-z0-9-]+`.
+fn package_of(full: &str) -> Option<&str> {
+    let (name, arch) = match full.split_once(':') {
+        Some((n, a)) => (n, Some(a)),
+        None => (full, None),
+    };
+    let arch_ok = arch.is_none_or(|a| {
+        !a.is_empty()
+            && a.len() <= 32
+            && a.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    });
+    (arch_ok && adapter::is_package_name(name)).then_some(name)
+}
+
+/// A removal's dry run (`Purg` / `Remv` lines): every package it would
+/// remove must be one of `names`.
+fn only_named_removed(t: &str, names: &[&'static str]) -> Result<()> {
+    for line in t.lines() {
+        let Some(rest) = line
+            .strip_prefix("Purg ")
+            .or_else(|| line.strip_prefix("Remv "))
+        else {
+            continue;
+        };
+        let full = rest.split(' ').next().unwrap_or_default();
+        let name = package_of(full).ok_or(AdapterError::Parse("removal package name"))?;
+        if !names.contains(&name) {
+            return Err(AdapterError::WouldRemove(name.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -338,15 +397,21 @@ fn dpkg_rows(t: &str) -> Result<Vec<DpkgRow<'_>>> {
 
 /// Installed `linux-image-<release>` and `linux-image-unsigned-<release>` /
 /// `linux-image-<release>-unsigned` packages grouped by release, oldest
-/// first by dpkg's rule on the package version. Meta packages
-/// (`linux-image-amd64`, `linux-image-generic`: no digit after the prefix)
-/// and config-files leftovers are no kernel.
-fn kernels_from(rows: &[DpkgRow<'_>]) -> Result<Vec<Kernel>> {
-    let mut found: Vec<(&str, Kernel)> = Vec::new();
+/// first by dpkg's rule on the package version. No kernel: meta packages
+/// (`linux-image-amd64`, `linux-image-generic`: no digit after the
+/// prefix), config-files leftovers, debug symbols (`-dbg`, `-dbgsym`), and
+/// a release with neither `/boot/vmlinuz-<release>` nor
+/// `/usr/lib/modules/<release>` (`/lib` is a symlink to it on merged
+/// `/usr`, and the walk follows none).
+fn kernels_from(sys: &dyn Sys, rows: &[DpkgRow<'_>]) -> Result<Vec<Kernel>> {
+    let mut found: Vec<(adapter::DebVersion<'_>, Kernel)> = Vec::new();
     for r in rows.iter().filter(|r| r.installed) {
         let Some(rest) = r.name.strip_prefix("linux-image-") else {
             continue;
         };
+        if rest.ends_with("-dbg") || rest.ends_with("-dbgsym") {
+            continue;
+        }
         let rest = rest.strip_prefix("unsigned-").unwrap_or(rest);
         let release = rest.strip_suffix("-unsigned").unwrap_or(rest);
         if !release.as_bytes().first().is_some_and(u8::is_ascii_digit) {
@@ -355,21 +420,47 @@ fn kernels_from(rows: &[DpkgRow<'_>]) -> Result<Vec<Kernel>> {
         if !adapter::is_version(release) {
             return Err(AdapterError::Parse("kernel release"));
         }
+        let version = adapter::deb_split(r.version)?;
         match found.iter_mut().find(|(_, k)| k.version == release) {
             Some((_, k)) => k.packages.push(r.name.to_owned()),
-            None => found.push((
-                r.version,
-                Kernel {
-                    version: release.to_owned(),
-                    packages: vec![r.name.to_owned()],
-                },
-            )),
+            None => {
+                if !kernel_files(sys, release)? {
+                    continue;
+                }
+                found.push((
+                    version,
+                    Kernel {
+                        version: release.to_owned(),
+                        packages: vec![r.name.to_owned()],
+                    },
+                ));
+            }
         }
     }
-    found.sort_by(|(a, ka), (b, kb)| {
-        adapter::debvercmp(a, b).then_with(|| ka.version.cmp(&kb.version))
-    });
+    found.sort_by(|(a, ka), (b, kb)| a.cmp_with(b).then_with(|| ka.version.cmp(&kb.version)));
     Ok(found.into_iter().map(|(_, k)| k).collect())
+}
+
+/// Whether `/boot/vmlinuz-<release>` or `/usr/lib/modules/<release>`
+/// exists (a symlink counts, never followed). A directory that is missing
+/// is "no"; any other failure is an `Err`.
+fn kernel_files(sys: &dyn Sys, release: &str) -> Result<bool> {
+    for (dir, name) in [
+        ("/boot", format!("vmlinuz-{release}")),
+        ("/usr/lib/modules", release.to_owned()),
+    ] {
+        let d = match safefs::open_dir(sys, Path::new(dir)) {
+            Ok(d) => d,
+            Err(FsError::Missing) => continue,
+            Err(e) => return Err(AdapterError::Fs(format!("{dir}: {e}"))),
+        };
+        match safefs::probe(&d, &name) {
+            Ok(Probe::Absent) => {}
+            Ok(Probe::Present(_)) => return Ok(true),
+            Err(e) => return Err(AdapterError::Fs(format!("{dir}/{name}: {e}"))),
+        }
+    }
+    Ok(false)
 }
 
 /// `needrestart -b -r l` (list only): the `NEEDRESTART-SVC` units. Every

@@ -8,12 +8,18 @@
 //!   `dnf5-automatic.timer` / `.service`; `dnf-automatic.timer` is only a
 //!   symlink alias of it (`rpm -ql`, `ls -l /usr/lib/systemd/system`), so
 //!   `dnf5-automatic.timer` is the one to enable on every supported Fedora.
-//!   Its defaults are `/usr/share/dnf5/dnf5-plugins/automatic.conf` ("do
-//!   not edit"); `/etc/dnf/dnf5-plugins/automatic.conf` is a `%ghost`
-//!   config the package doesn't ship. Tried on the image: a `[base]
-//!   excludepkgs` there is honoured, and one in `/etc/dnf/automatic.conf`
-//!   or `/etc/dnf/automatic.conf.d/*.conf` is added to it (list options
-//!   append), so another file can't drop the runtime packages' exclusion.
+//!   It reads, later files winning for a scalar (dnf5-automatic(8)
+//!   "Configuration Precedence", and tried on fedora:44 with conflicting
+//!   `download_updates` in each, 2026-12-28; fedora:45 has the same
+//!   5.4.10): `/usr/share/dnf5/dnf5-plugins/automatic.conf`, its `.d/*.conf`,
+//!   `/etc/dnf/dnf5-plugins/automatic.conf` (deprecated: a warning at every
+//!   run), `/etc/dnf/automatic.conf`, then `/etc/dnf/automatic.conf.d/*.conf`
+//!   in byte order (only `*.conf`). So hostcare's file is the drop-in
+//!   `/etc/dnf/automatic.conf.d/zz-portcullis-hostcare.conf`, read last;
+//!   a `*.conf` there sorting after it would win, and
+//!   [`Adapter::config_overrides`] reports it. List options such as
+//!   `excludepkgs` append across files, but an empty value clears them, so
+//!   a later file could also drop the runtime packages' exclusion.
 //! - dnf4 (`dnf-automatic` 4.14 / 4.20): the unit is `dnf-automatic.timer`
 //!   (plus `-download`, `-install`, `-notifyonly` variants hostcare leaves
 //!   alone) and the only config is `/etc/dnf/automatic.conf`, which the
@@ -22,6 +28,7 @@
 //! - `needs-restarting` is a plugin: `dnf5-plugins` (Fedora), and
 //!   `dnf-plugins-core` (RHEL family), so they are tooling too.
 
+use std::path::Path;
 use std::time::Duration;
 
 use crate::adapter::{
@@ -31,6 +38,7 @@ use crate::adapter::{
 };
 use crate::docs::{Held, RebootReason, Settings, Updates};
 use crate::exec::Cmd;
+use crate::safefs::{self, FsError};
 use crate::sys::Sys;
 
 const DNF: &str = "/usr/bin/dnf";
@@ -41,7 +49,13 @@ const DNF4_TOOLING: &[&str] = &["dnf-automatic", "dnf-plugins-core"];
 const DNF5_TOOLING: &[&str] = &["dnf5-plugin-automatic", "dnf5-plugins"];
 
 const DNF4_CONF: &str = "/etc/dnf/automatic.conf";
-const DNF5_CONF: &str = "/etc/dnf/dnf5-plugins/automatic.conf";
+const DNF5_CONF_DIR: &str = "/etc/dnf/automatic.conf.d";
+const DNF5_CONF_NAME: &str = "zz-portcullis-hostcare.conf";
+const DNF5_CONF: &str = "/etc/dnf/automatic.conf.d/zz-portcullis-hostcare.conf";
+
+/// needs-restarting's verdict lines (dnf4 and dnf5's plugin).
+const REBOOT_REQUIRED: &str = "Reboot is required to fully utilize these updates.";
+const REBOOT_NOT_NEEDED: &str = "Reboot should not be necessary.";
 
 /// The dnf adapter.
 #[derive(Debug, Clone, Copy)]
@@ -75,12 +89,13 @@ impl Dnf {
         Cmd::new(self.prog()).args(args.iter().copied())
     }
 
-    fn change(self, sys: &dyn Sys, verb: &'static str, names: &[&'static str]) -> Result<()> {
+    fn change(self, sys: &dyn Sys, args: &[&'static str], names: &[&'static str]) -> Result<()> {
         if names.is_empty() {
             return Ok(());
         }
         let cmd = self
-            .dnf(&["-y", "-q", verb])
+            .dnf(&["-y", "-q"])
+            .args(args.iter().copied())
             .args(names.iter().copied())
             .timeout(INSTALL_TIMEOUT);
         run_ok(sys, &cmd, &[0]).map(drop)
@@ -134,12 +149,32 @@ impl Adapter for Dnf {
 
     fn install(&self, sys: &dyn Sys, pkgs: &[&str]) -> Result<()> {
         let names = allowed_names(pkgs, self.tooling())?;
-        self.change(sys, "install", &names)
+        self.change(sys, &["install"], &names)
     }
 
     fn remove(&self, sys: &dyn Sys, pkgs: &[String]) -> Result<()> {
         let names = allowed_names(pkgs, self.tooling())?;
-        self.change(sys, "remove", &names)
+        if names.is_empty() {
+            return Ok(());
+        }
+        // The dry run: rpm's dependency check of removing exactly these
+        // (exit 1: another installed package needs one). dnf then runs
+        // without removing unused dependencies, so it removes only them.
+        let test = Cmd::new(RPM)
+            .args(["-e", "--test"])
+            .args(names.iter().copied())
+            .timeout(QUERY_TIMEOUT);
+        let out = run_ok(sys, &test, &[0, 1])?;
+        if out.status == 1 {
+            return Err(AdapterError::WouldRemove(
+                "a package that needs them".to_owned(),
+            ));
+        }
+        self.change(
+            sys,
+            &["--setopt=clean_requirements_on_remove=False", "remove"],
+            &names,
+        )
     }
 
     fn managed_files(&self) -> Vec<ManagedFile> {
@@ -162,6 +197,25 @@ impl Adapter for Dnf {
         } else {
             "dnf-automatic.timer"
         }]
+    }
+
+    fn config_overrides(&self, sys: &dyn Sys) -> Result<Vec<String>> {
+        // dnf4's dnf-automatic reads /etc/dnf/automatic.conf alone.
+        if !self.dnf5 {
+            return Ok(Vec::new());
+        }
+        let dir = match safefs::open_dir(sys, Path::new(DNF5_CONF_DIR)) {
+            Ok(d) => d,
+            Err(FsError::Missing) => return Ok(Vec::new()),
+            Err(e) => return Err(AdapterError::Fs(format!("{DNF5_CONF_DIR}: {e}"))),
+        };
+        let names =
+            safefs::list(&dir).map_err(|e| AdapterError::Fs(format!("{DNF5_CONF_DIR}: {e}")))?;
+        Ok(names
+            .into_iter()
+            .filter(|n| n.ends_with(".conf") && n.as_str() > DNF5_CONF_NAME)
+            .map(|n| format!("{DNF5_CONF_DIR}/{n}"))
+            .collect())
     }
 
     fn pending(&self, sys: &dyn Sys) -> Result<Pending> {
@@ -202,15 +256,23 @@ impl Adapter for Dnf {
         let kernels = self.kernels(sys)?;
         let newest = kernels.last().map(|k| k.version.clone());
         let mut reasons = Vec::new();
-        if newest.as_ref().is_some_and(|n| *n != running) {
+        if adapter::kernel_mismatch(&running, &kernels) {
             push_reason(&mut reasons, RebootReason::Kernel);
         }
         let cmd = self
             .dnf(&["needs-restarting", "-r"])
             .timeout(Duration::from_secs(300));
-        // Exit 1: "Reboot is required".
-        if run_ok(sys, &cmd, &[0, 1])?.status == 1 {
-            push_reason(&mut reasons, RebootReason::NeedsRestarting);
+        // Exit 1 is also dnf4's CLI error ("No such command"), so the exit
+        // code counts only with its verdict line; anything else fails
+        // closed.
+        let out = run_ok(sys, &cmd, &[0, 1])?;
+        let verdict = |l: &str| text(&out).is_ok_and(|t| t.lines().any(|x| x.trim() == l));
+        match out.status {
+            1 if verdict(REBOOT_REQUIRED) && !verdict(REBOOT_NOT_NEEDED) => {
+                push_reason(&mut reasons, RebootReason::NeedsRestarting);
+            }
+            0 if verdict(REBOOT_NOT_NEEDED) && !verdict(REBOOT_REQUIRED) => {}
+            _ => return Err(AdapterError::Parse("needs-restarting verdict")),
         }
         Ok(RebootFacts {
             reasons,
@@ -268,7 +330,11 @@ impl Adapter for Dnf {
         // The exclusion is in dnf-automatic's config only: a plain dnf
         // upgrades them.
         let names = held_names(held)?;
-        self.change(sys, "upgrade", &names)
+        if names.is_empty() {
+            return Ok(());
+        }
+        self.change(sys, &["upgrade"], &names)?;
+        adapter::still_pending(&self.pending(sys)?, &names)
     }
 
     fn clean_cache(&self, sys: &dyn Sys) -> Result<u64> {
@@ -293,19 +359,42 @@ struct Update {
 /// line first, and on a booted host an `Obsoleting Packages` section (its
 /// indented rows are the obsoleted packages) and `Security: …` notices
 /// about installed kernels: none of those is one more pending update.
+/// dnf4 wraps a long `name.arch` onto its own line, the version and repo
+/// on the next, indented: the two are joined. Any other line (a stray
+/// indented one included) fails closed: a dropped row would be an update
+/// (maybe a held runtime package) nobody sees.
 fn parse_check_update(t: &str) -> Result<Vec<Update>> {
     let mut updates: Vec<Update> = Vec::new();
-    for line in t.lines() {
+    let mut lines = t.lines();
+    while let Some(line) = lines.next() {
         if line.starts_with("Obsoleting") {
             break;
         }
-        if line.starts_with([' ', '\t']) || line.starts_with("Security:") {
+        if line.trim().is_empty()
+            || line == "Upgrades"
+            || line.starts_with("Security:")
+            || line.starts_with("Last metadata expiration check:")
+        {
             continue;
         }
+        if line.starts_with([' ', '\t']) {
+            return Err(AdapterError::Parse("check-update indented line"));
+        }
         let f: Vec<&str> = line.split_whitespace().collect();
-        let [na, version, _repo] = f.as_slice() else {
-            // Blank lines and the header.
-            continue;
+        let (na, version) = match f.as_slice() {
+            [na, version, _repo] => (*na, *version),
+            [na] => {
+                let next = lines
+                    .next()
+                    .filter(|l| l.starts_with([' ', '\t']))
+                    .ok_or(AdapterError::Parse("check-update wrapped line"))?;
+                let g: Vec<&str> = next.split_whitespace().collect();
+                let [version, _repo] = g.as_slice() else {
+                    return Err(AdapterError::Parse("check-update wrapped line"));
+                };
+                (*na, *version)
+            }
+            _ => return Err(AdapterError::Parse("check-update line")),
         };
         let (name, arch) = na
             .rsplit_once('.')
@@ -378,7 +467,9 @@ fn dnf5_conf(s: &Settings) -> Vec<u8> {
     format!(
         "# Managed by Portcullis host care: written by hostcare enable and at every
 # settings change, removed by hostcare disable. Do not edit by hand.
-# It overrides /usr/share/dnf5/dnf5-plugins/automatic.conf.
+# dnf5 automatic reads it last (it sorts after the other files here), so it
+# overrides /usr/share/dnf5/dnf5-plugins/automatic.conf(.d) and
+# /etc/dnf/automatic.conf.
 
 [commands]
 upgrade_type = {}
