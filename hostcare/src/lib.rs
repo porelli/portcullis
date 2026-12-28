@@ -19,6 +19,10 @@ pub mod exec;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod fakesys;
 pub mod kernel;
+pub mod lock;
+pub mod prior;
+pub mod run;
 pub mod safefs;
+pub mod state;
 pub mod sys;
 pub mod window;

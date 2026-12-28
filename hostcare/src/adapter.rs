@@ -266,6 +266,9 @@ pub type Result<T> = std::result::Result<T, AdapterError>;
 pub trait Adapter {
     /// The automatic-update tool.
     fn tool(&self) -> Tool;
+    /// Every tooling package `enable` may install (and so `disable` may
+    /// remove), in a fixed order.
+    fn tooling(&self) -> &'static [&'static str];
     /// The tooling packages that aren't installed, in a fixed order.
     fn missing_packages(&self, sys: &dyn Sys) -> Result<Vec<&'static str>>;
     /// Installs tooling packages (each must be one of this adapter's).
@@ -281,6 +284,12 @@ pub trait Adapter {
     /// which could override them (host paths). Not empty: report them and
     /// don't enable (fail closed); an `Err` likewise.
     fn config_overrides(&self, sys: &dyn Sys) -> Result<Vec<String>>;
+    /// After [`Adapter::managed_files`] are written for `s`: the settings
+    /// keys whose effective value isn't the one written (another file the
+    /// tool reads later overrides it; apt: `apt-config dump`, ruling C27).
+    /// Not empty: `enable` undoes everything (fail closed); an `Err`
+    /// likewise.
+    fn effective_overrides(&self, sys: &dyn Sys, s: &Settings) -> Result<Vec<String>>;
     /// Pending updates.
     fn pending(&self, sys: &dyn Sys) -> Result<Pending>;
     /// Reboot reasons (without `runtime_packages`, see

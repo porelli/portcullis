@@ -1409,6 +1409,23 @@ doc_struct! {
 }
 
 impl SettingsContent {
+    /// §21.3's defaults (the CLI's `enable` without options; what the
+    /// Hub's form starts from): mode `C`, `["sun"]` `03:00` `120`, grace
+    /// `14`, updates `security`.
+    #[must_use]
+    pub fn defaults() -> SettingsContent {
+        SettingsContent {
+            mode: Mode::C,
+            window: Window {
+                days: vec![Weekday::Sun],
+                start: HhMm { hour: 3, minute: 0 },
+                minutes: 120,
+            },
+            grace_days: 14,
+            updates: Updates::Security,
+        }
+    }
+
     /// The content as the host stores it: `window.days` sorted.
     #[must_use]
     pub fn normalized(&self) -> SettingsContent {
@@ -2102,6 +2119,274 @@ impl Doc for Status {
         }
         if self.maintenance.is_some() != (self.carrier == Carrier::Kubernetes) {
             return Err(f("bad_maintenance"));
+        }
+        Ok(())
+    }
+}
+
+// ---- prior.json ------------------------------------------------------------------
+
+/// §21.9 `prior.json`'s size cap (the format is fixed by the contract; the
+/// cap is the host's: a few drop-ins of at most [`PRIOR_FILE_CAP`] each).
+pub const PRIOR_CAP: usize = 1024 * 1024;
+/// §21.9 `content_b64`: at most 64 KiB decoded.
+pub const PRIOR_FILE_CAP: usize = 64 * 1024;
+
+/// The words of `systemctl is-enabled` a record may hold (§21.9 "and so
+/// on"): the ones `disable` knows how to put back.
+pub const PRIOR_ENABLED_WORDS: &[&str] = &[
+    "enabled",
+    "disabled",
+    "masked",
+    "static",
+    "indirect",
+    "generated",
+    "not-found",
+];
+
+/// A recorded file's state before `enable` (§21.9 `files[]` with `existed`
+/// true).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBefore {
+    /// Its permission bits (`st_mode & 0o777`; a file with a setuid,
+    /// setgid or sticky bit is never recorded).
+    pub mode: u32,
+    /// Its owner.
+    pub uid: u32,
+    /// Its group.
+    pub gid: u32,
+    /// Its bytes (`content_b64` decoded), at most [`PRIOR_FILE_CAP`];
+    /// `sha256` is their digest.
+    pub content: Vec<u8>,
+}
+
+/// §21.9 `files[]`: a path and what was there (`None`: nothing,
+/// `"existed": false`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorFile {
+    /// The absolute host path.
+    pub path: String,
+    /// The file that was there.
+    pub before: Option<FileBefore>,
+}
+
+/// The lowercase hex sha256 of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            use fmt::Write;
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+const PRIOR_FILE_GONE: &[(&str, bool)] = &[("path", false), ("existed", false)];
+const PRIOR_FILE_KEYS: &[(&str, bool)] = &[
+    ("path", false),
+    ("existed", false),
+    ("mode", false),
+    ("uid", false),
+    ("gid", false),
+    ("sha256", false),
+    ("content_b64", false),
+];
+
+impl Shaped for PriorFile {
+    fn check_keys(n: &Node, pass: Pass) -> Result<(), DocError> {
+        // `existed: false` has only `path` and `existed`.
+        let keys = match n.get("existed") {
+            Some(Node::Bool(false)) => PRIOR_FILE_GONE,
+            _ => PRIOR_FILE_KEYS,
+        };
+        check_object(n, pass, keys)
+    }
+}
+
+impl FromNode for PriorFile {
+    fn from_node(n: &Node, id: &'static str) -> Result<Self, DocError> {
+        use base64::Engine as _;
+        if !matches!(n, Node::Obj(_)) {
+            return Err(DocError::Field(id));
+        }
+        let get = |k: &str| n.get(k).ok_or(DocError::MissingKey);
+        let path = String::from_node(get("path")?, "bad_path")?;
+        if !bool::from_node(get("existed")?, "bad_existed")? {
+            return Ok(PriorFile { path, before: None });
+        }
+        let mode = u32::from_node(get("mode")?, "bad_mode")?;
+        let uid = u32::from_node(get("uid")?, "bad_uid")?;
+        let gid = u32::from_node(get("gid")?, "bad_gid")?;
+        let sha256 = String::from_node(get("sha256")?, "bad_sha256")?;
+        let b64 = String::from_node(get("content_b64")?, "bad_content_b64")?;
+        let content = base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|_| DocError::Field("bad_content_b64"))?;
+        if content.len() > PRIOR_FILE_CAP {
+            return Err(DocError::Field("bad_content_b64"));
+        }
+        if !lower_hex(&sha256, 64) || sha256 != sha256_hex(&content) {
+            return Err(DocError::Field("bad_sha256"));
+        }
+        Ok(PriorFile {
+            path,
+            before: Some(FileBefore {
+                mode,
+                uid,
+                gid,
+                content,
+            }),
+        })
+    }
+}
+
+impl Serialize for PriorFile {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use base64::Engine as _;
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("path", &self.path)?;
+        m.serialize_entry("existed", &self.before.is_some())?;
+        if let Some(b) = &self.before {
+            m.serialize_entry("mode", &b.mode)?;
+            m.serialize_entry("uid", &b.uid)?;
+            m.serialize_entry("gid", &b.gid)?;
+            m.serialize_entry("sha256", &sha256_hex(&b.content))?;
+            m.serialize_entry(
+                "content_b64",
+                &base64::engine::general_purpose::STANDARD.encode(&b.content),
+            )?;
+        }
+        m.end()
+    }
+}
+
+doc_struct! {
+    /// §21.9 `units[]`: `systemctl is-enabled`'s word and whether it was
+    /// active.
+    pub struct PriorUnit {
+        name: String,
+        enabled: String,
+        active: bool,
+    }
+}
+
+doc_struct! {
+    /// §21.9 `prior.json` (enable → disable), [`PRIOR_CAP`].
+    pub struct Prior {
+        v: V1,
+        #[serde(serialize_with = "ser_time")]
+        taken_at: Timestamp,
+        family: OsFamily,
+        files: Vec<PriorFile>,
+        units: Vec<PriorUnit>,
+        packages_installed: Vec<String>,
+    }
+}
+
+impl Prior {
+    /// The document's bytes (compact JSON).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, DocError> {
+        let bytes = serde_json::to_vec(self).map_err(|_| DocError::Syntax)?;
+        if bytes.len() > PRIOR_CAP {
+            return Err(DocError::TooLarge);
+        }
+        Ok(bytes)
+    }
+}
+
+/// The `path` of the first `files[]` entry of a `prior.json` that fails on
+/// its own (its keys, its values or its path), for the fix-by-hand
+/// message; `None` when the entries are fine (or the document doesn't
+/// parse). A path that isn't printable ASCII of at most 256 bytes is shown
+/// as `files[<n>]`.
+#[must_use]
+pub fn prior_fault_file(bytes: &[u8]) -> Option<String> {
+    let root = parse_doc(bytes).ok()?;
+    let Some(Node::Arr(files)) = root.get("files") else {
+        return None;
+    };
+    for (i, f) in files.iter().enumerate() {
+        let keys_bad = [Pass::Unknown, Pass::Duplicate, Pass::Missing, Pass::Null]
+            .iter()
+            .any(|p| PriorFile::check_keys(f, *p).is_err());
+        let value_bad = match PriorFile::from_node(f, "bad_files") {
+            Ok(pf) => {
+                !clean_abs_path(&pf.path) || pf.before.as_ref().is_some_and(|b| b.mode > 0o777)
+            }
+            Err(_) => true,
+        };
+        if keys_bad || value_bad {
+            return Some(match f.get("path") {
+                Some(Node::Str(p)) if p.len() <= 256 && printable(p, 256) => p.clone(),
+                _ => format!("files[{i}]"),
+            });
+        }
+    }
+    None
+}
+
+/// A systemd unit name: `[A-Za-z0-9:_.@\\-]`, 1–128.
+fn unit_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
+        })
+}
+
+/// A package name (§21.6 `held[].name`'s rule).
+fn package_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
+}
+
+/// Whether a list holds a value twice.
+fn has_twice<T: PartialEq>(items: &[T]) -> bool {
+    items
+        .iter()
+        .enumerate()
+        .any(|(i, a)| items.iter().take(i).any(|b| b == a))
+}
+
+impl Doc for Prior {
+    const CAP: usize = PRIOR_CAP;
+
+    fn validate(&self) -> Result<(), DocError> {
+        let f = DocError::Field;
+        for file in &self.files {
+            if !clean_abs_path(&file.path) || file.path == "/" {
+                return Err(f("bad_path"));
+            }
+            if file.before.as_ref().is_some_and(|b| b.mode > 0o777) {
+                return Err(f("bad_mode"));
+            }
+        }
+        let paths: Vec<&str> = self.files.iter().map(|x| x.path.as_str()).collect();
+        if has_twice(&paths) {
+            return Err(f("bad_path"));
+        }
+        for u in &self.units {
+            if !unit_name(&u.name) {
+                return Err(f("bad_name"));
+            }
+            if !PRIOR_ENABLED_WORDS.contains(&u.enabled.as_str()) {
+                return Err(f("bad_enabled"));
+            }
+        }
+        let names: Vec<&str> = self.units.iter().map(|u| u.name.as_str()).collect();
+        if has_twice(&names) {
+            return Err(f("bad_name"));
+        }
+        if self.packages_installed.iter().any(|p| !package_name(p))
+            || has_twice(&self.packages_installed)
+        {
+            return Err(f("bad_packages_installed"));
         }
         Ok(())
     }

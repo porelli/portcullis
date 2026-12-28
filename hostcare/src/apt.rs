@@ -28,6 +28,7 @@ use crate::safefs::{self, FsError, Probe};
 use crate::sys::Sys;
 
 const APT_GET: &str = "/usr/bin/apt-get";
+const APT_CONFIG: &str = "/usr/bin/apt-config";
 const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
 const NEEDRESTART: &str = "/usr/sbin/needrestart";
 
@@ -87,6 +88,100 @@ impl Apt {
     pub fn new(ubuntu: bool) -> Apt {
         Apt { ubuntu }
     }
+
+    /// The `Origins-Pattern` list for the settings.
+    fn patterns(self, s: &Settings) -> &'static [&'static str] {
+        match (self.ubuntu, s.updates) {
+            (false, Updates::Security) => DEBIAN_SECURITY,
+            (false, Updates::All) => DEBIAN_ALL,
+            (true, Updates::Security) => UBUNTU_SECURITY,
+            (true, Updates::All) => UBUNTU_ALL,
+        }
+    }
+}
+
+/// The keys of `52portcullis-hostcare` whose effective value in
+/// `apt-config dump` (`<key> "<value>";`, a list as `<key> "";` then
+/// `<key>:: "<item>";` lines) isn't the one it writes: a later
+/// `apt.conf.d` file overrides it. A line of these keys that doesn't
+/// parse is an error.
+fn overridden(dump: &str, patterns: &[&str]) -> Result<Vec<String>> {
+    const SCALARS: &[(&str, &str)] = &[
+        ("APT::Periodic::Update-Package-Lists", "1"),
+        ("APT::Periodic::Unattended-Upgrade", "1"),
+        ("Unattended-Upgrade::Automatic-Reboot", "false"),
+        ("Unattended-Upgrade::Remove-Unused-Kernel-Packages", "false"),
+    ];
+    const ORIGINS: &str = "Unattended-Upgrade::Origins-Pattern";
+    const ALLOWED: &str = "Unattended-Upgrade::Allowed-Origins";
+    const BLACKLIST: &str = "Unattended-Upgrade::Package-Blacklist";
+    const ENABLE: &str = "APT::Periodic::Enable";
+    let mut scalars: Vec<(&str, &str)> = Vec::new();
+    let mut lists: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in dump.lines() {
+        if !(line.starts_with("APT::Periodic::") || line.starts_with("Unattended-Upgrade::")) {
+            continue;
+        }
+        let (key, rest) = line
+            .split_once(' ')
+            .ok_or(AdapterError::Parse("apt-config line"))?;
+        let value = rest
+            .strip_prefix('"')
+            .and_then(|r| r.strip_suffix("\";"))
+            .ok_or(AdapterError::Parse("apt-config value"))?;
+        match key.strip_suffix("::") {
+            Some(list) => match lists.iter_mut().find(|(k, _)| *k == list) {
+                Some((_, items)) => items.push(value),
+                None => lists.push((list, vec![value])),
+            },
+            None => {
+                scalars.retain(|(k, _)| *k != key);
+                scalars.push((key, value));
+            }
+        }
+    }
+    let scalar = |k: &str| scalars.iter().find(|(s, _)| *s == k).map(|(_, v)| *v);
+    let list = |k: &str| -> Vec<&str> {
+        lists
+            .iter()
+            .find(|(s, _)| *s == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let mut bad = Vec::new();
+    for (k, want) in SCALARS {
+        if scalar(k) != Some(*want) {
+            bad.push((*k).to_owned());
+        }
+    }
+    if scalar(ENABLE).is_some_and(|v| v != "1") {
+        bad.push(ENABLE.to_owned());
+    }
+    let mut have = list(ORIGINS);
+    have.sort_unstable();
+    let mut want: Vec<&str> = patterns.to_vec();
+    want.sort_unstable();
+    if have != want {
+        bad.push(ORIGINS.to_owned());
+    }
+    if !list(ALLOWED).is_empty() {
+        bad.push(ALLOWED.to_owned());
+    }
+    let blacklist = list(BLACKLIST);
+    if RUNTIME_PACKAGES
+        .iter()
+        .any(|p| !blacklist.contains(&blacklist_entry(p).as_str()))
+    {
+        bad.push(BLACKLIST.to_owned());
+    }
+    Ok(bad)
+}
+
+/// A runtime package's `Package-Blacklist` entry: an anchored Python
+/// regex; `[.]` rather than `\.` (apt's parser and the regex would both
+/// read a backslash).
+fn blacklist_entry(p: &str) -> String {
+    format!("^{}$", p.replace('.', "[.]"))
 }
 
 /// An apt / dpkg command: `DEBIAN_FRONTEND=noninteractive`.
@@ -137,6 +232,10 @@ const UPGRADE_ARGS: &[&str] = &[
 impl Adapter for Apt {
     fn tool(&self) -> Tool {
         Tool::UnattendedUpgrades
+    }
+
+    fn tooling(&self) -> &'static [&'static str] {
+        TOOLING
     }
 
     fn missing_packages(&self, sys: &dyn Sys) -> Result<Vec<&'static str>> {
@@ -206,6 +305,15 @@ impl Adapter for Apt {
         // files (`70debconf`, `99update-notifier`, …) that don't touch
         // these keys; telling them apart would need apt's own parser.
         Ok(Vec::new())
+    }
+
+    fn effective_overrides(&self, sys: &dyn Sys, s: &Settings) -> Result<Vec<String>> {
+        let cmd = apt(APT_CONFIG)
+            .arg("dump")
+            .timeout(QUERY_TIMEOUT)
+            .out_cap(LIST_CAP);
+        let out = run_ok(sys, &cmd, &[0])?;
+        overridden(text(&out)?, self.patterns(s))
     }
 
     fn pending(&self, sys: &dyn Sys) -> Result<Pending> {
@@ -601,11 +709,9 @@ fn apt_conf(patterns: &[&str]) -> Vec<u8> {
     t.push_str("};\n");
     t.push_str("Unattended-Upgrade::Package-Blacklist {\n");
     for p in RUNTIME_PACKAGES {
-        // An anchored Python regex; `[.]` rather than `\.` (apt's parser
-        // and the regex would both read a backslash).
-        t.push_str("        \"^");
-        t.push_str(&p.replace('.', "[.]"));
-        t.push_str("$\";\n");
+        t.push_str("        \"");
+        t.push_str(&blacklist_entry(p));
+        t.push_str("\";\n");
     }
     t.push_str("};\n");
     t.push_str("Unattended-Upgrade::Automatic-Reboot \"false\";\n");

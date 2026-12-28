@@ -166,6 +166,10 @@ impl Adapter for Dnf {
         Tool::DnfAutomatic
     }
 
+    fn tooling(&self) -> &'static [&'static str] {
+        Dnf::tooling(*self)
+    }
+
     fn missing_packages(&self, sys: &dyn Sys) -> Result<Vec<&'static str>> {
         let mut missing = Vec::new();
         for p in self.tooling() {
@@ -227,6 +231,12 @@ impl Adapter for Dnf {
             .filter(|n| n.ends_with(".conf") && n.as_str() > DNF5_CONF_NAME)
             .map(|n| format!("{DNF5_CONF_DIR}/{n}"))
             .collect())
+    }
+
+    fn effective_overrides(&self, _: &dyn Sys, _: &Settings) -> Result<Vec<String>> {
+        // dnf5: a later drop-in is what config_overrides reports; dnf4
+        // reads its one file.
+        Ok(Vec::new())
     }
 
     fn pending(&self, sys: &dyn Sys) -> Result<Pending> {

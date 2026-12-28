@@ -73,6 +73,33 @@ pub trait Sys {
     fn same_filesystem(&self, a: &Path, b: &Path) -> io::Result<bool>;
     /// The running kernel's release (`uname -r`).
     fn uname_release(&self) -> io::Result<String>;
+    /// Waits `d` (a bounded retry's pause; a `FakeSys` moves its clock).
+    fn sleep(&self, d: Duration);
+    /// The owner (`uid`, `gid`) of the files and directories `hostcare`
+    /// creates for itself (the state dir, `prior.json`, the drop-ins):
+    /// `0:0` on a host. A `FakeSys` answers the test process's own ids so
+    /// an unprivileged test can create them.
+    fn own_ids(&self) -> (u32, u32) {
+        (0, 0)
+    }
+    /// Told right before each removal or write `disable` / `enable` make
+    /// through a directory descriptor (the host path). Nothing on a host;
+    /// a `FakeSys` logs it and may run a test's hook (a writer adding a
+    /// file).
+    fn fs_event(&self, _ev: &FsEvent<'_>) {}
+}
+
+/// A filesystem change [`Sys::fs_event`] is told about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsEvent<'a> {
+    /// A file (or symlink, never followed) is about to be unlinked.
+    Unlink(&'a Path),
+    /// An empty directory is about to be removed.
+    Rmdir(&'a Path),
+    /// A file is about to be written (atomically replaced).
+    Write(&'a Path),
+    /// A directory is about to be created.
+    Mkdir(&'a Path),
 }
 
 /// The kernel's boot id file.
@@ -293,6 +320,10 @@ impl Sys for RealSys {
             .to_str()
             .map(str::to_owned)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "uname release is not UTF-8"))
+    }
+
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
     }
 }
 

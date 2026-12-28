@@ -12,14 +12,23 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::exec::{Cmd, ExecError, Output};
-use crate::sys::{Space, Sys};
+use crate::sys::{FsEvent, Space, Sys};
 
 type Key = (String, Vec<OsString>);
+
+/// A test's command responder ([`FakeSys::respond`]): `Some` answers the
+/// command, `None` leaves it to the map.
+pub type Responder = Arc<dyn Fn(&Cmd) -> Option<Result<Output, ExecError>> + Send + Sync>;
+
+/// A test's filesystem hook ([`FakeSys::on_fs`]), run at each
+/// [`Sys::fs_event`] after it is logged.
+pub type FsHook = Arc<dyn Fn(&FsEvent<'_>) + Send + Sync>;
 
 /// The fake host. All setters take `&self` (interior mutability), so a
 /// test can change it while code under test holds `&dyn Sys`.
@@ -41,6 +50,25 @@ struct State {
     calls: Vec<Cmd>,
     reboots: usize,
     reboot_fails: bool,
+    fs_events: Vec<String>,
+    sleeps: usize,
+    hooks: Hooks,
+}
+
+/// The closures (no `Debug`).
+#[derive(Default, Clone)]
+struct Hooks {
+    responder: Option<Responder>,
+    fs: Option<FsHook>,
+}
+
+impl std::fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hooks")
+            .field("responder", &self.responder.is_some())
+            .field("fs", &self.fs.is_some())
+            .finish()
+    }
 }
 
 fn key(cmd: &Cmd) -> Key {
@@ -66,6 +94,9 @@ impl FakeSys {
                 calls: Vec::new(),
                 reboots: 0,
                 reboot_fails: false,
+                fs_events: Vec::new(),
+                sleeps: 0,
+                hooks: Hooks::default(),
             }),
         }
     }
@@ -154,6 +185,38 @@ impl FakeSys {
     pub fn set_reboot_fails(&self, fails: bool) {
         self.st().reboot_fails = fails;
     }
+
+    /// Answers commands with `f` first (a simulated package manager or
+    /// systemd); what it leaves (`None`) goes to the map.
+    pub fn respond(
+        &self,
+        f: impl Fn(&Cmd) -> Option<Result<Output, ExecError>> + Send + Sync + 'static,
+    ) {
+        self.st().hooks.responder = Some(Arc::new(f));
+    }
+
+    /// Runs `f` at every [`Sys::fs_event`] (after it is logged).
+    pub fn on_fs(&self, f: impl Fn(&FsEvent<'_>) + Send + Sync + 'static) {
+        self.st().hooks.fs = Some(Arc::new(f));
+    }
+
+    /// Every [`Sys::fs_event`] so far: `rm <path>`, `rmdir <path>`,
+    /// `write <path>`, `mkdir <path>`.
+    pub fn fs_events(&self) -> Vec<String> {
+        self.st().fs_events.clone()
+    }
+
+    /// Forgets the logged commands and filesystem events.
+    pub fn clear_log(&self) {
+        let mut s = self.st();
+        s.calls.clear();
+        s.fs_events.clear();
+    }
+
+    /// How many times `sleep()` was called.
+    pub fn sleeps(&self) -> usize {
+        self.st().sleeps
+    }
 }
 
 impl Sys for FakeSys {
@@ -177,12 +240,20 @@ impl Sys for FakeSys {
     }
 
     fn run(&self, cmd: &Cmd) -> Result<Output, ExecError> {
-        let mut s = self.st();
-        s.calls.push(cmd.clone());
+        let responder = {
+            let mut s = self.st();
+            s.calls.push(cmd.clone());
+            s.hooks.responder.clone()
+        };
         // The real runner's checks first: a relative prog or a fixed env
         // name is Spawn, mapped or not.
         cmd.check()?;
-        s.commands
+        // Called without the lock: a responder may use the FakeSys.
+        if let Some(out) = responder.and_then(|f| f(cmd)) {
+            return out;
+        }
+        self.st()
+            .commands
             .get(&key(cmd))
             .cloned()
             .unwrap_or(Err(ExecError::NotFound))
@@ -222,6 +293,37 @@ impl Sys for FakeSys {
             .uname
             .clone()
             .ok_or_else(|| io::Error::other("no uname"))
+    }
+
+    fn sleep(&self, d: Duration) {
+        let mut s = self.st();
+        s.sleeps = s.sleeps.saturating_add(1);
+        let d = SignedDuration::try_from(d).unwrap_or(SignedDuration::MAX);
+        s.now = s.now.saturating_add(d).unwrap_or(s.now);
+    }
+
+    fn own_ids(&self) -> (u32, u32) {
+        (
+            rustix::process::geteuid().as_raw(),
+            rustix::process::getegid().as_raw(),
+        )
+    }
+
+    fn fs_event(&self, ev: &FsEvent<'_>) {
+        let hook = {
+            let mut s = self.st();
+            let line = match ev {
+                FsEvent::Unlink(p) => format!("rm {}", p.display()),
+                FsEvent::Rmdir(p) => format!("rmdir {}", p.display()),
+                FsEvent::Write(p) => format!("write {}", p.display()),
+                FsEvent::Mkdir(p) => format!("mkdir {}", p.display()),
+            };
+            s.fs_events.push(line);
+            s.hooks.fs.clone()
+        };
+        if let Some(f) = hook {
+            f(ev);
+        }
     }
 }
 

@@ -18,11 +18,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use jiff::Timestamp;
-use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+use rustix::fs::{mkdirat, openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use crate::docs::{self, Doc, DocError};
-use crate::sys::Sys;
+use crate::sys::{FsEvent, Sys};
 
 /// An open directory, reached without following a symlink.
 #[derive(Debug)]
@@ -71,6 +71,12 @@ pub enum FsError {
     NotRegular,
     /// More bytes than the reader's cap ([`read_small`]).
     TooLarge,
+    /// A directory still not empty at its removal ([`remove_tree`], after
+    /// its retries).
+    NotEmpty,
+    /// Another filesystem is mounted at or under a directory being
+    /// removed ([`remove_tree`] never crosses a mount).
+    Mount,
     /// Any other failure: the operation and the OS error.
     Io(&'static str, io::Error),
 }
@@ -96,6 +102,8 @@ impl fmt::Display for FsError {
             FsError::Missing => f.write_str("missing"),
             FsError::NotRegular => f.write_str("a symlink or not a regular file"),
             FsError::TooLarge => f.write_str("larger than its cap"),
+            FsError::NotEmpty => f.write_str("still not empty"),
+            FsError::Mount => f.write_str("another filesystem is mounted there"),
             FsError::Io(op, e) => write!(f, "{op}: {e}"),
         }
     }
@@ -396,6 +404,53 @@ pub fn list_utf8(dir: &Dir) -> Result<Vec<String>, FsError> {
 /// check: for files the kernel serves (sysfs), not input files
 /// ([`read_input`]).
 pub fn read_small(dir: &Dir, name: &str, cap: usize) -> Result<Vec<u8>, FsError> {
+    read_regular(dir, name, cap).map(|(bytes, _)| bytes)
+}
+
+/// What is at a name, never followed ([`lstat`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Dir,
+    /// A symlink (never followed).
+    Symlink,
+    /// Anything else (a fifo, a socket, a device).
+    Other,
+}
+
+/// What is at `name` in `dir` (`fstatat` with `AT_SYMLINK_NOFOLLOW`), or
+/// `None` when nothing is.
+pub fn lstat(dir: &Dir, name: &str) -> Result<Option<Kind>, FsError> {
+    check_name(name)?;
+    match statat(&dir.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => Ok(Some(match FileType::from_raw_mode(st.st_mode) {
+            FileType::RegularFile => Kind::File,
+            FileType::Directory => Kind::Dir,
+            FileType::Symlink => Kind::Symlink,
+            _ => Kind::Other,
+        })),
+        Err(Errno::NOENT) => Ok(None),
+        Err(e) => Err(FsError::Io("stat", io::Error::from(e))),
+    }
+}
+
+/// A regular file's permission bits and owner ([`read_regular`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileMeta {
+    /// `st_mode & 0o7777`.
+    pub mode: u32,
+    /// The owner.
+    pub uid: u32,
+    /// The group.
+    pub gid: u32,
+}
+
+/// Reads the regular file `name` in `dir` whole, with its mode and owner:
+/// opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY` (a symlink is
+/// [`FsError::NotRegular`]), at most `cap` bytes ([`FsError::TooLarge`]).
+pub fn read_regular(dir: &Dir, name: &str, cap: usize) -> Result<(Vec<u8>, FileMeta), FsError> {
     check_name(name)?;
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
@@ -420,7 +475,120 @@ pub fn read_small(dir: &Dir, name: &str, cap: usize) -> Result<Vec<u8>, FsError>
     if bytes.len() > cap {
         return Err(FsError::TooLarge);
     }
-    Ok(bytes)
+    let fm = FileMeta {
+        mode: meta.mode() & 0o7777,
+        uid: meta.uid(),
+        gid: meta.gid(),
+    };
+    Ok((bytes, fm))
+}
+
+/// Creates the directory `name` in `dir` (`mkdirat`), then sets its owner
+/// and mode through a descriptor opened without following. `Ok(false)`:
+/// something was already there (left as it is; [`Dir::subdir`] then
+/// refuses anything but a directory).
+pub fn mkdir(
+    sys: &dyn Sys,
+    dir: &Dir,
+    name: &str,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<bool, FsError> {
+    check_name(name)?;
+    if mode > 0o777 {
+        return Err(FsError::BadMode);
+    }
+    sys.fs_event(&FsEvent::Mkdir(&dir.path.join(name)));
+    match mkdirat(&dir.fd, name, Mode::RWXU) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Ok(false),
+        Err(e) => return Err(FsError::from_errno("mkdir", e)),
+    }
+    let sub = dir.subdir(name)?;
+    let file = File::from(sub.fd);
+    std::os::unix::fs::fchown(&file, Some(uid), Some(gid)).map_err(|e| FsError::Io("chown", e))?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+        .map_err(|e| FsError::Io("chmod", e))?;
+    rustix::fs::fsync(&dir.fd).map_err(|e| FsError::Io("fsync dir", io::Error::from(e)))?;
+    Ok(true)
+}
+
+/// Removes the empty directory `name` in `dir` (`unlinkat` with
+/// `AT_REMOVEDIR`). Missing is ok; not empty is [`FsError::NotEmpty`].
+pub fn rmdir(sys: &dyn Sys, dir: &Dir, name: &str) -> Result<(), FsError> {
+    check_name(name)?;
+    sys.fs_event(&FsEvent::Rmdir(&dir.path.join(name)));
+    match unlinkat(&dir.fd, name, AtFlags::REMOVEDIR) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(Errno::NOTEMPTY | Errno::EXIST) => Err(FsError::NotEmpty),
+        Err(e) => Err(FsError::from_errno("rmdir", e)),
+    }
+}
+
+/// Removes the file (or symlink, never followed) `name` in `dir`, telling
+/// `sys` first. Missing is ok.
+pub fn unlink(sys: &dyn Sys, dir: &Dir, name: &str) -> Result<(), FsError> {
+    check_name(name)?;
+    sys.fs_event(&FsEvent::Unlink(&dir.path.join(name)));
+    remove(dir, name)
+}
+
+/// [`remove_tree`]'s tries of a directory that a writer refills.
+pub const RMDIR_TRIES: u32 = 5;
+/// [`remove_tree`]'s pause between them.
+pub const RMDIR_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Removes `name` in `parent` with everything in it, through directory
+/// descriptors: a file or symlink is unlinked (a symlink's target is never
+/// touched), a directory is opened `O_NOFOLLOW|O_DIRECTORY`, emptied the
+/// same way, then removed. A directory on another filesystem than its
+/// parent is refused ([`FsError::Mount`]: never across a mount). A
+/// directory that is not empty at its removal (a writer added a file) is
+/// emptied again and retried, [`RMDIR_TRIES`] times [`RMDIR_PAUSE`] apart,
+/// then [`FsError::NotEmpty`]. Nothing there is ok.
+pub fn remove_tree(sys: &dyn Sys, parent: &Dir, name: &str) -> Result<(), FsError> {
+    match lstat(parent, name)? {
+        None => Ok(()),
+        Some(Kind::Dir) => {
+            let sub = parent.subdir(name)?;
+            same_fs(parent, &sub)?;
+            let mut tries: u32 = 0;
+            loop {
+                empty_dir(sys, &sub)?;
+                match rmdir(sys, parent, name) {
+                    Err(FsError::NotEmpty) => {
+                        tries = tries.saturating_add(1);
+                        if tries >= RMDIR_TRIES {
+                            return Err(FsError::NotEmpty);
+                        }
+                        sys.sleep(RMDIR_PAUSE);
+                    }
+                    other => return other,
+                }
+            }
+        }
+        Some(_) => unlink(sys, parent, name),
+    }
+}
+
+/// Removes everything in `dir` ([`remove_tree`] for each name).
+pub fn empty_dir(sys: &dyn Sys, dir: &Dir) -> Result<(), FsError> {
+    for name in list(dir)? {
+        remove_tree(sys, dir, &name)?;
+    }
+    Ok(())
+}
+
+/// [`FsError::Mount`] unless both directories are on one filesystem.
+fn same_fs(a: &Dir, b: &Dir) -> Result<(), FsError> {
+    let sa = rustix::fs::fstat(&a.fd).map_err(|e| FsError::Io("stat", io::Error::from(e)))?;
+    let sb = rustix::fs::fstat(&b.fd).map_err(|e| FsError::Io("stat", io::Error::from(e)))?;
+    if sa.st_dev == sb.st_dev {
+        Ok(())
+    } else {
+        Err(FsError::Mount)
+    }
 }
 
 #[cfg(test)]

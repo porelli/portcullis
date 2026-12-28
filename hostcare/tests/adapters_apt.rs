@@ -990,3 +990,84 @@ fn apt_kernel_reason_within_the_running_flavour() {
     let v: Vec<_> = gone.iter().map(|k| k.version.as_str()).collect();
     assert_eq!(v, vec!["6.8.0-31-generic", "6.8.0-45-generic"]);
 }
+
+// ---- effective settings (Task 11, ruling C27) -----------------------------------
+
+#[test]
+fn apt_effective_overrides_from_apt_config_dump() {
+    let deb = adapter_for(&distro(
+        hostcare::distro::Family::Debian,
+        "debian",
+        "13",
+        false,
+    ));
+    let ubu = adapter_for(&distro(
+        hostcare::distro::Family::Ubuntu,
+        "ubuntu",
+        "24.04",
+        false,
+    ));
+    let dump = ["dump"];
+    let (_t, s) = fake();
+    s.on(
+        "/usr/bin/apt-config",
+        &dump,
+        Ok(fx("debian-13", "apt-config-dump")),
+    );
+    assert_eq!(
+        deb.effective_overrides(&s, &settings("security")).unwrap(),
+        Vec::<String>::new()
+    );
+    // The same dump read for other settings: the patterns differ.
+    assert_eq!(
+        deb.effective_overrides(&s, &settings("all")).unwrap(),
+        ["Unattended-Upgrade::Origins-Pattern"]
+    );
+    // Ubuntu's image disables the periodic run (docker-disable-periodic-update).
+    s.on(
+        "/usr/bin/apt-config",
+        &dump,
+        Ok(fx("ubuntu-24.04", "apt-config-dump")),
+    );
+    assert_eq!(
+        ubu.effective_overrides(&s, &settings("all")).unwrap(),
+        ["APT::Periodic::Enable"]
+    );
+    // A later file wins a scalar, drops a blacklist entry, adds an origin.
+    let text = fx_text("debian-13", "apt-config-dump")
+        .replace("Automatic-Reboot \"false\"", "Automatic-Reboot \"true\"")
+        .replace("Unattended-Upgrade::Package-Blacklist:: \"^podman$\";\n", "")
+        .replace(
+            "Unattended-Upgrade::Origins-Pattern \"\";\n",
+            "Unattended-Upgrade::Origins-Pattern \"\";\nUnattended-Upgrade::Allowed-Origins:: \"Debian:stable\";\n",
+        );
+    s.on("/usr/bin/apt-config", &dump, Ok(Output::ok(text)));
+    assert_eq!(
+        deb.effective_overrides(&s, &settings("security")).unwrap(),
+        [
+            "Unattended-Upgrade::Automatic-Reboot",
+            "Unattended-Upgrade::Allowed-Origins",
+            "Unattended-Upgrade::Package-Blacklist"
+        ]
+    );
+    // A line of these keys that doesn't parse, a failed run: errors.
+    s.on(
+        "/usr/bin/apt-config",
+        &dump,
+        Ok(Output::ok("APT::Periodic::Enable 1;\n")),
+    );
+    assert!(deb.effective_overrides(&s, &settings("security")).is_err());
+    s.on("/usr/bin/apt-config", &dump, Ok(Output::failed(100, "")));
+    assert!(deb.effective_overrides(&s, &settings("security")).is_err());
+    // dnf: nothing to check here (config_overrides covers dnf5).
+    let dnf = adapter_for(&distro(
+        hostcare::distro::Family::Fedora,
+        "fedora",
+        "44",
+        true,
+    ));
+    assert!(dnf
+        .effective_overrides(&s, &settings("security"))
+        .unwrap()
+        .is_empty());
+}
