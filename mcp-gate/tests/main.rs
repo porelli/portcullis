@@ -579,6 +579,86 @@ async fn graceful_shutdown_drains() {
     );
 }
 
+/// Task 22 round 5 `nofile_raised_like_go` (the forwarder's
+/// startup.rs precedent): Go's syscall init raises the soft
+/// RLIMIT_NOFILE to the hard limit minus one (rlimit.go:30-47); the
+/// binary started under a soft 1024 serves at Go's limit, its hard limit
+/// unchanged. The hard limit is this host's, so the expectation is
+/// computed from it (none left above 1024: skipped). Linux only (the
+/// image; /proc).
+#[cfg(target_os = "linux")]
+#[test]
+fn nofile_raised_like_go() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    fn nofile_of(pid: &str) -> (u64, u64) {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("Max open files"))
+            .expect("Max open files line");
+        let v: Vec<u64> = line
+            .trim_start_matches("Max open files")
+            .split_whitespace()
+            .take(2)
+            .map(|x| {
+                if x == "unlimited" {
+                    u64::MAX
+                } else {
+                    x.parse().unwrap()
+                }
+            })
+            .collect();
+        (v[0], v[1])
+    }
+    const SOFT: u64 = 1024;
+    let (_, hard) = nofile_of("self");
+    let want = mcp_gate::nofile::raised((SOFT, hard));
+    if want.is_none() {
+        println!("nofile_raised_like_go: skipped, hard RLIMIT_NOFILE {hard}");
+        return;
+    }
+    let s = Setup::new("main-nofile");
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("ulimit -S -n {SOFT} && exec \"$0\" serve"))
+        .arg(BIN)
+        .env_clear()
+        .envs(s.env().iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut seen = String::new();
+        let mut line = String::new();
+        while stderr.read_line(&mut line).unwrap_or(0) > 0 {
+            if line.contains("mcp-gate: listening on ") {
+                let _ = tx.send(());
+            }
+            seen.push_str(&line);
+            line.clear();
+        }
+        seen
+    });
+    let up = rx.recv_timeout(Duration::from_secs(20)).is_ok();
+    let got = up.then(|| nofile_of(&child.id().to_string()));
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = reader.join().unwrap();
+    assert!(up, "no listening line within 20 s: {log}");
+    let got = got.unwrap();
+    assert_eq!(
+        Some(got),
+        want,
+        "RLIMIT_NOFILE (soft, hard) of mcp-gate serve"
+    );
+    println!("nofile_raised_like_go: started at soft {SOFT}, hard {hard}: now {got:?}");
+}
+
 /// The binary's usage and the env reader `run` takes.
 #[test]
 fn run_usage_exit_2() {
