@@ -1314,12 +1314,15 @@ impl Doc for Config {
         if !textfile_ok {
             return Err(f("bad_textfile_dir"));
         }
-        let writer = match self.carrier {
-            Carrier::Primary => 10001,
-            Carrier::Worker => 10008,
-            Carrier::Kubernetes => 0,
+        // kubernetes: 0 (nodeagent). primary / worker: `ct_host_id 10001` /
+        // `ct_host_id 10008`, the HOST uid: 10001 / 10008 on Docker, a subuid
+        // under rootless Podman. Never root there; read_input's owner check
+        // enforces the real owner.
+        let writer_ok = match self.carrier {
+            Carrier::Kubernetes => self.writer_uid == 0,
+            Carrier::Primary | Carrier::Worker => self.writer_uid >= 1,
         };
-        if self.writer_uid != writer {
+        if !writer_ok {
             return Err(f("bad_writer_uid"));
         }
         match (&self.operator, self.runs_cli()) {
@@ -2111,9 +2114,11 @@ impl Doc for Status {
 /// / `0X`) becomes `…`, at most 200 characters.
 #[must_use]
 pub fn redact_sample(line: &str) -> String {
-    fn flush(out: &mut String, run: &mut String) {
+    /// Writes the pending hex run; `prefixed`: the output ends with a `0x`
+    /// / `0X` of its own (a lone `0` then the `x`), dropped with the run.
+    fn flush(out: &mut String, run: &mut String, prefixed: bool) {
         if run.len() >= 8 {
-            if out.ends_with("0x") || out.ends_with("0X") {
+            if prefixed {
                 out.truncate(out.len().saturating_sub(2));
             }
             out.push('…');
@@ -2124,15 +2129,18 @@ pub fn redact_sample(line: &str) -> String {
     }
     let mut out = String::new();
     let mut run = String::new();
+    let mut prefixed = false;
     for c in line.chars() {
         let c = if (' '..='~').contains(&c) { c } else { '?' };
         if c.is_ascii_hexdigit() {
             run.push(c);
         } else {
-            flush(&mut out, &mut run);
+            let lone_zero = run == "0";
+            flush(&mut out, &mut run, prefixed);
             out.push(c);
+            prefixed = lone_zero && (c == 'x' || c == 'X');
         }
     }
-    flush(&mut out, &mut run);
+    flush(&mut out, &mut run, prefixed);
     out.chars().take(200).collect()
 }

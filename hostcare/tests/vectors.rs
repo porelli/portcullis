@@ -151,6 +151,9 @@ fn redact_keeps_short_hex_printable_ascii_and_200_chars() {
         "error 4 in libc.so.6[7f00+1d000]"
     );
     assert_eq!(redact_sample("0X1234ABCD"), "…");
+    // Only a 0x of its own is the run's prefix.
+    assert_eq!(redact_sample("abc0x12345678"), "abc0x…");
+    assert_eq!(redact_sample("at 0x12345678 and x12345678"), "at … and x…");
     assert_eq!(redact_sample("tab\there é\u{1b}[0m"), "tab?here ??[0m");
     let long = "a ".repeat(300);
     let out = redact_sample(&long);
@@ -405,6 +408,72 @@ fn config_primary_example_decodes() {
     );
     let podman = rootless.replace(r#""runtime": "docker""#, r#""runtime": "podman""#);
     decode::<Config>(podman.as_bytes(), fixed_now()).unwrap();
+}
+
+#[test]
+fn config_writer_uid_is_the_host_uid() {
+    // Docker: ct_host_id 10001 is 10001.
+    let docker = decode::<Config>(&primary_config(), fixed_now()).unwrap();
+    assert_eq!(docker.writer_uid, 10001);
+    // Rootless Podman: ct_host_id 10001 is a subuid (subuid_start + c - 1).
+    let podman = String::from_utf8(primary_config())
+        .unwrap()
+        .replace(r#""runtime": "docker""#, r#""runtime": "podman""#)
+        .replace(r#""writer_uid": 10001"#, r#""writer_uid": 110000"#);
+    assert_eq!(
+        decode::<Config>(podman.as_bytes(), fixed_now())
+            .unwrap()
+            .writer_uid,
+        110000
+    );
+    let worker = config_doc(
+        "worker",
+        "w1",
+        false,
+        110007,
+        OPERATOR,
+        r#""/srv/portcullis""#,
+        r#""/srv/portcullis/.portcullis.lock""#,
+        "null",
+        "podman",
+    );
+    assert_eq!(
+        decode::<Config>(&worker, fixed_now()).unwrap().writer_uid,
+        110007
+    );
+    // Never root on a primary or a worker; always root on kubernetes.
+    let root_worker = config_doc(
+        "worker",
+        "w1",
+        false,
+        0,
+        OPERATOR,
+        r#""/srv/portcullis""#,
+        r#""/srv/portcullis/.portcullis.lock""#,
+        "null",
+        "docker",
+    );
+    assert_eq!(
+        decode::<Config>(&root_worker, fixed_now())
+            .unwrap_err()
+            .id(),
+        "bad_writer_uid"
+    );
+    let node = config_doc(
+        "kubernetes",
+        "n1",
+        false,
+        10001,
+        "null",
+        "null",
+        "null",
+        "null",
+        "kubernetes",
+    );
+    assert_eq!(
+        decode::<Config>(&node, fixed_now()).unwrap_err().id(),
+        "bad_writer_uid"
+    );
 }
 
 #[test]
