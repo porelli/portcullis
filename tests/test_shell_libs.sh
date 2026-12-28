@@ -7209,15 +7209,33 @@ expect_eq "restore: hub_data goes through _RESTORE_HUB_DATA_SH then the untar as
 expect_eq "restore: the Docker sink runs the untar as the Hub (10001), never root, no network" \
   "$(declare -f _restore_app_backups_sink_docker | grep -c -- '--user "$CT_UID_HUB:$CT_UID_HUB" --cap-drop ALL'):$(declare -f _restore_app_backups_sink_docker | grep -c -- '--network none'):$(declare -f _restore_app_backups_sink_docker | grep -c '_BACKUP_PY_APP_UNTAR')" "1:1:1"
 rhd; mkdir -p "$RH/s2/new" "$RH/s2/old" "$RH/s2/old/.staging-q"; echo n > "$RH/s2/new/20261227T000000Z.tar"; echo other > "$RH/s2/old/20261101T000000Z.tar"
-echo p > "$RH/s2/new/20261228T000000Z.tar.partial"; echo s > "$RH/s2/old/.staging-q/x"; ln -s "$RH/outside" "$RH/s2/lnk"
+echo p > "$RH/s2/new/20261228T000000Z.tar.partial"; echo s > "$RH/s2/old/.staging-q/x"; ln -s "$RH/outside" "$RH/s2/lnk"; echo t > "$RH/s2/new/.20261229T000000Z.tar.0a1b.portcullis-restore"
 APP_SRC="$RH/s2" python3 -c "$_BACKUP_PY_APP_TAR" 2>/dev/null > "$RH/s2.tar"
-expect_eq "app-backups stream: the Hub's in-flight work (.staging-*, *.partial) and links left out" \
+expect_eq "app-backups stream: the Hub's in-flight work (.staging-*, *.partial), a restore's temp files and links left out" \
   "$(tar -tf "$RH/s2.tar" | tr '\n' ' ')" "./new/ ./new/20261227T000000Z.tar ./old/ ./old/20261101T000000Z.tar "
 APP_DST="$RH/data/backups" python3 -c "$_BACKUP_PY_APP_UNTAR" < "$RH/s2.tar" 2>/dev/null; rc=$?
 expect_eq "restore of the app-backups snapshot: new files added, a same-name archive kept untouched" \
   "$rc:$(find "$RH/data/backups" -type f | sed "s#$RH/data/backups/##" | sort | tr '\n' ' '):$(cat "$RH/data/backups/old/20261101T000000Z.tar")" "0:new/20261227T000000Z.tar old/20261101T000000Z.tar :keep"
 expect_eq "restore dry run (the Kubernetes room check): only the bytes not already there, nothing written" \
   "$(APP_DST="$RH/outside" APP_DRY=1 python3 -c "$_BACKUP_PY_APP_UNTAR" < "$RH/s2.tar" 2>/dev/null):$(APP_DST="$RH/data/backups" APP_DRY=1 python3 -c "$_BACKUP_PY_APP_UNTAR" < "$RH/s2.tar" 2>/dev/null):$(ls "$RH/outside" | wc -l | tr -d ' ')" "8:0:0"
+# Second review M3/M4: files 0600 whatever the archive says; our own temp
+# name, never the Hub's <name>.partial; the temp removed on any error; a
+# link that fails otherwise refuses the member.
+rm -rf "$RH/m"; mkdir -p "$RH/m/src/i" "$RH/m/dst/i"; echo a > "$RH/m/src/i/1.tar"; echo b > "$RH/m/src/i/2.tar"; chmod 755 "$RH/m/src/i/1.tar"; chmod 644 "$RH/m/src/i/2.tar"
+tar -cf "$RH/m/s.tar" -C "$RH/m/src" ./i; echo hub > "$RH/m/dst/i/2.tar.partial"
+APP_DST="$RH/m/dst" python3 -c "$_BACKUP_PY_APP_UNTAR" < "$RH/m/s.tar" 2>/dev/null; rc=$?
+expect_eq "restore untar: files 0600 whatever the archive's mode, the Hub's <name>.partial untouched, no temp left" \
+  "$rc:$(file_mode "$RH/m/dst/i/1.tar"):$(file_mode "$RH/m/dst/i/2.tar"):$(cat "$RH/m/dst/i/2.tar.partial"):$(ls -A "$RH/m/dst/i" | grep -c portcullis-restore || true)" "0:600:600:hub:0"
+printf '%s' "$_BACKUP_PY_APP_UNTAR" | sed 's#^                os.link(tmp, target)$#                raise PermissionError(1, "Operation not permitted")#' > "$RH/m/nolink.py"
+printf '%s' "$_BACKUP_PY_APP_UNTAR" | sed 's#^                shutil.copyfileobj(tf.extractfile(m), out)$#                raise OSError(28, "No space left on device")#' > "$RH/m/full.py"
+rm -rf "$RH/m/dst"; mkdir -p "$RH/m/dst"; APP_DST="$RH/m/dst" python3 "$RH/m/nolink.py" < "$RH/m/s.tar" 2>"$RH/m/err"; rc=$?
+expect_eq "restore untar: a hard link refused for another reason → the member refused and named (exit 3), its temp removed" \
+  "$rc:$(grep -c 'refused (could not be linked into place: Operation not permitted): i/1.tar' "$RH/m/err"):$(find "$RH/m/dst" -type f | wc -l | tr -d ' '):$(grep -c 'raise PermissionError' "$RH/m/nolink.py")" "3:1:0:1"
+rm -rf "$RH/m/dst"; mkdir -p "$RH/m/dst"; APP_DST="$RH/m/dst" python3 "$RH/m/full.py" < "$RH/m/s.tar" 2>/dev/null; rc=$?
+expect_eq "restore untar: an error while writing (disk full) fails it, the temp removed (finally), nothing half-written left" \
+  "$([ "$rc" -ne 0 ] && echo failed || echo ok):$(find "$RH/m/dst" -type f | wc -l | tr -d ' '):$(grep -c 'raise OSError(28' "$RH/m/full.py")" "failed:0:1"
+expect_eq "restore hub_data: the archive's backups/ never unpacked by the shell part (the disk not needed twice)" \
+  "$(printf '%s' "$_RESTORE_HUB_DATA_SH" | grep -c -- 'tar -xzf "$2" --exclude ./backups --exclude backups -C "$t"')" 1
 # A path the Hub deletes while the stream runs is skipped, not a failure.
 expect_eq "app-backups stream: a vanished path is skipped (the stream still ends well)" \
   "$(cd "$RH" && printf '%s' "$_BACKUP_PY_APP_TAR" | sed 's#^            tf.add(p,#            os.unlink(p) if p.endswith("20261227T000000Z.tar") else None\n            tf.add(p,#' > "$RH/vanish.py" && APP_SRC="$RH/s2" python3 "$RH/vanish.py" 2>/dev/null | tar -tf - | tr '\n' ' '; echo "rc=${PIPESTATUS[0]}")" \
@@ -7269,8 +7287,13 @@ if cmd == "backup":
          "host": o["host"], "tags": [t for ts in o["tag"] for t in ts.split(",")],
          "paths": ["/" + o["fname"]] if o["stdin"] else o["ids"], "data": data}
     st["snaps"].append(s); save()
+    # restic exit 3: some source files unreadable, the snapshot saved anyway.
+    if os.environ.get("FR_EXIT3") and not o["stdin"]: sys.exit(3)
 elif cmd == "snapshots":
-    print(json.dumps([{k: s[k] for k in ("id", "time", "host", "tags", "paths")} for s in sel()]))
+    print(json.dumps([dict({k: s[k] for k in ("id", "time", "host", "tags", "paths")},
+        **({} if os.environ.get("FR_NOSUMMARY") else {"summary": {"total_bytes_processed": len(s["data"])}})) for s in sel()]))
+elif cmd == "stats":
+    print(json.dumps({"total_size": sum(len(s["data"]) for s in sel())}))
 elif cmd == "forget":
     if o["keep"]:
         groups = {}
@@ -7328,7 +7351,15 @@ expect_eq "--offsite: a failed stream fails it (exit 1, INCOMPLETE), the truncat
   "$rc:$(grep -c 'this off-host backup is INCOMPLETE' "$OF/out"):$(grep -c '^restic forget 0001' "$OF/calls"):$(jq '.snaps | length' "$FR/state.json"):$(grep -c '^restic backup --host' "$OF/calls" || true):$(grep -c '^metrics' "$OF/calls" || true):$(grep -c 'Off-host backup done' "$OF/out" || true)" "1:1:1:0:0:0:0"
 of 'export FR_FAIL_PATH=1; backup_offsite "$OF/20261227-101010"'; rc=$?
 expect_eq "--offsite: a failed core upload forgets this run's app snapshot by id (nothing of the run left), exit 1" \
-  "$rc:$(jq '.snaps | length' "$FR/state.json"):$(grep -c 'restic backup failed (this run.s app-backups snapshot was forgotten' "$OF/out")" "1:0:1"
+  "$rc:$(jq '.snaps | length' "$FR/state.json"):$(grep -c 'restic backup failed (this run.s snapshots were forgotten' "$OF/out")" "1:0:1"
+# Second review I1: restic exit 3 saves a truncated core — forgotten by id
+# with the pair, so it never becomes `latest` without it.
+of 'export FR_EXIT3=1; backup_offsite "$OF/20261227-101010"'; rc=$?
+expect_eq "--offsite: restic exit 3 (a truncated core saved) → the core AND its pair forgotten by id, nothing left, exit 1" \
+  "$rc:$(jq '.snaps | length' "$FR/state.json"):$(grep -c '^restic forget 0002' "$OF/calls"):$(grep -c '^restic forget 0001' "$OF/calls"):$(grep -c 'snapshots were forgotten: nothing of 20261227-101010' "$OF/out")" "1:0:1:1:1"
+of 'export FR_EXIT3=1; _restic() { echo "restic $*" >> "$OF/calls"; [ "$1" != forget ] || return 1; python3 "$FR/restic.py" "$@"; }; backup_offsite "$OF/20261227-101010"'; rc=$?
+expect_eq "--offsite: a truncated core that can't be forgotten is named with its tags (exit 1)" \
+  "$rc:$(grep -c 'restic backup failed, and the core snapshot (tags portcullis,backup=20261227-101010,domain=x) and the app-backups snapshot (tags portcullis-app-backups,backup=20261227-101010,domain=x) of this run could not be forgotten' "$OF/out")" "1:1"
 of 'export FR_FAIL=forget; _backup_app_stream() { printf PART; return 1; }; backup_offsite "$OF/20261227-101010"'; rc=$?
 expect_eq "--offsite: a partial app snapshot that can't be forgotten is named (exit 1, the core not uploaded)" \
   "$rc:$(grep -c 'its partial snapshot could not be forgotten: run restic forget on the snapshots tagged portcullis-app-backups,backup=20261227-101010,domain=x' "$OF/out"):$(fr_n portcullis)" "1:1:0"
@@ -7394,9 +7425,15 @@ of "$ofp"'; _restore_app_pair "$OF/20261227-101010" false "$C" "$N" "$D"; _resto
 expect_eq "restore: a failed app-backups restore is loud, the core restore goes on, then exit 1 naming --app-backups-only with the core id" \
   "$rc:$(grep -c '^goes-on' "$OF/out"):$(grep -c 'ERROR:.*could not be restored: the core restore goes on WITHOUT them.*./portcullis restore --from-offsite 0002[a-f0-9]* --app-backups-only' "$OF/out")" "1:1:2"
 # restore --from-offsite <snapshot> --app-backups-only: only the pair.
-of "$ofp"'; _restore_app_backups_sink() { cat > "$OF/sunk"; }; restore_app_backups_only "${C:0:8}"'; rc=$?
-expect_eq "restore --app-backups-only: the core's pair (by id prefix) added, nothing else restored" \
-  "$rc:$(cat "$OF/sunk"):$(grep -c '^restic restore' "$OF/calls" || true)" "0:TARSTREAM:0"
+of "$ofp"'; _restore_app_room_docker() { echo "room $1" >> "$OF/calls"; }; _restore_app_backups_sink() { cat > "$OF/sunk"; }; restore_app_backups_only "${C:0:8}"'; rc=$?
+expect_eq "restore --app-backups-only: the core's pair (by id prefix) added after its room check (its size: 9 bytes), nothing else restored" \
+  "$rc:$(cat "$OF/sunk"):$(grep -c '^restic restore' "$OF/calls" || true):$(grep -E '^(room|restic dump)' "$OF/calls" | cut -c1-11 | tr '\n' '|')" "0:TARSTREAM:0:room 9|restic dump|"
+of "$ofp"'; _restore_app_backups_sink() { cat > "$OF/sunk"; }; export FR_FAIL=stats FR_NOSUMMARY=1; restore_app_backups_only "${C:0:8}"'; rc=$?
+expect_eq "restore --app-backups-only: the pair's size unreadable → refused before anything is added" \
+  "$rc:$(grep -c 'could not read the size of the app-backups snapshot 0001.*nothing was restored' "$OF/out"):$(test -e "$OF/sunk" && echo sunk || echo none)" "1:1:none"
+of "$ofp"'; export FR_NOSUMMARY=1; echo "B=$(_restic_snapshot_bytes 0001)"; unset FR_NOSUMMARY; echo "B=$(_restic_snapshot_bytes 0001)"; export FR_FAIL=snapshots; _restic_snapshot_bytes 0001 || echo "rc=$?"'; rc=$?
+expect_eq "_restic_snapshot_bytes: the summary's bytes, restic stats --mode restore-size without one, 1 when restic fails" \
+  "$rc:$(grep -E '^(B=|rc=)' "$OF/out" | tr '\n' ' '):$(grep -c '^restic stats --json --mode restore-size 0001' "$OF/calls")" "0:B=9 B=9 rc=1 :1"
 of "$ofp"'; printf Z | FR_DAY=2026-12-29 python3 "$FR/restic.py" backup --host portcullis --tag portcullis /portcullis-backup; _restore_app_backups_sink() { cat > "$OF/sunk"; }; restore_app_backups_only latest'; rc=$?
 expect_eq "restore --app-backups-only of a core without backup= (older): refused, nothing added" \
   "$rc:$(grep -c 'has no backup= tag' "$OF/out"):$(test -e "$OF/sunk" && echo sunk || echo none)" "1:1:none"
@@ -8521,9 +8558,9 @@ mvroom() { rm -f "$MV/calls"; kt "_kube_volume_exists() { :; }; _kube_image_of()
   _kube_restore_app_room '$MV/b'"; }
 OUT="$(mvroom 900000000 1Gi)"
 expect_eq "kube restore room: fits (with the margin) → goes on; a read-only pyhelper pod on hub-backups, the dry run over hub_data's backups/" \
-  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^POD hub-backups 10001:10001 ro py volume-backup$' "$MV/calls"):$(grep -c 'exec -i room-pod -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_GZ=1 APP_PREFIX=backups APP_DRY=1 python3 -c' "$MV/calls"):$(grep -c '^DONE room-pod$' "$MV/calls")" "rc=0:1:1:1"
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^POD hub-backups 10001:10001 ro py volume-backup$' "$MV/calls"):$(grep -c 'exec -i room-pod -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_DRY=1 APP_GZ=1 APP_PREFIX=backups python3 -c' "$MV/calls"):$(grep -c '^DONE room-pod$' "$MV/calls")" "rc=0:1:1:1"
 OUT="$(mvroom 1073000000 1Gi)"
-case "$OUT" in *"instance backups (1047852 KiB not already there) don't fit next to the hub-backups volume's own (0 of 1048576 KiB): nothing was restored"*"rc=1") t_pass "kube restore room: too big → refused before anything changed" ;; *) t_fail "room too big: $OUT" ;; esac
+case "$OUT" in *"instance backups this restore adds (1047852 KiB not already there: 1047852 from the backup, 0 from its off-host app-backups snapshot) don't fit next to the hub-backups volume's own (0 of 1048576 KiB): nothing was restored"*"rc=1") t_pass "kube restore room: too big → refused before anything changed" ;; *) t_fail "room too big: $OUT" ;; esac
 OUT="$(mvroom 500000000 1Gi 600000)"
 case "$OUT" in *"don't fit next to the hub-backups volume's own (600000 of 1048576 KiB)"*"rc=1") t_pass "kube restore room: hub-backups' own instance backups count" ;; *) t_fail "room next to own: $OUT" ;; esac
 for bad in "x:1Gi" "100:" "100:1.5Gi" "100:1Gi:y"; do
@@ -8533,11 +8570,60 @@ for bad in "x:1Gi" "100:" "100:1.5Gi" "100:1Gi:y"; do
 done
 : > "$MV/b/hub_backups.tar.gz"; OUT="$(mvroom 1 1Gi)"; rm -f "$MV/b/hub_backups.tar.gz"
 expect_eq "kube restore room: a Kubernetes --with-app-backups backup → hub_backups.tar.gz measured whole (no prefix)" \
-  "$(printf '%s' "$OUT" | tail -n1):$(grep -c 'APP_GZ=1 APP_PREFIX= APP_DRY=1' "$MV/calls")" "rc=0:1"
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c 'APP_DRY=1 APP_GZ=1 APP_PREFIX= python3' "$MV/calls")" "rc=0:1"
 OUT="$(kt "_kube_volume_exists() { return 1; }; kube_ctl() { echo called >> '$MV/calls'; }; rm -f '$MV/calls'; _kube_restore_app_room '$MV/b'")"
 expect_eq "kube restore room: no hub-backups volume → nothing checked" "$(printf '%s' "$OUT" | tail -n1):$(test -e "$MV/calls" && echo called || echo none)" "rc=0:none"
 expect_eq "kube restore: the room check runs before the Hub is stopped (before anything changes)" \
-  "$(declare -f _backup_restore_kube | awk '/_kube_restore_app_room/ {r=NR} /_kube_scale hub 0/ {s=NR} END {print (r && s > r) ? "first" : "no"}')" first
+  "$(declare -f _backup_restore_kube | awk '/_restore_app_room/ {r=NR} /_kube_scale hub 0/ {s=NR} END {print (r && s > r) ? "first" : "no"}')" first
+# Second review I2: the paired off-host snapshot counts (usually the big
+# part): its size, and when that doesn't fit the exact need (a dry run
+# over restic dump in the same read-only pod) before refusing.
+mvpair() { rm -f "$MV/calls"; kt "_kube_volume_exists() { :; }; _kube_image_of() { echo py; }; _kube_helper_done() { echo \"DONE \$1\" >> '$MV/calls'; }
+  _kube_helper_pod() { echo room-pod; }; _restic() { echo \"R \$*\" >> '$MV/calls'; printf DUMP; }; RESTORE_APP_SNAPSHOT=s1
+  kube_ctl() { echo \"K \$*\" >> '$MV/calls'; case \"\$*\" in *'APP_DRY=1 APP_GZ=0'*) cat > '$MV/streamed'; printf '%s\n' '$3' ;; *'APP_DRY=1'*) cat >/dev/null; echo 0 ;; *'du -sk'*) echo '0 /vol' ;; *'get pvc'*) printf 1Gi ;; esac; return 0; }
+  _kube_restore_app_room '$2' '$1'"; }
+OUT="$(mvpair 500000000 '' x)"
+expect_eq "kube restore room: the off-host pair's size fits → no dry run over the dump" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^R dump' "$MV/calls" || true):$(grep -c '^DONE room-pod$' "$MV/calls")" "rc=0:0:1"
+OUT="$(mvpair 1200000000 '' 1000)"
+expect_eq "kube restore room: the pair's size too big but most of it already there (the exact dry run over restic dump) → goes on" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^R dump s1 /app-backups.tar$' "$MV/calls"):$(cat "$MV/streamed")" "rc=0:1:DUMP"
+OUT="$(mvpair 1200000000 '' 1200000000)"
+case "$OUT" in *"(1171875 KiB not already there: 0 from the backup, 1171875 from its off-host app-backups snapshot) don't fit next to the hub-backups volume's own (0 of 1048576 KiB): nothing was restored"*"rc=1") t_pass "kube restore room: the pair doesn't fit → refused before anything changed" ;; *) t_fail "room pair too big: $OUT" ;; esac
+OUT="$(mvpair 1200000000 '' 'garbage')"
+case "$OUT" in *"don't fit next to"*"rc=1") t_pass "kube restore room: an unreadable dry run keeps the snapshot's size (refused)" ;; *) t_fail "room pair dry unreadable: $OUT" ;; esac
+OUT="$(mvpair 0 '' x)"
+expect_eq "kube restore room: --app-backups-only with nothing to add → nothing checked" "$(printf '%s' "$OUT" | tail -n1):$(test -e "$MV/calls" && echo called || echo none)" "rc=0:none"
+OUT="$(mvpair 500000000 "$MV/b" x)"
+case "$OUT" in *"rc=0") t_pass "kube restore room: the backup's own and the pair together" ;; *) t_fail "room both: $OUT" ;; esac
+# Docker / Podman: the pair against the free space where hub_data lives.
+DR="$WORK/droom"; mkdir -p "$DR"
+drm() { rm -f "$DR/calls"; (
+    export CONTAINER_RUNTIME=docker RESTORE_APP_SNAPSHOT=s1 RESTORE_APP_CORE=c1
+    _BACKUP_CFG='{"volumes":{"hub_data":{"name":"pc_hub_data"}}}'; da="$2" dv="$3" de="$4"
+    ct_run() { echo "CT $*" >> "$DR/calls"; printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 9 9 %s 1%% /vol\n' "$da"; }
+    docker() { echo "D $*" >> "$DR/calls"; case "$1" in volume) return "$dv" ;; run) cat > "$DR/streamed"; echo "$de" ;; esac; }
+    _py_image() { echo py; }; _restic() { printf DUMP; }
+    _restore_app_room_docker "$1"; echo rc=0 ) 2>&1 || echo "rc=$?"; }
+OUT="$(drm 100000000 200000 0 x)"
+expect_eq "docker restore room: the pair fits the volume's free space (df in a throwaway read-only container on hub_data) → goes on, no dry run" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^CT --rm --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only -v pc_hub_data:/vol:ro .* df -Pk /vol$' "$DR/calls"):$(grep -c '^D run' "$DR/calls" || true)" "rc=0:1:0"
+OUT="$(drm 100000000 200000 1 x)"
+expect_eq "docker restore room: no hub_data volume yet (a fresh host) → df on an anonymous volume (the same store)" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c -- '--read-only -v /vol ' "$DR/calls")" "rc=0:1"
+OUT="$(drm 300000000 200000 0 1000)"
+expect_eq "docker restore room: the pair's size too big but most of it already there (the exact dry run as the Hub, read-only) → goes on" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^D run --rm -i --network none --user 10001:10001 .*-e APP_DRY=1 -v pc_hub_data:/vol:ro py python3 -c' "$DR/calls"):$(cat "$DR/streamed")" "rc=0:1:DUMP"
+OUT="$(drm 300000000 200000 0 300000000)"
+case "$OUT" in *"snapshot s1 (292969 KiB not already there) doesn't fit in the 200000 KiB free"*"nothing was restored"*"--without-app-backups"*"./portcullis restore --from-offsite c1 --app-backups-only"*"rc=1") t_pass "docker restore room: the pair doesn't fit → refused before anything changed, naming --without-app-backups and the redo" ;; *) t_fail "docker room too big: $OUT" ;; esac
+OUT="$(drm 300000000 200000 1 1000)"
+expect_eq "docker restore room: no volume yet and too big → refused (nothing there to dry-run against)" "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^D run' "$DR/calls" || true)" "rc=1:0"
+OUT="$(drm 100 '' 0 x)"
+case "$OUT" in *"could not measure the free space for the Hub's instance backups (volume pc_hub_data): nothing was restored"*"rc=1") t_pass "docker restore room: df unreadable → refused (fail closed)" ;; *) t_fail "docker room df: $OUT" ;; esac
+OUT="$(drm 0 '' 0 x)"
+expect_eq "docker restore room: nothing to add → nothing checked" "$(printf '%s' "$OUT" | tail -n1):$(test -e "$DR/calls" && echo called || echo none)" "rc=0:none"
+expect_eq "docker restore: the room check before anything stops; --app-backups-only checks it before adding" \
+  "$(declare -f _backup_restore_docker | awk '/_restore_app_room/ {r=NR} /rt_stop hub/ {s=NR} END {print (r && s > r) ? "first" : "no"}'):$(declare -f restore_app_backups_only | awk '/_restore_app_room/ {r=NR} /_restore_app_backups "\$core"/ {s=NR} END {print (r && s > r) ? "first" : "no"}')" "first:first"
 # Kubernetes: hub-backups is in the core backup only with --with-app-backups,
 # never emptied by a restore, and the paired snapshot goes into it.
 expect_eq "kube backup: hub_backups only with --with-app-backups" \

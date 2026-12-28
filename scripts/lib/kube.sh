@@ -2128,7 +2128,7 @@ _backup_restore_kube() {
   fi
   [ -n "$RESTORE_RUNTIME" ] || restore_runtime_from_host
   kube_lldap_convert_preflight "$dir"  # a Docker / Podman backup's LLDAP first (lldap_convert.sh)
-  _kube_restore_app_room "$dir"  # hub-backups' room first (ha.sh)
+  _restore_app_room "$dir"  # hub-backups' room first (backup.sh, ha.sh)
   # Every later sync of this run puts every object (never compared).
   export KUBE_SYNC_FULL=1
   info "Stopping the Hub..."

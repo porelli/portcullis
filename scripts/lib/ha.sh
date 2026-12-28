@@ -1049,34 +1049,42 @@ _kube_app_backups_sink() {
   return "$rc"
 }
 
-# _kube_restore_app_room <dir> — before a Kubernetes restore changes
-# anything (review M1): the instance backups it would add to hub-backups
-# (hub_backups.tar.gz, else a Docker / Podman backup's hub_data backups/,
-# which _kube_restore_volume_t26 moves there) must fit next to what that
-# volume holds: the bytes of the members not already there
-# (_BACKUP_PY_APP_UNTAR APP_DRY=1, the archive streamed to a read-only
-# pyhelper pod as the Hub, never unpacked on the host) + 5 % + 1 MiB, on
-# top of du. Refused: nothing was restored. No hub-backups volume: nothing
-# to check (they stay in hub_data, as before).
+# _kube_restore_app_room <dir|""> [pair bytes] — before a Kubernetes
+# restore changes anything (review M1; _restore_app_room): the instance
+# backups it would add to hub-backups must fit next to what that volume
+# holds. The backup's own (hub_backups.tar.gz, else a Docker / Podman
+# backup's hub_data backups/, which _kube_restore_volume_t26 moves there):
+# the bytes of the members not already there (_BACKUP_PY_APP_UNTAR
+# APP_DRY=1, the archive streamed to a read-only pyhelper pod as the Hub,
+# never unpacked on the host). The paired off-host snapshot
+# (RESTORE_APP_SNAPSHOT, usually the big part): its size, and when that
+# doesn't fit the exact need (a dry run over restic dump, same pod). Their
+# sum + 5 % + 1 MiB on top of du, within the PVC's capacity. Refused:
+# nothing was restored. No hub-backups volume: nothing to check (they stay
+# in hub_data, as before).
 _kube_restore_app_room() {
-  local dir="$1" a pfx="" ns pod need have cap kib
+  local dir="$1" pair="${2:-0}" a="" pfx="" ns pod need=0 have cap exact
   _kube_volume_exists hub_backups || return 0
-  if [ -f "$dir/hub_backups.tar.gz" ]; then a="$dir/hub_backups.tar.gz"
-  elif [ -f "$dir/hub_data.tar.gz" ]; then a="$dir/hub_data.tar.gz"; pfx=backups
-  else return 0; fi
+  if [ -n "$dir" ] && [ -f "$dir/hub_backups.tar.gz" ]; then a="$dir/hub_backups.tar.gz"
+  elif [ -n "$dir" ] && [ -f "$dir/hub_data.tar.gz" ]; then a="$dir/hub_data.tar.gz"; pfx=backups; fi
+  [ -n "$a" ] || [ "$pair" -gt 0 ] || return 0
   ns="$(kube_ns)"
   pod="$(_kube_helper_pod "$(kube_pvc_name hub_backups)" "$CT_UID_HUB:$CT_UID_HUB" ro "$(_kube_image_of pyhelper)" volume-backup)" \
     || fail "could not start a helper on hub-backups to check its free space: nothing was restored"
-  need="$(kube_ctl -n "$ns" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_GZ=1 "APP_PREFIX=$pfx" APP_DRY=1 \
-    python3 -c "$_BACKUP_PY_APP_UNTAR" < "$a" 2>/dev/null | tail -n1)" || true
+  local -a dry=(kube_ctl -n "$ns" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 APP_DST=/vol APP_DRY=1)
+  if [ -n "$a" ]; then need="$("${dry[@]}" APP_GZ=1 "APP_PREFIX=$pfx" python3 -c "$_BACKUP_PY_APP_UNTAR" < "$a" 2>/dev/null | tail -n1)" || need=""; fi
   have="$(kube_ctl -n "$ns" exec "$pod" -- du -sk /vol 2>/dev/null | awk 'NR == 1 {print $1}')"
-  _kube_helper_done "$pod"
   cap="$(_kube_quantity_kib "$(kube_ctl -n "$ns" get pvc "$(kube_pvc_name hub_backups)" -o jsonpath='{.status.capacity.storage}' 2>/dev/null)")"
+  if [[ "$need" =~ ^[0-9]+$ ]] && [[ "$have" =~ ^[0-9]+$ ]] && [[ "$cap" =~ ^[0-9]+$ ]] && [ "$pair" -gt 0 ] \
+      && ! _app_room_fits $((need + pair)) "$have" "$cap"; then
+    exact="$(_restore_app_dry "${dry[@]}" APP_GZ=0 python3 -c "$_BACKUP_PY_APP_UNTAR")"
+    [ -z "$exact" ] || pair="$exact"
+  fi
+  _kube_helper_done "$pod"
   [[ "$need" =~ ^[0-9]+$ ]] && [[ "$have" =~ ^[0-9]+$ ]] && [[ "$cap" =~ ^[0-9]+$ ]] \
     || fail "could not measure the instance backups to restore against the hub-backups volume (need ${need:-?} B, used ${have:-?} of ${cap:-?} KiB): nothing was restored"
-  kib=$(( (need + 1023) / 1024 ))
-  [ $((kib + kib / 20 + 1024 + have)) -le "$cap" ] \
-    || fail "the backup's instance backups (${kib} KiB not already there) don't fit next to the hub-backups volume's own (${have} of ${cap} KiB): nothing was restored. Grow the PVC $(kube_pvc_name hub_backups) (kubectl -n $ns edit pvc, where its storage class allows it) and restore again"
+  _app_room_fits $((need + pair)) "$have" "$cap" \
+    || fail "the instance backups this restore adds ($(( (need + pair + 1023) / 1024 )) KiB not already there: $(( (need + 1023) / 1024 )) from the backup, $(( (pair + 1023) / 1024 )) from its off-host app-backups snapshot) don't fit next to the hub-backups volume's own (${have} of ${cap} KiB): nothing was restored. Grow the PVC $(kube_pvc_name hub_backups) (kubectl -n $ns edit pvc, where its storage class allows it) and restore again"
 }
 
 # _kube_restore_volume_t26 <dir> <key> <uid> <gid> — _kube_restore_volume,
