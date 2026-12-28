@@ -201,7 +201,9 @@ def keygen_shape(text):
 
 
 def duration_class(ms):
-    return "0" if ms == 0 else ("<1s" if ms < 1000 else ">=1s")
+    # 0 and under a second are one class: a sub-millisecond request
+    # rounds to 0 or 1 by timing alone (diff_replay's access_line too).
+    return "<1s" if ms < 1000 else ">=1s"
 
 
 TIME_FIELD = re.compile(r'("time"\s*:\s*")[^"]*(")')

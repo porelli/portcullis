@@ -8,7 +8,7 @@ tests (tests/accesslog.rs reserve_refused_when_stuck)."""
 
 import time
 
-from scenarios import Scenario, Step, handshake, in_session, rpc
+from scenarios import Scenario, Step, allow, handshake, in_session, rpc
 
 G = "gitea.example.com"
 
@@ -29,14 +29,14 @@ def _free(ctx):
 
 
 def scenarios():
-    st = handshake(G, "alice_gitea", prefix="w_")
+    st = allow(handshake(G, "alice_gitea", prefix="w_"))
     s = lambda m: in_session(G, "alice_gitea", "w_initialize", m)  # noqa: E731
     call = lambda mid: rpc("tools/call", {"name": "list_issues", "arguments": {}}, mid=mid)  # noqa: E731
+    st += allow([Step("w_call_ok", s(call(2)))])
     st += [
-        Step("w_call_ok", s(call(2))),
         Step("w_list_disk_full", s(rpc("tools/list", mid=3)), before=_fill),
         Step("w_call_unloggable", s(call(4))),
         Step("w_call_unloggable_again", s(call(5))),
-        Step("w_call_recovered", s(call(6)), before=_free),
     ]
+    st += allow([Step("w_call_recovered", s(call(6)), before=_free)])
     return [Scenario("g28_disk_full", "g28", st, setup=_mount, needs_companions=True)]

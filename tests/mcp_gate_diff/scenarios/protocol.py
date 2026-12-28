@@ -8,8 +8,9 @@ from scenarios import (V2025, V2026, Scenario, Step, get, handshake, in_session,
 G = "gitea.example.com"
 
 
-DECOY = (b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",'
-         b'"PROTOCOLVERSION":"2026-07-28x","capabilities":{},"clientInfo":{"name":"d","version":"1"}}}')
+# Byte for byte the pin's request.body (protocol_r5_initialize_protocolversion.json).
+DECOY = (b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28x",'
+         b'"capabilities":{},"clientInfo":{"name":"c","version":"1"},"PROTOCOLVERSION":"2025-06-18"}}')
 
 
 def scenarios():
@@ -29,7 +30,7 @@ def scenarios():
         Step("response_only", post(G, {"jsonrpc": "2.0", "id": 5, "result": {}}, token="alice_gitea")),
         Step("decoy_initialize", post(G, None, token="alice_gitea", raw_body=DECOY), pin={
             "file": "protocol_r5_initialize_protocolversion.json", "class": "R5", "go_allows": True,
-            "rust": {"status": 400, "code": -32600}}),
+            "input_path": "request.body"}),
         Step("get_without_session", get(G, token="alice_gitea", accept="text/event-stream")),
         Step("delete_without_session", get(G, token="alice_gitea", method="DELETE")),
     ]

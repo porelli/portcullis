@@ -3,11 +3,12 @@
 four identity headers the gate sets, whatever the client sent; the
 answer headers' allow list; bounds."""
 
-from scenarios import Scenario, Step, get, handshake, in_session, post, rpc
+import fixtures
+from scenarios import Scenario, Step, allow, get, handshake, in_session, post, rpc
 
 H = "hub.example.com"
 P = "people.example.com"
-FORGED = [("X-Forwarded-User", "alice"), ("X-Portcullis-MCP-Secret", "RDSECRET11-forged"),
+FORGED = [("X-Forwarded-User", "alice"), ("X-Portcullis-MCP-Secret", fixtures.FORGED["portcullis"]),
           ("X-Portcullis-AI-Client", "evil"), ("X-Portcullis-AI-Resource", "https://evil/mcp"),
           ("Cookie", "a=b"), ("Authorization-Extra", "x"), ("X-Custom", "y")]
 
@@ -15,13 +16,15 @@ FORGED = [("X-Forwarded-User", "alice"), ("X-Portcullis-MCP-Secret", "RDSECRET11
 def scenarios():
     out = []
     for host, tok, who in ((H, "root_hub", "admin"), (P, "alice_people", "people")):
-        st = handshake(host, tok, prefix=who + "_")
+        st = allow(handshake(host, tok, prefix=who + "_"))
         s = lambda m, extra=(), host=host, tok=tok, who=who: in_session(host, tok, who + "_initialize", m,  # noqa: E731
                                                                          extra=extra)
-        st += [
+        st += allow([
             Step(who + "_tools", s(rpc("tools/list", mid=2))),
+            # The forged identity headers are replaced, not refused.
             Step(who + "_forged_headers", s(rpc("tools/list", mid=3), extra=FORGED)),
             Step(who + "_call", s(rpc("tools/call", {"name": "list_issues", "arguments": {"z": 1}}, mid=4))),
+        ]) + [
             Step(who + "_get", get(host, token=tok, accept="text/event-stream", session=who + "_initialize"), timeout=3),
             Step(who + "_delete", get(host, token=tok, method="DELETE", session=who + "_initialize")),
         ]

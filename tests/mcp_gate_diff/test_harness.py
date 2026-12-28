@@ -209,6 +209,15 @@ class FakeGates(unittest.TestCase):
         self.assertEqual(len(perf.floors("idle", {"rss": 5}, {"rss": 6})), 1)
         self.assertEqual(perf.floors("large", {"x": {"first_event_ms": 1.0}}, {"x": {"first_event_ms": 6.0}}), [])
         self.assertEqual(len(perf.floors("budget", {"peak": 900 << 20}, {"peak": 800 << 20})), 1)
+        # I8: a side that didn't run, and an answer that isn't Go's, miss.
+        self.assertEqual(len(perf.floors("idle", {"rss": 5}, {"error": "boom"})), 1)
+        self.assertEqual(len(perf.floors("idle", {}, {"rss": 5})), 1)
+        self.assertEqual(len(perf.floors("cheap", {"a": {"codes": {"200": 200}}}, {"a": {"codes": {"200": 199, "503": 1}}})), 1)
+        self.assertEqual(len(perf.floors("large", {"x": {"status": "HTTP/1.1 200 OK"}}, {"x": {"status": "HTTP/1.1 413 x"}})), 1)
+        self.assertEqual(len(perf.floors("budget", {"peak": 9, "status_set": ["200", "503"]},
+                                         {"peak": 9, "status_set": ["200"]})), 1)
+        self.assertEqual(len(perf.floors("cheap", {"a": {"p99_us": 1}}, {"b": 1})), 1)
+        self.assertIn("GOMEMLIMIT", perf.COMPOSE_ENV)
 
     @unittest.skipUnless(os.environ.get("MCP_GATE_DIFF_SELFTEST_ALL"), "every scenario on the fake gates: minutes")
     def test_every_scenario_runs(self):
@@ -217,13 +226,22 @@ class FakeGates(unittest.TestCase):
         for sc in scenarios.load():
             if sc.expect != "serve" or sc.group == "g28":
                 continue
-            _, _, res = self.run_sc(sc)
+            _, recs, res = self.run_sc(sc)
             # A pinned step on two equal gates: a pin that no longer
             # differs (an allow), or equal (both refuse alike).
             pinned = {s.name for s in sc.steps if s.pin}
             bad = [r for r in res if r["outcome"] not in (
                 ("pin-now-allows", "equal") if r["step"] in pinned else ("equal",))]
             self.assertEqual(bad, [], sc.name)
+            # I5: the scenario's export and report entries, as run.py
+            # writes them, carry no secret (forged values, token
+            # signatures, decrypted credentials, the caller secret).
+            lits = fixtures.secret_literals()
+            for side in run.SIDES:
+                text = json.dumps({"scenario": run.export_scenario(sc, recs[side], "native"),
+                                   "steps": run.export_side(sc, recs[side]), "results": res},
+                                  sort_keys=True, ensure_ascii=False)
+                self.assertEqual(compare.scan(text, sc.name + " " + side, lits), [], sc.name)
 
     def test_leaked_marker_fails(self):
         sc = mini("leak")
@@ -296,6 +314,128 @@ class Units(unittest.TestCase):
         out = compare.classify({}, compare.normalise(g, "go", compare.Masks()),
                                compare.normalise(r, "rust", compare.Masks()), {})
         self.assertEqual(out[0], "allow-side")
+
+    @staticmethod
+    def side(status="HTTP/1.1 200 OK", body='{"jsonrpc":"2.0","id":1,"result":{}}', access=('{"decision":"allow"}',),
+             backend=()):
+        return compare.normalise({
+            "input": b"POST /mcp HTTP/1.1\r\n\r\n{}",
+            "answer": {"status_line": status, "headers": [["Content-Type", "application/json"]],
+                       "body": body, "body_len": len(body), "events": [], "end": "closed"},
+            "backend": list(backend), "access": list(access), "stderr": []}, "go", compare.Masks())
+
+    def test_expect_allow_go_refused_fails(self):
+        """I6: both sides refusing a flow step is a harness failure."""
+        deny = self.side("HTTP/1.1 403 Forbidden", '{"error":"x"}', ('{"decision":"deny:x"}',))
+        out = compare.classify({"expect": "allow"}, deny, deny, {})
+        self.assertEqual(out[0], "coverage")
+        self.assertIn("coverage", compare.FAILING)
+        self.assertEqual(compare.classify({"expect": "allow"}, self.side(), self.side(), {})[0], "equal")
+
+    def test_fanout_unordered_only_when_marked(self):
+        """I7: the fan-out's order counts only on steps not marked."""
+        rec = lambda t: {"target": t, "method": "POST", "path": "/mcp", "headers": [], "body": b"{}"}
+        g = self.side(backend=[rec("gitea/gitea"), rec("grafana/grafana")],
+                      access=('{"decision":"allow","a":1}', '{"decision":"allow","a":2}'))
+        r = self.side(backend=[rec("grafana/grafana"), rec("gitea/gitea")],
+                      access=('{"decision":"allow","a":2}', '{"decision":"allow","a":1}'))
+        self.assertEqual(compare.classify({"fanout": True}, g, r, {})[0], "equal")
+        self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
+
+    def test_pin_case_selected(self):
+        """I2: the case the step names decides; a case the pin lacks fails."""
+        pins = compare.load_pins()
+        doc = pins["aggregate_r8_cursor.json"]
+        self.assertEqual(compare.pin_case(doc, {"case": {"name": "bare gob"}})["name"], "bare gob")
+        self.assertIsNone(compare.pin_case(doc, {"case": {"name": "no such case"}}))
+        bridge = pins["bridge_r8_cursor.json"]
+        self.assertEqual(compare.pin_case(bridge, {"case": {"method": "prompts/list"}})["method"], "prompts/list")
+        # Every pinned step in the scenarios names a case that exists and
+        # an input that is the pin's.
+        for sc in scenarios.load():
+            for st in [scenarios.Step("<startup>", pin=sc.pin)] + sc.steps:
+                if st.pin:
+                    p = pins.get(st.pin["file"])
+                    self.assertIsNotNone(p, st.pin["file"])
+                    self.assertIsNotNone(compare.pin_case(p, st.pin), (sc.name, st.name))
+                    if st.pin.get("input_path") and st.pin.get("input_text"):
+                        self.assertIn(compare._get(p["doc"], st.pin["input_path"]), st.pin["input_text"])
+        from scenarios import protocol
+        self.assertEqual(protocol.DECOY.decode(),
+                         compare._get(pins["protocol_r5_initialize_protocolversion.json"]["doc"], "request.body"))
+
+    def test_export_blobs(self):
+        """I10: large values carry their generator; binary values hex
+        after redaction; a fake's answer is exported."""
+        big = b'{"text":"' + b"x" * ((1 << 20) + 5) + b'"}'
+        v = run.blob(big)
+        self.assertEqual(v["len"], len(big))
+        g = v["gen"]
+        rebuilt = g["prefix"].encode() + bytes.fromhex(g["fill"]) * g["count"] + g["suffix"].encode()
+        self.assertEqual(hashlib.sha256(rebuilt).hexdigest(), v["sha256"])
+        tok = fixtures.token("alice_gitea")
+        self.assertEqual(run.blob(b"\xff" + tok.encode()), {"hex": (b"\xff<token:alice_gitea>").hex()})
+        self.assertEqual(run.blob("a " + tok), "a <token:alice_gitea>")
+        a = run.fake_answer({"status": 200, "reason": "OK", "headers": [("X", "1")], "chunks": [b"a", b"b"],
+                             "end": "done"})
+        self.assertEqual(a["chunks"], ["a", "b"])
+        self.assertEqual(run.fake_answer({"reset": True}), {"reset": True})
+
+    def test_merge_exports(self):
+        d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+        try:
+            paths = []
+            for g in scenarios.GROUPS:
+                p = d / ("export-%s.json" % g)
+                p.write_text(json.dumps({"version": run.EXPORT_VERSION, "run_id": "7", "seed": "7",
+                                         "mode": "container", "scenarios": [{"name": g, "group": g}],
+                                         "steps": [{"scenario": g}]}))
+                paths.append(str(p))
+            out, bad = run.merge_exports(paths)
+            self.assertEqual(bad, [])
+            self.assertEqual(out["counts"], {"scenarios": len(scenarios.GROUPS), "steps": len(scenarios.GROUPS)})
+            _, bad = run.merge_exports(paths[1:])
+            self.assertTrue(bad)
+        finally:
+            shutil.rmtree(d)
+
+    def test_stub_report_on_finding(self):
+        """I4: a flagged report is replaced by a stub naming the classes."""
+        d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+        try:
+            lit = fixtures.CALLER_SECRET
+            report = {"seed": "1", "mode": "native", "groups": ["x"], "secrets": [],
+                      "scenarios": [{"name": "s", "results": [{"step": "a", "outcome": "equal",
+                                                               "detail": "leak " + lit}]}]}
+            args = type("A", (), {"report": str(d / "r.json"), "export": str(d / "e.json"), "mode": "native"})
+            self.assertEqual(run.finish(report, {"scenarios": [], "steps": []}, args), 1)
+            text = (d / "r.json").read_text()
+            self.assertNotIn(lit, text)
+            stub = json.loads(text)
+            self.assertFalse(stub["pass"])
+            self.assertEqual(stub["scenarios"], [])
+            self.assertTrue(stub["secret_finding"])
+            self.assertFalse((d / "e.json").exists())
+        finally:
+            shutil.rmtree(d)
+
+    def test_coverage_floor(self):
+        """I6: the floors are today's allow marks, and a group whose
+        marked steps weren't proven fails, unless the mode couldn't run it."""
+        marks = {}
+        for s in scenarios.load():
+            for st in s.steps:
+                if st.expect == "allow":
+                    marks[s.group] = marks.get(s.group, 0) + 1
+        self.assertEqual(run.MIN_ALLOWED, marks)
+        ok = [{"step": "a", "outcome": "equal", "expect": "allow"}] * run.MIN_ALLOWED["g28"]
+        rep = {"groups": ["g28"], "scenarios": [{"name": "s", "group": "g28", "results": ok}]}
+        self.assertEqual(run.coverage_problems(rep), [])
+        self.assertEqual(run.proven(rep)["g28"], {"allowed": run.MIN_ALLOWED["g28"], "pinned": 0})
+        rep["scenarios"][0]["results"] = [{"step": "a", "outcome": "equal"}] * 9
+        self.assertEqual(len(run.coverage_problems(rep)), 1)
+        rep["scenarios"][0]["results"] = [{"step": "<mode>", "outcome": "unsupported"}]
+        self.assertEqual(run.coverage_problems(rep), [])
 
     def test_keygen_shape(self):
         out = compare.keygen_shape("# created: 2026-12-27T00:00:00Z\n# public key: age1" + "q" * 58 +

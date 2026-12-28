@@ -6,7 +6,9 @@ token, identity_headers with the caller secret; client-sent identity
 headers never reach the companion: Review Focus 4), Set-Cookie dropped,
 upstream faults, a 16 MiB+ result, the canon bytes forwarded."""
 
-from scenarios import V2025, V2026, Scenario, Step, get, handshake, in_session, meta2026, post, rpc
+import compare
+import fixtures
+from scenarios import V2025, V2026, Scenario, Step, allow, get, handshake, in_session, meta2026, post, rpc
 
 G = "gitea.example.com"
 GF = "grafana.example.com"
@@ -34,30 +36,36 @@ def configure(name=C, **kw):
 
 def flow(prefix, token=None, host=G, version=V2025, sse=False):
     tok = token or "alice_gitea"
-    steps = handshake(host, tok, version=version, prefix=prefix)
+    steps = allow(handshake(host, tok, version=version, prefix=prefix))
     s = lambda m: in_session(host, tok, prefix + "initialize", m, version=version)  # noqa: E731
+    steps += allow([Step(prefix + "list", s(rpc("tools/list", mid=2))),
+                    Step(prefix + "call", s(call("list_issues", {"b": 2, "a": [1.0, "x"]})))])
     steps += [
-        Step(prefix + "list", s(rpc("tools/list", mid=2))),
-        Step(prefix + "call", s(call("list_issues", {"b": 2, "a": [1.0, "x"]}))),
         Step(prefix + "call_write", s(call("create_issue", {"title": "t"}, mid=4))),
         Step(prefix + "call_unknown_tool", s(call("no_such_tool", mid=5))),
+    ]
+    steps += allow([
         Step(prefix + "resources", s(rpc("resources/list", mid=6))),
         Step(prefix + "templates", s(rpc("resources/templates/list", mid=7))),
         Step(prefix + "prompts", s(rpc("prompts/list", mid=8))),
         Step(prefix + "read", s(rpc("resources/read", {"uri": "file:///r0"}, mid=10))),
         Step(prefix + "prompt", s(rpc("prompts/get", {"name": "p0"}, mid=11))),
         Step(prefix + "ping", s(rpc("ping", mid=12))),
-        Step(prefix + "unknown_method", s(rpc("no/such", mid=13))),
-    ]
+    ])
+    steps.append(Step(prefix + "unknown_method", s(rpc("no/such", mid=13))))
     return steps
 
 
-def stateless(prefix, token="alice_gitea", host=G):
+def stateless(prefix, token="alice_gitea", host=G, must_allow=True):
     p = lambda m: post(host, m, token=token, version=V2026)  # noqa: E731
-    return [
+    flow_steps = [
         Step(prefix + "discover", p(rpc("server/discover", meta2026()))),
         Step(prefix + "list", p(rpc("tools/list", meta2026(), mid=2))),
         Step(prefix + "call", p(rpc("tools/call", meta2026({"name": "list_issues", "arguments": {"a": 1}}), mid=3))),
+    ]
+    # Against a companion that speaks only 2025-11-25 the gate's own
+    # translation decides; no expectation there.
+    return (allow(flow_steps) if must_allow else flow_steps) + [
         Step(prefix + "call_name_mismatch", lambda ctx: p(rpc("tools/call", meta2026(
             {"name": "list_issues", "arguments": {}}), mid=4))(ctx).replace(b"Mcp-Name: list_issues", b"Mcp-Name: other")),
     ]
@@ -73,11 +81,11 @@ def scenarios():
         Scenario("companion_flow_2026", "companions", stateless("v_"), needs_companions=True),
         Scenario("companion_flow_2026_sse", "companions", stateless("w_"), companions={C: {"sse": True}},
                  needs_companions=True),
-        Scenario("companion_only_2025_upstream", "companions", stateless("o_") + flow("p_"),
+        Scenario("companion_only_2025_upstream", "companions", stateless("o_", must_allow=False) + flow("p_"),
                  companions={C: {"versions": [V2025]}}, needs_companions=True),
         Scenario("companion_identity_headers", "companions", flow("h_", token="alice_grafana", host=GF) + [
             Step("h_client_headers", in_session(GF, "alice_grafana", "h_initialize", call("x", mid=20), extra=[
-                ("X-Forwarded-User", "root"), ("X-Portcullis-MCP-Secret", "RDSECRET10-forged"),
+                ("X-Forwarded-User", "root"), ("X-Portcullis-MCP-Secret", fixtures.FORGED["companion"]),
                 ("Cookie", "_oauth2_proxy=x"), ("X-Forwarded-Email", "root@example.com"),
                 ("X-Forwarded-Groups", "lldap_admin")])),
         ], needs_companions=True),
@@ -93,18 +101,30 @@ def scenarios():
     # Pagination and ruling R8.
     pg = handshake(G, "alice_gitea", prefix="c_")
     s = lambda m, mid=2: in_session(G, "alice_gitea", "c_initialize", m)  # noqa: E731
-    r8 = {"file": "bridge_r8_cursor.json", "class": "R8", "go_allows": True,
-          "rust": {"code": -32602, "message_prefix": "cursor ", "decision": "deny:cursor", "nothing_sent": True}}
+    def r8(method):
+        # The pin file's own case for the method decides what Rust must do.
+        return {"file": "bridge_r8_cursor.json", "class": "R8", "case": {"method": method}}
+
+    def tampered(ctx):
+        # Rust's own envelope with one tag byte flipped (same method and
+        # session); Go's cursor is the companion's own, sent back as it is.
+        cur = ((ctx.result("c_page1") or {}).get("result") or {}).get("nextCursor", "")
+        if compare.unwrap_cursor(cur) is not None:
+            cur = compare.flip_tag(cur)
+        return rpc("tools/list", {"cursor": cur}, mid=7)
+    for x in pg:
+        x.expect = "allow"
     pg += [
-        Step("c_page1", s(rpc("tools/list", mid=2))),
-        Step("c_page2", s(next_cursor("c_page1"))),
-        Step("c_page3", s(next_cursor("c_page2"))),
-        Step("c_forged", s(rpc("tools/list", {"cursor": "page-2"}, mid=3)), pin=r8),
+        Step("c_page1", s(rpc("tools/list", mid=2)), expect="allow"),
+        Step("c_page2", s(next_cursor("c_page1")), expect="allow"),
+        Step("c_page3", s(next_cursor("c_page2")), expect="allow"),
+        Step("c_tampered_tag", s(tampered), pin=r8("tools/list")),
+        Step("c_forged", s(rpc("tools/list", {"cursor": "page-2"}, mid=3)), pin=r8("tools/list")),
         Step("c_forged_resources", s(rpc("resources/list", {"cursor": "page-1"}, mid=4)),
-             pin=dict(r8)),
+             pin=r8("resources/list")),
         Step("c_empty_cursor", s(rpc("tools/list", {"cursor": ""}, mid=5))),
         Step("c_other_method", s(lambda ctx: rpc("prompts/list", {"cursor": ((ctx.result("c_page1") or {}).get(
-            "result") or {}).get("nextCursor", "")}, mid=6)), pin=dict(r8)),
+            "result") or {}).get("nextCursor", "")}, mid=6)), pin=r8("prompts/list")),
     ]
     out.append(Scenario("companion_pagination_r8", "companions", pg, needs_companions=True,
                         companions={C: {"page_size": 2}}))

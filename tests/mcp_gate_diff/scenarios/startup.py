@@ -5,6 +5,7 @@ code and stderr)."""
 import fixtures
 from scenarios import Scenario
 
+NON_ASCII_HUB = "http://h\u00fcb:8890"  # = hubapi_r1_host_non_ascii.json's input
 
 def _write(name, data):
     def setup(ctx):
@@ -49,10 +50,11 @@ def scenarios():
         Scenario("startup_log_listen_empty_port", env={"MCP_GATE_LOG_LISTEN": "127.0.0.1:"}, **ex),
         Scenario("startup_log_listen_busy", env={"MCP_GATE_LOG_LISTEN": "{busy}"}, **ex),
         Scenario("startup_listen_busy", env={"MCP_GATE_LISTEN": "{busy}"}, **ex),
-        Scenario("startup_hub_url_non_ascii", env={"MCP_GATE_HUB_URL": "http://h\u00fcb:8890"},
+        Scenario("startup_hub_url_non_ascii", env={"MCP_GATE_HUB_URL": NON_ASCII_HUB},
                  # Go serves (container mode only: natively Go stops at the
-                 # access log's group first).
+                 # access log's group first). The pin's own input and its
+                 # rust rule (start_refused with its text) decide.
                  pin={"file": "hubapi_r1_host_non_ascii.json", "class": "R1", "go_allows": True,
-                      "rust": {}}, needs_companions=True, **ex),
+                      "input_path": "input", "input_text": NON_ASCII_HUB}, needs_companions=True, **ex),
     ]
     return out

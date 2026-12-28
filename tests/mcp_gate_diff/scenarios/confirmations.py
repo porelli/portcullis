@@ -4,7 +4,7 @@ fake Hub: consume none → create (the text, or a URL elicitation when the
 client offers it), pending, declined, consumed → forwarded once; too
 many; the Hub down or answering garbage; mints (each outcome)."""
 
-from scenarios import V2025, Scenario, Step, in_session, init_params, note, post, rpc
+from scenarios import V2025, Scenario, Step, allow, in_session, init_params, note, post, rpc
 
 G = "gitea.example.com"
 
@@ -24,9 +24,9 @@ def session(prefix, caps=None, token="alice_gitea"):
     p = init_params(V2025)
     if caps is not None:
         p["capabilities"] = caps
-    return [Step(prefix + "initialize", post(G, rpc("initialize", p), token=token)),
-            Step(prefix + "initialized", post(G, note("notifications/initialized"), token=token,
-                                              session=prefix + "initialize", version=V2025))]
+    return allow([Step(prefix + "initialize", post(G, rpc("initialize", p), token=token)),
+                  Step(prefix + "initialized", post(G, note("notifications/initialized"), token=token,
+                                                    session=prefix + "initialize", version=V2025))])
 
 
 def scenarios():
@@ -35,10 +35,10 @@ def scenarios():
         Step("confirm_create", s(call("delete_repo"))),
         Step("confirm_pending", s(call("delete_repo", mid=4)), before=hub(consume={"kind": "pending"})),
         Step("confirm_declined", s(call("delete_repo", mid=5)), before=hub(consume={"kind": "declined"})),
-        Step("confirm_consumed", s(call("delete_repo", mid=6)), before=hub(consume={"kind": "ok"})),
+        *allow([Step("confirm_consumed", s(call("delete_repo", mid=6)), before=hub(consume={"kind": "ok"}))]),
         Step("confirm_changed_args", s(call("delete_repo", {"repo": "r2"}, mid=7)), before=hub(consume={"kind": "none"})),
         Step("destructive_create", s(call("wipe", mid=8))),
-        Step("destructive_consumed", s(call("wipe", mid=9)), before=hub(consume={"kind": "ok"})),
+        *allow([Step("destructive_consumed", s(call("wipe", mid=9)), before=hub(consume={"kind": "ok"}))]),
         Step("too_many", s(call("delete_repo", {"repo": "r3"}, mid=10)),
              before=hub(consume={"kind": "none"}, create={"kind": "too_many"})),
         Step("hub_reset", s(call("delete_repo", {"repo": "r4"}, mid=11)), before=hub(create={"kind": "reset"})),
@@ -68,9 +68,10 @@ def scenarios():
         if kind == "slow_write":
             mint = {"kind": "ok", "write_after": 3.0}
         ms = session("m_", token="carol_gitea")
-        ms.append(Step("m_call", in_session(G, "carol_gitea", "m_initialize", call("list_issues")), timeout=40,
-                       before=hub(mint=mint)))
-        ms.append(Step("m_again", in_session(G, "carol_gitea", "m_initialize", call("list_issues", mid=4)), timeout=40))
+        calls = [Step("m_call", in_session(G, "carol_gitea", "m_initialize", call("list_issues")), timeout=40,
+                      before=hub(mint=mint)),
+                 Step("m_again", in_session(G, "carol_gitea", "m_initialize", call("list_issues", mid=4)), timeout=40)]
+        ms += allow(calls) if kind == "ok" else calls  # I6: a minted credential is used
         out.append(Scenario("mint_" + kind, "confirmations", ms, needs_companions=True,
                             gate=_carol_member))
     return out

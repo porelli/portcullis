@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -168,12 +169,15 @@ def settle(net, tree, fakes, before_lines, quiet=0.25, cap=4.0):
     return lines[before_lines:], len(lines), raw
 
 
-def tree_snapshot(tree):
+def tree_snapshot(tree, skip_data=False):
     """Every regular file and directory under the tree (relative path →
-    {"dir": true} or {"mode", "data"}), before the gate starts."""
+    {"dir": true} or {"mode", "data"}), before the gate starts.
+    skip_data: without the gate's own data dir (what it writes)."""
     out = {}
     for p in sorted(tree.root.rglob("*")):
         rel = str(p.relative_to(tree.root))
+        if skip_data and (p == tree.data or tree.data in p.parents):
+            continue
         try:
             st = p.lstat()
         except OSError:
@@ -242,11 +246,21 @@ def run_side(side, sc, net, fakes, root):
         lines, nlines = gate.stderr_since(0)
         acc, nacc, _ = settle(net, tree, fakes, 0)
         rec["startup"] = {"stderr": lines, "access": acc, "backend": net.recorder.of_step(-1)}
+        last_tree = tree_snapshot(tree, skip_data=True)
         for i, st in enumerate(sc.steps):
             net.recorder.set_step(i)
             if st.before:
                 st.before(ctx)
-            s = {"name": st.name, "t": round(time.monotonic() - t0, 3)}
+            s = {"name": st.name, "t": round(time.monotonic() - t0, 3),
+                 "meta": {"timeout": st.timeout, "wait": st.wait, "linger": st.linger, "target": st.target}}
+            # The files a step's `before` rewrote (the reloads), for the
+            # replay; the gate's own data dir aside.
+            now_tree = tree_snapshot(tree, skip_data=True)
+            changes = {k: v for k, v in now_tree.items() if last_tree.get(k) != v}
+            changes.update({k: None for k in last_tree if k not in now_tree})
+            if changes:
+                s["tree_changes"] = changes
+            last_tree = now_tree
             if st.request is not None:
                 raw = st.request(ctx) if callable(st.request) else st.request
                 s["input"] = raw
@@ -331,6 +345,8 @@ def compare_scenario(sc, recs, pins):
         outcome, detail = compare.classify(spec, gn, rn, pins)
         e = {"step": name, "outcome": outcome, "detail": detail,
              "go": compare.digest(gn), "rust": compare.digest(rn)}
+        if spec["expect"]:
+            e["expect"] = spec["expect"]
         if outcome != "equal":
             e["diff"] = {k: {"go": _clip(gn.get(k)), "rust": _clip(rn.get(k))} for k in compare.diff_fields(gn, rn)}
         out.append(e)
@@ -364,40 +380,114 @@ def secret_findings(sc, recs):
     return found
 
 
-def export_side(sc, rec):
-    def red(v):
-        # D21: anything above EXPORT_FILE_CAP as its sha256 and length.
-        if isinstance(v, (bytes, bytearray, str)) and len(v) > EXPORT_FILE_CAP:
-            b = bytes(v) if not isinstance(v, str) else v.encode("utf-8", "surrogatepass")
-            return {"sha256": hashlib.sha256(b).hexdigest(), "len": len(b)}
-        if isinstance(v, (bytes, bytearray)):
-            return fixtures.redact(bytes(v).decode("utf-8", "replace"))
-        return fixtures.redact(json.dumps(v, default=str)) if not isinstance(v, str) else fixtures.redact(v)
+def _small_blob(b):
+    """Redacted bytes: UTF-8 text, else {"hex"} of the redacted bytes (a
+    placeholder replaces a secret before the hex)."""
+    t = fixtures.redact(b.decode("utf-8", "surrogateescape"))
+    rb = t.encode("utf-8", "surrogateescape")
+    try:
+        return rb.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"hex": rb.hex()}
 
-    def tr(records):
-        out = {"jwks": [], "hub": [], "companions": {}}
-        for b in records:
-            item = {"method": b["method"], "path": b["path"], "headers": [[k, red(v)] for k, v in b["headers"]],
-                    "body": red(b["body"])}
-            if b["target"] == "jwks":
-                out["jwks"].append(item)
-            elif b["target"].startswith("hub"):
-                out["hub"].append(item)
-            else:
-                out["companions"].setdefault(b["target"], []).append(item)
-        return out
+
+LONG_RUN = re.compile(rb"(.)\1{4095,}", re.S)
+
+
+def blob(v):
+    """A value of the export (D21, I10): redacted text, {"hex"}, or above
+    EXPORT_FILE_CAP its sha256 and length plus, when it is one byte
+    repeated between a small prefix and suffix (the fakes' and scenarios'
+    large bodies), the generator that rebuilds it ({"prefix", "fill",
+    "count", "suffix"}); the replay checks the rebuilt bytes' sha256."""
+    if v is None:
+        return None
+    b = bytes(v) if isinstance(v, (bytes, bytearray)) else str(v).encode("utf-8", "surrogateescape")
+    if len(b) <= EXPORT_FILE_CAP:
+        return _small_blob(b)
+    out = {"sha256": hashlib.sha256(b).hexdigest(), "len": len(b)}
+    runs = sorted(LONG_RUN.finditer(b), key=lambda m: m.end() - m.start())
+    if runs:
+        m = runs[-1]
+        if len(b) - (m.end() - m.start()) <= EXPORT_FILE_CAP:
+            out["gen"] = {"prefix": _small_blob(b[:m.start()]), "fill": b[m.start():m.start() + 1].hex(),
+                          "count": m.end() - m.start(), "suffix": _small_blob(b[m.end():])}
+    return out
+
+
+def fake_answer(a):
+    """What a fake answered one request (fakehttp's record)."""
+    if a is None:
+        return None
+    if a.get("reset"):
+        return {"reset": True}
+    out = {"status": a["status"], "reason": a.get("reason") or "", "end": a.get("end", "done"),
+           "headers": [[k, blob(v)] for k, v in a.get("headers", [])]}
+    if "body" in a:
+        out["body"] = blob(a["body"])
+    else:
+        out["chunks"] = [blob(c) for c in a.get("chunks", [])]
+    return out
+
+
+def transcripts(records):
+    """The fakes' requests and answers, grouped by role, in order."""
+    out = {"jwks": [], "hub": [], "companions": {}}
+    for b in records:
+        item = {"target": b["target"], "method": b["method"], "path": blob(b["path"]),
+                "headers": [[k, blob(v)] for k, v in b["headers"]], "body": blob(b["body"]),
+                "answer": fake_answer(b.get("answer"))}
+        if b["target"] == "jwks":
+            out["jwks"].append(item)
+        elif b["target"].startswith("hub"):
+            out["hub"].append(item)
+        else:
+            out["companions"].setdefault(b["target"], []).append(item)
+    return out
+
+
+def tree_entry(f):
+    if f is None:
+        return None
+    if "data" not in f:
+        return f
+    d = f["data"]
+    if len(d) > EXPORT_FILE_CAP:
+        return {"mode": f["mode"], "blob": blob(d)}
+    try:
+        return {"mode": f["mode"], "text": fixtures.redact(d.decode("utf-8"))}
+    except UnicodeDecodeError:
+        return {"mode": f["mode"], "hex": d.hex()}
+
+
+def own_text(rec, s):
+    """A stderr line as the export holds it: the stamp as `<ts> `, the
+    run's own paths and addresses as their placeholders, redacted."""
+    s = compare.LOG_TS.sub("<ts> ", s)
+    for a, ph in rec.get("own", []):
+        if a:
+            s = s.replace(a, ph)
+    return fixtures.redact(s)
+
+
+def export_side(sc, rec):
     steps = []
     for s in rec["steps"]:
         a = s.get("answer") or {}
-        steps.append({"scenario": sc.name, "name": s["name"], "t": s["t"],
-                      "input": red(s.get("input", b"")), "answer": {k: red(v) if k == "body" else v for k, v in a.items() if k != "events"},
-                      "sse": [{k: (red(v) if k == "data" and v else v) for k, v in e.items()} for e in a.get("events", [])],
-                      "transcripts": tr(s.get("backend", [])), "files": {"access": [red(x) for x in s.get("access", [])]},
-                      "stderr": [red(x) for x in s.get("stderr", [])]})
+        out = {"scenario": sc.name, "name": s["name"], "t": s["t"], "meta": s.get("meta", {}),
+               "input": blob(s.get("input", b"")),
+               "answer": {k: blob(v) if k == "body" else v for k, v in a.items() if k != "events"},
+               "sse": [{k: (blob(v) if k == "data" and v else v) for k, v in e.items()} for e in a.get("events", [])],
+               "transcripts": transcripts(s.get("backend", [])),
+               "files": {"access": [blob(x) for x in s.get("access", [])]},
+               "stderr": [own_text(rec, x) for x in s.get("stderr", [])]}
+        if s.get("tree_changes"):
+            out["tree_changes"] = {k: tree_entry(v) for k, v in s["tree_changes"].items()}
+        steps.append(out)
     return steps
 
 
-EXPORT_VERSION = 1
+EXPORT_VERSION = 2
 EXPORT_FILE_CAP = 1 << 20
 
 
@@ -413,29 +503,29 @@ def export_scenario(sc, rec, mode):
                 s = s.replace(a, ph)
         return fixtures.redact(s)
     inp = rec.get("inputs") or {}
-    tree = {}
-    for rel, f in (inp.get("tree") or {}).items():
-        if "data" not in f:
-            tree[rel] = f
-            continue
-        d = f["data"]
-        if len(d) > EXPORT_FILE_CAP:
-            tree[rel] = {"mode": f["mode"], "sha256": hashlib.sha256(d).hexdigest(), "len": len(d)}
-            continue
-        try:
-            tree[rel] = {"mode": f["mode"], "text": fixtures.redact(d.decode("utf-8"))}
-        except UnicodeDecodeError:
-            tree[rel] = {"mode": f["mode"], "hex": d.hex()}
+    tree = {rel: tree_entry(f) for rel, f in (inp.get("tree") or {}).items()}
     st = rec.get("startup") or {}
     out = {"name": sc.name, "group": sc.group, "expect": sc.expect, "mode": mode,
            "env": {k: (None if v is None else fixtures.redact(v)) for k, v in (inp.get("env") or {}).items()},
            "args": inp.get("args", []), "urls": inp.get("urls", {}), "tree": tree,
            "log_port": bool(sc.log_port),
-           "startup": {"stderr": [text(compare.LOG_TS.sub("<ts> ", x)) for x in st.get("stderr", [])]}}
+           # I10: the process facts a container run had, for the replay
+           # (uid 10005, group 10001 for the access log, port 80 bindable).
+           "process": ({"uid": 10005, "gid": 10005, "groups": [10001], "low_ports": True} if mode == "container"
+                       else {"uid": os.getuid(), "gid": os.getgid(), "groups": sorted(os.getgroups()),
+                             "low_ports": False}),
+           "startup": {"stderr": [text(compare.LOG_TS.sub("<ts> ", x)) for x in st.get("stderr", [])],
+                       "access": [blob(x) for x in st.get("access", [])],
+                       "transcripts": transcripts(st.get("backend", []))}}
     if "exit" in st:
         out["startup"]["exit"] = st["exit"]
     if "stdout" in st:
         out["startup"]["stdout"] = compare.keygen_shape(text(st["stdout"]))
+    end = rec.get("end") or {}
+    if end:
+        out["end"] = {"exit": end.get("exit"), "stderr": [own_text(rec, x) for x in end.get("stderr", [])],
+                      "access": [blob(x) for x in end.get("access", [])],
+                      "transcripts": transcripts(end.get("backend", []))}
     return out
 
 
@@ -499,6 +589,48 @@ def tally(report):
     return c
 
 
+# I6: a leg must prove something. Per group, the steps marked
+# expect="allow" that both sides allowed alike; a group below its floor
+# fails (`coverage`) unless the mode couldn't run it (`unsupported`, itself
+# a failure in container mode). The floors are today's marks: dropping a
+# mark, or a run where the fakes were unreachable, fails.
+MIN_ALLOWED = {"companions": 61, "aggregate": 22, "portcullis": 10, "confirmations": 24, "g28": 4}
+
+
+def proven(report):
+    """→ {group: {"allowed": n, "pinned": n}}"""
+    out = {g: {"allowed": 0, "pinned": 0} for g in report.get("groups", [])}
+    for s in report["scenarios"]:
+        c = out.setdefault(s.get("group", ""), {"allowed": 0, "pinned": 0})
+        for r in s["results"]:
+            if r.get("expect") == "allow" and r["outcome"] == "equal":
+                c["allowed"] += 1
+            elif r["outcome"].startswith("accepted:"):
+                c["pinned"] += 1
+    return out
+
+
+def coverage_problems(report):
+    unsupported = {s.get("group", "") for s in report["scenarios"]
+                   if any(r["outcome"] == "unsupported" for r in s["results"])}
+    pv = proven(report)
+    return ["%s: %d allowed steps proven, the floor is %d" % (g, pv.get(g, {}).get("allowed", 0), n)
+            for g, n in sorted(MIN_ALLOWED.items())
+            if g in report.get("groups", []) and g not in unsupported and pv.get(g, {}).get("allowed", 0) < n]
+
+
+def finish_classes(report):
+    return sorted({s["label"].split(":")[0] for s in report["secrets"]})
+
+
+def stub_report(report):
+    """What is written instead of a report the secret scan flagged."""
+    return {"pass": False, "seed": report.get("seed"), "mode": report.get("mode"),
+            "groups": report.get("groups", []), "secret_finding": finish_classes(report),
+            "secrets": [{"where": "withheld", "label": c} for c in finish_classes(report)],
+            "scenarios": [], "counts": report.get("counts", {})}
+
+
 def finish(report, export, args):
     report["counts"] = tally(report)
     export["counts"] = {"scenarios": len(export["scenarios"]), "steps": len(export["steps"])}
@@ -513,8 +645,18 @@ def finish(report, export, args):
         for s in report["scenarios"] for r in s["results"])
     if args.mode == "container" and any(r["outcome"] == "unsupported" for s in report["scenarios"] for r in s["results"]):
         failed = True  # CI runs everything
+    report["proven"] = proven(report)
+    report["coverage"] = coverage_problems(report)
+    if report["coverage"]:
+        failed = True
+        print("mcp-gate-diff: coverage: " + "; ".join(report["coverage"]))
     report["pass"] = not failed
     text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
+    if report["secrets"]:
+        # I4: a report with a finding is never uploaded. Only a stub names
+        # the finding classes; the detail stays on the runner's console as
+        # classes and places, never values.
+        text = json.dumps(stub_report(report), indent=2, sort_keys=True)
     if args.report:
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)
         Path(args.report).write_text(text + "\n")
@@ -527,6 +669,35 @@ def finish(report, export, args):
         print("mcp-gate-diff: secret scan found %d marker(s): %s" % (
             len(report["secrets"]), ", ".join(sorted({s["where"] + " " + s["label"].split(":")[0] for s in report["secrets"]}))))
     return 0 if not failed else 1
+
+
+def merge_exports(paths):
+    """→ (one export, problems): every group once, one version, one run."""
+    out = {"version": EXPORT_VERSION, "run_id": None, "seed": None, "mode": None, "scenarios": [], "steps": [],
+           "counts": {}}
+    bad = []
+    groups = set()
+    for p in sorted(paths):
+        try:
+            e = json.loads(Path(p).read_text())
+        except (OSError, ValueError):
+            bad.append("export %s unreadable" % p)
+            continue
+        if e.get("version") != EXPORT_VERSION:
+            bad.append("export %s: version %s" % (p, e.get("version")))
+            continue
+        for k in ("run_id", "seed", "mode"):
+            if out[k] is None:
+                out[k] = e.get(k)
+            elif out[k] != e.get(k):
+                bad.append("export %s: another %s" % (p, k))
+        out["scenarios"] += e.get("scenarios", [])
+        out["steps"] += e.get("steps", [])
+        groups |= {s.get("group") for s in e.get("scenarios", [])}
+    if groups != set(scenarios.GROUPS):
+        bad.append("exports without groups %s" % sorted(set(scenarios.GROUPS) - groups))
+    out["counts"] = {"scenarios": len(out["scenarios"]), "steps": len(out["steps"])}
+    return out, bad
 
 
 def merge(args):
@@ -548,8 +719,39 @@ def merge(args):
     want = set(scenarios.GROUPS)
     if set(merged["groups"]) != want:
         missing.append("groups %s" % sorted(want - set(merged["groups"])))
+    # I9: the perf leg's verdict counts: its report must exist, hold every
+    # row and no floor miss.
+    perf = None
+    try:
+        perf = json.loads(Path(args.perf).read_text()) if args.perf else None
+    except (OSError, ValueError):
+        perf = None
+    if not isinstance(perf, dict) or not isinstance(perf.get("misses"), list) or not perf.get("rows"):
+        missing.append("the perf report (%s)" % (args.perf or "not given"))
+    else:
+        import perf as perf_mod
+        merged["perf"] = {"rows": sorted(perf["rows"]), "misses": perf["misses"]}
+        rows_missing = sorted({n for n, _ in perf_mod.ROWS} - set(perf["rows"]))
+        if rows_missing:
+            missing.append("perf rows %s" % rows_missing)
+        if perf["misses"]:
+            merged.setdefault("failed_groups", []).append("perf")
     merged["counts"] = tally(merged)
     ok = not missing and not merged.get("failed_groups") and not merged["secrets"]
+    # I10: the groups' exports as one file (what Task 25 commits), only
+    # from a passing run whose every group wrote one.
+    if args.export:
+        export, bad = merge_exports(args.export_files or [])
+        if bad:
+            missing += bad
+            ok = False
+        elif ok:
+            etext = json.dumps(export, sort_keys=True, ensure_ascii=False)
+            if compare.scan(etext, "merged export", fixtures.secret_literals()):
+                missing.append("the merged export failed the secret scan")
+                ok = False
+            else:
+                Path(args.export).write_text(etext + "\n")
     merged["pass"] = ok
     merged["missing"] = missing
     Path(args.report).write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n")
@@ -564,10 +766,15 @@ def main(argv=None):
     ap.add_argument("--go")
     ap.add_argument("--rust")
     ap.add_argument("--group", action="append", choices=scenarios.GROUPS)
+    # Recorded only: the scenarios and their inputs are fixed (no random
+    # choice anywhere); the seed names the run in the report and export.
     ap.add_argument("--seed", default=os.environ.get("MCP_GATE_DIFF_SEED", "1"))
     ap.add_argument("--report")
     ap.add_argument("--export")
     ap.add_argument("--merge", action="store_true")
+    ap.add_argument("--perf", help="--merge: the perf leg's report (required for a pass)")
+    ap.add_argument("--export-file", dest="export_files", action="append",
+                    help="--merge: a group's export (with --export: merged into it)")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("reports", nargs="*")
     args = ap.parse_args(argv)
@@ -583,7 +790,8 @@ def main(argv=None):
         print("mcp-gate-diff: seed %s, mode %s" % (args.seed, args.mode), flush=True)
         return run(args)
     except Exception:
-        traceback.print_exc(limit=8)
+        # A traceback's locals-free text can still quote a value: redacted.
+        sys.stderr.write(fixtures.redact(traceback.format_exc(limit=8)))
         return 2
 
 

@@ -22,8 +22,14 @@ ACCEPT = "application/json, text/event-stream"
 
 class Step:
     def __init__(self, name, request=None, before=None, pin=None, timeout=20.0, stream=None,
-                 linger=0.5, wait=0.0, target="main"):
+                 linger=0.5, wait=0.0, target="main", expect=None, fanout=False):
         self.target = target      # "main" | "log" (the log port)
+        # "allow": Go must allow this step (a flow step); a Go deny there is
+        # a harness failure, never a pass with both sides refusing.
+        self.expect = expect
+        # True: the answer holds a concurrent fan-out whose order Go leaves
+        # unspecified (aggregate lists), compared as an unordered set.
+        self.fanout = fanout
         self.name = name
         self.request = request    # callable(ctx) -> raw bytes (or bytes)
         self.before = before      # callable(ctx)
@@ -154,6 +160,13 @@ def handshake(host, token, version=V2025, prefix=""):
                                           session=lambda ctx: ctx.session_of(prefix + "initialize"),
                                           version=version)),
     ]
+
+
+def allow(steps):
+    """I6: marks each step as one Go must allow (a flow's steps)."""
+    for st in steps:
+        st.expect = "allow"
+    return steps
 
 
 def in_session(host, token, init_step, msg, version=V2025, **kw):
