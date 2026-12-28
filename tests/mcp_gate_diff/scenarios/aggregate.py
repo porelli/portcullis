@@ -23,11 +23,21 @@ C = "gitea/gitea"
 BARE_GOB = "In8DAQEJcGFnZVRva2VuAf-AAAEBAQdMYXN0VUlEAQwAAAAI_4ABA3QxMAA="
 
 
+def agg_handshake(token, prefix):
+    """handshake() on the aggregate. Its initialize lists every eligible
+    upstream for the server's instructions: the same concurrent fan-out as
+    a list (I7), so it is marked fanout (round 5, CI 52241503506: Go's own
+    order of the upstreams' connects varies between runs)."""
+    st = handshake(A, token, prefix=prefix)
+    st[0].fanout = True
+    return st
+
+
 def scenarios():
     out = []
     for who in ("alice", "bob", "carol", "root"):
         tok = who + "_mcp"
-        st = handshake(A, tok, prefix=who + "_")
+        st = agg_handshake(tok, who + "_")
         s = lambda m, tok=tok, who=who: in_session(A, tok, who + "_initialize", m)  # noqa: E731
         # The lists fan out to every eligible upstream at once: their
         # upstream requests, lines and stderr come in no set order (I7).
@@ -48,7 +58,7 @@ def scenarios():
         if must:
             allow(st[:2] + [x for x in st[2:] if x.name[len(who) + 1:] in must])
         out.append(Scenario("aggregate_" + who, "aggregate", st, needs_companions=True))
-    st = handshake(A, "alice_mcp", prefix="x_")
+    st = agg_handshake("alice_mcp", "x_")
     s = lambda m: in_session(A, "alice_mcp", "x_initialize", m)  # noqa: E731
     st += [
         Step("x_tools_grafana_down", s(rpc("tools/list", mid=2)), fanout=True,
@@ -74,7 +84,7 @@ def _big_tools(n, prefix="big"):
 
 
 def _alice_list(prefix):
-    st = handshake(A, "alice_mcp", prefix=prefix)
+    st = agg_handshake("alice_mcp", prefix)
     st.append(Step(prefix + "tools", in_session(A, "alice_mcp", prefix + "initialize", rpc("tools/list", mid=2)),
                    fanout=True, timeout=60))
     return allow(st)

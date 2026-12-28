@@ -500,6 +500,13 @@ class Units(unittest.TestCase):
                       access=('{"decision":"allow","a":2}', '{"decision":"allow","a":1}'))
         self.assertEqual(compare.classify({"fanout": True}, g, r, {})[0], "equal")
         self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
+        # Round 5 (CI 52241503506): the aggregate's initialize fans out
+        # too; every one is marked, the session's other handshake step not.
+        agg = [st for s in scenarios.load(["aggregate"]) for st in s.steps]
+        inits = [st for st in agg if st.name.endswith("_initialize")]
+        self.assertEqual(len(inits), 11)  # alice bob carol root x i p u t v n
+        self.assertTrue(all(st.fanout for st in inits))
+        self.assertFalse(any(st.fanout for st in agg if st.name.endswith("_initialized")))
 
     def test_parallel_answer(self):
         """Round 2: a parallel step compares the outcome multiset and the
