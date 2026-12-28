@@ -115,8 +115,12 @@ def scenarios():
         Step("r1_ok", list_tools("alice_gitea"), expect="allow"),
         Step("r2_unknown", list_tools("alice_gitea_r2")),
         Step("r2_published_within_throttle", list_tools("alice_gitea_r2"), before=jw(kids=["r1", "r2", "e1"])),
-        Step("r2_after_throttle", list_tools("alice_gitea_r2"), before=lambda ctx: time.sleep(8),  # past 5 s, well inside 60 s
-             expect="allow"),
+        # Round 5 (CI 52241503506: both gates refused after 8 s): once a
+        # fetch has succeeded the throttle is refreshEvery, 60 s gate-wide
+        # (keyset.go:25; 5 s only until the first success), counted from
+        # r1_ok's fetch: wait past it.
+        Step("r2_after_throttle", list_tools("alice_gitea_r2"), before=lambda ctx: time.sleep(62),
+             expect="allow", timeout=30),
         Step("fetch_fails_old_set_kept", list_tools("alice_gitea_r2"), before=jw(mode="5xx")),
         Step("r1_still", list_tools("alice_gitea"), expect="allow"),
         Step("bad_set_kept", list_tools("alice_gitea"), before=jw(mode="not_json")),
