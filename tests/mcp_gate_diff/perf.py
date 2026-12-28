@@ -15,9 +15,11 @@ Rows (each side, Go then Rust):
                   and 64 concurrent
   large           a tools/call with an 8 MiB body, a 16 MiB JSON result,
                   100 x 64 KiB SSE events: peak RSS, time to first event
-  budget          6 x 8 MiB POSTs from one person at once, then every
-                  corpus person filling the body budget: peak RSS, the
-                  first 503's time
+  budget          6 x 8 MiB POSTs at once from each of 7 people in gitea's
+                  population (alice, bob, p000..p004 of the perf set) to a
+                  companion that answers after 3 s: ~1008 MiB charged, past
+                  Go's 512 MiB budget and Rust's 896 MiB pool, so the
+                  waiters' 503 is certain: peak RSS, the first 503's time
   aggregate_20x1000
                   alice's aggregate tools/list over 20 more identity_headers
                   companions of 1000 tools each (the grafana resource
@@ -32,9 +34,11 @@ Floor (spec): Rust's peak RSS <= Go's in every row and < 800 MiB in the
 budget row; CPU per request <= 2x Go's (p99 too); first SSE event <= Go's
 + 5 ms. Every answer's status (and the events) must be Go's, and a row
 that failed on either side is a miss too. Each row also has its expected
-outcome on both sides (expected(): verify all 200, large 200 with 101
-events, the aggregate 200 with every clone tool, people every init and
-GET 200), so a row measuring refusals can't pass; the rows run with the
+outcome on both sides (expected(): idle a positive RSS, cheap 200 / 401 /
+403 on every request, verify all 200, large 200 with 101 events, budget
+exactly the statuses {200, 503}, the aggregate 200 with every clone
+tool, people every init and GET 200), so a row measuring the wrong
+outcome can't pass; the rows run with the
 rates raised (perf_limits) and payloads that fit the fixed size limits. Both sides get compose's env
 (GOMEMLIMIT=900MiB). A miss is reported (exit 1), never tuned around.
 
@@ -248,6 +252,21 @@ def row_large(s, fakes):
     return out
 
 
+# The budget row (round 3): BUDGET_PEOPLE x 6 (PerPersonInFlight) allowed
+# 8 MiB POSTs at once, each charging 3 x its body: 42 x ~24 MiB = ~1008
+# MiB, past Go's 512 MiB body budget (21 admitted) and Rust's ruled 896 MiB
+# pool (PORTING "Body capacity": 37 admitted), so on both sides the rest
+# wait. The companion answers after BUDGET_SLOW_S (> the 2 s BudgetWait),
+# so nobody admitted gives bytes back while the others wait: the 503 is
+# certain, and so are the admitted ones' 200 (expected()).
+BUDGET_PEOPLE = ["alice", "bob"] + fixtures.PERF_PEOPLE[:5]
+BUDGET_SLOW_S = 3.0
+
+
+def _budget_token(p):
+    return fixtures.token(p + "_gitea") if p in ("alice", "bob") else fixtures.perf_token(p + "_gitea")
+
+
 def row_budget(s, _):
     big = {"blob": "x" * BLOB}
     first_503 = []
@@ -265,9 +284,11 @@ def row_budget(s, _):
         a = one(token, mid)
         with lock:
             seen.add(status_key(a))
-    ts = [threading.Thread(target=worker, args=("alice_gitea", i)) for i in range(6)]
-    for user in ("bob", "carol", "dave", "root"):
-        ts += [threading.Thread(target=worker, args=("%s_gitea" % user, 100 + i)) for i in range(6)]
+    ts = []
+    for n, p in enumerate(BUDGET_PEOPLE):
+        tok = _budget_token(p)
+        ts += [threading.Thread(target=worker, args=(lambda ctx, tok=tok: "Bearer " + tok, 100 * n + i))
+               for i in range(6)]
     for t in ts:
         t.start()
     for t in ts:
@@ -382,6 +403,9 @@ class _LazyCreds(Scenario):
 
 
 PEOPLE_SCENARIO = _LazyCreds("perf_people", "perf", [], gate=people_gate, needs_companions=True)
+# The budget row: the perf people's gitea credentials, a slow companion.
+BUDGET_SCENARIO = _LazyCreds("perf_budget", "perf", [], gate=people_gate, needs_companions=True, companions={
+    GITEA: {"behaviour": {"list_issues": {"kind": "slow", "seconds": BUDGET_SLOW_S}}}})
 
 
 def _bearer(person, res):
@@ -512,7 +536,8 @@ def row_people(s, _):
 ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("alice_gitea")),
         ("verify_es256", row_verify("alice_gitea_es256")), ("large", row_large), ("budget", row_budget),
         ("aggregate_20x1000", row_aggregate), ("people_200x16", row_people)]
-ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO}
+ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO, "budget": BUDGET_SCENARIO}
+CHEAP_N = 200  # cpu_per_request's n
 DEFAULT_SCENARIO = Scenario("perf", "perf", [], gate=perf_limits, needs_companions=True)
 PEOPLE_N = len(fixtures.PERF_PEOPLE) * 2 * PEOPLE_SESSIONS  # 200 x 2 companions x 16 = 6400
 SSE_100_EVENTS = 101  # the 100 progress events and the result's
@@ -540,7 +565,21 @@ def expected(name, v):
     def want(k, got, exp):
         if got != exp:
             miss.append("%s: expected %s, got %s" % (where(k), json.dumps(exp), json.dumps(got)))
-    if name.startswith("verify_"):
+    if name == "idle":
+        rss = v.get("rss")
+        if not isinstance(rss, int) or isinstance(rss, bool) or rss <= 0:
+            miss.append("%s: expected a positive RSS in bytes, got %s" % (where("rss"), json.dumps(rss)))
+    elif name == "cheap":
+        # Round 3: the metadata GET 200, no token 401, outside the
+        # population 403, every one of the n.
+        for k, code in (("metadata", "200"), ("no_token", "401"), ("population", "403")):
+            want(k + ".codes", (v.get(k) or {}).get("codes"), {code: CHEAP_N})
+    elif name == "budget":
+        # Round 3: the admitted ones' 200 and the waiters' 503, nothing else.
+        want("status_set", v.get("status_set"), ["200", "503"])
+        if not isinstance(v.get("first_503_s"), (int, float)):
+            miss.append("%s: expected a first 503's time, got %s" % (where("first_503_s"), json.dumps(v.get("first_503_s"))))
+    elif name.startswith("verify_"):
         want("codes", v.get("codes"), {"200": 200})
         for c in ("c16", "c64"):
             want(c + ".codes", (v.get(c) or {}).get("codes"), {"200": 640})

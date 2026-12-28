@@ -265,19 +265,21 @@ class FakeGates(unittest.TestCase):
 
     def test_perf_floors(self):
         import perf
-        self.assertEqual(perf.floors("cheap", {"a": {"p99_us": 10}}, {"a": {"p99_us": 20}}), [])
-        self.assertEqual(len(perf.floors("cheap", {"a": {"p99_us": 10}}, {"a": {"p99_us": 21}})), 1)
+        # "row": a name with no expected() outcome, so only the floors count.
+        self.assertEqual(perf.floors("row", {"a": {"p99_us": 10}}, {"a": {"p99_us": 20}}), [])
+        self.assertEqual(len(perf.floors("row", {"a": {"p99_us": 10}}, {"a": {"p99_us": 21}})), 1)
         self.assertEqual(len(perf.floors("idle", {"rss": 5}, {"rss": 6})), 1)
-        self.assertEqual(perf.floors("cheap", {"x": {"first_event_ms": 1.0}}, {"x": {"first_event_ms": 6.0}}), [])
-        self.assertEqual(len(perf.floors("budget", {"peak": 900 << 20}, {"peak": 800 << 20})), 1)
+        self.assertEqual(perf.floors("row", {"x": {"first_event_ms": 1.0}}, {"x": {"first_event_ms": 6.0}}), [])
+        b = {"status_set": ["200", "503"], "first_503_s": 2.0}
+        self.assertEqual(len(perf.floors("budget", dict(b, peak=900 << 20), dict(b, peak=800 << 20))), 1)
         # I8: a side that didn't run, and an answer that isn't Go's, miss.
         self.assertEqual(len(perf.floors("idle", {"rss": 5}, {"error": "boom"})), 1)
         self.assertEqual(len(perf.floors("idle", {}, {"rss": 5})), 1)
-        self.assertEqual(len(perf.floors("cheap", {"a": {"codes": {"200": 200}}}, {"a": {"codes": {"200": 199, "503": 1}}})), 1)
-        self.assertEqual(len(perf.floors("cheap", {"x": {"status": "HTTP/1.1 200 OK"}}, {"x": {"status": "HTTP/1.1 413 x"}})), 1)
-        self.assertEqual(len(perf.floors("budget", {"peak": 9, "status_set": ["200", "503"]},
-                                         {"peak": 9, "status_set": ["200"]})), 1)
-        self.assertEqual(len(perf.floors("cheap", {"a": {"p99_us": 1}}, {"b": 1})), 1)
+        self.assertEqual(len(perf.floors("row", {"a": {"codes": {"200": 200}}}, {"a": {"codes": {"200": 199, "503": 1}}})), 1)
+        self.assertEqual(len(perf.floors("row", {"x": {"status": "HTTP/1.1 200 OK"}}, {"x": {"status": "HTTP/1.1 413 x"}})), 1)
+        # Rust's status set not Go's: the walk's miss and expected()'s.
+        self.assertEqual(len(perf.floors("budget", dict(b, peak=9), dict(b, peak=9, status_set=["200"]))), 2)
+        self.assertEqual(len(perf.floors("row", {"a": {"p99_us": 1}}, {"b": 1})), 1)
         self.assertIn("GOMEMLIMIT", perf.COMPOSE_ENV)
 
     def test_perf_expected(self):
@@ -308,6 +310,31 @@ class FakeGates(unittest.TestCase):
         people = {"init": {"codes": {"200": 6400}}, "get": {"codes": {"200": 6400}}, "list": {"codes": {"200": 400}}}
         self.assertEqual(perf.expected("people_200x16", people), [])
         self.assertEqual(len(perf.expected("people_200x16", dict(people, get={"codes": {"200": 6399, "429": 1}}))), 1)
+        # Round 3: idle, cheap and budget have their own expected outcomes.
+        self.assertEqual(perf.expected("idle", {"rss": 12 << 20}), [])
+        for bad in (0, None, True):
+            self.assertEqual(len(perf.expected("idle", {"rss": bad})), 1, bad)
+        cheap = {"metadata": {"codes": {"200": 200}}, "no_token": {"codes": {"401": 200}},
+                 "population": {"codes": {"403": 200}}}
+        self.assertEqual(perf.expected("cheap", cheap), [])
+        self.assertEqual(len(perf.expected("cheap", dict(cheap, no_token={"codes": {"429": 200}}))), 1)
+        self.assertEqual(len(perf.expected("cheap", dict(cheap, population={"codes": {"403": 199, "200": 1}}))), 1)
+        bothrefuse = dict(cheap, metadata={"codes": {"503": 200}})
+        self.assertEqual(len(perf.floors("cheap", bothrefuse, bothrefuse)), 2)  # one per side
+        budget = {"status_set": ["200", "503"], "first_503_s": 2.01, "peak": 1}
+        self.assertEqual(perf.expected("budget", budget), [])
+        for ss in (["200"], ["503"], ["200", "403", "503"]):
+            self.assertEqual(len(perf.expected("budget", dict(budget, status_set=ss))), 1, ss)
+        self.assertEqual(len(perf.expected("budget", dict(budget, first_503_s=None))), 1)
+        # The budget row charges past both sides' limits, its companion slow
+        # past BudgetWait, every sender in gitea's population.
+        self.assertGreater(len(perf.BUDGET_PEOPLE) * 6 * 3 * perf.BLOB, 896 << 20)
+        self.assertGreaterEqual(perf.BUDGET_SLOW_S, 3.0)
+        bg = perf.BUDGET_SCENARIO.gate_doc()
+        self.assertTrue(set(perf.BUDGET_PEOPLE) <= set(fixtures.resource(bg, "gitea")["population"]))
+        self.assertEqual(perf.BUDGET_SCENARIO.companions["gitea/gitea"]["behaviour"]["list_issues"],
+                         {"kind": "slow", "seconds": perf.BUDGET_SLOW_S})
+        self.assertIs(perf.ROW_SCENARIOS["budget"], perf.BUDGET_SCENARIO)
         # The rows run with the rates raised and payloads inside the fixed
         # size limits.
         g = perf.DEFAULT_SCENARIO.gate_doc()
