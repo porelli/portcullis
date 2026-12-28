@@ -25,8 +25,22 @@ Value rules and ids:
 - Every other status value fault fails as `bad_<key>`, `<key>` being the offending JSON key's own name: keys with the same name share an id (for example `bad_kind`, `bad_state`, `bad_result`, `bad_id`, `bad_detail`). The status's `version` fails as `bad_version`, the same id as a wrong `v`. The check list (ids, set, order) fails as `bad_check_set`.
 - Status strings: `server` per §21.2's rule for the document's `carrier`; `version` `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, ≤ 32; `tz` `^[A-Za-z0-9_+/-]{1,64}$`; `boot_id` 32 lowercase hex; `os.id` `^[a-z0-9._-]{1,32}$`; `os.version_id` `^[0-9A-Za-z._-]{1,32}$`; `os.pretty_name` ≤ 128 printable ASCII; `running_kernel` / `newest_kernel` ≤ 128 printable ASCII or `null`; `fixes[].detail` ≤ 200 or `null`.
 - A kernel `sample` is printable ASCII (0x20–0x7E) plus the redaction mark `…` (U+2026). Its 200 characters count Unicode scalar values, not bytes. So does every string bound in §21 that has no unit ("≤ 200"); bounds in bytes say bytes or KiB.
-- Running-ops `key`: readers check only 1–128 bytes of printable ASCII without spaces. The Hub's `validOpKey` grammar is its writer-side rule, not a reader check. The Hub writes at most 255 ops (when more run it writes 255: the file is not empty, so it reads as running either way), which leaves room for nodeagent's `nodeadm_lock` op within the 256.
+- Running-ops `key`: readers check only 1–128 bytes of printable ASCII without spaces. The Hub's `validOpKey` grammar is its writer-side rule, not a reader check. The Hub writes at most 256 ops (when more run it writes 256: the file is not empty, so it reads as running either way). nodeagent writes only `{"ops": []}` or its one `cluster_busy` op (key `_nodeadm`), from nodeadm's `busy`.
 
 A `last_seq` case means the host's stored settings differ from `doc` in content (`mode`, `window`, `grace_days`, `updates`), so a `seq` ≤ `last_seq` is `seq_not_newer`. These reader rules and ids apply to every reader of every §21 document (hostcare, the Hub, the agent, nodeagent, nodeadm, `./portcullis`), not only to hostcare's input files. The status cases named `reader rules base: …` are the lean primary, worker and kubernetes documents that the raw cases after them change one thing in.
 
-`metrics_golden.prom` is §21.10 rendered from the case `full: primary, every nullable field set but maintenance`, and `metrics_golden_none.prom` from the case `settings source none (never any valid settings)` (no `reboot_mode`, `reboot_grace_seconds`, `reboot_scheduled_timestamp_seconds` or `reboot_postponed` family: they have no samples there). A nodeadm case's `state` is the cluster as nodeadm sees it at `state.now`, and its `node` is the signing node. nodeadm's `running_ops` in a `GET /node/v1/hostcare` answer is `null` when its copy is missing or its `written_at` is older than 10 min or more than 5 min ahead of `state.now`. The vectors don't cover nodeadm dropping a node's last report when the cluster or the node is turned off: that is `GET /v1/hostcare` and the `:9105` metrics, and the cases' `state` holds no stored reports.
+`metrics_golden.prom` is §21.10 rendered from the case `full: primary, every nullable field set but maintenance`, and `metrics_golden_none.prom` from the case `settings source none (never any valid settings)` (no `reboot_mode`, `reboot_grace_seconds`, `reboot_scheduled_timestamp_seconds` or `reboot_postponed` family: they have no samples there). A nodeadm case's `state` is the cluster as nodeadm sees it at `state.now`, and its `node` is the signing node (`null` for the Hub's internal routes). The state's keys:
+
+- `settings`: the cluster's settings, or `null`;
+- `reports`: each node's last report `{reported_at, status}` (a node is `enabled` while it has one);
+- `offs`: each node's off order `{id, actor, at, read}` (`read` once an answer carried it);
+- `last_off`: each node's last off `{actor, at}`;
+- `running_ops`: the Hub's copy `{received_at, doc}`, or `null`;
+- `requests`: the reboot request held for each node;
+- `windows`: the open maintenance windows `{since, until, by: "admin"|"hostcare"}`;
+- `window_log`: host care's windows `{node, on_at, off_at, why}`, oldest first;
+- `op_lock_held`, `db_hold`;
+- `ids`: the ids nodeadm's random source returns, in order (an off order takes the next one; `"*"` gives them to the nodes in name order);
+- `hostcare_sha256`.
+
+A case's `after` holds the new value of every state key the route changes (`ids` aside); a key it doesn't list is unchanged, and `{}` means nothing changes. A refusal's answer is `{"error", "kind"}`: the `kind` is the contract's, the `error` text is the expected one. The node's answer never carries the Hub's running ops: `busy` is `true` while that copy is missing, older than 10 min or more than 5 min ahead of `state.now`, or not empty, while `op_lock_held` or `db_hold`, or while another node holds a window.
