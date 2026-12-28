@@ -1586,3 +1586,82 @@ async fn padded_call(ver: &'static str, page_pad: usize, round_pad: usize, round
     drop(up);
     assert!(!h.decisions("").iter().any(|d| d == "deny:result_budget"));
 }
+
+/// Round 5 (harness CI 52241503506, companion_tool_unknown_id <end>):
+/// Go sends the companion `notifications/cancelled` ("context canceled")
+/// for a tools/call still in flight upstream once the person's side of
+/// it ends. Probe of what Rust sends, for the two ways that side ends:
+/// the person's own cancellation (her client's deadline: it sends
+/// notifications/cancelled to the gate) and her connection closing
+/// mid-call (the harness's case: no notification, the socket gone).
+/// → the cut companion's record after each, per version.
+async fn upstream_after_person_leaves(ver: &str, close_socket: bool) -> Vec<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = cut_companion::start(ver, cut_companion::Shape::Sse).await;
+    let sn = snapshot(
+        |f| support::res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |_| {}).await;
+    let (cs, _) = h.connect("alice", v("2025-11-25")).await;
+    call(&cs, "list_issues", None).await.unwrap();
+    let mut sock = None;
+    if close_socket {
+        let body = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"hang","arguments":{}}}"#;
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: gitea.example.com\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nX-Test-User: alice\r\nAuthorization: Bearer tok\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: {}\r\nContent-Length: {}\r\n\r\n{body}",
+            cs.id(),
+            body.len()
+        );
+        let mut s = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut b = [0u8; 64];
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.read(&mut b)).await;
+        sock = Some(s);
+    } else {
+        let cs2 = cs.clone();
+        tokio::spawn(async move {
+            let _ = cs2
+                .call_tool(
+                    &mcp_gate::mcpsdk::client::Ctx::background()
+                        .with_timeout(Duration::from_millis(1500)),
+                    &mcp_gate::mcpsdk::client::CallToolParams {
+                        name: "hang".to_string(),
+                        ..Default::default()
+                    },
+                )
+                .await;
+        });
+    }
+    assert!(
+        eventually(5, || up.seen().iter().any(|s| s == "POST tools/call hang")).await,
+        "{ver}: the call never reached the companion: {:?}",
+        up.seen()
+    );
+    drop(sock);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    up.seen()
+}
+
+/// As Go: her own cancellation reaches the companion as
+/// `notifications/cancelled` (the gate's handler context ends, so its
+/// upstream call's does); her connection closing cancels nothing, since
+/// go-sdk's streamable handler runs a call on a detached context (only a
+/// 2026-07-28 listen propagates the HTTP request's, streamable_server.rs
+/// `propagate`), so the call keeps running upstream. The harness's
+/// <end> difference is neither: it is SIGTERM (C2, I-B (a), pinned by
+/// tests/shutdown.rs `sigterm_notification_never_sent`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upstream_cancelled_only_when_the_person_cancels() {
+    let mut wrong = Vec::new();
+    for ver in ["2026-07-28", "2025-11-25"] {
+        for close_socket in [false, true] {
+            let seen = upstream_after_person_leaves(ver, close_socket).await;
+            let sent = seen.iter().any(|s| s == "POST notifications/cancelled");
+            if sent == close_socket {
+                wrong.push(format!("{ver} close_socket={close_socket}: {seen:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
