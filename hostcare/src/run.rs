@@ -154,7 +154,8 @@ fn settings_doc(c: &SettingsContent, seq: u64, now: Timestamp) -> Settings {
 /// 5. write the managed files (`0644`, root's), then check their keys'
 ///    effective values ([`Adapter::effective_overrides`], ruling C27);
 /// 6. `systemctl enable --now` the units (unmasked first);
-/// 7. store `settings` with source `cli` in `state.json`.
+/// 7. store `settings` with source `cli` (and, the first time, the
+///    enable time) in `state.json`.
 ///
 /// A failure in steps 4–7 of an enable that wrote `prior.json` restores
 /// the host from it, removes it (and the state dir, when this enable made
@@ -248,8 +249,12 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
                 source: SettingsSource::Cli,
                 content: s.content(),
             });
-            state::save(sys, &dir, &st).map_err(|e| PriorError(format!("step 7: {e}")))?;
         }
+        // The first enable's time (checks' `enabled_at`, ruling C26).
+        if st.enabled_at.is_none() {
+            st.enabled_at = Some(state::Time::at(sys.now()));
+        }
+        state::save(sys, &dir, &st).map_err(|e| PriorError(format!("step 7: {e}")))?;
         Ok(())
     });
     let Err(e) = changed else {
@@ -717,5 +722,94 @@ fn missing_prior(sys: &dyn Sys) -> DisableError {
     DisableError::Failed(format!(
         "{} is missing: hostcare disable has no record to restore {files} from; nothing was changed",
         prior_path()
+    ))
+}
+
+// ---- run and post-boot (Task 12b fills them in) -----------------------------------
+
+/// `run`'s and `post-boot`'s failure: [`RunError::exit_code`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// Exit 1: stderr says what (the status, when written, says which
+    /// step).
+    Failed(String),
+    /// Another `hostcare` holds the run lock (exit 6, nothing changed).
+    Busy,
+}
+
+impl RunError {
+    /// §21.14's exit code.
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            RunError::Failed(_) => 1,
+            RunError::Busy => 6,
+        }
+    }
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RunError::Failed(why) => f.write_str(why),
+            RunError::Busy => LockError::Busy.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// `post-boot --health ok|unhealthy` (kubernetes: nodeagent's own check,
+/// §21.13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    /// `ok`.
+    Ok,
+    /// `unhealthy`.
+    Unhealthy,
+}
+
+impl Health {
+    /// The argument's value, exactly.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Health> {
+        match s {
+            "ok" => Some(Health::Ok),
+            "unhealthy" => Some(Health::Unhealthy),
+            _ => None,
+        }
+    }
+}
+
+fn take_run_lock(sys: &dyn Sys) -> Result<RunLock, RunError> {
+    lock::take(sys).map_err(|e| match e {
+        LockError::Busy => RunError::Busy,
+        e @ LockError::Fs(_) => RunError::Failed(e.to_string()),
+    })
+}
+
+/// `hostcare run` (§21.12 "Every run"). `Ok(Finished)` → exit 0,
+/// `Ok(StepFailed | Stopped)` → exit 1 (the status says which step).
+///
+/// Task 12a: takes the run lock (busy → exit 6), then fails closed
+/// (exit 1, nothing changed) until Task 12b brings the run.
+pub fn run(sys: &dyn Sys, cfg: &Config) -> Result<crate::checks::RunOutcome, RunError> {
+    let _lock = take_run_lock(sys)?;
+    let _ = cfg;
+    Err(RunError::Failed(
+        "hostcare run: this build has no run yet; nothing was checked or changed".to_owned(),
+    ))
+}
+
+/// `hostcare post-boot [--health ok|unhealthy]` (§21.13).
+///
+/// Task 12a: takes the run lock (busy → exit 6), then fails closed
+/// (exit 1, nothing changed, the marker kept for a later run) until
+/// Task 12b brings the check.
+pub fn post_boot(sys: &dyn Sys, cfg: &Config, health: Option<Health>) -> Result<(), RunError> {
+    let _lock = take_run_lock(sys)?;
+    let _ = (cfg, health);
+    Err(RunError::Failed(
+        "hostcare post-boot: this build has no post-boot check yet; nothing was changed".to_owned(),
     ))
 }

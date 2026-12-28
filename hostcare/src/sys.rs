@@ -330,6 +330,19 @@ impl Sys for RealSys {
         std::thread::sleep(d);
     }
 
+    /// `0:0`; in a test-hooks build with a temp root, the test process's
+    /// own ids (so an unprivileged end-to-end test owns its state dir).
+    fn own_ids(&self) -> (u32, u32) {
+        #[cfg(feature = "test-hooks")]
+        if self.root != Path::new("/") {
+            return (
+                rustix::process::geteuid().as_raw(),
+                rustix::process::getegid().as_raw(),
+            );
+        }
+        (0, 0)
+    }
+
     fn mountinfo(&self) -> io::Result<String> {
         // procfs reports a size of 0: read to the end, capped.
         let f = std::fs::File::open("/proc/self/mountinfo")?;

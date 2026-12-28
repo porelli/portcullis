@@ -53,7 +53,8 @@ pub enum OpsState {
 }
 
 /// Where the pending reboot request came from (user ruling U1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RequestOrigin {
     /// `<in>/request.json` (the Hub, the agent, nodeagent): rate-limited.
     File,

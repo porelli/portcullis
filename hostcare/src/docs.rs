@@ -866,7 +866,8 @@ fn unix_user(s: &str) -> bool {
 }
 
 /// §21.3 `actor`: ≤ 64 bytes, `^[a-z0-9._-]+$` or `^cli:<user>$`.
-fn valid_actor(s: &str) -> bool {
+#[must_use]
+pub fn valid_actor(s: &str) -> bool {
     if s.len() > 64 {
         return false;
     }
