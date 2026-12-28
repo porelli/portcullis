@@ -315,13 +315,11 @@ def main() -> int:
         def domains_dns_panel():
             # Settings → Network → Domains: the enrolled domain's DNS panel
             # (contract §12.3): its CAA rows are ok and the CA would issue.
-            # A full load of the Hub page (a goto that only changes the hash
-            # is a same-document navigation with no response), then the
-            # Settings → Network section by its route (#settings/network;
-            # the Settings tab alone opens the section shown last).
-            assert goto_ok(page, HUB + "/"), "admin cannot open the Hub"
-            page.wait_for_function("typeof PortcullisSettingsNav === 'object' && typeof showTab === 'function'", timeout=TIMEOUT_MS)
-            page.evaluate("() => { location.hash = '#settings/network'; }")
+            # The Settings → Network section has its own route (the default
+            # viewport, ≥ 768 px, draws the records as a table).
+            dialogs: list[str] = []
+            page.on("dialog", lambda d: dialogs.append(d.type))  # the context's handler answers it
+            assert goto_ok(page, HUB + "/settings/?section=network"), "admin cannot open the Hub's Network settings"
             page.locator('#settings-network:not([hidden])').wait_for(timeout=TIMEOUT_MS)
             btn = page.locator(f'[data-domain-dns="{EXTRA}"]')
             btn.wait_for(timeout=TIMEOUT_MS)
@@ -335,8 +333,10 @@ def main() -> int:
             for i in range(n):
                 status = rows.nth(i).locator("td").nth(5).inner_text().strip()
                 assert status.startswith("ok"), f"caa row {i}: {rows.nth(i).inner_text()[:300]}"
-            caa = row.locator("[data-dns-caa]").inner_text()
-            assert "would issue: yes" in caa, caa
+            caa = row.locator("[data-dns-caa]")
+            would = caa.locator("dt", has_text="Would issue now").locator("xpath=following-sibling::dd[1]")
+            assert would.inner_text().strip() == "yes", caa.inner_text()[:300]
+            assert not dialogs, f"native dialogs: {dialogs}"
         check("domains_dns_panel: the enrolled domain's DNS panel shows its CAA ok and would issue: yes", domains_dns_panel)
         close(ctx, "admin")
         browser.close()

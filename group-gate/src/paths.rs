@@ -320,7 +320,7 @@ pub fn normalize_path_candidates(raw: &str) -> Result<Vec<String>, PathError> {
 
 /// `SIGNIN_EXACT`.
 pub const SIGNIN_EXACT: [&str; 2] = ["/signin", "/api/me/signin"];
-/// The new UI's Sign-in page (contract §4 "Sign-in paths of the new UI"):
+/// The new UI's Sign-in page (contract §4 "Sign-in paths of the pages"):
 /// the page, its RSC payloads, the two `<head>` scripts and `/api/session`.
 pub const SIGNIN_NEW_UI_EXACT: [&str; 7] = [
     "/signin/",
