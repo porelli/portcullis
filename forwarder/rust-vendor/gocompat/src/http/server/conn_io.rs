@@ -894,12 +894,21 @@ impl ConnIo {
 
 /// `b.extend_from_slice(p)` that never leaves a copy behind: a growth
 /// moves the bytes into a new zeroizing buffer and the old one is zeroed
-/// as it drops.
+/// as it drops. The buffer doubles; a write past the doubling (a whole
+/// large body or event at once) gets its room and [`BUF_SIZE`] more, so
+/// the short write after it (a chunk's end, an event's blank line) fits
+/// instead of copying it all into a buffer twice its size (mcp-gate Task
+/// 22 round 5: a 16 MiB result held 16 + 32 MiB there).
 pub(crate) fn zeroizing_extend(b: &mut Zeroizing<Vec<u8>>, p: &[u8]) {
     let need = b.len().saturating_add(p.len());
     if need > b.capacity() {
-        let mut grown =
-            Zeroizing::new(Vec::with_capacity(need.max(b.capacity().saturating_mul(2))));
+        let doubled = b.capacity().saturating_mul(2);
+        let cap = if need > doubled {
+            need.saturating_add(BUF_SIZE)
+        } else {
+            doubled
+        };
+        let mut grown = Zeroizing::new(Vec::with_capacity(cap));
         grown.extend_from_slice(b);
         grown.extend_from_slice(p);
         *b = grown;
@@ -972,5 +981,36 @@ pub(crate) async fn write_all(
             .await
             .unwrap_or_else(|_| Err(timeout())),
         None => all.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A large write gets its room and a buffer's worth more, so the short
+    /// write after it doesn't grow the buffer again; small writes still
+    /// double. The bytes are the plain concatenation either way.
+    #[test]
+    fn zeroizing_extend_room_after_a_large_write() {
+        let big = vec![b'x'; 1 << 20];
+        let mut b = Zeroizing::new(Vec::with_capacity(BUF_SIZE));
+        zeroizing_extend(&mut b, b"HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(b.capacity(), BUF_SIZE);
+        zeroizing_extend(&mut b, &big);
+        let after_big = b.capacity();
+        assert_eq!(after_big, 19 + big.len() + BUF_SIZE);
+        zeroizing_extend(&mut b, b"\r\n0\r\n\r\n");
+        assert_eq!(b.capacity(), after_big, "the trailer fits");
+        let mut want = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        want.extend_from_slice(&big);
+        want.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(b.as_slice(), want.as_slice());
+
+        let mut s = Zeroizing::new(Vec::with_capacity(8));
+        zeroizing_extend(&mut s, b"12345678");
+        zeroizing_extend(&mut s, b"9");
+        assert_eq!(s.capacity(), 16, "a small write doubles");
+        assert_eq!(s.as_slice(), b"123456789");
     }
 }
