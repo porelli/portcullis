@@ -176,10 +176,10 @@ fn lock_held_is_6_free_fails_closed() {
         assert_eq!(code(&o), 6, "{args:?}: {}", stderr(&o));
     }
     drop(lock);
-    // Until Task 12b: exit 1 with a clear line, nothing changed.
+    // Free, but host care is off (no state dir): exit 1, nothing created.
     let o = h.run("0", &["run"]);
     assert_eq!(code(&o), 1, "{}", stderr(&o));
-    assert!(stderr(&o).contains("nothing was checked or changed"));
+    assert!(stderr(&o).contains("nothing was checked or created"));
     assert!(!h.p("/var/lib/portcullis-hostcare").exists());
 }
 

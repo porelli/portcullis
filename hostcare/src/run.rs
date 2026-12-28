@@ -1,6 +1,7 @@
-//! The subcommands that change the host (contract §21.14). Task 11:
-//! `check-host`'s checks, `enable` (steps 1–7; Task 12 adds step 8, the
-//! one `run`) and `disable`.
+//! The subcommands that change the host (contract §21.14): `check-host`'s
+//! checks, `enable` (steps 1–8, the last one `run`), `disable`, and the
+//! entry points of `run` and `post-boot` (their steps are in
+//! [`crate::runner`]).
 
 use std::fmt;
 use std::path::Path;
@@ -130,7 +131,7 @@ pub fn check_host(sys: &dyn Sys) -> Result<Host, String> {
 
 /// A settings document with `c`'s content (the managed files' content
 /// functions read the document).
-fn settings_doc(c: &SettingsContent, seq: u64, now: Timestamp) -> Settings {
+pub(crate) fn settings_doc(c: &SettingsContent, seq: u64, now: Timestamp) -> Settings {
     Settings {
         v: V1,
         seq,
@@ -258,6 +259,19 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
         Ok(())
     });
     let Err(e) = changed else {
+        // Step 8: one run (under this lock). Host care is on whatever it
+        // finds: a failed run is a warning here (the status says which
+        // step), and the timer runs again within the hour.
+        match crate::runner::run_locked(sys, cfg, crate::runner::Mode::Run) {
+            Ok(crate::checks::RunOutcome::Finished) => {}
+            Ok(crate::checks::RunOutcome::StepFailed(step)) => warn_line(&format!(
+                "the first run's step {step} failed (the status says why); host care is on"
+            )),
+            Ok(crate::checks::RunOutcome::Stopped) => {
+                warn_line("the first run stopped unexpectedly; host care is on")
+            }
+            Err(e) => warn_line(&format!("the first run failed: {e}; host care is on")),
+        }
         return Ok(());
     };
     if !fresh {
@@ -286,6 +300,11 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
             prior_path()
         ))),
     }
+}
+
+fn warn_line(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "hostcare: {text}");
 }
 
 /// Why `enable` refused its settings, from the fault id.
@@ -788,28 +807,18 @@ fn take_run_lock(sys: &dyn Sys) -> Result<RunLock, RunError> {
     })
 }
 
-/// `hostcare run` (§21.12 "Every run"). `Ok(Finished)` → exit 0,
-/// `Ok(StepFailed | Stopped)` → exit 1 (the status says which step).
-///
-/// Task 12a: takes the run lock (busy → exit 6), then fails closed
-/// (exit 1, nothing changed) until Task 12b brings the run.
+/// `hostcare run` (§21.12 "Every run", [`crate::runner`]): the run lock
+/// first (busy → exit 6). `Ok(Finished)` → exit 0, `Ok(StepFailed |
+/// Stopped)` → exit 1 (the status says which step).
 pub fn run(sys: &dyn Sys, cfg: &Config) -> Result<crate::checks::RunOutcome, RunError> {
     let _lock = take_run_lock(sys)?;
-    let _ = cfg;
-    Err(RunError::Failed(
-        "hostcare run: this build has no run yet; nothing was checked or changed".to_owned(),
-    ))
+    crate::runner::run_locked(sys, cfg, crate::runner::Mode::Run)
 }
 
-/// `hostcare post-boot [--health ok|unhealthy]` (§21.13).
-///
-/// Task 12a: takes the run lock (busy → exit 6), then fails closed
-/// (exit 1, nothing changed, the marker kept for a later run) until
-/// Task 12b brings the check.
+/// `hostcare post-boot [--health ok|unhealthy]` (§21.13,
+/// [`crate::runner`]): the run lock first (busy → exit 6). It acts only
+/// when the marker's boot id differs from this boot's; then the status.
 pub fn post_boot(sys: &dyn Sys, cfg: &Config, health: Option<Health>) -> Result<(), RunError> {
     let _lock = take_run_lock(sys)?;
-    let _ = (cfg, health);
-    Err(RunError::Failed(
-        "hostcare post-boot: this build has no post-boot check yet; nothing was changed".to_owned(),
-    ))
+    crate::runner::post_boot_locked(sys, cfg, health)
 }

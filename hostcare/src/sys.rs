@@ -6,7 +6,9 @@
 //! A release build reads no environment at all (§21.14). Under the
 //! `test-hooks` feature only, [`RealSys::new`] reads `HOSTCARE_TEST_ROOT`,
 //! `HOSTCARE_TEST_CLOCK_OFFSET_FILE`, `HOSTCARE_TEST_REBOOT_FILE` and
-//! `HOSTCARE_TEST_EUID`.
+//! `HOSTCARE_TEST_EUID`. With a temp root, commands run from below it
+//! ([`RealSys`]'s `rooted`) and, with a clock offset file, [`Sys::sleep`]
+//! moves the fake clock instead of waiting.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -216,6 +218,30 @@ impl RealSys {
             .unwrap_or(0)
     }
 
+    /// A test root's command (test-hooks): the program (with `as_user`,
+    /// `runuser`) runs from below the root, so a test's fake commands are
+    /// `<root>/usr/bin/…` and `<root>/usr/sbin/runuser`; `runuser` gets
+    /// the host paths as its arguments, as on a host. The working
+    /// directory moves below the root too.
+    #[cfg(feature = "test-hooks")]
+    fn rooted(&self, cmd: &Cmd) -> Cmd {
+        let (prog, args) = cmd.argv();
+        let mut c = cmd.clone();
+        c.prog = std::borrow::Cow::Owned(
+            self.root
+                .join(prog.trim_start_matches('/'))
+                .to_string_lossy()
+                .into_owned(),
+        );
+        c.args = args;
+        c.as_user = None;
+        c.cwd = cmd
+            .cwd
+            .as_ref()
+            .map(|d| self.root.join(d.strip_prefix("/").unwrap_or(d)));
+        c
+    }
+
     fn boot_id_path(&self) -> PathBuf {
         // A test root may carry its own boot id file (post-boot tests flip
         // it); without one, the kernel's. A release build: the kernel's.
@@ -273,6 +299,10 @@ impl Sys for RealSys {
     }
 
     fn run(&self, cmd: &Cmd) -> Result<Output, ExecError> {
+        #[cfg(feature = "test-hooks")]
+        if self.root != Path::new("/") {
+            return exec::run(&self.rooted(cmd));
+        }
         exec::run(cmd)
     }
 
@@ -327,6 +357,16 @@ impl Sys for RealSys {
     }
 
     fn sleep(&self, d: Duration) {
+        // test-hooks with a clock offset file: a fake wait that moves the
+        // clock (post-boot's 15 min pass in an instant).
+        #[cfg(feature = "test-hooks")]
+        if let Some(p) = &self.hooks.clock_offset_file {
+            let secs = i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+            let off = self.clock_offset().saturating_add(secs);
+            if std::fs::write(p, format!("{off}\n")).is_ok() {
+                return;
+            }
+        }
         std::thread::sleep(d);
     }
 

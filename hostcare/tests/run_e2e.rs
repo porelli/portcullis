@@ -1,0 +1,1282 @@
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::field_reassign_with_default
+)]
+
+//! `hostcare run` and `hostcare post-boot` end to end (contract §21.12,
+//! §21.13): the built binary (test-hooks) on a temp root, with
+//! `HOSTCARE_TEST_ROOT`, a clock offset file (post-boot's 30 s waits move
+//! it) and a reboot file. The host's commands are shell scripts written
+//! into `<root>/usr/bin/` and `<root>/usr/sbin/`: `runuser` records its
+//! arguments and plays `./portcullis` and the engine from control files
+//! outside the root.
+//!
+//! The owner checks (`read_input_refuses_wrong_owner`, the lock file's
+//! owner, kubernetes' `writer_uid` 0) need root: they skip otherwise, and
+//! CI runs this file once more under `sudo -E` (job `hostcare-rust`).
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use hostcare::docs::{self, Status};
+use hostcare::kernel::{group_id, Group};
+use hostcare::state::{self, Container, Marker, State, StoredHold, StoredLast, Time};
+
+/// A Sunday, 03:30 UTC: inside the window sun 03:00 + 120 min.
+const T0: &str = "2027-01-03T03:30:00Z";
+const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+const BOOT_HEX: &str = "0123abcd0123456789ab0123456789ab";
+const OTHER_BOOT: &str = "ffffffffffffffffffffffffffffffff";
+
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+fn t(s: &str) -> jiff::Timestamp {
+    docs::parse_time(s).unwrap()
+}
+
+fn fmt(ts: jiff::Timestamp) -> String {
+    docs::format_time(ts)
+}
+
+fn cid(c: char) -> String {
+    std::iter::repeat_n(c, 64).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Carrier {
+    Primary,
+    Worker,
+    Kube,
+}
+
+struct H {
+    tmp: tempfile::TempDir,
+    carrier: Carrier,
+    writer: u32,
+    op_uid: u32,
+    op_gid: u32,
+}
+
+const RUNUSER: &str = r#"#!/bin/sh
+echo "runuser $*" >> "$CTL/runuser.log"
+shift 3
+shift
+while [ $# -gt 0 ]; do case "$1" in -i|*=*) shift ;; *) break ;; esac; done
+prog="$1"; shift
+code() { cat "$CTL/$1" 2>/dev/null || echo 0; }
+case "$prog" in
+  */portcullis)
+    case "$1" in
+      backup) [ -f "$CTL/backup_hook" ] && sh "$CTL/backup_hook"; exit "$(code backup_exit)" ;;
+      status) exit "$(code status_exit)" ;;
+      worker) cat "$CTL/worker_status" 2>/dev/null; exit "$(code status_exit)" ;;
+    esac
+    exit 99 ;;
+  docker|podman)
+    case "$1" in
+      ps) [ -f "$CTL/containers" ] && awk '$4 == "running" { print $1 }' "$CTL/containers"; exit "$(code ps_exit)" ;;
+      inspect)
+        fmt="$3"; shift 3
+        case "$fmt" in
+          *RestartPolicy*)
+            for id in "$@"; do grep "^$id " "$CTL/containers" | cut -d' ' -f1-3; done ;;
+          *State*)
+            line=$(grep "^$1 " "$CTL/containers") || exit 1
+            case "$(echo "$line" | cut -d' ' -f4)" in
+              running) echo "true false " ;;
+              *) echo "false false " ;;
+            esac ;;
+        esac
+        exit 0 ;;
+      start)
+        echo "$2" >> "$CTL/started"
+        sed -i "s/^$2 \(.*\) exited$/$2 \1 running/" "$CTL/containers"
+        exit 0 ;;
+    esac
+    exit 98 ;;
+esac
+exit 97
+"#;
+
+const APT_GET: &str = r#"#!/bin/sh
+echo "apt-get $*" >> "$CTL/calls.log"
+case " $* " in
+  *" -s "*) [ -f "$CTL/apt_pending" ] && cat "$CTL/apt_pending"; exit 0 ;;
+  *" clean "*) exit 0 ;;
+esac
+if [ -f "$CTL/install_bump" ]; then
+  o=$(cat "$CTL/offset"); echo $((o + $(cat "$CTL/install_bump"))) > "$CTL/offset"
+fi
+rm -f "$CTL/apt_pending"
+exit 0
+"#;
+
+impl H {
+    fn new(carrier: Carrier) -> H {
+        let tmp = tempfile::tempdir().unwrap();
+        let (writer, op_uid, op_gid) = if is_root() {
+            (if carrier == Carrier::Kube { 0 } else { 10001 }, 1000, 1000)
+        } else {
+            let me = rustix::process::geteuid().as_raw();
+            (me, me, rustix::process::getegid().as_raw())
+        };
+        let h = H {
+            tmp,
+            carrier,
+            writer,
+            op_uid,
+            op_gid,
+        };
+        fs::create_dir_all(h.ctl()).unwrap();
+        for d in [
+            "run",
+            "var/lib",
+            "etc/portcullis-hostcare",
+            "usr/bin",
+            "usr/sbin",
+            "proc/sys/kernel/random",
+        ] {
+            fs::create_dir_all(h.p(d)).unwrap();
+        }
+        let state_dir = h.p("/var/lib/portcullis-hostcare");
+        fs::create_dir(&state_dir).unwrap();
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/os-release/debian-13"
+            ),
+            h.p("/etc/os-release"),
+        )
+        .unwrap();
+        fs::write(h.p("/proc/sys/kernel/random/boot_id"), format!("{BOOT}\n")).unwrap();
+        fs::write(h.p("/proc/uptime"), "12345.67 100.00\n").unwrap();
+        for d in h.dirs() {
+            fs::create_dir_all(h.p(&d)).unwrap();
+        }
+        fs::create_dir_all(h.p("/srv/portcullis")).unwrap();
+        let cfg = h.config();
+        h.write_mode("/etc/portcullis-hostcare/config.json", &cfg, 0o644);
+        h.fake("/usr/sbin/runuser", RUNUSER);
+        h.fake("/usr/bin/apt-get", APT_GET);
+        h.fake("/usr/bin/dpkg-query", "#!/bin/sh\nexit 1\n");
+        h.fake(
+            "/usr/sbin/needrestart",
+            "#!/bin/sh\necho 'NEEDRESTART-VER: 3.11'\n",
+        );
+        h.fake(
+            "/usr/bin/systemctl",
+            "#!/bin/sh\ncase \"$1\" in show) printf 'Result=success\\nExecMainExitTimestamp=Sun 2027-01-03 01:00:00 UTC\\n' ;; esac\nexit 0\n",
+        );
+        h.fake(
+            "/usr/bin/timedatectl",
+            "#!/bin/sh\necho NTPSynchronized=yes\n",
+        );
+        h.fake("/usr/bin/journalctl", "#!/bin/sh\nexit 0\n");
+        h.set_time(t(T0));
+        h
+    }
+
+    fn p(&self, host: &str) -> PathBuf {
+        self.tmp
+            .path()
+            .join("root")
+            .join(host.trim_start_matches('/'))
+    }
+
+    fn ctl(&self) -> PathBuf {
+        self.tmp.path().join("ctl")
+    }
+
+    fn ctl_file(&self, name: &str) -> PathBuf {
+        self.ctl().join(name)
+    }
+
+    fn set_ctl(&self, name: &str, text: &str) {
+        fs::write(self.ctl_file(name), text).unwrap();
+    }
+
+    fn read_ctl(&self, name: &str) -> String {
+        fs::read_to_string(self.ctl_file(name)).unwrap_or_default()
+    }
+
+    /// `<in>` (and `<out>`) of the carrier.
+    fn in_dir(&self) -> &'static str {
+        match self.carrier {
+            Carrier::Primary => "/srv/portcullis/hostcare-data/hub",
+            Carrier::Worker => "/srv/portcullis/worker-data/hostcare",
+            Carrier::Kube => "/var/lib/portcullis/nodeagent/hostcare",
+        }
+    }
+
+    fn out_dir(&self) -> &'static str {
+        match self.carrier {
+            Carrier::Primary => "/srv/portcullis/hostcare-data/host",
+            Carrier::Worker => "/srv/portcullis/worker-data/hostcare",
+            Carrier::Kube => "/var/lib/portcullis/nodeagent/hostcare",
+        }
+    }
+
+    fn dirs(&self) -> Vec<String> {
+        let mut v = vec![self.in_dir().to_owned(), self.out_dir().to_owned()];
+        if self.carrier == Carrier::Primary {
+            v.push("/srv/portcullis/monitoring/textfile".to_owned());
+        }
+        v
+    }
+
+    fn config(&self) -> String {
+        let op = format!(
+            r#"{{"user": "pc", "uid": {}, "gid": {}, "home": "/home/pc", "runtime_dir": null}}"#,
+            self.op_uid, self.op_gid
+        );
+        match self.carrier {
+            Carrier::Primary => format!(
+                r#"{{"v": 1, "carrier": "primary", "server": "primary", "holds_core": true,
+ "in_dir": "{}", "out_dir": "{}", "textfile_dir": "/srv/portcullis/monitoring/textfile",
+ "writer_uid": {}, "operator": {op}, "checkout": "/srv/portcullis",
+ "lock_file": "/srv/portcullis/.portcullis.lock", "runtime": "docker"}}"#,
+                self.in_dir(),
+                self.out_dir(),
+                self.writer
+            ),
+            Carrier::Worker => format!(
+                r#"{{"v": 1, "carrier": "worker", "server": "w1", "holds_core": false,
+ "in_dir": "{}", "out_dir": "{}", "textfile_dir": null,
+ "writer_uid": {}, "operator": {op}, "checkout": "/srv/portcullis",
+ "lock_file": "/srv/portcullis/.portcullis.lock", "runtime": "docker"}}"#,
+                self.in_dir(),
+                self.out_dir(),
+                self.writer
+            ),
+            Carrier::Kube => format!(
+                r#"{{"v": 1, "carrier": "kubernetes", "server": "node-1", "holds_core": false,
+ "in_dir": "{}", "out_dir": "{}", "textfile_dir": null,
+ "writer_uid": 0, "operator": null, "checkout": null, "lock_file": null,
+ "runtime": "kubernetes"}}"#,
+                self.in_dir(),
+                self.out_dir()
+            ),
+        }
+    }
+
+    fn fake(&self, host: &str, script: &str) {
+        let body = script.replacen(
+            "#!/bin/sh\n",
+            &format!("#!/bin/sh\nCTL='{}'\n", self.ctl().display()),
+            1,
+        );
+        self.write_mode(host, &body, 0o755);
+    }
+
+    fn write_mode(&self, host: &str, text: &str, mode: u32) {
+        let p = self.p(host);
+        fs::write(&p, text).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// An input file in `<in>`, the writer's, `0640`.
+    fn input(&self, name: &str, text: &str) {
+        let host = format!("{}/{name}", self.in_dir());
+        self.write_mode(&host, text, 0o640);
+        if is_root() {
+            std::os::unix::fs::chown(self.p(&host), Some(self.writer), Some(self.writer)).unwrap();
+        }
+    }
+
+    fn offset(&self) -> i64 {
+        self.read_ctl("offset").trim().parse().unwrap_or(0)
+    }
+
+    fn set_time(&self, at: jiff::Timestamp) {
+        let off = at.as_second() - jiff::Timestamp::now().as_second();
+        self.set_ctl("offset", &format!("{off}\n"));
+    }
+
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + self.offset()).unwrap()
+    }
+
+    fn ops_empty(&self) {
+        self.input(
+            "running-ops.json",
+            &format!(
+                r#"{{"v": 1, "written_at": "{}", "ops": []}}"#,
+                fmt(self.now())
+            ),
+        );
+    }
+
+    fn reboot_reason(&self) {
+        fs::write(self.p("/run/reboot-required"), "").unwrap();
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hostcare"));
+        c.args(args)
+            .env_clear()
+            .env("HOSTCARE_TEST_ROOT", self.tmp.path().join("root"))
+            .env("HOSTCARE_TEST_CLOCK_OFFSET_FILE", self.ctl_file("offset"))
+            .env("HOSTCARE_TEST_REBOOT_FILE", self.ctl_file("reboots"))
+            .env("HOSTCARE_TEST_EUID", "0")
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn hc(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().unwrap()
+    }
+
+    fn run(&self) -> Output {
+        let o = self.hc(&["run"]);
+        eprintln!("--- run stderr:\n{}", String::from_utf8_lossy(&o.stderr));
+        o
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.p("/var/lib/portcullis-hostcare/state.json")
+    }
+
+    fn put_state(&self, s: &State) {
+        let p = self.state_path();
+        fs::write(&p, state::to_bytes(s).unwrap()).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn state(&self) -> State {
+        serde_json::from_slice(&fs::read(self.state_path()).unwrap()).unwrap()
+    }
+
+    fn status_bytes(&self) -> Vec<u8> {
+        fs::read(self.p(&format!("{}/status.json", self.out_dir()))).unwrap()
+    }
+
+    fn status(&self) -> Status {
+        docs::decode::<Status>(&self.status_bytes(), self.now()).unwrap()
+    }
+
+    fn reboots(&self) -> usize {
+        self.read_ctl("reboots").lines().count()
+    }
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// Settings stored in the state (source hub): the window sun 03:00 + 120.
+fn with_settings(mode: docs::Mode) -> State {
+    let mut s = State::default();
+    s.settings = Some(docs::StoredSettings {
+        seq: 3,
+        source: docs::SettingsSource::Hub,
+        content: docs::SettingsContent {
+            mode,
+            ..docs::SettingsContent::defaults()
+        },
+    });
+    s.enabled_at = Some(Time::at(t("2026-12-01T00:00:00Z")));
+    s
+}
+
+/// Mode C, announced and pending for 30 days: due in this window.
+fn due_c() -> State {
+    let mut s = with_settings(docs::Mode::C);
+    let long_ago = Time::at(t("2026-12-04T00:00:00Z"));
+    s.announced_at = Some(long_ago);
+    s.announced_mode = Some(docs::Mode::C);
+    s.reasons_seen
+        .insert(docs::RebootReason::RebootRequiredFile, long_ago);
+    s
+}
+
+fn marker(boot: &str, at: jiff::Timestamp, containers: Vec<Container>) -> Marker {
+    Marker {
+        boot_id_before: boot.to_owned(),
+        at: Time::at(at),
+        kind: docs::ScheduledKind::Auto,
+        containers,
+    }
+}
+
+fn pending_last(at: jiff::Timestamp) -> StoredLast {
+    StoredLast {
+        at: Time::at(at),
+        by: docs::LastBy::Hostcare,
+        result: docs::LastResult::Pending,
+        detail: "rebooting (auto)".to_owned(),
+    }
+}
+
+fn postponed(s: &Status) -> Option<(docs::PostponeReason, String)> {
+    s.reboot
+        .postponed
+        .as_ref()
+        .map(|p| (p.reason, p.text.clone()))
+}
+
+/// The due primary of most tests: mode C due now, a fresh empty ops file.
+fn due_primary() -> H {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&due_c());
+    h.reboot_reason();
+    h.ops_empty();
+    h
+}
+
+// ---- the run ---------------------------------------------------------------------------
+
+#[test]
+fn run_reports_only_without_settings() {
+    let h = H::new(Carrier::Primary);
+    h.reboot_reason();
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let s = h.status();
+    assert_eq!(s.settings.source, docs::SettingsSource::None);
+    assert!(s.reboot.required);
+    assert_eq!(h.reboots(), 0);
+    // No fix ran: no apt-get clean, no fixes in the status.
+    assert!(!h.read_ctl("calls.log").contains("clean"));
+    assert!(s.fixes.is_empty());
+    assert!(h.read_ctl("runuser.log").is_empty());
+    // The status is 0644 and host.prom is written on a primary.
+    let meta = fs::metadata(h.p("/srv/portcullis/hostcare-data/host/status.json")).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o644);
+    let prom = fs::read_to_string(h.p("/srv/portcullis/monitoring/textfile/host.prom")).unwrap();
+    assert!(
+        prom.contains("portcullis_host_reboot_required{server=\"primary\"} 1"),
+        "{prom}"
+    );
+    assert_eq!(s.checks[0].text, "the run finished");
+}
+
+#[test]
+fn run_mode_c_reboots_in_window_with_backup() {
+    let h = due_primary();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let log = h.read_ctl("runuser.log");
+    let backup = log
+        .lines()
+        .find(|l| l.ends_with("/srv/portcullis/portcullis backup"))
+        .unwrap_or_else(|| panic!("no backup in {log}"));
+    assert!(
+        backup.starts_with(
+            "runuser -u pc -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pc PORTCULLIS_LOCKED=1 "
+        ),
+        "{backup}"
+    );
+    assert_eq!(h.reboots(), 1);
+    let st = h.state();
+    let m = st.marker.unwrap();
+    assert_eq!(m.boot_id_before, BOOT_HEX);
+    assert_eq!(m.kind, docs::ScheduledKind::Auto);
+    let s = h.status();
+    assert_eq!(s.reboot.last.unwrap().result, docs::LastResult::Pending);
+    assert!(st.last_reboot_at.is_some());
+    // Fixes ran (settings source hub).
+    assert!(h.read_ctl("calls.log").contains("clean"));
+    assert_eq!(s.fixes.len(), 2);
+}
+
+#[test]
+fn backup_failed_postpones() {
+    let h = due_primary();
+    h.set_ctl("backup_exit", "1");
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let s = h.status();
+    assert_eq!(postponed(&s).unwrap().0, docs::PostponeReason::BackupFailed);
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+}
+
+#[test]
+fn stale_ops_postpones() {
+    let h = due_primary();
+    let old = h
+        .now()
+        .checked_sub(jiff::SignedDuration::from_mins(11))
+        .unwrap();
+    h.input(
+        "running-ops.json",
+        &format!(r#"{{"v": 1, "written_at": "{}", "ops": []}}"#, fmt(old)),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::OpsFileStale
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(!h.read_ctl("runuser.log").contains("backup"));
+}
+
+#[test]
+fn cli_lock_held_postpones() {
+    let h = due_primary();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(h.p("/srv/portcullis/.portcullis.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::CliLockHeld
+    );
+    assert_eq!(h.reboots(), 0);
+    drop(lock);
+}
+
+#[test]
+fn ops_started_during_backup_postpones() {
+    let h = due_primary();
+    let ops = h.p(&format!("{}/running-ops.json", h.in_dir()));
+    let chown = if is_root() {
+        format!("chown {w}:{w} '{}'\n", ops.display(), w = h.writer)
+    } else {
+        String::new()
+    };
+    h.set_ctl(
+        "backup_hook",
+        &format!(
+            "cat > '{p}.tmp' <<EOF\n{{\"v\": 1, \"written_at\": \"{now}\", \"ops\": [{{\"op_id\": \"a1b2c3d4e5f60718\", \"op\": \"backup\", \"key\": \"grafana\", \"started_at\": \"{now}\"}}]}}\nEOF\nchmod 0640 '{p}.tmp'\nmv '{p}.tmp' '{p}'\n{chown}",
+            p = ops.display(),
+            now = fmt(h.now()),
+        ),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(h.read_ctl("runuser.log").contains("backup"));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::OperationRunning
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+}
+
+#[test]
+fn marker_records_restart_policy_containers() {
+    let h = due_primary();
+    let (a, b, c, d) = (cid('a'), cid('b'), cid('c'), cid('d'));
+    h.set_ctl(
+        "containers",
+        &format!(
+            "{a} /hub unless-stopped running\n{b} /tmp no running\n{c} /web always running\n{d} /old unless-stopped exited\n"
+        ),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    let m = h.state().marker.unwrap();
+    let names: Vec<&str> = m.containers.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["hub", "web"]);
+    assert!(h
+        .read_ctl("runuser.log")
+        .contains("-u pc -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pc docker ps -q --no-trunc"));
+}
+
+#[test]
+fn container_list_failed_postpones() {
+    let h = due_primary();
+    h.set_ctl("ps_exit", "1");
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::ContainerListFailed
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+}
+
+#[test]
+fn announcement_survives_two_runs() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::A));
+    h.reboot_reason();
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    let first = h.state().announced_at.unwrap();
+    assert_eq!(h.state().announced_mode, Some(docs::Mode::A));
+    h.set_time(
+        h.now()
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap(),
+    );
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.state().announced_at.unwrap(), first);
+    // Announced now: the reboot is a window ≥ 24 h away, nothing today.
+    assert_eq!(h.reboots(), 0);
+    let s = h.status();
+    assert!(s.reboot.scheduled.unwrap().at > first.0);
+}
+
+#[test]
+fn reboot_now_file_outside_window_reboots() {
+    // C7 addendum: 08:30, outside the window, no announcement.
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::C));
+    h.set_time(t("2027-01-03T08:30:00Z"));
+    h.ops_empty();
+    h.input(
+        "request.json",
+        &format!(
+            r#"{{"v": 1, "id": "3f9a0c1d2e4b5a69", "kind": "reboot_now", "at": "{}", "actor": "alice"}}"#,
+            fmt(h.now())
+        ),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(h.read_ctl("runuser.log").contains("portcullis backup"));
+    assert_eq!(h.reboots(), 1);
+    let s = h.status();
+    assert_eq!(s.reboot.request.unwrap().state, docs::RequestState::Done);
+}
+
+#[test]
+fn request_file_acted_once() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    let req = format!(
+        r#"{{"v": 1, "id": "00000000000000aa", "kind": "reboot_now", "at": "{}", "actor": "alice"}}"#,
+        fmt(h.now())
+    );
+    h.input("request.json", &req);
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    // The new boot: post-boot clears the marker.
+    fs::write(
+        h.p("/proc/sys/kernel/random/boot_id"),
+        "ffffffff-ffff-ffff-ffff-ffffffffffff\n",
+    )
+    .unwrap();
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    // A day later the same file is still there: never acted on again.
+    h.set_time(
+        h.now()
+            .checked_add(jiff::SignedDuration::from_hours(25))
+            .unwrap(),
+    );
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    let s = h.status();
+    assert_eq!(s.reboot.request.unwrap().state, docs::RequestState::Done);
+    assert!(h
+        .state()
+        .request_ids
+        .contains(&"00000000000000aa".to_owned()));
+}
+
+#[test]
+fn file_request_waits_rate_limit() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::B);
+    st.last_reboot_at = Some(Time::at(
+        h.now()
+            .checked_sub(jiff::SignedDuration::from_hours(2))
+            .unwrap(),
+    ));
+    h.put_state(&st);
+    h.ops_empty();
+    h.input(
+        "request.json",
+        &format!(
+            r#"{{"v": 1, "id": "00000000000000bb", "kind": "reboot_now", "at": "{}", "actor": "alice"}}"#,
+            fmt(h.now())
+        ),
+    );
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 0);
+    let s = h.status();
+    let (reason, text) = postponed(&s).unwrap();
+    assert_eq!(reason, docs::PostponeReason::RateLimited);
+    assert!(text.contains("24 h"), "{text}");
+    let r = s.reboot.request.unwrap();
+    assert_eq!(r.state, docs::RequestState::Accepted);
+    assert!(r.text.contains("24 h"), "{}", r.text);
+}
+
+#[test]
+fn cli_request_reboots_within_24h() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::B);
+    st.last_reboot_at = Some(Time::at(
+        h.now()
+            .checked_sub(jiff::SignedDuration::from_hours(2))
+            .unwrap(),
+    ));
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    assert!(h.read_ctl("runuser.log").contains("portcullis backup"));
+    let st = h.state();
+    assert!(st.cli_request.is_none());
+    assert_eq!(st.marker.unwrap().kind, docs::ScheduledKind::Requested);
+}
+
+#[test]
+fn status_never_exceeds_64k() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::B);
+    let now = h.now().as_second();
+    let sample: String = "x".repeat(200);
+    for i in 0..500 {
+        let subject = format!("dev{i:03}-{}", "y".repeat(50));
+        st.groups.push(Group {
+            id: group_id(docs::KernelCategory::IoError, &subject, None),
+            category: docs::KernelCategory::IoError,
+            subject,
+            container_id: None,
+            count: 3,
+            first_at: now - 3600 - i,
+            last_at: now - i,
+            sample: sample.clone(),
+            recent: Vec::new(),
+            peak: 0,
+            first_reading: false,
+        });
+    }
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let bytes = h.status_bytes();
+    assert!(bytes.len() <= 65_536, "{}", bytes.len());
+    let s = h.status();
+    assert!(s.kernel.groups.len() <= 50);
+    assert!(s.kernel.dropped >= 450);
+}
+
+#[test]
+fn run_missing_in_dir_creates_nothing() {
+    let h = H::new(Carrier::Primary);
+    fs::remove_dir(h.p(h.in_dir())).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1);
+    assert!(err(&o).contains(h.in_dir()), "{}", err(&o));
+    assert!(!h.p(h.in_dir()).exists());
+    assert!(!h
+        .p("/srv/portcullis/hostcare-data/host/status.json")
+        .exists());
+    assert!(!h.state_path().exists());
+    // Off (no state dir): nothing created either.
+    let h = H::new(Carrier::Primary);
+    fs::remove_dir(h.p("/var/lib/portcullis-hostcare")).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1);
+    assert!(!h.p("/var/lib/portcullis-hostcare").exists());
+    assert!(!h
+        .p("/srv/portcullis/hostcare-data/host/status.json")
+        .exists());
+}
+
+#[test]
+fn exit_codes() {
+    let h = H::new(Carrier::Primary);
+    h.ops_empty();
+    let mut c = h.cmd(&["run"]);
+    c.env("HOSTCARE_TEST_EUID", "1000");
+    assert_eq!(code(&c.output().unwrap()), 4);
+    assert_eq!(code(&h.hc(&["run", "--bogus"])), 2);
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(h.p("/run/portcullis-hostcare.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    assert_eq!(code(&h.run()), 6);
+    assert_eq!(code(&h.hc(&["post-boot"])), 6);
+    drop(lock);
+    assert_eq!(code(&h.run()), 0);
+    h.write_mode("/etc/portcullis-hostcare/config.json", "{\"v\": 1}", 0o644);
+    assert_eq!(code(&h.run()), 5);
+}
+
+// ---- post-boot -------------------------------------------------------------------------
+
+fn rebooted(h: &H, containers: Vec<Container>) {
+    let mut st = with_settings(docs::Mode::C);
+    let at = h
+        .now()
+        .checked_sub(jiff::SignedDuration::from_mins(5))
+        .unwrap();
+    st.marker = Some(marker(OTHER_BOOT, at, containers));
+    st.last = Some(pending_last(at));
+    st.last_reboot_at = Some(Time::at(at));
+    h.put_state(&st);
+    h.ops_empty();
+}
+
+#[test]
+fn post_boot_healthy_clears_marker() {
+    let h = H::new(Carrier::Primary);
+    rebooted(&h, Vec::new());
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let st = h.state();
+    assert!(st.marker.is_none());
+    assert!(st.hold.is_none());
+    let last = st.last.unwrap();
+    assert_eq!(last.result, docs::LastResult::Healthy);
+    assert!(h
+        .read_ctl("runuser.log")
+        .contains("-u pc -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pc /srv/portcullis/portcullis status --json"));
+    assert_eq!(
+        h.status().reboot.last.unwrap().result,
+        docs::LastResult::Healthy
+    );
+}
+
+#[test]
+fn post_boot_unhealthy_sets_hold() {
+    let h = H::new(Carrier::Primary);
+    rebooted(&h, Vec::new());
+    h.set_ctl("status_exit", "1");
+    let before = h.offset();
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    // 15 fake minutes of 30 s polls.
+    assert!(h.offset() - before >= 15 * 60, "{}", h.offset() - before);
+    let polls = h
+        .read_ctl("runuser.log")
+        .lines()
+        .filter(|l| l.ends_with("status --json"))
+        .count();
+    assert!(polls >= 30, "{polls}");
+    let st = h.state();
+    assert!(st.marker.is_none());
+    let hold = st.hold.unwrap();
+    assert!(
+        hold.why.contains("./portcullis status exited 1"),
+        "{}",
+        hold.why
+    );
+    assert_eq!(st.last.unwrap().result, docs::LastResult::Unhealthy);
+    // The hold blocks every reboot, requests too.
+    assert!(h.status().reboot.hold.is_some());
+}
+
+#[test]
+fn post_boot_starts_exited_recorded_container() {
+    let h = H::new(Carrier::Primary);
+    let a = cid('a');
+    h.set_ctl("containers", &format!("{a} /hub unless-stopped exited\n"));
+    rebooted(
+        &h,
+        vec![Container {
+            id: a.clone(),
+            name: "hub".to_owned(),
+        }],
+    );
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.read_ctl("started").trim(), a);
+    let st = h.state();
+    let last = st.last.unwrap();
+    assert_eq!(last.result, docs::LastResult::Healthy);
+    assert!(last.detail.contains("hub"), "{}", last.detail);
+    assert!(st.hold.is_none());
+}
+
+#[test]
+fn post_boot_recorded_container_still_down_sets_hold() {
+    let h = H::new(Carrier::Primary);
+    let (a, b) = (cid('a'), cid('b'));
+    // `broken`: a start doesn't bring it up; b is gone.
+    h.set_ctl("containers", &format!("{a} /hub unless-stopped broken\n"));
+    rebooted(
+        &h,
+        vec![
+            Container {
+                id: a.clone(),
+                name: "hub".to_owned(),
+            },
+            Container {
+                id: b,
+                name: "gone".to_owned(),
+            },
+        ],
+    );
+    h.set_ctl("status_exit", "1");
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    // Started once only.
+    assert_eq!(h.read_ctl("started").lines().count(), 1);
+    let st = h.state();
+    let why = st.hold.unwrap().why;
+    // The containers first, then the status command.
+    assert!(why.contains("hub, gone"), "{why}");
+    assert!(
+        why.find("hub").unwrap() < why.find("status").unwrap(),
+        "{why}"
+    );
+    assert!(st.last.unwrap().detail.contains("started: hub"));
+}
+
+#[test]
+fn post_boot_never_starts_unrecorded_container() {
+    let h = H::new(Carrier::Primary);
+    let (a, e) = (cid('a'), cid('e'));
+    h.set_ctl(
+        "containers",
+        &format!("{a} /hub unless-stopped running\n{e} /other no exited\n"),
+    );
+    rebooted(
+        &h,
+        vec![Container {
+            id: a,
+            name: "hub".to_owned(),
+        }],
+    );
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(h.read_ctl("started").is_empty());
+    assert!(!h.read_ctl("runuser.log").contains(&format!("start {e}")));
+    assert_eq!(h.state().last.unwrap().result, docs::LastResult::Healthy);
+}
+
+#[test]
+fn post_boot_worker_runs_worker_status_as_operator() {
+    let h = H::new(Carrier::Worker);
+    rebooted(&h, Vec::new());
+    h.set_ctl(
+        "worker_status",
+        r#"{"agent":{"state":"ready"},"problem":false}"#,
+    );
+    let o = h.hc(&["post-boot"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let log = h.read_ctl("runuser.log");
+    assert!(
+        log.contains("runuser -u pc -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pc /srv/portcullis/portcullis worker status --json"),
+        "{log}"
+    );
+    assert_eq!(h.state().last.unwrap().result, docs::LastResult::Healthy);
+    // Not ready → unhealthy.
+    let h = H::new(Carrier::Worker);
+    rebooted(&h, Vec::new());
+    h.set_ctl("worker_status", r#"{"agent":{"state":"enrolling"}}"#);
+    assert_eq!(code(&h.hc(&["post-boot"])), 0);
+    assert!(h.state().hold.unwrap().why.contains("agent isn't ready"));
+}
+
+#[test]
+fn marker_without_post_boot_handled_by_run() {
+    let h = H::new(Carrier::Primary);
+    rebooted(&h, Vec::new());
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let st = h.state();
+    assert!(st.marker.is_none());
+    assert_eq!(st.last.unwrap().result, docs::LastResult::Healthy);
+}
+
+#[test]
+fn reboot_did_not_happen_after_1h() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::C);
+    let at = h
+        .now()
+        .checked_sub(jiff::SignedDuration::from_hours(2))
+        .unwrap();
+    st.marker = Some(marker(BOOT_HEX, at, Vec::new()));
+    st.last = Some(pending_last(at));
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let s = h.status();
+    let (reason, text) = postponed(&s).unwrap();
+    assert_eq!(reason, docs::PostponeReason::RebootMissed);
+    assert_eq!(text, "the reboot did not happen");
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+    // Within the hour the run waits (no second reboot, no postponement).
+    let h = H::new(Carrier::Primary);
+    let mut st = due_c();
+    let at = h
+        .now()
+        .checked_sub(jiff::SignedDuration::from_mins(10))
+        .unwrap();
+    st.marker = Some(marker(BOOT_HEX, at, Vec::new()));
+    h.put_state(&st);
+    h.reboot_reason();
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_some());
+}
+
+#[test]
+fn clear_hold_records_actor() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::C);
+    let at = h
+        .now()
+        .checked_sub(jiff::SignedDuration::from_hours(3))
+        .unwrap();
+    st.hold = Some(StoredHold {
+        since: Time::at(at),
+        why: "after the reboot not running or not healthy: hub".to_owned(),
+    });
+    st.last = Some(StoredLast {
+        result: docs::LastResult::Unhealthy,
+        ..pending_last(at)
+    });
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.hc(&["clear-hold", "--actor", "alice"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(code(&h.run()), 0);
+    let s = h.status();
+    assert!(s.reboot.hold.is_none());
+    assert!(s
+        .reboot
+        .last
+        .unwrap()
+        .detail
+        .starts_with("hold cleared by alice at "));
+}
+
+// ---- root only: owners, kubernetes -------------------------------------------------------
+
+macro_rules! root_only {
+    () => {
+        if !is_root() {
+            eprintln!("skipped: needs root (CI runs it under sudo -E)");
+            return;
+        }
+    };
+}
+
+#[test]
+fn read_input_refuses_wrong_owner() {
+    root_only!();
+    let h = H::new(Carrier::Primary);
+    h.ops_empty();
+    h.input(
+        "settings.json",
+        r#"{"v": 1, "seq": 9, "mode": "A", "window": {"days": ["sun"], "start": "03:00", "minutes": 120}, "grace_days": 14, "updates": "security", "written_at": "2027-01-01T00:00:00Z", "actor": "alice"}"#,
+    );
+    std::os::unix::fs::chown(
+        h.p(&format!("{}/settings.json", h.in_dir())),
+        Some(4242),
+        Some(4242),
+    )
+    .unwrap();
+    assert_eq!(code(&h.run()), 0);
+    let s = h.status();
+    assert_eq!(s.settings.source, docs::SettingsSource::None);
+    assert_eq!(s.settings.refused.unwrap().why, docs::RefusedWhy::Owner);
+    // The writer's own file is applied.
+    std::os::unix::fs::chown(
+        h.p(&format!("{}/settings.json", h.in_dir())),
+        Some(h.writer),
+        Some(h.writer),
+    )
+    .unwrap();
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    let s = h.status();
+    assert_eq!(s.settings.source, docs::SettingsSource::Hub);
+    assert_eq!(s.settings.seq, Some(9));
+}
+
+#[test]
+fn lock_file_created_and_chowned() {
+    root_only!();
+    let h = due_primary();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    let meta = fs::symlink_metadata(h.p("/srv/portcullis/.portcullis.lock")).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!((meta.uid(), meta.gid()), (1000, 1000));
+    assert_eq!(meta.permissions().mode() & 0o777, 0o644);
+}
+
+#[test]
+fn lock_file_existing_never_chowned() {
+    root_only!();
+    let h = due_primary();
+    let lock = h.p("/srv/portcullis/.portcullis.lock");
+    fs::write(&lock, "").unwrap();
+    std::os::unix::fs::chown(&lock, Some(4242), Some(4242)).unwrap();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    let meta = fs::metadata(&lock).unwrap();
+    assert_eq!((meta.uid(), meta.gid()), (4242, 4242));
+    // A symlinked lock file is refused (counted as held), its target untouched.
+    let h = due_primary();
+    let target = h.tmp.path().join("elsewhere");
+    fs::write(&target, "").unwrap();
+    std::os::unix::fs::chown(&target, Some(4343), Some(4343)).unwrap();
+    std::os::unix::fs::symlink(&target, h.p("/srv/portcullis/.portcullis.lock")).unwrap();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 0);
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::CliLockHeld
+    );
+    assert_eq!(fs::metadata(&target).unwrap().uid(), 4343);
+}
+
+/// A kubernetes node due under mode A (announced two days ago).
+fn due_kube() -> H {
+    let h = H::new(Carrier::Kube);
+    let mut st = with_settings(docs::Mode::A);
+    let ago = Time::at(t("2027-01-01T00:00:00Z"));
+    st.announced_at = Some(ago);
+    st.announced_mode = Some(docs::Mode::A);
+    h.put_state(&st);
+    h.reboot_reason();
+    h.ops_empty();
+    h
+}
+
+fn grant(h: &H, until_mins: i64) {
+    let until = h
+        .now()
+        .checked_add(jiff::SignedDuration::from_mins(until_mins))
+        .unwrap();
+    h.input(
+        "maintenance.json",
+        &format!(
+            r#"{{"v": 1, "state": "granted", "until": "{}", "why": null, "at": "{}", "solo": false}}"#,
+            fmt(until),
+            fmt(h.now())
+        ),
+    );
+    fs::set_permissions(
+        h.p(&format!("{}/maintenance.json", h.in_dir())),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+}
+
+#[test]
+fn kubernetes_wants_then_reboots_on_grant() {
+    root_only!();
+    let h = due_kube();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let s = h.status();
+    assert_eq!(s.maintenance.unwrap().state, docs::MaintenanceState::Wanted);
+    assert_eq!(h.reboots(), 0);
+    grant(&h, 60);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    let m = h.state().marker.unwrap();
+    assert!(m.containers.is_empty());
+    assert_eq!(
+        h.status().maintenance.unwrap().state,
+        docs::MaintenanceState::Granted
+    );
+    // Never the operator's code on a node without one.
+    assert!(h.read_ctl("runuser.log").is_empty());
+    // post-boot on kubernetes takes nodeagent's verdict.
+    fs::write(
+        h.p("/proc/sys/kernel/random/boot_id"),
+        "ffffffff-ffff-ffff-ffff-ffffffffffff\n",
+    )
+    .unwrap();
+    assert_eq!(code(&h.hc(&["post-boot"])), 1);
+    let o = h.hc(&["post-boot", "--health", "ok"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.state().last.unwrap().result, docs::LastResult::Healthy);
+}
+
+#[test]
+fn kubernetes_grant_expired_before_marker() {
+    root_only!();
+    let h = due_kube();
+    // A runtime package pending: its install moves the clock 5 min,
+    // past the grant's `until` (2 min).
+    h.set_ctl(
+        "apt_pending",
+        "Inst docker-ce [5:29.10.0-1~debian.13~trixie] (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])\n",
+    );
+    h.set_ctl("install_bump", "300");
+    grant(&h, 2);
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(h.read_ctl("calls.log").contains("docker-ce"));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::MaintenanceRefused
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+}
+
+#[test]
+fn cluster_busy_op_postpones_nodeadm_busy() {
+    root_only!();
+    let h = due_kube();
+    let busy = |extra: &str| {
+        format!(
+            r#"{{"v": 1, "written_at": "{now}", "ops": [{{"op_id": "0000000000000000", "op": "cluster_busy", "key": "_nodeadm", "started_at": "{now}"}}{extra}]}}"#,
+            now = fmt(h.now())
+        )
+    };
+    h.input("running-ops.json", &busy(""));
+    grant(&h, 60);
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::NodeadmBusy
+    );
+    assert_eq!(h.reboots(), 0);
+    // Any other op is operation_running.
+    let other = format!(
+        r#", {{"op_id": "a1b2c3d4e5f60718", "op": "backup", "key": "x", "started_at": "{}"}}"#,
+        fmt(h.now())
+    );
+    h.input("running-ops.json", &busy(&other));
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::OperationRunning
+    );
+    assert_eq!(h.reboots(), 0);
+}
+
+#[test]
+fn paths_are_rooted() {
+    // The harness itself: the fake root has no host path in it.
+    let h = H::new(Carrier::Primary);
+    assert!(h.p("/usr/sbin/runuser").starts_with(h.tmp.path()));
+    assert!(Path::new(env!("CARGO_BIN_EXE_hostcare")).is_file());
+}

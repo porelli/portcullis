@@ -905,6 +905,13 @@ jobs:
         run: docker build -t portcullis-hostcare:test .
       - name: The image is the two static binaries alone (root 0555), and they run
         run: bash .github/ci/hostcare-image.sh portcullis-hostcare:test
+      # The e2e tests' owner checks (read_input's owner refusal, the CLI
+      # lock's fchown) need root; the step above ran them as the runner's
+      # user, where they skip. Its own target dir: nothing root-owned is left
+      # in hostcare/target.
+      - name: Owner checks as root (tests/run_e2e.rs)
+        working-directory: hostcare
+        run: sudo -E env "PATH=$PATH" CARGO_TARGET_DIR="$RUNNER_TEMP/hostcare-root-target" cargo test --locked --features test-hooks --test run_e2e
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
