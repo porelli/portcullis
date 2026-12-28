@@ -66,6 +66,11 @@ pub enum FsError {
     NotDir,
     /// It doesn't exist.
     Missing,
+    /// A symlink (never followed) or not a regular file, where a file was
+    /// read ([`read_small`]).
+    NotRegular,
+    /// More bytes than the reader's cap ([`read_small`]).
+    TooLarge,
     /// Any other failure: the operation and the OS error.
     Io(&'static str, io::Error),
 }
@@ -89,6 +94,8 @@ impl fmt::Display for FsError {
             FsError::BadMode => f.write_str("bad file mode"),
             FsError::NotDir => f.write_str("a symlink or not a directory"),
             FsError::Missing => f.write_str("missing"),
+            FsError::NotRegular => f.write_str("a symlink or not a regular file"),
+            FsError::TooLarge => f.write_str("larger than its cap"),
             FsError::Io(op, e) => write!(f, "{op}: {e}"),
         }
     }
@@ -359,6 +366,61 @@ pub fn list(dir: &Dir) -> Result<Vec<String>, FsError> {
     }
     names.sort();
     Ok(names)
+}
+
+/// The names in `dir` that are UTF-8 (without `.` and `..`), sorted by
+/// byte; any other name is skipped, not refused (a directory the kernel
+/// fills, such as `/sys/fs/ext4`, where one odd name must not hide the
+/// rest). Nothing is opened or followed.
+pub fn list_utf8(dir: &Dir) -> Result<Vec<String>, FsError> {
+    let entries =
+        rustix::fs::Dir::read_from(&dir.fd).map_err(|e| FsError::from_errno("list", e))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| FsError::Io("list", io::Error::from(e)))?;
+        if let Ok(name) = entry.file_name().to_str() {
+            if name != "." && name != ".." {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Reads the small file `name` in `dir` whole: opened with
+/// `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY` (a symlink is refused, a
+/// fifo can't hang it), a regular file by `fstat`, at most `cap` bytes
+/// (`cap + 1` are read; more refuses it). The size `fstat` reports isn't
+/// used: sysfs files report a page whatever they hold. No owner or mode
+/// check: for files the kernel serves (sysfs), not input files
+/// ([`read_input`]).
+pub fn read_small(dir: &Dir, name: &str, cap: usize) -> Result<Vec<u8>, FsError> {
+    check_name(name)?;
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let fd = match openat(&dir.fd, name, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Err(FsError::Missing),
+        Err(Errno::LOOP) => return Err(FsError::NotRegular),
+        Err(e) => return Err(FsError::Io("open", io::Error::from(e))),
+    };
+    let file = File::from(fd);
+    let meta = file.metadata().map_err(|e| FsError::Io("stat", e))?;
+    if !meta.file_type().is_file() {
+        return Err(FsError::NotRegular);
+    }
+    let limit = u64::try_from(cap)
+        .map_err(|_| FsError::TooLarge)?
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|e| FsError::Io("read", e))?;
+    if bytes.len() > cap {
+        return Err(FsError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -666,5 +728,45 @@ mod tests {
         ] {
             assert!(crate::docs::RefusedWhy::parse(w).is_some(), "{w}");
         }
+    }
+
+    #[test]
+    fn read_small_and_list_utf8() {
+        let (t, sys) = setup();
+        let d = open_dir(&sys, Path::new("/in")).unwrap();
+        fs::write(t.path().join("in/count"), "3\n").unwrap();
+        fs::write(t.path().join("in/big"), "x".repeat(40)).unwrap();
+        symlink("count", t.path().join("in/link")).unwrap();
+        fs::create_dir(t.path().join("in/sub")).unwrap();
+        assert_eq!(read_small(&d, "count", 16).unwrap(), b"3\n");
+        // More than the cap: refused, never cut.
+        assert!(matches!(read_small(&d, "big", 16), Err(FsError::TooLarge)));
+        assert_eq!(read_small(&d, "big", 40).unwrap().len(), 40);
+        assert!(matches!(
+            read_small(&d, "link", 16),
+            Err(FsError::NotRegular)
+        ));
+        assert!(matches!(
+            read_small(&d, "sub", 16),
+            Err(FsError::NotRegular)
+        ));
+        assert!(matches!(read_small(&d, "nope", 16), Err(FsError::Missing)));
+        assert!(matches!(read_small(&d, "..", 16), Err(FsError::BadPath)));
+        assert_eq!(
+            list_utf8(&d).unwrap(),
+            ["big", "count", "link", "settings.json", "sub"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn list_utf8_skips_names_that_are_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let (t, sys) = setup();
+        fs::write(t.path().join("in").join(OsStr::from_bytes(b"bad\xff")), "").unwrap();
+        let d = open_dir(&sys, Path::new("/in")).unwrap();
+        assert!(matches!(list(&d), Err(FsError::BadPath)));
+        assert_eq!(list_utf8(&d).unwrap(), ["settings.json"]);
     }
 }

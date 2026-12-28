@@ -21,10 +21,18 @@
 //! it at, kernel facility only, and hardened against the text a process
 //! controls (its comm, a file name, a cgroup name, a netfilter log
 //! prefix; see the classifying section, with its residuals). OOM container
-//! ids come only from this host's engine's own cgroup shape ([`Engine`]). A line no pattern knows is ignored, whatever
-//! its priority. The OOM summary (`oom-kill:…task_memcg=…`) gives the
-//! container id; its "Killed process" line follows it and they count as
-//! one kill ([`merge`]).
+//! ids come only from this host's engine's own cgroup shape ([`Engine`]).
+//! A line no pattern knows is ignored, whatever its priority. The OOM
+//! summary (`oom-kill:…task_memcg=…`) gives the container id; its "Killed
+//! process" line follows it and they count as one kill ([`merge`]).
+//!
+//! **ext4's counter** (ruling C22). An EXT4 error line counts only when
+//! its device's `/sys/fs/ext4/<dev>/errors_count` ([`read_ext4`], through
+//! [`safefs`]) rose past the recorded value ([`Ext4Seen`], kept in the
+//! state like [`JournalPos`]: Task 12 persists it), and a rise that no
+//! line explains is counted by itself: process or netfilter text can
+//! neither forge nor hide an ext4 error. An unreadable counter or sysfs
+//! classifies no EXT4 error, makes up nothing and leaves the record alone.
 //!
 //! **Groups.** One per `(category, subject, container_id)`, id = the first
 //! 16 hex of sha256(category ‖ 0 ‖ subject ‖ 0 ‖ container id or ""),
@@ -33,7 +41,9 @@
 //! in `dropped`). The sample is the newest line, redacted
 //! ([`docs::redact_sample`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -45,6 +55,7 @@ use sha2::{Digest, Sha256};
 
 use crate::docs::{self, KernelCategory, Severity};
 use crate::exec::{Cmd, ExecError};
+use crate::safefs::{self, Probe};
 use crate::sys::Sys;
 
 /// journalctl (merged `/usr` on every supported release).
@@ -76,6 +87,19 @@ pub const STATE_CAP: usize = 500;
 pub const SUBJECT_MAX: usize = 64;
 /// Segfaults of one process within 24 h that make a warning.
 pub const SEGFAULT_WARNING: usize = 5;
+/// ext4's per-filesystem sysfs directories (`/sys/fs/ext4/<dev>`).
+pub const EXT4_SYSFS: &str = "/sys/fs/ext4";
+/// The block devices (`/sys/class/block/<dev>`, symlinks: probed only).
+pub const BLOCK_CLASS: &str = "/sys/class/block";
+/// The counter: ext4's superblock `s_error_count` (fs/ext4/sysfs.c
+/// `EXT4_RO_ATTR_ES_UI(errors_count, s_error_count)`, a `__le32`).
+pub const ERRORS_COUNT: &str = "errors_count";
+/// Bytes read from a counter file ("4294967295\n" is 11).
+pub const COUNT_CAP: usize = 16;
+/// Devices in the recorded [`Ext4Seen`] map.
+pub const EXT4_SEEN_CAP: usize = 256;
+/// The subject of a process with an empty name (`prctl(PR_SET_NAME, "")`).
+pub const NO_NAME: &str = "(no name)";
 
 const DAY: i64 = 86_400;
 
@@ -108,6 +132,108 @@ pub struct JournalPos {
     /// The newest entry's `__REALTIME_TIMESTAMP` (the retry's start when
     /// the cursor is refused).
     pub last_realtime_us: Option<u64>,
+}
+
+/// ext4's error counters this run ([`read_ext4`]): every safe-named block
+/// device in [`EXT4_SYSFS`], `None` where its counter is missing,
+/// unreadable, malformed or over `u32` (ruling C22). Not `listed` (the
+/// default) when a directory couldn't be read: then no EXT4 error line is
+/// classified, no event is made up and the record isn't changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ext4Counters {
+    listed: bool,
+    counts: BTreeMap<String, Option<u64>>,
+}
+
+/// The recorded counters (kept in the state, §21.8, like [`JournalPos`];
+/// Task 12 persists it): device → `errors_count` at the last run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ext4Seen {
+    /// Device → its last read `errors_count`.
+    pub errors_count: BTreeMap<String, u64>,
+}
+
+/// What an EXT4 error line is corroborated against: this run's counters
+/// and the record.
+#[derive(Debug, Clone, Copy)]
+pub struct Ext4<'a> {
+    /// This run's counters.
+    pub counters: &'a Ext4Counters,
+    /// The record (before this run).
+    pub seen: &'a Ext4Seen,
+}
+
+impl Ext4<'_> {
+    /// `(recorded, now)` when `dev`'s counter is known and rose past its
+    /// record (nothing recorded: 0, so a first reading needs ≥ 1).
+    fn rose(&self, dev: &str) -> Option<(u64, u64)> {
+        if !self.counters.listed {
+            return None;
+        }
+        let now = (*self.counters.counts.get(dev)?)?;
+        let before = self.seen.errors_count.get(dev).copied().unwrap_or(0);
+        (now > before).then_some((before, now))
+    }
+}
+
+/// A block device name as ext4 names its sysfs directory (`sb->s_id`):
+/// `[A-Za-z0-9._-]{1,32}`, not `.` or `..`.
+fn safe_dev(d: &[u8]) -> bool {
+    (1..=32).contains(&d.len())
+        && d != b"."
+        && d != b".."
+        && d.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// A counter file: decimal digits (at most 10), an optional newline, at
+/// most `u32::MAX`.
+fn parse_count(b: &[u8]) -> Option<u64> {
+    let d = b.strip_suffix(b"\n").unwrap_or(b);
+    if d.is_empty() || d.len() > 10 || !d.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n: u64 = std::str::from_utf8(d).ok()?.parse().ok()?;
+    (n <= u64::from(u32::MAX)).then_some(n)
+}
+
+/// Reads ext4's error counters ([`Ext4Counters`]) through [`safefs`]
+/// below [`Sys::root`]: each UTF-8, safe name in [`EXT4_SYSFS`] (others
+/// skipped) that is in [`BLOCK_CLASS`] (others, such as `features`,
+/// skipped), its `errors_count` opened without following a symlink (the
+/// device directory too), at most [`COUNT_CAP`] bytes. Never fails: an
+/// unreadable directory gives the unlisted default.
+#[must_use]
+pub fn read_ext4(sys: &dyn Sys) -> Ext4Counters {
+    let (Ok(ext4), Ok(block)) = (
+        safefs::open_dir(sys, Path::new(EXT4_SYSFS)),
+        safefs::open_dir(sys, Path::new(BLOCK_CLASS)),
+    ) else {
+        return Ext4Counters::default();
+    };
+    let Ok(names) = safefs::list_utf8(&ext4) else {
+        return Ext4Counters::default();
+    };
+    let mut counts = BTreeMap::new();
+    for name in names {
+        if !safe_dev(name.as_bytes()) {
+            continue;
+        }
+        let n = match safefs::probe(&block, &name) {
+            Ok(Probe::Absent) => continue,
+            Ok(Probe::Present(_)) => ext4
+                .subdir(&name)
+                .ok()
+                .and_then(|d| safefs::read_small(&d, ERRORS_COUNT, COUNT_CAP).ok())
+                .and_then(|b| parse_count(&b)),
+            Err(_) => None,
+        };
+        counts.insert(name, n);
+    }
+    Ext4Counters {
+        listed: true,
+        counts,
+    }
 }
 
 /// Why the kernel facts are unknown this run (the position is unchanged).
@@ -437,22 +563,31 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
 //    facility 0) is never classified, recognised only in its structural
 //    position ([`NF_LOG`]) and only on the kernel's own text ([`Nf`],
 //    ruling C21): the comm-led lines and the two OOM lines, exact to their
-//    end, always win; ext4 errors are checked before their " comm ";
+//    end, always win; an EXT4 error with netfilter's tail anywhere is
+//    refused (C22);
 // 6. a container id only from this host's configured engine's exact memcg
 //    path, the rootless one bound to the operator's uid ([`Engine`], ruling
 //    C20);
 // 7. the raw MESSAGE bytes are classified (`(?s-u)`: `.` takes any byte, a
-//    newline too); lossy decoding is for the sample only.
+//    newline too); lossy decoding is for the sample only;
+// 8. an EXT4 error line, exact to its comm field, counts only when its
+//    device's `errors_count` rose past the record ([`Ext4`], ruling C22),
+//    and a rise no line explains counts by itself ([`merge`]): text can
+//    neither forge nor hide an ext4 error;
+// 9. an empty comm is the subject `(no name)` ([`NO_NAME`]), never a
+//    dropped line.
 //
 // Residuals: a holder of CAP_NET_ADMIN in the host network namespace (or
 // any, with `net.netfilter.nf_log_all_netns=1`) writes kernel lines with a
 // chosen prefix. They carry netfilter's tail (rule 5), so the cost is
 // noise, except where C21 lets process text win: a prefix shaped like a
-// segfault / `traps:` line counts as one (a note), and one shaped like an
-// ext4 error up to and including its " comm " field counts as that error
-// (no structure tells it from a real line whose path holds the tail).
-// Hiding is never possible: process text can't hide its own line. Another kernel source that prints
-// user text at a line's start would need its own rule. The rootless
+// segfault / `traps:` line counts as one (a note). Process text can't hide
+// its own line. An ext4 error refused for its text, ratelimited or read
+// before its counter moved is counted from the counter (at the run's time,
+// a fixed sample, once per run and device); a device name outside
+// [`safe_dev`] (e.g. `cciss!c0d0`) is never classified nor counted.
+// Another kernel source that prints user text at a line's start would need
+// its own rule. The rootless
 // operator's own processes can name any id in their own tree (they are the
 // operator); the Hub maps ids to its instances.
 
@@ -471,6 +606,8 @@ enum Name {
     OomSummary,
     /// "Killed process": pid 1, subject 2.
     OomKilled,
+    /// An EXT4 error: the device, capture 1, corroborated by its counter.
+    Ext4Dev,
 }
 
 struct Pattern {
@@ -485,16 +622,23 @@ struct Pattern {
     nf: Nf,
 }
 
+impl Pattern {
+    fn name_is_ext4(&self) -> bool {
+        matches!(self.name, Name::Ext4Dev)
+    }
+}
+
 /// Where [`NF_LOG`] is checked on a matched line (ruling C21).
 #[derive(Clone, Copy)]
 enum Nf {
     /// Never: a comm-led line, or one exact to its end (the OOM lines).
     Wins,
-    /// The whole message (no process text in it).
+    /// In its structural position at the line's start ([`NF_LOG`]): no
+    /// process text in the line.
     Line,
-    /// The text before the first " comm " (ext4: the process's comm and
-    /// path follow it).
-    BeforeComm,
+    /// Anywhere in the line (ext4: process text follows the comm, and the
+    /// counter is the line's corroboration).
+    Anywhere,
 }
 
 type Spec = (
@@ -516,7 +660,7 @@ const PATTERNS: &[Spec] = {
         // %px sp %px error %lx".
         (
             Segfault,
-            r"^(.{1,16}?)\[[0-9]+\]: segfault at [0-9a-f]+ ip ",
+            r"^(.{0,16}?)\[[0-9]+\]: segfault at [0-9a-f]+ ip ",
             Name::Group,
             6,
             None,
@@ -526,7 +670,7 @@ const PATTERNS: &[Spec] = {
         // ip:%lx sp:%lx error:%lx"), pr_fmt "traps: ".
         (
             Segfault,
-            r"^traps: (.{1,16}?)\[[0-9]+\] general protection fault ip:",
+            r"^traps: (.{0,16}?)\[[0-9]+\] general protection fault ip:",
             Name::Group,
             6,
             None,
@@ -609,18 +753,22 @@ const PATTERNS: &[Spec] = {
             None,
             Nf::Line,
         ),
-        // fs/ext4/super.c __ext4_error(): printk(KERN_CRIT "EXT4-fs error
-        // (device %s): %s:%d: comm %s: %pV"); __ext4_error_inode() /
-        // __ext4_error_file() add "inode #%lu: [block %llu: ]" before the
-        // comm and "path %pd: " after it: the process's text starts at
-        // " comm ".
+        // fs/ext4/super.c, all printk(KERN_CRIT …): __ext4_error() "EXT4-fs
+        // error (device %s): %s:%d: comm %s: %pV"; __ext4_error_inode()
+        // "…: %s:%d: inode #%lu: [block %llu: ]comm %s: %pV";
+        // __ext4_error_file() the same, then "path %s: %pV". `%s` the
+        // device is `sb->s_id`, the comm ≤ 15 bytes (TASK_COMM_LEN). The
+        // path and message are process text: a netfilter tail anywhere
+        // refuses the line, and the line counts only with the device's
+        // `errors_count` risen ([`Ext4`], ruling C22); a rise no line
+        // explains is counted by [`merge`].
         (
             FsReadonly,
-            r"^EXT4-fs error \(device ([^ )]+)\): [a-z0-9_]+:[0-9]+: ",
-            Name::Group,
+            r"^EXT4-fs error \(device ([A-Za-z0-9._-]{1,32})\): [a-z0-9_]+:[0-9]+: (?:inode #[0-9]+: (?:block [0-9]+: )?)?comm .{0,15}: ",
+            Name::Ext4Dev,
             2,
             None,
-            Nf::BeforeComm,
+            Nf::Anywhere,
         ),
         // fs/xfs/xfs_error.c xfs_corruption_error() / xfs_verifier_error():
         // xfs_alert(mp, "Corruption detected. Unmount and run xfs_repair").
@@ -684,7 +832,7 @@ const PATTERNS: &[Spec] = {
         // C21). The memcg comes from [`oom_memcg`].
         (
             OomKill,
-            r"^oom-kill:constraint=CONSTRAINT_[A-Z_]+,nodemask=(?:\(null\)|[0-9,-]*)(?:,cpuset=.*,mems_allowed=[0-9,-]*)?,(?:oom_memcg=/.*|global_oom),task_memcg=/.*,task=(.{1,16}),pid=([0-9]+),uid=-?[0-9]+$",
+            r"^oom-kill:constraint=CONSTRAINT_[A-Z_]+,nodemask=(?:\(null\)|[0-9,-]*)(?:,cpuset=.*,mems_allowed=[0-9,-]*)?,(?:oom_memcg=/.*|global_oom),task_memcg=/.*,task=(.{0,16}),pid=([0-9]+),uid=-?[0-9]+$",
             Name::OomSummary,
             6,
             None,
@@ -698,7 +846,7 @@ const PATTERNS: &[Spec] = {
         // netfilter check (ruling C21).
         (
             OomKill,
-            r"^(?:Memory cgroup out of memory|Out of memory(?: \(oom_kill_allocating_task\))?): Killed process ([0-9]+) \((.{1,16})\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:[0-9]+(?: pgtables:[0-9]+kB)? oom_score_adj:-?[0-9]+$",
+            r"^(?:Memory cgroup out of memory|Out of memory(?: \(oom_kill_allocating_task\))?): Killed process ([0-9]+) \((.{0,16})\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:[0-9]+(?: pgtables:[0-9]+kB)? oom_score_adj:-?[0-9]+$",
             Name::OomKilled,
             3,
             None,
@@ -753,7 +901,7 @@ const PATTERNS: &[Spec] = {
 
 /// A comm-led line (a segfault / `traps:` shape): whatever follows is
 /// the process's own text.
-const COMM_LED: &str = r"^(?:traps: )?.{1,16}\[[0-9]+\]:? ";
+const COMM_LED: &str = r"^(?:traps: )?.{0,16}\[[0-9]+\]:? ";
 
 /// A netfilter log line, in its structural position only (ruling C21):
 /// the rule's prefix (nftables / xt_LOG: `NF_LOG_PREFIXLEN` 128 with the
@@ -770,12 +918,16 @@ const COMM_LED: &str = r"^(?:traps: )?.{1,16}\[[0-9]+\]:? ";
 /// ebt_log_packet(): "%c%s IN=%s OUT=%s MAC source = %pM …". A comm (≤ 15
 /// bytes) can't hold any of those tails but the bare end of line, and is
 /// never checked: [`Nf`].
-const NF_LOG: &str = r"^.{0,127}?IN=[^ ]{0,15} OUT=[^ ]{0,15}(?: |$)(?:PHYSIN=[^ ]{0,15} )?(?:PHYSOUT=[^ ]{0,15} )?(?:(?:MACSRC=[0-9a-f:]{17} MACDST=[0-9a-f:]{17} (?:VPROTO=[0-9a-f]{4} VID=[0-9]+ )?MACPROTO=[0-9a-f]{4}|MAC=[0-9a-f:]*)(?: |$))?(?:TUNNEL=[0-9.]+->[0-9.]+ )?(?:SRC=[0-9a-f.:]+ DST=[0-9a-f.:]+ LEN=|ARP HTYPE=|TRUNCATED|MAC source = |$)";
+const NF_LOG: &str = r"^.{0,127}?";
+
+/// The kernel's part of a netfilter log line, from `IN=` ([`NF_LOG`]).
+const NF_TAIL: &str = r"IN=[^ ]{0,15} OUT=[^ ]{0,15}(?: |$)(?:PHYSIN=[^ ]{0,15} )?(?:PHYSOUT=[^ ]{0,15} )?(?:(?:MACSRC=[0-9a-f:]{17} MACDST=[0-9a-f:]{17} (?:VPROTO=[0-9a-f]{4} VID=[0-9]+ )?MACPROTO=[0-9a-f]{4}|MAC=[0-9a-f:]*)(?: |$))?(?:TUNNEL=[0-9.]+->[0-9.]+ )?(?:SRC=[0-9a-f.:]+ DST=[0-9a-f.:]+ LEN=|ARP HTYPE=|TRUNCATED|MAC source = |$)";
 
 struct Compiled {
     patterns: Vec<Pattern>,
     comm_led: Regex,
     nf_log: Regex,
+    nf_any: Regex,
     docker: Regex,
     podman: Regex,
     kubernetes: Regex,
@@ -849,7 +1001,8 @@ fn compiled() -> Option<&'static Compiled> {
         Some(Compiled {
             patterns,
             comm_led: re(COMM_LED)?,
-            nf_log: re(NF_LOG)?,
+            nf_log: re(&format!("{NF_LOG}{NF_TAIL}"))?,
+            nf_any: re(NF_TAIL)?,
             docker: re(MEMCG_DOCKER)?,
             podman: re(MEMCG_PODMAN)?,
             kubernetes: re(MEMCG_KUBERNETES)?,
@@ -930,21 +1083,15 @@ struct Hit {
     subject: Subject,
     container: Option<ContainerId>,
     oom: Option<OomLine>,
+    /// A corroborated EXT4 error line (its subject is the device).
+    ext4: bool,
 }
 
 fn pid(b: Option<regex::bytes::Match<'_>>) -> Option<u64> {
     std::str::from_utf8(b?.as_bytes()).ok()?.parse().ok()
 }
 
-/// The text before the first " comm " (all of it without one).
-fn before_comm(b: &[u8]) -> &[u8] {
-    b.windows(6)
-        .position(|w| w == b" comm ")
-        .and_then(|i| b.get(..i))
-        .unwrap_or(b)
-}
-
-fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
+fn classify_hit(ev: &Event, engine: Engine, ext4: Ext4<'_>) -> Option<Hit> {
     let c = compiled()?;
     // Kernel entries only (facility 0), with a priority.
     if ev.facility != Some(0) {
@@ -970,14 +1117,13 @@ fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
         let Some(caps) = p.re.captures(bytes) else {
             continue;
         };
-        // A netfilter log line shaped like this one (ruling C21), checked
-        // only on the kernel's own text.
-        let kernel_text = match p.nf {
-            Nf::Wins => None,
-            Nf::Line => Some(bytes),
-            Nf::BeforeComm => Some(before_comm(bytes)),
+        // A netfilter log line shaped like this one (rulings C21, C22).
+        let nf = match p.nf {
+            Nf::Wins => false,
+            Nf::Line => c.nf_log.is_match(bytes),
+            Nf::Anywhere => c.nf_any.is_match(bytes),
         };
-        if kernel_text.is_some_and(|t| c.nf_log.is_match(t)) {
+        if nf {
             return None;
         }
         let one = || caps.get(1).map(|m| m.as_bytes());
@@ -1004,15 +1150,27 @@ fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
                 None,
                 Some(OomLine::Killed(pid(caps.get(1))?)),
             ),
+            Name::Ext4Dev => {
+                let dev = one()?;
+                let dev = std::str::from_utf8(dev).ok()?;
+                if !safe_dev(dev.as_bytes()) || ext4.rose(dev).is_none() {
+                    return None;
+                }
+                (Subject::from_bytes(dev.as_bytes()), None, None)
+            }
         };
-        if subject.as_str().is_empty() {
-            return None;
-        }
+        // Only a comm can be empty (the other captures need a byte).
+        let subject = if subject.as_str().is_empty() {
+            Subject::from_bytes(NO_NAME.as_bytes())
+        } else {
+            subject
+        };
         return Some(Hit {
             category: p.category,
             subject,
             container,
             oom,
+            ext4: p.name_is_ext4(),
         });
     }
     None
@@ -1022,15 +1180,16 @@ fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
 /// `None` for an entry no pattern knows: the message's shape, the
 /// priority the kernel logs that line with, `SYSLOG_FACILITY` 0 and, for
 /// the nvme controller lines, `_KERNEL_SUBSYSTEM` `nvme`; never a
-/// netfilter log line (in its structural position, on the kernel's own
-/// text: ruling C21). The container id only from `engine`'s own cgroup
-/// shape.
+/// netfilter log line (ruling C21; anywhere in an EXT4 error, C22). The
+/// container id only from `engine`'s own cgroup shape; an EXT4 error only
+/// with its device's counter risen past the record (`ext4`).
 #[must_use]
 pub fn classify(
     ev: &Event,
     engine: Engine,
+    ext4: Ext4<'_>,
 ) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
-    classify_hit(ev, engine).map(|h| (h.category, h.subject, h.container))
+    classify_hit(ev, engine, ext4).map(|h| (h.category, h.subject, h.container))
 }
 
 // ---- merging ---------------------------------------------------------------------
@@ -1092,8 +1251,30 @@ fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &[u8]) {
 /// ([`STATE_CAP`], newest `last_at` kept). `groups` ends sorted newest
 /// first. A group that breaks the bounds (a damaged state) is dropped.
 /// Container ids only from `engine`'s own cgroup shape ([`Engine`]).
-pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp, engine: Engine) {
+///
+/// ext4 (ruling C22): an EXT4 error line counts only with its device's
+/// counter in `counters` risen past `seen`; a device whose counter rose
+/// with no such line this run gets one `fs_readonly` event at `now`
+/// (subject the device, no container, sample `ext4 errors_count on <dev>
+/// rose from <a> to <b>`). Then `seen` takes every known counter (an
+/// unknown one, or all when `counters` isn't listed, keeps its record;
+/// unsafe names are dropped, at most [`EXT4_SEEN_CAP`]). The caller keeps
+/// `seen` in the state (§21.8) with the [`JournalPos`].
+pub fn merge(
+    groups: &mut Vec<Group>,
+    events: &[Event],
+    now: Timestamp,
+    engine: Engine,
+    counters: &Ext4Counters,
+    seen: &mut Ext4Seen,
+) {
     let cutoff = now.as_second().saturating_sub(KEEP_SECONDS);
+    seen.errors_count.retain(|d, _| safe_dev(d.as_bytes()));
+    let ext4 = Ext4 {
+        counters,
+        seen: &*seen,
+    };
+    let mut lined = BTreeSet::new();
     // A time past `now` (a clock that went back) counts as `now`.
     let at = |e: &Event| seconds(e.realtime_us).min(now.as_second());
     groups.retain(Group::valid);
@@ -1101,9 +1282,12 @@ pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp, engine: 
     sorted.sort_by_key(|e| e.realtime_us);
     let mut pending: Option<(u64, Hit, &Event)> = None;
     for e in sorted {
-        let Some(mut hit) = classify_hit(e, engine) else {
+        let Some(mut hit) = classify_hit(e, engine, ext4) else {
             continue;
         };
+        if hit.ext4 {
+            lined.insert(hit.subject.as_str().to_owned());
+        }
         match hit.oom {
             Some(OomLine::Summary(p)) => {
                 if let Some((_, h, pe)) = pending.take() {
@@ -1128,9 +1312,52 @@ pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp, engine: 
     if let Some((_, h, pe)) = pending {
         add(groups, h, at(pe), &pe.message);
     }
+    // A counter rise no classified line explains (refused, ratelimited,
+    // not yet read): one event, from the kernel's own count.
+    let mut made_up = Vec::new();
+    for dev in counters.counts.keys() {
+        if let Some((before, n)) = ext4.rose(dev) {
+            if !lined.contains(dev) {
+                made_up.push((dev.clone(), before, n));
+            }
+        }
+    }
+    for (dev, before, n) in made_up {
+        let hit = Hit {
+            category: KernelCategory::FsReadonly,
+            subject: Subject::from_bytes(dev.as_bytes()),
+            container: None,
+            oom: None,
+            ext4: false,
+        };
+        let sample = format!("ext4 errors_count on {dev} rose from {before} to {n}");
+        add(groups, hit, now.as_second(), sample.as_bytes());
+    }
+    record_counters(counters, seen);
     groups.retain(|g| g.last_at >= cutoff);
     groups.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
     groups.truncate(STATE_CAP);
+}
+
+/// The record follows each known counter; an unknown one, or all of them
+/// when sysfs wasn't listed, keeps its record. Past [`EXT4_SEEN_CAP`],
+/// only the listed devices are kept.
+fn record_counters(counters: &Ext4Counters, seen: &mut Ext4Seen) {
+    if !counters.listed {
+        return;
+    }
+    for (dev, n) in &counters.counts {
+        if let Some(n) = n {
+            seen.errors_count.insert(dev.clone(), *n);
+        }
+    }
+    if seen.errors_count.len() > EXT4_SEEN_CAP {
+        seen.errors_count
+            .retain(|d, _| counters.counts.contains_key(d));
+    }
+    while seen.errors_count.len() > EXT4_SEEN_CAP {
+        seen.errors_count.pop_last();
+    }
 }
 
 /// The status's `kernel` (§21.6): the [`STATUS_CAP`] newest valid groups
@@ -1208,11 +1435,53 @@ mod tests {
 
     // The tests that don't care about the engine: a Docker host.
     fn classify(ev: &Event) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
-        super::classify(ev, Engine::Docker)
+        super::classify(
+            ev,
+            Engine::Docker,
+            Ext4 {
+                counters: &rose_for(std::slice::from_ref(ev)),
+                seen: &Ext4Seen::default(),
+            },
+        )
     }
 
     fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
-        super::merge(groups, events, now, Engine::Docker);
+        super::merge(
+            groups,
+            events,
+            now,
+            Engine::Docker,
+            &rose_for(events),
+            &mut Ext4Seen::default(),
+        );
+    }
+
+    /// sysfs listed, with these counters.
+    fn counters(c: &[(&str, Option<u64>)]) -> Ext4Counters {
+        Ext4Counters {
+            listed: true,
+            counts: c.iter().map(|(d, n)| ((*d).to_owned(), *n)).collect(),
+        }
+    }
+
+    fn seen(c: &[(&str, u64)]) -> Ext4Seen {
+        Ext4Seen {
+            errors_count: c.iter().map(|(d, n)| ((*d).to_owned(), *n)).collect(),
+        }
+    }
+
+    /// The tests that aren't about ext4's counter: every EXT4 error line's
+    /// device rose from nothing to 1 (so no event is made up either).
+    fn rose_for(events: &[Event]) -> Ext4Counters {
+        let re = Regex::new(r"(?-u)^EXT4-fs error \(device ([^)]{1,40})\)").unwrap();
+        let mut out = counters(&[]);
+        for e in events {
+            if let Some(m) = re.captures(&e.message).and_then(|c| c.get(1)) {
+                let dev = String::from_utf8_lossy(m.as_bytes()).into_owned();
+                out.counts.insert(dev, Some(1));
+            }
+        }
+        out
     }
 
     fn text_of(e: &Event) -> String {
@@ -1253,7 +1522,14 @@ mod tests {
         let ev = events(jsonl);
         assert_eq!(ev.len(), want.len(), "{file}: line count");
         for (e, w) in ev.iter().zip(want) {
-            let got = super::classify(e, engine);
+            let got = super::classify(
+                e,
+                engine,
+                Ext4 {
+                    counters: &rose_for(std::slice::from_ref(e)),
+                    seen: &Ext4Seen::default(),
+                },
+            );
             let got = got
                 .as_ref()
                 .map(|(c, s, id)| (*c, s.as_str(), id.as_ref().map(ContainerId::as_str)));
@@ -1355,9 +1631,33 @@ mod tests {
     fn oom_container_id_docker_and_podman() {
         let now = t("2026-04-30T00:00:00Z");
         let mut groups = Vec::new();
-        super::merge(&mut groups, &events(DEBIAN_12), now, Engine::Docker);
-        super::merge(&mut groups, &events(FEDORA_44), now, PODMAN);
-        super::merge(&mut groups, &events(DEBIAN_13), now, Engine::Docker);
+        let e = events(DEBIAN_12);
+        super::merge(
+            &mut groups,
+            &e,
+            now,
+            Engine::Docker,
+            &rose_for(&e),
+            &mut Ext4Seen::default(),
+        );
+        let e = events(FEDORA_44);
+        super::merge(
+            &mut groups,
+            &e,
+            now,
+            PODMAN,
+            &rose_for(&e),
+            &mut Ext4Seen::default(),
+        );
+        let e = events(DEBIAN_13);
+        super::merge(
+            &mut groups,
+            &e,
+            now,
+            Engine::Docker,
+            &rose_for(&e),
+            &mut Ext4Seen::default(),
+        );
         let ooms: Vec<&Group> = groups.iter().filter(|g| g.category == OomKill).collect();
         // The summary and its "Killed process" line are one kill.
         assert_eq!(ooms.len(), 3, "{ooms:#?}");
@@ -1399,7 +1699,15 @@ mod tests {
             "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg={m},task_memcg={m},task=app,pid=7,uid=0"
         ));
         // (A memcg without its leading '/' isn't a summary at all.)
-        let (cat, _, id) = super::classify(&ev, engine)?;
+        let none = (Ext4Counters::default(), Ext4Seen::default());
+        let (cat, _, id) = super::classify(
+            &ev,
+            engine,
+            Ext4 {
+                counters: &none.0,
+                seen: &none.1,
+            },
+        )?;
         assert_eq!(cat, OomKill, "{m}");
         id.map(|c| c.as_str().to_owned())
     }
@@ -1478,11 +1786,14 @@ mod tests {
         }
         // Merged on the wrong engine: the kill still counts, without an id.
         let mut g = Vec::new();
+        let e = events(FEDORA_44);
         super::merge(
             &mut g,
-            &events(FEDORA_44),
+            &e,
             t("2026-04-30T00:00:00Z"),
             Engine::Docker,
+            &rose_for(&e),
+            &mut Ext4Seen::default(),
         );
         let node = g.iter().find(|g| g.subject == "node").unwrap();
         assert_eq!((node.count, node.container_id.as_deref()), (1, None));
@@ -1597,7 +1908,6 @@ mod tests {
             (6, "python3[42]: segfault at 0 ip 00007f0000001000 sp 00007ffc00000000 error 4 in IN= OUT= SRC=1 DST=2[7f0000000000+1000]", Segfault, "python3"),
             (6, "python3[42]: segfault at 0 ip 00007f0000001000 sp 00007ffc00000000 error 4 in IN=eth0 OUT= SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00[7f0000000000+1000]", Segfault, "python3"),
             (2, "EXT4-fs error (device sda1): ext4_lookup:1855: inode #2: comm IN= OUT=: deleted inode referenced: 12", FsReadonly, "sda1"),
-            (2, "EXT4-fs error (device sda1): ext4_readdir:253: inode #2: block 9: comm ls: path /home/IN=eth0 OUT= SRC=192.0.2.1 DST=192.0.2.2 LEN=60: bad entry in directory", FsReadonly, "sda1"),
         ];
         for (p, m, cat, subject) in cases {
             let (c, s, _) = classify(&line(*p, m)).unwrap_or_else(|| panic!("{m}"));
@@ -1639,6 +1949,265 @@ mod tests {
         // Older kernels print no pgtables field.
         let old = "Out of memory: Killed process 9 (java) total-vm:8kB, anon-rss:4kB, file-rss:0kB, shmem-rss:0kB, UID:997 oom_score_adj:0";
         assert_eq!(classify(&line(3, old)).unwrap().0, OomKill);
+    }
+
+    #[test]
+    fn ext4_errors_need_their_counter_and_are_never_hidden() {
+        // Ruling C22: an EXT4 error line counts only with ext4's own
+        // errors_count risen; a rise no line explains counts anyway.
+        let now = t("2026-04-30T00:00:00Z");
+        let at = t("2026-04-29T00:00:00Z");
+        let real = "EXT4-fs error (device sda1): ext4_lookup:1855: inode #2: comm ls: deleted inode referenced: 12";
+        let cls = |m: &str, c: &Ext4Counters, s: &Ext4Seen| {
+            super::classify(
+                &event_p(at, 2, m),
+                Engine::Docker,
+                Ext4 {
+                    counters: c,
+                    seen: s,
+                },
+            )
+            .map(|h| (h.0, h.1.as_str().to_owned()))
+        };
+        let one = counters(&[("sda1", Some(1))]);
+        let none = Ext4Seen::default();
+        assert_eq!(cls(real, &one, &none), Some((FsReadonly, "sda1".into())));
+        // fs/ext4/super.c's forms: __ext4_error, __ext4_error_inode with and
+        // without a block, __ext4_error_file; a comm of 0 to 15 bytes.
+        for m in [
+            "EXT4-fs error (device sda1): ext4_journal_check_start:84: comm kworker/u8:2: Detected aborted journal",
+            "EXT4-fs error (device sda1): ext4_find_entry:1683: inode #2: comm ls: reading directory lblock 0",
+            "EXT4-fs error (device sda1): ext4_read_block_bitmap:467: inode #12: block 5: comm x: bad",
+            "EXT4-fs error (device sda1): ext4_readdir:253: inode #2: block 9: comm ls: path /home/a: bad entry in directory",
+            "EXT4-fs error (device sda1): f:1: comm : an empty comm",
+            "EXT4-fs error (device sda1): f:1: comm 123456789012345: fifteen",
+        ] {
+            assert_eq!(cls(m, &one, &none).map(|h| h.0), Some(FsReadonly), "{m}");
+        }
+        // Not the kernel's structure.
+        for m in [
+            "EXT4-fs error (device sda1): f:1: no comm",
+            "EXT4-fs error (device sda1): f:1: block 5: comm x: a block without an inode",
+            "EXT4-fs error (device sda1): f:1: comm 1234567890123456: sixteen",
+            " EXT4-fs error (device sda1): f:1: comm x: y",
+        ] {
+            assert_eq!(cls(m, &one, &none), None, "{m}");
+        }
+        // A netfilter line dressed as ext4, and a real line whose path holds
+        // netfilter's tail: refused (the counter tells the second, below).
+        let nf = "EXT4-fs error (device sda1): f:1: comm x: IN=eth0 OUT= SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 PROTO=ICMP TYPE=8 CODE=0 ID=1 SEQ=1";
+        let path = "EXT4-fs error (device sda1): ext4_readdir:253: inode #2: block 9: comm ls: path /home/IN=eth0 OUT= SRC=192.0.2.1 DST=192.0.2.2 LEN=60: bad entry in directory";
+        for m in [nf, path] {
+            assert_eq!(cls(m, &one, &none), None, "{m}");
+        }
+        // The counter unchanged or lower: nothing; risen past the record:
+        // counted. First run: 0 is nothing.
+        let three = counters(&[("sda1", Some(3))]);
+        assert_eq!(cls(real, &three, &seen(&[("sda1", 3)])), None);
+        assert_eq!(cls(real, &three, &seen(&[("sda1", 4)])), None);
+        assert!(cls(real, &three, &seen(&[("sda1", 2)])).is_some());
+        assert_eq!(cls(real, &counters(&[("sda1", Some(0))]), &none), None);
+        // Fail closed: a counter unreadable / malformed / over the cap, no
+        // block device (never listed), sysfs not listed.
+        for c in [
+            counters(&[("sda1", None)]),
+            counters(&[("sdb1", Some(1))]),
+            Ext4Counters::default(),
+        ] {
+            assert_eq!(cls(real, &c, &none), None, "{c:?}");
+        }
+        // A device name that isn't a safe block device name.
+        let long = "a".repeat(33);
+        for d in ["..", ".", long.as_str(), "sd a", "sd/a", "sd:a", "sd!a"] {
+            let m = format!("EXT4-fs error (device {d}): f:1: comm x: y");
+            assert_eq!(cls(&m, &counters(&[(d, Some(1))]), &none), None, "{d}");
+        }
+        // Merged: the line counts once, no made-up duplicate; the record
+        // follows the counter.
+        let mut g = Vec::new();
+        let mut s = Ext4Seen::default();
+        let ext4 = |g: &mut Vec<Group>, e: &[Event], c: &Ext4Counters, s: &mut Ext4Seen| {
+            super::merge(g, e, now, Engine::Docker, c, s);
+        };
+        ext4(&mut g, &[event_p(at, 2, real)], &one, &mut s);
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            (g[0].category, g[0].subject.as_str(), g[0].count),
+            (FsReadonly, "sda1", 1)
+        );
+        assert_eq!(g[0].sample, real);
+        assert_eq!(s, seen(&[("sda1", 1)]));
+        // The same line again, the counter unchanged: not counted.
+        ext4(&mut g, &[event_p(at, 2, real)], &one, &mut s);
+        assert_eq!(g[0].count, 1);
+        // Only refused lines, the counter risen: one event from the
+        // counter, a fixed sample, at `now`.
+        ext4(
+            &mut g,
+            &[event_p(at, 2, path), event_p(at, 2, nf)],
+            &three,
+            &mut s,
+        );
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].count, 2);
+        assert_eq!(g[0].sample, "ext4 errors_count on sda1 rose from 1 to 3");
+        assert_eq!(g[0].last_at, now.as_second());
+        assert_eq!(g[0].container_id, None);
+        assert_eq!(s, seen(&[("sda1", 3)]));
+        // No line at all (ratelimited, or the line came before the counter):
+        // the rise is reported, on the first reading too.
+        let mut g = Vec::new();
+        let mut s = Ext4Seen::default();
+        ext4(
+            &mut g,
+            &[],
+            &counters(&[("sdb1", Some(2)), ("sdc1", Some(0))]),
+            &mut s,
+        );
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].subject, "sdb1");
+        assert_eq!(g[0].sample, "ext4 errors_count on sdb1 rose from 0 to 2");
+        assert_eq!(s, seen(&[("sdb1", 2), ("sdc1", 0)]));
+        // Fail closed: an unknown counter or an unlisted sysfs makes
+        // nothing and changes no record.
+        let before = s.clone();
+        let line_b = [event_p(
+            at,
+            2,
+            "EXT4-fs error (device sdb1): f:1: comm x: y",
+        )];
+        ext4(&mut g, &line_b, &counters(&[("sdb1", None)]), &mut s);
+        ext4(&mut g, &line_b, &Ext4Counters::default(), &mut s);
+        assert_eq!(g[0].count, 1);
+        assert_eq!(s, before);
+        // A counter that went down (e2fsck) is recorded, nothing reported; a
+        // device no longer listed keeps its record (the count is on disk).
+        ext4(&mut g, &[], &counters(&[("sdb1", Some(0))]), &mut s);
+        assert_eq!(g[0].count, 1);
+        assert_eq!(s, seen(&[("sdb1", 0), ("sdc1", 0)]));
+        // A damaged record: unsafe names dropped; past the cap, only the
+        // listed devices are kept.
+        let mut big = seen(&[("../x", 9), ("sdb1", 0)]);
+        ext4(&mut Vec::new(), &[], &counters(&[]), &mut big);
+        assert_eq!(big, seen(&[("sdb1", 0)]));
+        for i in 0..300 {
+            big.errors_count.insert(format!("sd{i}"), 0);
+        }
+        ext4(
+            &mut Vec::new(),
+            &[],
+            &counters(&[("sd7", Some(0))]),
+            &mut big,
+        );
+        assert_eq!(big, seen(&[("sd7", 0)]));
+    }
+
+    #[test]
+    fn read_ext4_reads_safe_block_devices_only() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        let sys = FakeSys::new(r, t("2026-04-30T00:00:00Z"));
+        // No ext4 at all.
+        assert_eq!(read_ext4(&sys), Ext4Counters::default());
+        let ext4 = r.join("sys/fs/ext4");
+        let block = r.join("sys/class/block");
+        fs::create_dir_all(&ext4).unwrap();
+        fs::create_dir_all(&block).unwrap();
+        fs::create_dir_all(r.join("sys/devices/b")).unwrap();
+        let dev = |name: &str, count: Option<&str>| {
+            fs::create_dir(ext4.join(name)).unwrap();
+            if let Some(c) = count {
+                fs::write(ext4.join(name).join("errors_count"), c).unwrap();
+            }
+            // /sys/class/block entries are symlinks (probed, not followed).
+            symlink("../../devices/b", block.join(name)).unwrap();
+        };
+        dev("sda1", Some("3\n"));
+        dev("dm-0", Some("0\n"));
+        dev("sdb1", Some("x\n"));
+        dev("sdc1", None);
+        dev("sdd1", Some("99999999999\n"));
+        dev("sde1", Some(&"1".repeat(40)));
+        dev("sdf1", Some(""));
+        dev("sdg1", Some("4294967295\n"));
+        dev("sdj1", Some("4294967296\n"));
+        dev("sdk1", Some("+1\n"));
+        // A counter that is a symlink; a device directory that is one.
+        dev("sdh1", None);
+        symlink("../sda1/errors_count", ext4.join("sdh1/errors_count")).unwrap();
+        fs::create_dir(r.join("sys/elsewhere")).unwrap();
+        fs::write(r.join("sys/elsewhere/errors_count"), "9\n").unwrap();
+        symlink("../../elsewhere", ext4.join("sdi1")).unwrap();
+        symlink("../../devices/b", block.join("sdi1")).unwrap();
+        // Not a block device; unsafe names.
+        fs::create_dir(ext4.join("features")).unwrap();
+        let long = "x".repeat(33);
+        for bad in ["sd a", "sd:a", long.as_str()] {
+            dev(bad, Some("5\n"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let odd = OsStr::from_bytes(b"sd\xff");
+            fs::create_dir(ext4.join(odd)).unwrap();
+            fs::write(ext4.join(odd).join("errors_count"), "5\n").unwrap();
+            symlink("../../devices/b", block.join(odd)).unwrap();
+        }
+        let c = read_ext4(&sys);
+        assert!(c.listed);
+        assert_eq!(
+            c,
+            counters(&[
+                ("dm-0", Some(0)),
+                ("sda1", Some(3)),
+                ("sdb1", None),
+                ("sdc1", None),
+                ("sdd1", None),
+                ("sde1", None),
+                ("sdf1", None),
+                ("sdg1", Some(4_294_967_295)),
+                ("sdh1", None),
+                ("sdi1", None),
+                ("sdj1", None),
+                ("sdk1", None),
+            ])
+        );
+        // /sys/class/block unreadable: nothing is listed.
+        fs::rename(&block, r.join("sys/class/gone")).unwrap();
+        assert_eq!(read_ext4(&sys), Ext4Counters::default());
+    }
+
+    #[test]
+    fn an_empty_comm_still_counts() {
+        // prctl(PR_SET_NAME, "") (reviewer M-E): a fixed placeholder subject.
+        let empty_killed = killed("Out of memory", 42, "");
+        for (p, m, cat) in [
+            (6, "[42]: segfault at 0 ip 00007f0000001000 sp 00007ffc00000000 error 4 in x[7f0000000000+1000]", Segfault),
+            (6, "traps: [42] general protection fault ip:7f0000001000 sp:7ffc00000000 error:0 in x[7f0000000000+1000]", Segfault),
+            (3, empty_killed.as_str(), OomKill),
+            (6, "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),global_oom,task_memcg=/x,task=,pid=42,uid=0", OomKill),
+        ] {
+            let (c, s, _) = classify(&line(p, m)).unwrap_or_else(|| panic!("{m}"));
+            assert_eq!((c, s.as_str()), (cat, "(no name)"), "{m}");
+        }
+        // The summary and its "Killed process" line still pair.
+        let id = "ab".repeat(32);
+        let at = t("2026-04-29T00:00:00Z");
+        let mut g = Vec::new();
+        merge(
+            &mut g,
+            &[
+                event(at, &format!("oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg=/d,task_memcg=/system.slice/docker-{id}.scope,task=,pid=42,uid=0")),
+                event(at, &empty_killed),
+            ],
+            t("2026-04-30T00:00:00Z"),
+        );
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].subject, "(no name)");
+        assert_eq!(g[0].container_id.as_deref(), Some(id.as_str()));
     }
 
     #[test]
@@ -1939,7 +2508,7 @@ mod tests {
         assert_eq!(g[0].container_id.as_deref(), Some(DOCKER));
         // Long and non-ASCII lines: 200 characters, printable ASCII + '…'.
         let long = format!(
-            "EXT4-fs error (device sdb1): ext4_find_entry:1683: é\u{1b}[0m {}",
+            "EXT4-fs error (device sdb1): ext4_find_entry:1683: comm x: é\u{1b}[0m {}",
             "a ".repeat(300)
         );
         let mut g = Vec::new();
@@ -1951,7 +2520,7 @@ mod tests {
         assert_eq!(g[0].sample.chars().count(), 200);
         assert!(g[0]
             .sample
-            .starts_with("EXT4-fs error (device sdb1): ext4_find_entry:1683: ??[0m a a"));
+            .starts_with("EXT4-fs error (device sdb1): ext4_find_entry:1683: comm x: ??[0m a a"));
         assert!(g[0]
             .sample
             .chars()
