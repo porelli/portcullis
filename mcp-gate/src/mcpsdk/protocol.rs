@@ -1491,9 +1491,20 @@ plain_result!(
     ElicitResult
 );
 
-/// `internal/json.Unmarshal` of a type with its own `UnmarshalJSON`: the
-/// syntax and depth check, then the method on the bytes (`null`
-/// included).
+/// `internal/json.Unmarshal`'s first pass on a type with its own
+/// `UnmarshalJSON` (CallToolResult, GetPromptResult, ReadResourceResult):
+/// `checkMaxDepth`, then the first value parsed into a `RawMessage` that
+/// the method gets (`null` included).
+///
+/// The decoders don't run it (Task 22 round 6: it cost a depth scan, two
+/// parses and a copy of the whole result). Each runs the method's own
+/// `internal/json.Unmarshal` of the same bytes right after, [`sdk_unmarshal`]
+/// into the wire struct, and that repeats both steps on the same input
+/// with the same options before any typed decode, while the decode into a
+/// `RawMessage` of a value the parse accepted can't fail: the first pass
+/// rejects nothing the second doesn't reject with the same text.
+/// `first_pass_adds_no_rejection` holds that; this is its oracle.
+#[cfg(test)]
 fn custom_unmarshal(data: &[u8]) -> Result<(), DecodeError> {
     let mut raw = RawMessage::default();
     sdk_unmarshal(data, &mut raw)
@@ -1550,7 +1561,7 @@ impl CallToolResult {
 
 impl SdkResult for CallToolResult {
     fn decode(data: &[u8]) -> Result<Self, DecodeError> {
-        custom_unmarshal(data)?;
+        // go-sdk's first pass: within this one (`custom_unmarshal`).
         let mut w = CallToolWire::default();
         sdk_unmarshal(data, &mut w)?;
         let structured_content = match w.structured.0.as_deref() {
@@ -1704,7 +1715,7 @@ impl GetPromptResult {
 
 impl SdkResult for GetPromptResult {
     fn decode(data: &[u8]) -> Result<Self, DecodeError> {
-        custom_unmarshal(data)?;
+        // go-sdk's first pass: within this one (`custom_unmarshal`).
         let mut w = GetPromptWire::default();
         sdk_unmarshal(data, &mut w)?;
         Ok(GetPromptResult {
@@ -1780,7 +1791,7 @@ impl ReadResourceResult {
 
 impl SdkResult for ReadResourceResult {
     fn decode(data: &[u8]) -> Result<Self, DecodeError> {
-        custom_unmarshal(data)?;
+        // go-sdk's first pass: within this one (`custom_unmarshal`).
         let mut w = ReadResourceWire::default();
         sdk_unmarshal(data, &mut w)?;
         Ok(ReadResourceResult {
@@ -1827,6 +1838,147 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    /// The error of `T::decode` with and without go-sdk's first pass
+    /// (`custom_unmarshal` before it, as go-sdk runs it).
+    fn both<T: SdkResult>(d: &[u8]) -> (Option<DecodeError>, Option<DecodeError>) {
+        let with = custom_unmarshal(d).and_then(|()| T::decode(d).map(|_| ()));
+        let without = T::decode(d).map(|_| ());
+        (with.err(), without.err())
+    }
+
+    /// The inputs of `first_pass_adds_no_rejection`: every kind of
+    /// syntax error, the depth limit (in the value and after it), trailing
+    /// bytes, values past segmentio's 32 KiB first read window, type
+    /// errors, invalid UTF-8, and every prefix and single-byte change of
+    /// a full result.
+    fn first_pass_inputs() -> Vec<Vec<u8>> {
+        let mut v: Vec<Vec<u8>> = [
+            &b""[..],
+            b" ",
+            b"\n\t",
+            b"null",
+            b" null ",
+            b"{}",
+            b"[]",
+            b"1",
+            b"-0.5e3",
+            b"\"s\"",
+            b"true",
+            b"{",
+            b"}",
+            b"[1,]",
+            b"{\"a\":}",
+            b"{\"a\" 1}",
+            b"{\"a\":1,}",
+            b"\"abc",
+            b"\"\x01\"",
+            b"\"\\q\"",
+            b"\"\\u12\"",
+            b"\"\\ud800\"",
+            b"tru",
+            b"nul",
+            b"nulL",
+            b"01",
+            b"1.",
+            b"-",
+            b"1e",
+            b"1e+",
+            b"{} x",
+            b"{}{",
+            b"null garbage",
+            b"{}}",
+            b"\xef\xbb\xbf{}",
+            b"{\"content\":5}",
+            b"{\"content\":[{\"type\":5}]}",
+            b"{\"content\":[{\"type\":\"text\",\"text\":\"\xff\xfe\"}]}",
+            b"{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"x\"}}]}",
+            b"{\"contents\":[{\"uri\":\"a\",\"text\":\"b\"}]}",
+            b"{\"isError\":\"yes\"}",
+            b"{\"structuredContent\":{\"a\":[1,2,{\"b\":null}]}}",
+            b"{\"structuredContent\":{\"a\":}",
+        ]
+        .iter()
+        .map(|b| b.to_vec())
+        .collect();
+        for n in [999usize, 1000, 1001, 1002] {
+            v.push(format!("{}{}", "[".repeat(n), "]".repeat(n)).into_bytes());
+            v.push(format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n)).into_bytes());
+            // Deep after the value: checkMaxDepth reads the whole input.
+            v.push(format!("{{}} {}", "[".repeat(n)).into_bytes());
+            // Deep and unclosed.
+            v.push("[".repeat(n).into_bytes());
+        }
+        for n in [32_767usize, 32_768, 32_769, 40_000, 70_000] {
+            v.push(format!("\"{}\"", "a".repeat(n)).into_bytes());
+            v.push(format!("\"{}", "a".repeat(n)).into_bytes());
+            v.push("1".repeat(n).into_bytes());
+            v.push(format!("{}e", "1".repeat(n)).into_bytes());
+            v.push(format!("{}x", "1".repeat(n)).into_bytes());
+            v.push(format!("[{}x]", "1,".repeat(n / 2)).into_bytes());
+            v.push(
+                format!(
+                    "{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}",
+                    "a".repeat(n)
+                )
+                .into_bytes(),
+            );
+            v.push(
+                format!(
+                    "{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]",
+                    "a".repeat(n)
+                )
+                .into_bytes(),
+            );
+        }
+        let full = br#"{"_meta":{"k":[1,2.5,"x"]},"content":[{"type":"text","text":"hi \u00e9\n"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"structuredContent":{"a":null},"isError":true,"resultType":"complete","messages":[],"contents":[{"uri":"u","text":"t"}]}"#;
+        for k in 0..=full.len() {
+            v.push(full.iter().take(k).copied().collect());
+        }
+        for k in 0..full.len() {
+            for c in [
+                b'"', b'\\', b'{', b']', b',', b':', b' ', 0u8, 0xff, b'x', b'1',
+            ] {
+                let m = full
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &b)| if j == k { c } else { b })
+                    .collect();
+                v.push(m);
+            }
+        }
+        v
+    }
+
+    /// Ruling 4(b) (Task 22 round 6): dropping go-sdk's first pass from
+    /// the three decoders changes no outcome and no error text, on every
+    /// input above; go-sdk's own answers stay pinned by the oracle
+    /// vectors (tests/mcpsdk_wire.rs `protocol_encode`).
+    #[test]
+    fn first_pass_adds_no_rejection() {
+        let inputs = first_pass_inputs();
+        let (mut errors, mut first) = (0usize, 0usize);
+        for d in &inputs {
+            for (with, without) in [
+                both::<CallToolResult>(d),
+                both::<GetPromptResult>(d),
+                both::<ReadResourceResult>(d),
+            ] {
+                assert_eq!(with, without, "{}", String::from_utf8_lossy(d));
+                if with.is_some() {
+                    errors = errors.saturating_add(1);
+                }
+            }
+            // And the first pass's own error, when it has one, is the
+            // decoders' error (it runs first in go-sdk).
+            if let Err(e) = custom_unmarshal(d) {
+                assert_eq!(CallToolResult::decode(d).err(), Some(e), "{d:?}");
+                first = first.saturating_add(1);
+            }
+        }
+        // The corpus does reach the rejections, the first pass's too.
+        assert!(errors > 3000 && first > 1000, "{errors} {first}");
+    }
 
     #[test]
     fn float64_numbers_as_go_prints_them() {
