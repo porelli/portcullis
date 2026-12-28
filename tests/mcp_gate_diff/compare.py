@@ -69,6 +69,9 @@ Parallel steps (round 5, parallel_view): the N concurrent requests' order
 and their racing ids are the race on both sides: the backend is a
 multiset with every request id RPC_ID, plus the ids sent per session.
 warnDropped (round 5, e10_view): PORTING class 11's quoting, Rust's side.
+list_changed (list_changed_view): on a GET's standalone stream, a run of
+adjacent list_changed events (go-sdk's exact shape) is a multiset: each
+kind's debounce timer fires on its own goroutine in Go (task in Rust).
 """
 
 import base64
@@ -458,6 +461,48 @@ def listen_view(g, r):
     if sg is None or sr is None or sg[2] != sr[2]:
         return g, r
     return (dict(g, backend=sg[0], backend_listen=sg[1]), dict(r, backend=sr[0], backend_listen=sr[1]))
+
+
+# One list_changed notification as go-sdk writes it on a standalone
+# stream: the whole SSE event, nothing else in it (no id, no params).
+LIST_CHANGED_EVENT = re.compile(r'event: message\ndata: \{"jsonrpc":"2\.0","method":'
+                                r'"notifications/(?:tools|prompts|resources)/list_changed","params":\{\}\}')
+
+
+def _list_changed_runs(body):
+    """body with each run of adjacent list_changed events sorted."""
+    blocks = body.split("\n\n")
+    out, run = [], []
+    for b in blocks:
+        if LIST_CHANGED_EVENT.fullmatch(b):
+            run.append(b)
+            continue
+        out += sorted(run) + [b]
+        run = []
+    return "\n\n".join(out + sorted(run))
+
+
+def list_changed_view(step, g, r):
+    """CI 52336782773 (aggregate_list_changed_on_stream): go-sdk v1.9.1
+    debounces each list_changed kind on its own timer (server.go:771
+    changeAndNotify, one time.AfterFunc per notification name; Rust's
+    change_and_notify one task per name), and each timer's notifySessions
+    runs on its own goroutine, so when one change touches tools and
+    prompts at once, their two events reach the stream in either order.
+    Only on a GET (the standalone stream), and only within a run of
+    adjacent list_changed events, exactly go-sdk's shape: each run is
+    compared as a multiset (sorted on both sides). Any other event, a
+    different count or kind, or the same events on a POST's stream stays
+    exact."""
+    raw = step.get("input")
+    if not isinstance(raw, (bytes, bytearray)) or not raw.startswith(b"GET "):
+        return g, r
+
+    def view(n):
+        if not isinstance(n.get("body"), str):
+            return n
+        return dict(n, body=_list_changed_runs(n["body"]))
+    return view(g), view(r)
 
 
 def _json_method(b):
@@ -1153,6 +1198,8 @@ def classify(step, g, r, pins):
         g, r = parallel_view(g), parallel_view(r)
     else:
         g, r = listen_view(g, r)
+    # The standalone stream's list_changed timers' race (list_changed_view).
+    g, r = list_changed_view(step, g, r)
     # Round 5: the E10 warnDropped quoting (PORTING class 11), Rust's side.
     r = e10_decoder_view(g, e10_view(r))
     # The backend requests as a flat multiset: what Rust sent more and the

@@ -587,6 +587,36 @@ class Units(unittest.TestCase):
         self.assertIn("coverage", compare.FAILING)
         self.assertEqual(compare.classify({"expect": "allow"}, self.side(), self.side(), {})[0], "equal")
 
+    def test_list_changed_order_only_on_the_standalone_stream(self):
+        """CI 52336782773: each list_changed kind's debounce timer fires
+        on its own goroutine in go-sdk, so adjacent list_changed events on
+        a GET's stream are a multiset; anything else stays exact."""
+        def lc(kind):
+            return ('event: message\ndata: {"jsonrpc":"2.0","method":"notifications/%s/list_changed",'
+                    '"params":{}}' % kind)
+        get_ = {"input": b"GET /mcp HTTP/1.1\r\n\r\n"}
+        post_ = {"input": b"POST /mcp HTTP/1.1\r\n\r\n{}"}
+        g = self.side(body=": ok\n\n%s\n\n%s\n\n" % (lc("prompts"), lc("tools")))
+        r = self.side(body=": ok\n\n%s\n\n%s\n\n" % (lc("tools"), lc("prompts")))
+        self.assertEqual(compare.classify(get_, g, r, {})[0], "equal")
+        # A POST's stream keeps its order.
+        self.assertEqual(compare.classify(post_, g, r, {})[0], "allow-side")
+        # Another set (a kind twice, one missing) or count.
+        r2 = self.side(body=": ok\n\n%s\n\n%s\n\n" % (lc("tools"), lc("tools")))
+        self.assertEqual(compare.classify(get_, g, r2, {})[0], "allow-side")
+        r3 = self.side(body=": ok\n\n%s\n\n" % lc("prompts"))
+        self.assertEqual(compare.classify(get_, g, r3, {})[0], "allow-side")
+        # Only within a run: another event between them keeps the order.
+        mid = 'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/message","params":{}}'
+        g4 = self.side(body="%s\n\n%s\n\n%s\n\n" % (lc("prompts"), mid, lc("tools")))
+        r4 = self.side(body="%s\n\n%s\n\n%s\n\n" % (lc("tools"), mid, lc("prompts")))
+        self.assertEqual(compare.classify(get_, g4, r4, {})[0], "allow-side")
+        # Not go-sdk's exact shape (an id, params) keeps the order.
+        odd = lc("tools").replace('"params":{}', '"params":{"x":1}')
+        g5 = self.side(body="%s\n\n%s\n\n" % (lc("prompts"), odd))
+        r5 = self.side(body="%s\n\n%s\n\n" % (odd, lc("prompts")))
+        self.assertEqual(compare.classify(get_, g5, r5, {})[0], "allow-side")
+
     def test_fanout_unordered_only_when_marked(self):
         """I7: the fan-out's order counts only on steps not marked."""
         rec = lambda t: {"target": t, "method": "POST", "path": "/mcp", "headers": [], "body": b"{}"}
