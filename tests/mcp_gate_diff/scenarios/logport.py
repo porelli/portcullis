@@ -24,19 +24,21 @@ def next_of(step, extra=""):
 def scenarios():
     lines = [Step("line_%d" % i, post(G, rpc("initialize", init_params()), token=t))
              for i, t in enumerate(("alice_gitea", "dave_gitea", "bob_gitea", "alice_gitea_expired"))]
-    lp = lambda name, req: Step(name, req, target="log")  # noqa: E731
+    lp = lambda name, req, **kw: Step(name, req, target="log", **kw)  # noqa: E731
+    # Round 2 I3: the reads that must succeed on Go (the coverage guard).
+    ok = lambda name, req: lp(name, req, expect="allow")  # noqa: E731
     steps = lines + [
-        lp("all", log()),
-        lp("limit_1", log("?limit=1")),
-        lp("next_page", next_of("limit_1", "&limit=1")),
-        lp("next_page_2", next_of("next_page", "&limit=2")),
+        ok("all", log()),
+        ok("limit_1", log("?limit=1")),
+        ok("next_page", next_of("limit_1", "&limit=1")),
+        ok("next_page_2", next_of("next_page", "&limit=2")),
         lp("limit_0", log("?limit=0")),
         lp("limit_10001", log("?limit=10001")),
         lp("limit_plus", log("?limit=+1")),
         lp("limit_leading_zero", log("?limit=01")),
         lp("from_bad", log("?from=yesterday")),
         lp("from_zero", log("?from=0001-01-01T00:00:00Z")),
-        lp("from_ok", log("?from=2026-01-01T00:00:00Z")),
+        ok("from_ok", log("?from=2026-01-01T00:00:00Z")),
         lp("cursor_garbage", log("?cursor=nope")),
         lp("cursor_and_from", log("?cursor=x&from=2026-01-01T00:00:00Z")),
         lp("two_faults", log("?limit=0&from=bad")),

@@ -610,7 +610,7 @@ def tally(report):
 # a failure in container mode). The floors are today's marks: dropping a
 # mark, or a run where the fakes were unreachable, fails.
 MIN_ALLOWED = {"pipeline": 34, "companions": 73, "aggregate": 25, "portcullis": 10, "confirmations": 24,
-               "g28": 4, "reloads": 10}
+               "g28": 4, "reloads": 10, "protocol": 4, "logport": 5}
 
 
 def proven(report):

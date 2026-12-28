@@ -20,8 +20,11 @@ def scenarios():
         Step("init_header_mismatch", post(G, rpc("initialize", init_params(V2025)), token="alice_gitea",
                                           version="1999-01-01")),
         Step("init_2026_header", post(G, rpc("initialize", init_params(V2025)), token="alice_gitea", version=V2026)),
-        Step("discover_2026", post(G, rpc("server/discover", meta2026()), token="alice_gitea", version=V2026)),
-        Step("list_2026", post(G, rpc("tools/list", meta2026()), token="alice_gitea", version=V2026)),
+        # Round 2 I3: the 2026-07-28 flows Go must allow (the coverage guard).
+        Step("discover_2026", post(G, rpc("server/discover", meta2026()), token="alice_gitea", version=V2026),
+             expect="allow"),
+        Step("list_2026", post(G, rpc("tools/list", meta2026()), token="alice_gitea", version=V2026),
+             expect="allow"),
         Step("list_2026_no_meta", post(G, rpc("tools/list", {}), token="alice_gitea", version=V2026)),
         Step("list_no_session_2025", post(G, rpc("tools/list"), token="alice_gitea", version=V2025)),
         Step("list_unknown_session", post(G, rpc("tools/list"), token="alice_gitea", version=V2025,
@@ -39,11 +42,13 @@ def scenarios():
     # Review Focus 1: person B with person A's session id.
     hs = handshake(G, "alice_gitea", prefix="a_") + handshake(G, "bob_gitea", prefix="b_")
     hs += [
-        Step("a_list", in_session(G, "alice_gitea", "a_initialize", rpc("tools/list", mid=2))),
+        Step("a_list", in_session(G, "alice_gitea", "a_initialize", rpc("tools/list", mid=2)), expect="allow"),
         Step("b_with_a_session", in_session(G, "bob_gitea", "a_initialize", rpc("tools/list", mid=2))),
         Step("b_with_a_session_call", in_session(G, "bob_gitea", "a_initialize",
                                                  rpc("tools/call", {"name": "list_issues", "arguments": {}}, mid=3))),
-        Step("a_session_intact", in_session(G, "alice_gitea", "a_initialize", rpc("tools/list", mid=4))),
+        # The owner's session survives B's attempts.
+        Step("a_session_intact", in_session(G, "alice_gitea", "a_initialize", rpc("tools/list", mid=4)),
+             expect="allow"),
         Step("a_session_on_grafana", in_session("grafana.example.com", "alice_grafana", "a_initialize",
                                                 rpc("tools/list", mid=5))),
         Step("a_session_on_aggregate", in_session("mcp.example.com", "alice_mcp", "a_initialize",
