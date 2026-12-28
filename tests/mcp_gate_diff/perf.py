@@ -208,8 +208,15 @@ def lst(token):
     return post(G, rpc("tools/list", meta2026()), token=token, version=V2026)(Ctx())
 
 
-def call(token, args=None, mid=1):
+def call(token, args=None, mid=1, progress=None):
     params = meta2026({"name": "list_issues", "arguments": args or {}})
+    if progress is not None:
+        # Round 5 (CI 52260487127: sse_100x64k got 1 event of 101 on both
+        # sides): a progress notification reaches the person only for a
+        # request that asked for it (its _meta.progressToken); without
+        # one both gates drop the 100 events, and each gate of the
+        # companion then waits its 3 s, past the 120 s timeout.
+        params["_meta"]["progressToken"] = progress
     return post(G, rpc("tools/call", params, mid=mid), token=token, version=V2026)(Ctx())
 
 
@@ -253,7 +260,7 @@ def row_large(s, fakes):
 
     def on_event(k, ev):
         comp.release(k + 1)
-    a = clients.request(s.gate.addr, call("alice_gitea", mid=4), timeout=120, on_event=on_event,
+    a = clients.request(s.gate.addr, call("alice_gitea", mid=4, progress="perf"), timeout=120, on_event=on_event,
                         idle_after=run.answered)
     out["sse_100x64k"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
                           "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
@@ -308,9 +315,13 @@ def row_budget(s, _):
 
 
 # The aggregate row: 20 identity_headers companions (the grafana resource
-# cloned under 20 instance names, all on the one committed caller secret
-# "grafana/grafana": no new fixture) of 1000 tools each, on the fakes'
-# :8000 listener by Host.
+# cloned under 20 instance names) of 1000 tools each, on the fakes' :8000
+# listener by Host. Round 5 (CI 52260487127: both sides 503, the gate
+# file refused): an identity_headers resource's secret_ref must be its
+# own "<instance>/<companion>" and the resources sorted by url, so each
+# clone names "pNN/grafana" and has its own caller_secrets entry. The
+# entries reuse the committed "grafana/grafana" ciphertext (an age file
+# binds no ref: no new fixture).
 AGG_N, AGG_TOOLS = 20, 1000
 A = "mcp.example.com"
 
@@ -333,12 +344,26 @@ def agg_gate(g):
         r.update(url="https://%s/mcp" % host, scope="mcp:%s.grafana" % inst, instance=inst,
                  label="P" + inst[1:], host=host, hosts=[host], app_url="https://" + host,
                  upstream="http://%s:8000/mcp" % agg_alias(name), aggregate=True)
+        r["identity"] = dict(r["identity"], secret_ref=name)
         g["resources"].append(r)
+    g["resources"].sort(key=lambda r: r["url"])
     return g
 
 
-AGG_SCENARIO = Scenario("perf_aggregate", "perf", [], gate=lambda g: agg_gate(perf_limits(g)),
-                        needs_companions=True, companions={
+def agg_creds():
+    base = fixtures.creds_doc()
+    shared = [s for s in base["caller_secrets"] if s["ref"] == "grafana/grafana"][0]
+    secrets = base["caller_secrets"] + [dict(shared, ref=n) for n in agg_names()]
+    return dict(base, caller_secrets=sorted(secrets, key=lambda s: s["ref"]))
+
+
+class _AggCreds(Scenario):
+    def creds_doc(self):
+        return agg_creds()
+
+
+AGG_SCENARIO = _AggCreds("perf_aggregate", "perf", [], gate=lambda g: agg_gate(perf_limits(g)),
+                         needs_companions=True, companions={
     n: {"tools": [{"name": "t%04d" % k, "inputSchema": {"type": "object"}} for k in range(AGG_TOOLS)]}
     for n in agg_names()})
 

@@ -208,23 +208,34 @@ class FakeGates(unittest.TestCase):
         self.assertEqual(res["list"], "deny-side-new")
 
     def test_perf_aggregate_gate(self):
-        """The 20 x 1000 row's gate: 20 grafana clones on the committed
-        caller secret, every host / scope / alias its own, all aggregated,
-        and each clone's fake serving 1000 tools."""
+        """The 20 x 1000 row's gate: 20 grafana clones, each with its own
+        copy of the committed grafana caller secret (secret_ref
+        "<instance>/<companion>", the gate file's rule), every host / scope
+        / alias its own, all aggregated, resources sorted by url, and each
+        clone's fake serving 1000 tools. Round 5 (CI 52260487127): both
+        gates refused the old file (unsorted, every clone on
+        grafana/grafana) and answered 503."""
         import perf
         g = perf.agg_gate(fixtures.base_gate())
         clones = [r for r in g["resources"] if r["instance"].startswith("p")]
         self.assertEqual(len(clones), perf.AGG_N)
+        urls = [r["url"] for r in g["resources"]]
+        self.assertEqual(urls, sorted(urls))
         for k in ("url", "scope", "host", "upstream", "label"):
             vals = [r[k] for r in g["resources"] if r[k]]  # the Portcullis / aggregate ones have no upstream
             self.assertEqual(len(set(vals)), len(vals), k)
         self.assertEqual(len({r["upstream"] for r in clones}), perf.AGG_N)
         for r in clones:
             self.assertTrue(r["aggregate"])
-            self.assertEqual(r["identity"]["secret_ref"], "grafana/grafana")
+            self.assertEqual(r["identity"]["secret_ref"], "%s/grafana" % r["instance"])
             self.assertIn("alice", r["population"])
-        refs = {c["ref"] for c in fixtures.creds_doc()["caller_secrets"]}
-        self.assertIn("grafana/grafana", refs)
+        creds = perf.AGG_SCENARIO.creds_doc()["caller_secrets"]
+        refs = [c["ref"] for c in creds]
+        self.assertEqual(refs, sorted(set(refs)))
+        shared = [c for c in creds if c["ref"] == "grafana/grafana"][0]
+        for r in clones:
+            copy = [c for c in creds if c["ref"] == r["identity"]["secret_ref"]][0]
+            self.assertEqual(dict(copy, ref=shared["ref"]), shared)
         for n in perf.agg_names():
             self.assertEqual(len(perf.AGG_SCENARIO.companions[n]["tools"]), perf.AGG_TOOLS)
         self.assertIn("aggregate_20x1000", [n for n, _ in perf.ROWS])
