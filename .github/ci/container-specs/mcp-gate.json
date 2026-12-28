@@ -1,0 +1,14 @@
+{
+  "user": "10005:10005",
+  "group_add": ["10001"],
+  "networks": ["portcullis-mcp", "portcullis-proxy"],
+  "memory": 1073741824,
+  "pids_limit": 256,
+  "tmpfs": ["/tmp"],
+  "mounts": {
+    "/hub-data": {"type": "volume", "name": "portcullis_hub_data", "rw": false},
+    "/data": {"type": "volume", "name": "portcullis_mcp_gate_data", "rw": true},
+    "/run/portcullis/mcp-gate/age.key": {"type": "bind", "source": "secrets/mcp-gate/age.key", "rw": false},
+    "/run/portcullis/mcp-gate/hub-secret": {"type": "bind", "source": "secrets/mcp-gate/hub-secret", "rw": false}
+  }
+}

@@ -1,7 +1,7 @@
 """Where the gates and the fakes run (ruling MG7).
 
 - container (CI): the stock images (mcp-gate/Go.Dockerfile and
-  mcp-gate/Dockerfile.rust) in the production container shape (user
+  mcp-gate/Dockerfile) in the production container shape (user
   10005:10005 + group 10001, read-only, tmpfs /tmp, 1 GiB, 256 pids, no
   capability, no-new-privileges), one after the other. Unlike
   production the gate sits on the default bridge, not the internal

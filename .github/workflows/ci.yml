@@ -128,7 +128,7 @@ env:
   COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
   VAULT_ADDR: http://127.0.0.1:8200
   TRAEFIK_IP: 172.31.250.2
-  # Go toolchain for the domains and mcp-gate unit tests (their Dockerfiles' golang image).
+  # Go toolchain for the domains and (the Go oracle until Task 26) mcp-gate unit tests (domains/Dockerfile's and mcp-gate/Go.Dockerfile's golang image).
   GO_VERSION: 1.27.4
   # The domains service's records point here in CI: no public-IP detection
   # on the runners (./portcullis up uses these instead).
@@ -1067,11 +1067,12 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # The Rust mcp-gate (plan 2026-12-25-mcp-gate-rust), beside the Go gate
-  # until the cut-over (Task 23): enroll-rust's shape plus gate-rust's
-  # hardening, and the image (mcp-gate/Dockerfile.rust) built with BuildKit
-  # and buildah (Podman builds it), each checked by mcp-gate-image.sh and
-  # rust-image-check.sh.
+  # The Rust mcp-gate (plan 2026-12-25-mcp-gate-rust; the image compose and
+  # the chart run since the cut-over, Task 23): enroll-rust's shape plus
+  # gate-rust's hardening, and the image (mcp-gate/Dockerfile) built with
+  # BuildKit and buildah (Podman builds it), each checked by
+  # mcp-gate-image.sh and rust-image-check.sh. The Go gate stays as the
+  # harness's oracle until Task 26.
   mcp-gate-rust:
     needs: jobs-input
     if: >-
@@ -1160,19 +1161,19 @@ jobs:
           PORTING_STRICT=1 bash .github/ci/porting-go-tests.sh mcp-gate
           bash .github/ci/rust-toolchains-match.sh
           bash .github/ci/gocompat-copies.sh
-      # Dockerfile.rust.dockerignore: BuildKit reads it for Dockerfile.rust.
+      # mcp-gate/.dockerignore keeps the Go code out of the context.
       - name: Build Docker image (BuildKit)
         timeout-minutes: 20
         env:
           DOCKER_BUILDKIT: "1"
-        run: docker build -f mcp-gate/Dockerfile.rust -t portcullis-mcp-gate:test mcp-gate
+        run: docker build -f mcp-gate/Dockerfile -t portcullis-mcp-gate:test mcp-gate
       - name: The image (BuildKit) has User 10005:10005, Entrypoint ["mcp-gate"], PATH, HEALTHCHECK, 8080, /data, only /usr/local/bin/mcp-gate + /data
         run: |
           bash .github/ci/mcp-gate-image.sh portcullis-mcp-gate:test
           RUST_IMAGE_ENTRYPOINT='["mcp-gate"]' bash .github/ci/rust-image-check.sh portcullis-mcp-gate:test 10005:10005 /usr/local/bin/mcp-gate /data
       # The same Dockerfile through buildah (Podman's builder): /data's
-      # owner and mode must survive it too. The Rust ignore file is passed
-      # by name (--ignorefile), not left to buildah's own lookup.
+      # owner and mode must survive it too. The ignore file is passed by
+      # name (--ignorefile), not left to buildah's own lookup.
       # --format docker: the OCI format drops the Dockerfile's HEALTHCHECK;
       # the CLI's own `podman build` makes the same choice
       # (scripts/lib/runtime.sh, runtime_build_local).
@@ -1181,8 +1182,8 @@ jobs:
         run: |
           command -v buildah >/dev/null || { echo "::error::buildah is not installed on this runner"; exit 1; }
           tar="${RUNNER_TEMP:?}/mcp-gate-buildah.tar"
-          sudo buildah bud --format docker --layers=false --ignorefile mcp-gate/Dockerfile.rust.dockerignore \
-            -f mcp-gate/Dockerfile.rust -t localhost/portcullis-mcp-gate:buildah mcp-gate
+          sudo buildah bud --format docker --layers=false --ignorefile mcp-gate/.dockerignore \
+            -f mcp-gate/Dockerfile -t localhost/portcullis-mcp-gate:buildah mcp-gate
           sudo buildah push localhost/portcullis-mcp-gate:buildah "docker-archive:$tar:portcullis-mcp-gate:buildah"
           sudo chmod 0644 "$tar"
           docker load -i "$tar"
@@ -1577,15 +1578,18 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=mcp-gate,mode=max' || '' }}
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
+          # Scope keyed on Cargo.lock like group-gate's, written by push runs
+          # on main only; every other job reads it.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,scope=mcp-gate-rust-{0},mode=max', hashFiles('mcp-gate/Cargo.lock')) || '' }}
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
@@ -2112,6 +2116,12 @@ jobs:
 
       - name: Test the MCP gate (non-root, pinned address, secrets, access log, MCP routes without forward-auth)
         run: bash .github/ci/build-and-test-mcp-gate.sh
+      # The Rust mcp-gate as it runs (contract §15, CLAUDE.md "mcp-gate"):
+      # portcullis-mcp + portcullis-proxy, 10005 + group 10001 only,
+      # read-only, tmpfs /tmp, its four mounts, 1g / 256 pids, no port,
+      # no device, no engine socket.
+      - name: Check the running mcp-gate against its container spec
+        run: bash .github/ci/rust-hardening.sh container .github/ci/container-specs/mcp-gate.json mcp-gate
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -2669,14 +2679,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
         timeout-minutes: 20
@@ -3019,14 +3030,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -3394,14 +3406,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -3772,14 +3785,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -4152,14 +4166,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -4462,14 +4477,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -4793,13 +4809,14 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -5093,13 +5110,14 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -5380,14 +5398,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -6229,13 +6248,14 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
@@ -6481,13 +6501,14 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
-          file: mcp-gate/Go.Dockerfile
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
+          # cut-over); never the harness-only Go.Dockerfile.
+          file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=mcp-gate
+          cache-from: type=gha,scope=mcp-gate-rust-${{ hashFiles('mcp-gate/Cargo.lock') }}
           cache-to: ""
       # The Rust wg (wg/Dockerfile, wg/.dockerignore). Cache scope wg, saved
       # by push runs on main only.

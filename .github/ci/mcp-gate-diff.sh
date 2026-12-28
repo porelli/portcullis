@@ -8,7 +8,8 @@
 #   mcp-gate-diff.sh images         the harness self-test (fake gates, no
 #                                   Docker), then both images built
 #                                   (mcp-gate/Go.Dockerfile = the frozen Go
-#                                   gate, mcp-gate/Dockerfile.rust) and saved
+#                                   gate, mcp-gate/Dockerfile = the Rust
+#                                   one compose ships) and saved
 #                                   to $RUNNER_TEMP/mcp-gate-diff-images.tar
 #   mcp-gate-diff.sh run <group>    the images loaded; run.py --mode container
 #                                   on one scenario group (or perf.py for
@@ -75,7 +76,7 @@ case "${1:-}" in
     scanned mcpclient_build
     echo "::endgroup::"
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Go.Dockerfile -t "$GO_IMG" mcp-gate
-    DOCKER_BUILDKIT=1 docker build -f mcp-gate/Dockerfile.rust -t "$RUST_IMG" mcp-gate
+    DOCKER_BUILDKIT=1 docker build -f mcp-gate/Dockerfile -t "$RUST_IMG" mcp-gate
     docker save -o "$TAR" "$GO_IMG" "$RUST_IMG"
     ;;
   run)

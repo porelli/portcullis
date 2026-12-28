@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # mcp-gate-image.sh <image> — the built Rust mcp-gate image
-# (mcp-gate/Dockerfile.rust; mcp-gate/Dockerfile after the cut-over) keeps
+# (mcp-gate/Dockerfile since the cut-over, plan Task 23) keeps
 # the Go image's contract: Config.User = 10005:10005, Entrypoint
 # ["mcp-gate"] with no Cmd, Env exactly ["PATH=/usr/local/bin"], the Go
 # Dockerfile's HEALTHCHECK (["CMD","mcp-gate","healthcheck"], 30 s interval,

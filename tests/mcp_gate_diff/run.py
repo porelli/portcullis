@@ -3,7 +3,7 @@
 harness", Task 22). Stdlib only.
 
 The Go gate (the frozen sources, mcp-gate/Go.Dockerfile) and the Rust
-gate (mcp-gate/Dockerfile.rust) run ONE AFTER THE OTHER on each scenario:
+gate (mcp-gate/Dockerfile) run ONE AFTER THE OTHER on each scenario:
 the same fixture tree (fixtures.py), the same scripted fakes (fake_jwks,
 fake_hub, fake_companion), the same requests (scenarios/). Per step both
 records are normalised and classified (compare.py, proof bar B); the
