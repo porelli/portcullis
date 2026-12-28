@@ -17,8 +17,10 @@
 use base64::Engine;
 use hostcare::docs::{
     decode, parse_time, redact_sample, settings_apply, Apply, Config, Doc, DocError, Freshness,
-    Maintenance, Mode, Request, RunningOps, Settings, SettingsSource, Status, StoredSettings,
+    HhMm, Maintenance, Mode, Request, RunningOps, Settings, SettingsSource, Status, StoredSettings,
+    Weekday, Window,
 };
+use hostcare::window::{due_window, first_starting_after, next_window, start_on};
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -678,4 +680,215 @@ fn error_ids() {
         assert_eq!(e.id(), id);
         assert_eq!(e.to_string(), id);
     }
+}
+
+// ---- §21.11 windows (window_vectors.json) -------------------------------------
+
+/// POSIX TZ rules for the vectors' zones (their 2027 rules), used only when
+/// the host has no tzdb (the alpine builder has no /usr/share/zoneinfo).
+/// `posix_fallbacks_match_the_tzdb` holds them to the tzdb where it exists.
+const POSIX_FALLBACKS: &[(&str, &str)] = &[
+    ("Europe/Rome", "CET-1CEST,M3.5.0,M10.5.0/3"),
+    ("Europe/Berlin", "CET-1CEST,M3.5.0,M10.5.0/3"),
+    ("America/New_York", "EST5EDT,M3.2.0,M11.1.0"),
+];
+
+fn has_tzdb() -> bool {
+    std::env::var_os("TZDIR").is_some() || std::path::Path::new("/usr/share/zoneinfo").is_dir()
+}
+
+fn posix_zone(name: &str) -> jiff::tz::TimeZone {
+    let rule = POSIX_FALLBACKS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("no POSIX fallback for {name}"))
+        .1;
+    jiff::tz::TimeZone::posix(rule).unwrap()
+}
+
+/// The vector's zone: the tzdb's, or (only on a host without a tzdb) its
+/// POSIX rule. A tzdb that lacks the zone fails the test.
+fn zone(name: &str) -> jiff::tz::TimeZone {
+    if name == "UTC" {
+        return jiff::tz::TimeZone::UTC;
+    }
+    match jiff::tz::TimeZone::get(name) {
+        Ok(tz) => tz,
+        Err(e) if !has_tzdb() => {
+            let _ = e;
+            posix_zone(name)
+        }
+        Err(e) => panic!("{name}: {e}"),
+    }
+}
+
+struct WindowCase {
+    name: String,
+    tz: String,
+    now: Timestamp,
+    window: Window,
+    start: Timestamp,
+    end: Timestamp,
+}
+
+fn window_cases() -> Vec<WindowCase> {
+    let path = format!(
+        "{}/testdata/contract/window_vectors.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(root["v"], 1);
+    root["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let w = &c["window"];
+            WindowCase {
+                name: c["name"].as_str().unwrap().to_owned(),
+                tz: c["tz"].as_str().unwrap().to_owned(),
+                now: parse_time(c["now"].as_str().unwrap()).unwrap(),
+                window: Window {
+                    days: w["days"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|d| Weekday::parse(d.as_str().unwrap()).unwrap())
+                        .collect(),
+                    start: HhMm::parse(w["start"].as_str().unwrap()).unwrap(),
+                    minutes: u16::try_from(w["minutes"].as_u64().unwrap()).unwrap(),
+                },
+                start: parse_time(c["next"]["start"].as_str().unwrap()).unwrap(),
+                end: parse_time(c["next"]["end"].as_str().unwrap()).unwrap(),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn window_vectors() {
+    let cases = window_cases();
+    assert_eq!(cases.len(), 8);
+    for c in &cases {
+        let tz = zone(&c.tz);
+        let got = next_window(&c.window, &tz, c.now).unwrap_or_else(|| panic!("{}", c.name));
+        assert_eq!((got.start, got.end), (c.start, c.end), "{}", c.name);
+        // The days in any order give the same window (the host sorts them).
+        let mut rev = c.window.clone();
+        rev.days.reverse();
+        let got = next_window(&rev, &tz, c.now).unwrap();
+        assert_eq!(
+            (got.start, got.end),
+            (c.start, c.end),
+            "{} (reversed)",
+            c.name
+        );
+    }
+}
+
+#[test]
+fn posix_fallbacks_match_the_tzdb() {
+    if !has_tzdb() {
+        // The alpine builder: window_vectors ran on the POSIX rules; macOS
+        // and CI (ubuntu) compare them with the tzdb here.
+        eprintln!("no tzdb on this host: fallbacks compared on hosts that have one");
+        return;
+    }
+    for c in window_cases().iter().filter(|c| c.tz != "UTC") {
+        let db = jiff::tz::TimeZone::get(&c.tz).unwrap();
+        let px = posix_zone(&c.tz);
+        assert_eq!(
+            next_window(&c.window, &db, c.now),
+            next_window(&c.window, &px, c.now),
+            "{}",
+            c.name
+        );
+    }
+}
+
+#[test]
+fn dst_gap_starts_at_the_transition_not_jiffs_later() {
+    // §21.11's example: Berlin 02:30 on 2027-03-28 starts 03:00 CEST = 01:00Z.
+    // jiff's Disambiguation::Later would give 03:30 CEST = 01:30Z.
+    let tz = zone("Europe/Berlin");
+    let w = Window {
+        days: vec![Weekday::Sun],
+        start: HhMm::parse("02:30").unwrap(),
+        minutes: 60,
+    };
+    let date = jiff::civil::date(2027, 3, 28);
+    assert_eq!(
+        start_on(date, &w, &tz),
+        Some(parse_time("2027-03-28T01:00:00Z").unwrap())
+    );
+    let later = tz
+        .to_ambiguous_timestamp(date.at(2, 30, 0, 0))
+        .later()
+        .unwrap();
+    assert_eq!(later, parse_time("2027-03-28T01:30:00Z").unwrap());
+    // The end is start + minutes, an absolute duration.
+    let next = next_window(&w, &tz, parse_time("2027-03-27T12:00:00Z").unwrap()).unwrap();
+    assert_eq!(next.end, parse_time("2027-03-28T02:00:00Z").unwrap());
+    // A start in the repeat (New York 01:30 on 2027-11-07) is the first one.
+    let ny = zone("America/New_York");
+    let w = Window {
+        days: vec![Weekday::Sun],
+        start: HhMm::parse("01:30").unwrap(),
+        minutes: 60,
+    };
+    assert_eq!(
+        start_on(jiff::civil::date(2027, 11, 7), &w, &ny),
+        Some(parse_time("2027-11-07T05:30:00Z").unwrap())
+    );
+}
+
+#[test]
+fn window_helpers() {
+    let tz = jiff::tz::TimeZone::UTC;
+    let w = Window {
+        days: vec![Weekday::Sun],
+        start: HhMm::parse("03:00").unwrap(),
+        minutes: 120,
+    };
+    let at = |s: &str| parse_time(s).unwrap();
+    // Strictly after: at the start itself, the next week's.
+    assert_eq!(
+        first_starting_after(&w, &tz, at("2027-01-10T03:00:00Z"))
+            .unwrap()
+            .start,
+        at("2027-01-17T03:00:00Z")
+    );
+    assert_eq!(
+        first_starting_after(&w, &tz, at("2027-01-10T02:59:59Z"))
+            .unwrap()
+            .start,
+        at("2027-01-10T03:00:00Z")
+    );
+    // Due: starts at/after not_before, ends after now.
+    assert_eq!(
+        due_window(
+            &w,
+            &tz,
+            at("2027-01-10T03:00:00Z"),
+            at("2027-01-10T04:00:00Z")
+        )
+        .unwrap()
+        .start,
+        at("2027-01-10T03:00:00Z")
+    );
+    assert_eq!(
+        due_window(
+            &w,
+            &tz,
+            at("2027-01-01T00:00:00Z"),
+            at("2027-02-10T00:00:00Z")
+        )
+        .unwrap()
+        .start,
+        at("2027-02-14T03:00:00Z")
+    );
+    // The far edges of jiff's range give None, never a panic.
+    let _ = next_window(&w, &tz, Timestamp::MAX);
+    let _ = next_window(&w, &tz, Timestamp::MIN);
+    let _ = due_window(&w, &tz, Timestamp::MAX, Timestamp::MIN);
 }
