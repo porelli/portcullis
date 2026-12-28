@@ -222,7 +222,7 @@ impl Adapter for Apt {
     fn reboot_facts(&self, sys: &dyn Sys) -> Result<RebootFacts> {
         let running = adapter::running_kernel(sys)?;
         let kernels = self.kernels(sys)?;
-        let newest = kernels.last().map(|k| k.version.clone());
+        let newest = adapter::newest_kernel(&running, &kernels);
         let mut reasons = Vec::new();
         if adapter::kernel_mismatch(&running, &kernels) {
             push_reason(&mut reasons, RebootReason::Kernel);
@@ -274,6 +274,76 @@ impl Adapter for Apt {
             .timeout(QUERY_TIMEOUT);
         adapter::clean_and_measure(sys, &cmd)
     }
+
+    fn remove_kernels(&self, sys: &dyn Sys, k: &[Kernel]) -> Result<u32> {
+        if k.is_empty() {
+            return Ok(0);
+        }
+        let running = adapter::running_kernel(sys)?;
+        let fresh = self.kernels(sys)?;
+        let gone = adapter::checked_removal(&fresh, &running, k)?;
+        let names = kernel_packages(sys, &gone)?;
+        // The dry run first: apt would also remove what depends on them.
+        let dry = apt(APT_GET)
+            .args(["-s", "-o", "Debug::NoLocking=1", "purge"])
+            .args(names.iter())
+            .timeout(QUERY_TIMEOUT)
+            .out_cap(LIST_CAP);
+        let out = run_ok(sys, &dry, &[0])?;
+        only_named_removed(text(&out)?, &names)?;
+        let purge = apt(APT_GET)
+            .args(["purge", "-y", "-q", "-o", LOCK_WAIT])
+            .args(names.iter())
+            .timeout(INSTALL_TIMEOUT);
+        run_ok(sys, &purge, &[0])?;
+        count(gone.len())
+    }
+}
+
+/// The exact installed packages of `kernels`: their images (as listed by
+/// [`Adapter::kernels`]) and, when installed, Ubuntu's
+/// `linux-modules-<release>` and `linux-modules-extra-<release>` (asked by
+/// exact name: dpkg-query exits 1 for a name it doesn't know).
+fn kernel_packages(sys: &dyn Sys, kernels: &[Kernel]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    let mut modules: Vec<String> = Vec::new();
+    for k in kernels {
+        if !adapter::is_version(&k.version) {
+            return Err(AdapterError::Parse("kernel release"));
+        }
+        for p in &k.packages {
+            let image = [
+                format!("linux-image-{}", k.version),
+                format!("linux-image-unsigned-{}", k.version),
+                format!("linux-image-{}-unsigned", k.version),
+            ]
+            .contains(p);
+            if !image || !adapter::is_package_name(p) {
+                return Err(AdapterError::BadPackage(p.clone()));
+            }
+            names.push(p.clone());
+        }
+        modules.push(format!("linux-modules-{}", k.version));
+        modules.push(format!("linux-modules-extra-{}", k.version));
+    }
+    if names.is_empty() {
+        return Ok(names);
+    }
+    let cmd = apt(DPKG_QUERY)
+        .args(["-W", DPKG_FMT])
+        .args(modules.iter())
+        .timeout(QUERY_TIMEOUT)
+        .out_cap(LIST_CAP);
+    let out = run_ok(sys, &cmd, &[0, 1])?;
+    for r in dpkg_rows(text(&out)?)?.iter().filter(|r| r.installed) {
+        if !modules.iter().any(|m| m == r.name) {
+            return Err(AdapterError::Parse("dpkg-query row not asked for"));
+        }
+        if !names.iter().any(|n| n == r.name) {
+            names.push(r.name.to_owned());
+        }
+    }
+    Ok(names)
 }
 
 // ---- parsing ---------------------------------------------------------------------
@@ -343,7 +413,7 @@ fn package_of(full: &str) -> Option<&str> {
 
 /// A removal's dry run (`Purg` / `Remv` lines): every package it would
 /// remove must be one of `names`.
-fn only_named_removed(t: &str, names: &[&'static str]) -> Result<()> {
+fn only_named_removed<S: AsRef<str>>(t: &str, names: &[S]) -> Result<()> {
     for line in t.lines() {
         let Some(rest) = line
             .strip_prefix("Purg ")
@@ -353,7 +423,7 @@ fn only_named_removed(t: &str, names: &[&'static str]) -> Result<()> {
         };
         let full = rest.split(' ').next().unwrap_or_default();
         let name = package_of(full).ok_or(AdapterError::Parse("removal package name"))?;
-        if !names.contains(&name) {
+        if !names.iter().any(|n| n.as_ref() == name) {
             return Err(AdapterError::WouldRemove(name.to_owned()));
         }
     }
@@ -431,6 +501,7 @@ fn kernels_from(sys: &dyn Sys, rows: &[DpkgRow<'_>]) -> Result<Vec<Kernel>> {
                     version,
                     Kernel {
                         version: release.to_owned(),
+                        flavour: adapter::deb_flavour(release),
                         packages: vec![r.name.to_owned()],
                     },
                 ));

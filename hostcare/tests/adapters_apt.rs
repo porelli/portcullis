@@ -16,7 +16,9 @@ use std::fs;
 use std::path::Path;
 
 use common::*;
-use hostcare::adapter::{adapter_for, debvercmp, AdapterError, RUNTIME_PACKAGES};
+use hostcare::adapter::{
+    adapter_for, debvercmp, keep_set, AdapterError, KeepSet, Kernel, RUNTIME_PACKAGES,
+};
 use hostcare::docs::{RebootReason, UpdatesTool};
 use hostcare::exec::{ExecError, Output};
 use hostcare::fakesys::FakeSys;
@@ -716,4 +718,275 @@ fn unidentifiable_running_kernel_is_no_kernel_reason() {
     let f = adapter_for(&for_dir("debian-13")).reboot_facts(&s).unwrap();
     assert!(f.reasons.is_empty(), "{:?}", f.reasons);
     assert_eq!(f.newest_kernel.as_deref(), Some("6.12.122+deb13-arm64"));
+}
+
+// ---- Task 8: old kernels -----------------------------------------------------------
+
+const PURGE: &[&str] = &["purge", "-y", "-q", "-o", "DPkg::Lock::Timeout=300"];
+const PURGE_DRY: &[&str] = &["-s", "-o", "Debug::NoLocking=1", "purge"];
+
+fn with<'a>(lead: &[&'a str], names: &[&'a str]) -> Vec<&'a str> {
+    lead.iter().chain(names.iter()).copied().collect()
+}
+
+fn modules_query(releases: &[&str]) -> Vec<String> {
+    let mut v = vec!["-W".to_owned(), DPKG_FMT.to_owned()];
+    for r in releases {
+        v.push(format!("linux-modules-{r}"));
+        v.push(format!("linux-modules-extra-{r}"));
+    }
+    v
+}
+
+fn removal(ks: &KeepSet) -> Vec<Kernel> {
+    match ks {
+        KeepSet::Remove(v) => v.clone(),
+        KeepSet::NothingUnknownRunning => panic!("unknown running"),
+    }
+}
+
+#[test]
+fn apt_purge_uses_exact_names() {
+    // Debian 13: 6.12.38, .63, .86, .122 installed (.43 config-files only).
+    let (_t, s) = apt_reboot_sys("debian-13", "needrestart-b-clean");
+    s.set_uname(Some("6.12.122+deb13-arm64"));
+    let a = adapter_for(&for_dir("debian-13"));
+    let ks = keep_set(&a.kernels(&s).unwrap(), "6.12.122+deb13-arm64");
+    let gone = removal(&ks);
+    let v: Vec<_> = gone.iter().map(|k| k.version.as_str()).collect();
+    assert_eq!(v, vec!["6.12.38+deb13-arm64", "6.12.63+deb13-arm64"]);
+
+    let rel = ["6.12.38+deb13-arm64", "6.12.63+deb13-arm64"];
+    let mq = modules_query(&rel);
+    let mq: Vec<&str> = mq.iter().map(String::as_str).collect();
+    s.on(
+        DPKG_QUERY,
+        &mq,
+        Ok(Output::failed(1, "dpkg-query: no packages found")),
+    );
+    let names = [
+        "linux-image-6.12.38+deb13-arm64",
+        "linux-image-6.12.63+deb13-arm64",
+    ];
+    s.on(
+        APT_GET,
+        &with(PURGE_DRY, &names),
+        Ok(Output::ok(
+            "Purg linux-image-6.12.38+deb13-arm64 [6.12.38-1]\n\
+             Purg linux-image-6.12.63+deb13-arm64 [6.12.63-1]\n",
+        )),
+    );
+    s.on(APT_GET, &with(PURGE, &names), Ok(Output::ok("")));
+    let n = s.calls().len();
+    assert_eq!(a.remove_kernels(&s, &gone).unwrap(), 2);
+    let lines = s.call_lines();
+    assert_eq!(
+        lines[n..],
+        [
+            format!("{DPKG_QUERY} -W {DPKG_FMT} linux-image-*"),
+            format!("{DPKG_QUERY} {}", mq.join(" ")),
+            format!("{APT_GET} {}", with(PURGE_DRY, &names).join(" ")),
+            format!("{APT_GET} {}", with(PURGE, &names).join(" ")),
+        ]
+    );
+    // Exact names only: no glob in the removal, no autoremove anywhere.
+    for c in &lines[n + 1..] {
+        assert!(
+            !c.contains('*') && !c.contains('?') && !c.contains('['),
+            "{c}"
+        );
+    }
+    assert!(lines.iter().all(|c| !c.contains("autoremove")));
+    // Nothing to remove: no command at all.
+    let n = s.calls().len();
+    assert_eq!(a.remove_kernels(&s, &[]).unwrap(), 0);
+    assert_eq!(s.calls().len(), n);
+}
+
+#[test]
+fn apt_purge_includes_ubuntu_modules() {
+    // Ubuntu 24.04 running 7.0.0-56: 6.8.0-31 and 7.0.0-43 go.
+    let (_t, s) = apt_reboot_sys("ubuntu-24.04", "needrestart-b-clean");
+    s.set_uname(Some("7.0.0-56-generic"));
+    let a = adapter_for(&for_dir("ubuntu-24.04"));
+    let gone = removal(&keep_set(&a.kernels(&s).unwrap(), "7.0.0-56-generic"));
+    let rel = ["6.8.0-31-generic", "7.0.0-43-generic"];
+    let mq = modules_query(&rel);
+    let mq: Vec<&str> = mq.iter().map(String::as_str).collect();
+    s.on(
+        DPKG_QUERY,
+        &mq,
+        Ok(Output {
+            status: 1,
+            stdout: b"linux-modules-6.8.0-31-generic\t6.8.0-31.31\tinstall ok installed\n\
+linux-modules-7.0.0-43-generic\t7.0.0-43.43~24.04.1\tinstall ok installed\n\
+linux-modules-extra-7.0.0-43-generic\t7.0.0-43.43~24.04.1\tdeinstall ok config-files\n"
+                .to_vec(),
+            ..Output::default()
+        }),
+    );
+    let names = [
+        "linux-image-6.8.0-31-generic",
+        "linux-image-7.0.0-43-generic",
+        "linux-modules-6.8.0-31-generic",
+        "linux-modules-7.0.0-43-generic",
+    ];
+    let dry = with(PURGE_DRY, &names);
+    s.on(
+        APT_GET,
+        &dry,
+        Ok(Output::ok(
+            "Purg linux-image-6.8.0-31-generic [6.8.0-31.31]\n\
+             Purg linux-modules-6.8.0-31-generic [6.8.0-31.31]\n\
+             Purg linux-image-7.0.0-43-generic [7.0.0-43.43~24.04.1]\n\
+             Purg linux-modules-7.0.0-43-generic [7.0.0-43.43~24.04.1]\n",
+        )),
+    );
+    s.on(APT_GET, &with(PURGE, &names), Ok(Output::ok("")));
+    assert_eq!(a.remove_kernels(&s, &gone).unwrap(), 2);
+    assert_eq!(
+        s.call_lines().last().unwrap(),
+        &format!("{APT_GET} {}", with(PURGE, &names).join(" "))
+    );
+    // The dry run would also remove the meta package: refused, nothing
+    // purged.
+    s.on(
+        APT_GET,
+        &dry,
+        Ok(Output::ok(
+            "Purg linux-image-6.8.0-31-generic [6.8.0-31.31]\n\
+             Remv linux-image-generic [6.8.0-31.31]\n",
+        )),
+    );
+    let n = s.calls().len();
+    let r = a.remove_kernels(&s, &gone);
+    assert!(
+        matches!(r, Err(AdapterError::WouldRemove(ref p)) if p == "linux-image-generic"),
+        "{r:?}"
+    );
+    assert!(s.call_lines()[n..]
+        .iter()
+        .all(|c| !c.starts_with(&format!("{APT_GET} purge"))));
+    // A modules row it didn't ask for: refused.
+    s.on(
+        DPKG_QUERY,
+        &mq,
+        Ok(Output::ok("libc6\t2.39\tinstall ok installed\n")),
+    );
+    let r = a.remove_kernels(&s, &gone);
+    assert!(matches!(r, Err(AdapterError::Parse(_))), "{r:?}");
+}
+
+#[test]
+fn apt_remove_kernels_never_the_running_or_a_kept_one() {
+    let (_t, s) = apt_reboot_sys("debian-13", "needrestart-b-clean");
+    s.set_uname(Some("6.12.86+deb13-arm64"));
+    let a = adapter_for(&for_dir("debian-13"));
+    let all = a.kernels(&s).unwrap();
+    // Keep {.86 running, .63 previous, .122 newest}: only .38 goes.
+    let gone = removal(&keep_set(&all, "6.12.86+deb13-arm64"));
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].version, "6.12.38+deb13-arm64");
+    for k in &all[1..] {
+        let n = s.calls().len();
+        let r = a.remove_kernels(&s, std::slice::from_ref(k));
+        assert!(
+            matches!(r, Err(AdapterError::KernelKept(ref v)) if *v == k.version),
+            "{r:?}"
+        );
+        // Only the fresh listing ran: nothing removed.
+        assert!(s.call_lines()[n..].iter().all(|c| !c.starts_with(APT_GET)));
+    }
+    // A list from an earlier keep set: now running .63, .38 is the one
+    // before it and stays.
+    s.set_uname(Some("6.12.63+deb13-arm64"));
+    let r = a.remove_kernels(&s, &gone);
+    assert!(matches!(r, Err(AdapterError::KernelKept(_))), "{r:?}");
+    // A kernel no longer installed.
+    s.set_uname(Some("6.12.86+deb13-arm64"));
+    let mut ghost = gone[0].clone();
+    ghost.version = "6.12.1+deb13-arm64".to_owned();
+    assert!(matches!(
+        a.remove_kernels(&s, &[ghost]),
+        Err(AdapterError::KernelKept(_))
+    ));
+    // An unidentifiable running kernel: nothing at all.
+    s.set_uname(Some("6.12.86+deb13-rt-arm64"));
+    assert_eq!(
+        keep_set(&all, "6.12.86+deb13-rt-arm64"),
+        KeepSet::NothingUnknownRunning
+    );
+    assert!(matches!(
+        a.remove_kernels(&s, &gone),
+        Err(AdapterError::KernelKept(_))
+    ));
+}
+
+/// `dpkg-query` rows of installed kernel images, each with its boot file.
+fn apt_kernel_sys(rows: &[(&str, &str)]) -> (tempfile::TempDir, FakeSys) {
+    let (t, s) = fake();
+    let mut out = String::new();
+    for (release, version) in rows {
+        out.push_str(&format!(
+            "linux-image-{release}\t{version}\tinstall ok installed\n"
+        ));
+        boot_file(&t, release);
+    }
+    s.on(
+        DPKG_QUERY,
+        &["-W", DPKG_FMT, "linux-image-*"],
+        Ok(Output::ok(out.as_str())),
+    );
+    s.on(
+        NEEDRESTART,
+        &["-b", "-r", "l"],
+        Ok(fx("debian-13", "needrestart-b-clean")),
+    );
+    (t, s)
+}
+
+/// Ruling C15: the `kernel` reason compares within the running flavour.
+#[test]
+fn apt_kernel_reason_within_the_running_flavour() {
+    let (_t, s) = apt_kernel_sys(&[
+        ("6.1.0-28-amd64", "6.1.119-1"),
+        ("6.1.0-28-rt-amd64", "6.1.119-1"),
+        ("6.1.0-30-amd64", "6.1.124-1"),
+    ]);
+    let a = adapter_for(&for_dir("debian-12"));
+    let k = a.kernels(&s).unwrap();
+    let fl: Vec<_> = k.iter().map(|k| k.flavour.as_str()).collect();
+    assert_eq!(fl, vec!["amd64", "rt-amd64", "amd64"]);
+    // The newest rt kernel is running: no reason, whatever -amd64 has.
+    s.set_uname(Some("6.1.0-28-rt-amd64"));
+    let f = a.reboot_facts(&s).unwrap();
+    assert!(f.reasons.is_empty(), "{:?}", f.reasons);
+    assert_eq!(f.newest_kernel.as_deref(), Some("6.1.0-28-rt-amd64"));
+    // An older -amd64 is running: a newer -amd64 is installed.
+    s.set_uname(Some("6.1.0-28-amd64"));
+    let f = a.reboot_facts(&s).unwrap();
+    assert_eq!(f.reasons, vec![RebootReason::Kernel]);
+    assert_eq!(f.newest_kernel.as_deref(), Some("6.1.0-30-amd64"));
+    // The rt kernel is never removed for the -amd64 keep set.
+    assert_eq!(keep_set(&k, "6.1.0-30-amd64"), KeepSet::Remove(Vec::new()));
+
+    let (_t, s) = apt_kernel_sys(&[
+        ("6.8.0-31-generic", "6.8.0-31.31"),
+        ("6.8.0-31-lowlatency", "6.8.0-31.31.1"),
+        ("6.8.0-45-generic", "6.8.0-45.45"),
+        ("6.8.0-50-generic", "6.8.0-50.51"),
+        ("6.8.0-51-generic", "6.8.0-51.52"),
+    ]);
+    let a = adapter_for(&for_dir("ubuntu-24.04"));
+    s.set_uname(Some("6.8.0-31-lowlatency"));
+    let f = a.reboot_facts(&s).unwrap();
+    assert!(f.reasons.is_empty(), "{:?}", f.reasons);
+    let k = a.kernels(&s).unwrap();
+    assert_eq!(
+        keep_set(&k, "6.8.0-31-lowlatency"),
+        KeepSet::Remove(Vec::new())
+    );
+    let gone = removal(&keep_set(&k, "6.8.0-51-generic"));
+    let v: Vec<_> = gone.iter().map(|k| k.version.as_str()).collect();
+    assert_eq!(v, vec!["6.8.0-31-generic", "6.8.0-45-generic"]);
 }

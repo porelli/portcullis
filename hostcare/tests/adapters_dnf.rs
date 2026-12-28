@@ -15,7 +15,7 @@ mod common;
 use std::fs;
 
 use common::*;
-use hostcare::adapter::{adapter_for, rpmvercmp, AdapterError};
+use hostcare::adapter::{adapter_for, keep_set, rpmvercmp, AdapterError, KeepSet, Kernel};
 use hostcare::docs::RebootReason;
 use hostcare::exec::{ExecError, Output};
 use hostcare::fakesys::FakeSys;
@@ -569,4 +569,185 @@ fn dnf5_dropin_dir_symlink_fails_closed() {
     .unwrap();
     let r = adapter_for(&for_dir("fedora-44")).config_overrides(&s);
     assert!(matches!(r, Err(AdapterError::Fs(_))), "{r:?}");
+}
+
+// ---- Task 8: old kernels -----------------------------------------------------------
+
+const NVRA_QF: &str = r"%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n";
+
+fn removal(ks: &KeepSet) -> Vec<Kernel> {
+    match ks {
+        KeepSet::Remove(v) => v.clone(),
+        KeepSet::NothingUnknownRunning => panic!("unknown running"),
+    }
+}
+
+fn family(v: &str) -> Vec<String> {
+    [
+        "kernel-core",
+        "kernel-modules",
+        "kernel-modules-core",
+        "kernel-modules-extra",
+        "kernel",
+    ]
+    .iter()
+    .map(|p| format!("{p}-{v}"))
+    .collect()
+}
+
+#[test]
+fn dnf_remove_uses_exact_names() {
+    // AlmaLinux 9 running 741.38.1 (the newest): 741.37.2 stays as the
+    // one before it, 741.14.1 and 741.37.1 go.
+    let (_t, s) = dnf_reboot_sys("almalinux-9", "dnf-needs-restarting-r-clean");
+    s.set_uname(Some("5.14.0-741.38.1.el9_9.aarch64"));
+    let d = adapter_for(&for_dir("almalinux-9"));
+    let gone = removal(&keep_set(
+        &d.kernels(&s).unwrap(),
+        "5.14.0-741.38.1.el9_9.aarch64",
+    ));
+    let v: Vec<_> = gone.iter().map(|k| k.version.as_str()).collect();
+    assert_eq!(
+        v,
+        vec![
+            "5.14.0-741.14.1.el9_9.aarch64",
+            "5.14.0-741.37.1.el9_9.aarch64"
+        ]
+    );
+    let mut wanted = family("5.14.0-741.14.1.el9_9.aarch64");
+    wanted.extend(family("5.14.0-741.37.1.el9_9.aarch64"));
+    let mut q = vec!["-q", "--qf", NVRA_QF];
+    q.extend(wanted.iter().map(String::as_str));
+    // kernel-modules-extra isn't installed (rpm prints it as asked; the
+    // exit status is the count of those).
+    let mut out = String::new();
+    let mut names: Vec<&str> = Vec::new();
+    for w in &wanted {
+        if w.starts_with("kernel-modules-extra-") {
+            out.push_str(&format!("package {w} is not installed\n"));
+        } else {
+            out.push_str(&format!("{w}\n"));
+            names.push(w);
+        }
+    }
+    s.on(
+        RPM,
+        &q,
+        Ok(Output {
+            status: 2,
+            stdout: out.into_bytes(),
+            ..Output::default()
+        }),
+    );
+    let mut test = vec!["-e", "--test"];
+    test.extend(names.iter().copied());
+    s.on(RPM, &test, Ok(Output::ok("")));
+    let mut remove = vec![
+        "-y",
+        "-q",
+        "--setopt=clean_requirements_on_remove=False",
+        "remove",
+    ];
+    remove.extend(names.iter().copied());
+    s.on(DNF, &remove, Ok(Output::ok("")));
+    let n = s.calls().len();
+    assert_eq!(d.remove_kernels(&s, &gone).unwrap(), 2);
+    let lines = s.call_lines();
+    assert_eq!(
+        lines[n..],
+        [
+            format!("{RPM} {}", RPM_KERNEL.join(" ")),
+            format!("{RPM} {}", q.join(" ")),
+            format!("{RPM} {}", test.join(" ")),
+            format!("{DNF} {}", remove.join(" ")),
+        ]
+    );
+    assert_eq!(names.len(), 8);
+    for c in &lines[n..] {
+        assert!(!c.contains('*') && !c.contains("autoremove"), "{c}");
+    }
+    // Another installed package needs one of them: nothing removed.
+    s.on(
+        RPM,
+        &test,
+        Ok(Output::failed(1, "error: Failed dependencies:\n")),
+    );
+    let n = s.calls().len();
+    let r = d.remove_kernels(&s, &gone);
+    assert!(matches!(r, Err(AdapterError::WouldRemove(_))), "{r:?}");
+    assert!(s.call_lines()[n..].iter().all(|c| !c.starts_with(DNF)));
+    // An rpm line it didn't ask about, or a status that doesn't match.
+    s.on(RPM, &q, Ok(Output::ok("bash-5.1.8-9.el9.aarch64\n")));
+    assert!(matches!(
+        d.remove_kernels(&s, &gone),
+        Err(AdapterError::Parse(_))
+    ));
+    s.on(
+        RPM,
+        &q,
+        Ok(Output::ok(&*format!(
+            "package {} is not installed\n",
+            wanted[1]
+        ))),
+    );
+    assert!(matches!(
+        d.remove_kernels(&s, &gone),
+        Err(AdapterError::Parse(_))
+    ));
+    // kernel-core itself not installed: refused.
+    let all_missing: String = wanted
+        .iter()
+        .map(|w| format!("package {w} is not installed\n"))
+        .collect();
+    s.on(
+        RPM,
+        &q,
+        Ok(Output {
+            status: 10,
+            stdout: all_missing.into_bytes(),
+            ..Output::default()
+        }),
+    );
+    assert!(matches!(
+        d.remove_kernels(&s, &gone),
+        Err(AdapterError::KernelKept(_))
+    ));
+}
+
+#[test]
+fn dnf_remove_kernels_never_the_running_or_a_kept_one() {
+    let (_t, s) = dnf_reboot_sys("almalinux-9", "dnf-needs-restarting-r-clean");
+    s.set_uname(Some("5.14.0-741.37.2.el9_9.aarch64"));
+    let d = adapter_for(&for_dir("almalinux-9"));
+    let all = d.kernels(&s).unwrap();
+    // Running 37.2: 37.1 before it, 38.1 the newest; 14.1 goes.
+    let gone = removal(&keep_set(&all, "5.14.0-741.37.2.el9_9.aarch64"));
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].version, "5.14.0-741.14.1.el9_9.aarch64");
+    for k in &all[1..] {
+        let n = s.calls().len();
+        let r = d.remove_kernels(&s, std::slice::from_ref(k));
+        assert!(
+            matches!(r, Err(AdapterError::KernelKept(ref v)) if *v == k.version),
+            "{r:?}"
+        );
+        assert_eq!(s.calls().len(), n + 1, "only the fresh listing ran");
+    }
+    // A +64k / +rt kernel running: the standard list doesn't hold it, so
+    // nothing is removed and no kernel reason (ruling C15).
+    for running in [
+        "5.14.0-741.37.2.el9_9.aarch64+64k",
+        "5.14.0-741.37.2.el9_9.aarch64+rt",
+    ] {
+        s.set_uname(Some(running));
+        assert_eq!(keep_set(&all, running), KeepSet::NothingUnknownRunning);
+        assert!(matches!(
+            d.remove_kernels(&s, &gone),
+            Err(AdapterError::KernelKept(_))
+        ));
+        let f = d.reboot_facts(&s).unwrap();
+        assert!(f.reasons.is_empty(), "{:?}", f.reasons);
+    }
+    let fl: Vec<_> = all.iter().map(|k| k.flavour.as_str()).collect();
+    assert_eq!(fl, vec![""; 4]);
 }

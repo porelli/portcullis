@@ -89,6 +89,37 @@ impl Dnf {
         Cmd::new(self.prog()).args(args.iter().copied())
     }
 
+    /// Removes exactly `names` (installed packages). The dry run: rpm's
+    /// dependency check of removing exactly these (exit 1: another
+    /// installed package needs one). dnf then runs without removing unused
+    /// dependencies, so it removes only them.
+    fn remove_exact<S: AsRef<str>>(self, sys: &dyn Sys, names: &[S]) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+        let test = Cmd::new(RPM)
+            .args(["-e", "--test"])
+            .args(names.iter().copied())
+            .timeout(QUERY_TIMEOUT);
+        let out = run_ok(sys, &test, &[0, 1])?;
+        if out.status == 1 {
+            return Err(AdapterError::WouldRemove(
+                "a package that needs them".to_owned(),
+            ));
+        }
+        let cmd = self
+            .dnf(&[
+                "-y",
+                "-q",
+                "--setopt=clean_requirements_on_remove=False",
+                "remove",
+            ])
+            .args(names.iter().copied())
+            .timeout(INSTALL_TIMEOUT);
+        run_ok(sys, &cmd, &[0]).map(drop)
+    }
+
     fn change(self, sys: &dyn Sys, args: &[&'static str], names: &[&'static str]) -> Result<()> {
         if names.is_empty() {
             return Ok(());
@@ -154,27 +185,7 @@ impl Adapter for Dnf {
 
     fn remove(&self, sys: &dyn Sys, pkgs: &[String]) -> Result<()> {
         let names = allowed_names(pkgs, self.tooling())?;
-        if names.is_empty() {
-            return Ok(());
-        }
-        // The dry run: rpm's dependency check of removing exactly these
-        // (exit 1: another installed package needs one). dnf then runs
-        // without removing unused dependencies, so it removes only them.
-        let test = Cmd::new(RPM)
-            .args(["-e", "--test"])
-            .args(names.iter().copied())
-            .timeout(QUERY_TIMEOUT);
-        let out = run_ok(sys, &test, &[0, 1])?;
-        if out.status == 1 {
-            return Err(AdapterError::WouldRemove(
-                "a package that needs them".to_owned(),
-            ));
-        }
-        self.change(
-            sys,
-            &["--setopt=clean_requirements_on_remove=False", "remove"],
-            &names,
-        )
+        self.remove_exact(sys, &names)
     }
 
     fn managed_files(&self) -> Vec<ManagedFile> {
@@ -254,7 +265,7 @@ impl Adapter for Dnf {
     fn reboot_facts(&self, sys: &dyn Sys) -> Result<RebootFacts> {
         let running = adapter::running_kernel(sys)?;
         let kernels = self.kernels(sys)?;
-        let newest = kernels.last().map(|k| k.version.clone());
+        let newest = adapter::newest_kernel(&running, &kernels);
         let mut reasons = Vec::new();
         if adapter::kernel_mismatch(&running, &kernels) {
             push_reason(&mut reasons, RebootReason::Kernel);
@@ -306,6 +317,7 @@ impl Adapter for Dnf {
             if kernels.iter().all(|k| k.version != v) {
                 kernels.push(Kernel {
                     version: v.to_owned(),
+                    flavour: adapter::rpm_flavour(v),
                     packages: vec![format!("kernel-core-{v}")],
                 });
             }
@@ -343,6 +355,85 @@ impl Adapter for Dnf {
             .timeout(QUERY_TIMEOUT);
         adapter::clean_and_measure(sys, &cmd)
     }
+
+    fn remove_kernels(&self, sys: &dyn Sys, k: &[Kernel]) -> Result<u32> {
+        if k.is_empty() {
+            return Ok(0);
+        }
+        let running = adapter::running_kernel(sys)?;
+        let fresh = self.kernels(sys)?;
+        let gone = adapter::checked_removal(&fresh, &running, k)?;
+        let names = installed_kernel_packages(sys, &gone)?;
+        self.remove_exact(sys, &names)?;
+        count(gone.len())
+    }
+}
+
+/// A kernel's packages, by exact NVRA (`kernel-core-<v>`, …): the
+/// standard kernel's family. `kernel-modules-extra` depends on
+/// `kernel-modules`, so it goes with it when installed.
+const KERNEL_PACKAGES: &[&str] = &[
+    "kernel-core",
+    "kernel-modules",
+    "kernel-modules-core",
+    "kernel-modules-extra",
+    "kernel",
+];
+
+/// The installed ones of `kernels`' [`KERNEL_PACKAGES`]:
+/// `rpm -q --qf <NVRA> <names…>` prints each installed one as asked and
+/// `package <name> is not installed` for the others (its exit status is
+/// their count). `kernel-core-<v>` must be installed.
+fn installed_kernel_packages(sys: &dyn Sys, kernels: &[Kernel]) -> Result<Vec<String>> {
+    let mut wanted: Vec<String> = Vec::new();
+    for k in kernels {
+        if !adapter::is_version(&k.version) || !k.version.contains('-') {
+            return Err(AdapterError::Parse("kernel-core release"));
+        }
+        for p in KERNEL_PACKAGES {
+            wanted.push(format!("{p}-{}", k.version));
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(wanted);
+    }
+    let cmd = Cmd::new(RPM)
+        .args(["-q", "--qf", r"%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n"])
+        .args(wanted.iter())
+        .timeout(QUERY_TIMEOUT)
+        .out_cap(LIST_CAP);
+    let ok: Vec<i32> = (0..=255).collect();
+    let out = run_ok(sys, &cmd, &ok)?;
+    let mut installed: Vec<&str> = Vec::new();
+    let mut missing = 0usize;
+    for line in text(&out)?.lines().filter(|l| !l.is_empty()) {
+        if let Some(name) = line
+            .strip_prefix("package ")
+            .and_then(|l| l.strip_suffix(" is not installed"))
+        {
+            if !wanted.iter().any(|w| w == name) {
+                return Err(AdapterError::Parse("rpm -q line"));
+            }
+            missing = missing.saturating_add(1);
+        } else if wanted.iter().any(|w| w == line) {
+            installed.push(line);
+        } else {
+            return Err(AdapterError::Parse("rpm -q line"));
+        }
+    }
+    if (missing == 0) != (out.status == 0) {
+        return Err(AdapterError::Parse("rpm -q status"));
+    }
+    for k in kernels {
+        let core = format!("kernel-core-{}", k.version);
+        if !installed.contains(&core.as_str()) {
+            return Err(AdapterError::KernelKept(k.version.clone()));
+        }
+    }
+    Ok(wanted
+        .into_iter()
+        .filter(|w| installed.contains(&w.as_str()))
+        .collect())
 }
 
 // ---- parsing ---------------------------------------------------------------------

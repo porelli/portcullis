@@ -100,8 +100,92 @@ pub struct Kernel {
     /// Its release as `uname -r` prints it (`6.12.86+deb13-arm64`,
     /// `7.3.9-200.fc44.aarch64`).
     pub version: String,
+    /// Its flavour (ruling C15): Debian / Ubuntu the release's suffix after
+    /// the ABI number ([`deb_flavour`]), rpm the `+variant` suffix
+    /// ([`rpm_flavour`]). Kernels of one flavour replace each other; the
+    /// keep set and the `kernel` reason look at the running one's only.
+    pub flavour: String,
     /// Its installed packages, exact names.
     pub packages: Vec<String>,
+}
+
+/// What the old-kernel fix removes (contract §21.12 "Safe fixes").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepSet {
+    /// These kernels go, oldest first (maybe none).
+    Remove(Vec<Kernel>),
+    /// The running kernel isn't one of the installed kernels (or the list
+    /// names a release twice and can't be trusted): nothing is removed.
+    NothingUnknownRunning,
+}
+
+/// The keep set of `kernels` (as [`Adapter::kernels`] returns them: oldest
+/// first by the distribution's version rule; an error there means no list
+/// and so no removal): within the running kernel's flavour, the running
+/// kernel, the newest installed one and the newest one older than the
+/// running one stay, every other kernel of that flavour goes. Another
+/// flavour's kernels are never removed (ruling C15).
+pub fn keep_set(kernels: &[Kernel], running: &str) -> KeepSet {
+    let twice = kernels.iter().enumerate().any(|(i, k)| {
+        kernels
+            .iter()
+            .skip(i)
+            .skip(1)
+            .any(|o| o.version == k.version)
+    });
+    if twice {
+        return KeepSet::NothingUnknownRunning;
+    }
+    let Some((pos, run)) = kernels
+        .iter()
+        .enumerate()
+        .find(|(_, k)| k.version == running)
+    else {
+        return KeepSet::NothingUnknownRunning;
+    };
+    let family: Vec<(usize, &Kernel)> = kernels
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| k.flavour == run.flavour)
+        .collect();
+    let newest = family.last().map(|(i, _)| *i);
+    let previous = family.iter().rev().map(|(i, _)| *i).find(|i| *i < pos);
+    KeepSet::Remove(
+        family
+            .into_iter()
+            .filter(|(i, k)| {
+                *i != pos && Some(*i) != newest && Some(*i) != previous && k.version != running
+            })
+            .map(|(_, k)| k.clone())
+            .collect(),
+    )
+}
+
+/// A Debian / Ubuntu kernel release's flavour: what follows the upstream
+/// version and the ABI number (`6.1.0-28-rt-amd64` → `rt-amd64`,
+/// `6.12.86+deb13-arm64` → `arm64`, `6.8.0-45-generic` → `generic`,
+/// `6.1.0-0.deb11.17-amd64` → `amd64`); empty when nothing does.
+pub fn deb_flavour(release: &str) -> String {
+    let mut parts = release.split('-').skip(1).peekable();
+    if parts
+        .peek()
+        .is_some_and(|p| p.as_bytes().first().is_some_and(u8::is_ascii_digit))
+    {
+        parts.next();
+    }
+    parts.collect::<Vec<_>>().join("-")
+}
+
+/// An rpm kernel release's flavour: the `+variant` suffix `uname -r`
+/// carries (`…aarch64+64k` → `64k`, `…x86_64+rt` → `rt`); empty for the
+/// standard kernel.
+pub fn rpm_flavour(release: &str) -> String {
+    release
+        .rsplit_once('+')
+        .map(|(_, f)| f)
+        .filter(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The automatic tool's last run (`systemctl show` of its service).
@@ -149,6 +233,10 @@ pub enum AdapterError {
     /// These held runtime packages are still pending after their install
     /// (`runtime_install_failed`).
     StillPending(Vec<String>),
+    /// A kernel removal was refused: this kernel isn't in the current keep
+    /// set's removal list (the running one, a kept one, another flavour's,
+    /// or one no longer installed), or the running kernel is unknown.
+    KernelKept(String),
 }
 
 impl fmt::Display for AdapterError {
@@ -164,6 +252,7 @@ impl fmt::Display for AdapterError {
             AdapterError::StillPending(p) => {
                 write!(f, "still pending after the install: {}", p.join(", "))
             }
+            AdapterError::KernelKept(k) => write!(f, "refused to remove kernel {k:?}"),
         }
     }
 }
@@ -208,6 +297,14 @@ pub trait Adapter {
     fn install_runtime(&self, sys: &dyn Sys, held: &[Held]) -> Result<()>;
     /// Cleans the package cache; the bytes freed (0 when unknown).
     fn clean_cache(&self, sys: &dyn Sys) -> Result<u64>;
+    /// Removes old kernels (§21.12 safe fixes): `k` as [`keep_set`]'s
+    /// `Remove` gave them. It reads the kernels and `uname -r` again, and
+    /// every one of `k` must still be in that fresh keep set's removal list
+    /// ([`AdapterError::KernelKept`] otherwise, nothing removed). Their
+    /// packages go by exact name, after a dry run that must remove nothing
+    /// else ([`AdapterError::WouldRemove`]); no glob, no autoremove. The
+    /// number of kernels removed.
+    fn remove_kernels(&self, sys: &dyn Sys, k: &[Kernel]) -> Result<u32>;
 }
 
 /// The adapter for a detected distribution.
@@ -334,12 +431,52 @@ pub(crate) fn still_pending(pending: &Pending, names: &[&'static str]) -> Result
 }
 
 /// The `kernel` reason (§21.12): the running kernel is one of `kernels`
-/// and isn't the newest. A running release the list doesn't hold (a
-/// flavour such as `+64k`, `rt`, a debug kernel) is unidentifiable: no
-/// reason (ruling C12).
+/// and isn't the newest of its flavour (ruling C15). A running release the
+/// list doesn't hold (a flavour the adapter doesn't list, such as `+64k`,
+/// a debug kernel) is unidentifiable: no reason (ruling C12).
 pub(crate) fn kernel_mismatch(running: &str, kernels: &[Kernel]) -> bool {
-    kernels.iter().any(|k| k.version == running)
-        && kernels.last().is_some_and(|n| n.version != running)
+    kernels
+        .iter()
+        .find(|k| k.version == running)
+        .and_then(|r| kernels.iter().rfind(|k| k.flavour == r.flavour))
+        .is_some_and(|n| n.version != running)
+}
+
+/// The status's `newest_kernel`: the newest of the running kernel's
+/// flavour; when the running kernel isn't listed, the newest of all.
+pub(crate) fn newest_kernel(running: &str, kernels: &[Kernel]) -> Option<String> {
+    let newest = match kernels.iter().find(|k| k.version == running) {
+        Some(r) => kernels.iter().rfind(|k| k.flavour == r.flavour),
+        None => kernels.last(),
+    };
+    newest.map(|k| k.version.clone())
+}
+
+/// The kernels of `k` checked against a fresh keep set (`fresh`, the
+/// current `kernels()`, and `running`): each must be in its removal list;
+/// the fresh entries (their current packages) are returned. Nothing to do
+/// when `k` is empty.
+pub(crate) fn checked_removal(
+    fresh: &[Kernel],
+    running: &str,
+    k: &[Kernel],
+) -> Result<Vec<Kernel>> {
+    let KeepSet::Remove(allowed) = keep_set(fresh, running) else {
+        return Err(AdapterError::KernelKept(running.to_owned()));
+    };
+    let mut out: Vec<Kernel> = Vec::new();
+    for want in k {
+        if want.version == running {
+            return Err(AdapterError::KernelKept(want.version.clone()));
+        }
+        let Some(have) = allowed.iter().find(|a| a.version == want.version) else {
+            return Err(AdapterError::KernelKept(want.version.clone()));
+        };
+        if !out.iter().any(|o| o.version == have.version) {
+            out.push(have.clone());
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn push_reason(reasons: &mut Vec<RebootReason>, r: RebootReason) {
@@ -631,4 +768,399 @@ fn verrevcmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
         b = rb;
     }
     Ordering::Equal
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions
+    )]
+
+    use super::*;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    fn k(version: &str, flavour: &str) -> Kernel {
+        Kernel {
+            version: version.to_owned(),
+            flavour: flavour.to_owned(),
+            packages: vec![format!("linux-image-{version}")],
+        }
+    }
+
+    fn removed(ks: &KeepSet) -> Vec<&str> {
+        match ks {
+            KeepSet::Remove(v) => v.iter().map(|k| k.version.as_str()).collect(),
+            KeepSet::NothingUnknownRunning => panic!("unknown running"),
+        }
+    }
+
+    /// The test server: 31 kernels, running 6.12.74 (two older ones and
+    /// 28 newer, up to 7.2.12).
+    #[test]
+    fn keep_set_test_server_case() {
+        let mut all = vec![k("6.12.72", ""), k("6.12.73", ""), k("6.12.74", "")];
+        for minor in 75..=99 {
+            all.push(k(&format!("6.12.{minor}"), ""));
+        }
+        for v in ["7.2.10", "7.2.11", "7.2.12"] {
+            all.push(k(v, ""));
+        }
+        assert_eq!(all.len(), 31);
+        let ks = keep_set(&all, "6.12.74");
+        let r = removed(&ks);
+        assert_eq!(r.len(), 28);
+        for kept in ["6.12.74", "6.12.73", "7.2.12"] {
+            assert!(!r.contains(&kept), "{kept}");
+        }
+        assert!(r.contains(&"6.12.72"));
+        assert!(r.contains(&"7.2.11"));
+        // Oldest first, as given.
+        assert_eq!(r.first(), Some(&"6.12.72"));
+        assert_eq!(r.last(), Some(&"7.2.11"));
+    }
+
+    #[test]
+    fn keep_set_running_not_installed() {
+        let all = vec![k("6.1.0-9-arm64", "arm64"), k("6.1.0-29-arm64", "arm64")];
+        assert_eq!(
+            keep_set(&all, "6.1.0-30-arm64"),
+            KeepSet::NothingUnknownRunning
+        );
+        assert_eq!(
+            keep_set(&[], "6.1.0-30-arm64"),
+            KeepSet::NothingUnknownRunning
+        );
+        // A list naming a release twice can't be trusted.
+        let dup = vec![k("1", ""), k("2", ""), k("2", ""), k("3", ""), k("4", "")];
+        assert_eq!(keep_set(&dup, "3"), KeepSet::NothingUnknownRunning);
+    }
+
+    /// The keep set has at most three kernels, but only two when the
+    /// running kernel is the newest (or the oldest): §21.12 removes every
+    /// other kernel of the flavour, so a third one goes then.
+    #[test]
+    fn keep_set_three_or_fewer_removes_nothing() {
+        for n in 1..=2 {
+            let all: Vec<Kernel> = (1..=n).map(|i| k(&i.to_string(), "")).collect();
+            for running in 1..=n {
+                assert_eq!(
+                    keep_set(&all, &running.to_string()),
+                    KeepSet::Remove(Vec::new()),
+                    "{n} {running}"
+                );
+            }
+        }
+        let three: Vec<Kernel> = (1..=3).map(|i| k(&i.to_string(), "")).collect();
+        // Running the middle one: all three are the keep set.
+        assert_eq!(keep_set(&three, "2"), KeepSet::Remove(Vec::new()));
+        // Running the newest: it and the one before it stay.
+        assert_eq!(removed(&keep_set(&three, "3")), vec!["1"]);
+        // Running the oldest: nothing is older, so it and the newest stay.
+        assert_eq!(removed(&keep_set(&three, "1")), vec!["2"]);
+        let five: Vec<Kernel> = (1..=5).map(|i| k(&i.to_string(), "")).collect();
+        assert_eq!(removed(&keep_set(&five, "5")), vec!["1", "2", "3"]);
+        assert_eq!(removed(&keep_set(&five, "1")), vec!["2", "3", "4"]);
+        assert_eq!(removed(&keep_set(&five, "3")), vec!["1", "4"]);
+    }
+
+    /// Ruling C15: the keep set is the running flavour's; another
+    /// flavour's kernels are never removed.
+    #[test]
+    fn keep_set_by_flavour() {
+        // Debian: -amd64 and -rt-amd64.
+        let all = vec![
+            k("6.12.70+deb13-amd64", "amd64"),
+            k("6.12.70+deb13-rt-amd64", "rt-amd64"),
+            k("6.12.71+deb13-amd64", "amd64"),
+            k("6.12.71+deb13-rt-amd64", "rt-amd64"),
+            k("6.12.72+deb13-amd64", "amd64"),
+            k("6.12.72+deb13-rt-amd64", "rt-amd64"),
+            k("6.12.73+deb13-amd64", "amd64"),
+            k("6.12.73+deb13-rt-amd64", "rt-amd64"),
+        ];
+        assert_eq!(
+            removed(&keep_set(&all, "6.12.72+deb13-amd64")),
+            vec!["6.12.70+deb13-amd64"]
+        );
+        assert_eq!(
+            removed(&keep_set(&all, "6.12.73+deb13-rt-amd64")),
+            vec!["6.12.70+deb13-rt-amd64", "6.12.71+deb13-rt-amd64"]
+        );
+        // Ubuntu: -generic and -lowlatency.
+        let all = vec![
+            k("6.8.0-31-generic", "generic"),
+            k("6.8.0-31-lowlatency", "lowlatency"),
+            k("6.8.0-40-lowlatency", "lowlatency"),
+            k("6.8.0-45-generic", "generic"),
+            k("6.8.0-50-generic", "generic"),
+            k("6.8.0-51-generic", "generic"),
+            k("6.8.0-52-lowlatency", "lowlatency"),
+        ];
+        assert_eq!(
+            removed(&keep_set(&all, "6.8.0-51-generic")),
+            vec!["6.8.0-31-generic", "6.8.0-45-generic"]
+        );
+        assert_eq!(
+            removed(&keep_set(&all, "6.8.0-40-lowlatency")),
+            Vec::<&str>::new()
+        );
+        // rpm: the standard kernel and +64k / +rt.
+        let all = vec![
+            k("6.19.10-300.fc44.aarch64", ""),
+            k("6.19.10-300.fc44.aarch64+64k", "64k"),
+            k("7.1.4-200.fc44.aarch64", ""),
+            k("7.2.3-200.fc44.aarch64", ""),
+            k("7.3.9-200.fc44.aarch64", ""),
+            k("7.3.9-200.fc44.aarch64+64k", "64k"),
+        ];
+        assert_eq!(
+            removed(&keep_set(&all, "7.3.9-200.fc44.aarch64")),
+            vec!["6.19.10-300.fc44.aarch64", "7.1.4-200.fc44.aarch64"]
+        );
+        assert_eq!(
+            removed(&keep_set(&all, "7.3.9-200.fc44.aarch64+64k")),
+            Vec::<&str>::new()
+        );
+    }
+
+    /// A small deterministic generator (no crate): xorshift64.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// Property: whatever the list, the running kernel is never removed,
+    /// neither is the running flavour's newest nor its newest older one,
+    /// no other flavour's kernel is, and every other kernel of the running
+    /// flavour is.
+    #[test]
+    fn keep_set_never_removes_the_running_kernel() {
+        let flavours = ["", "amd64", "rt-amd64", "64k"];
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for case in 0..20_000 {
+            let n = (rng.next() % 12) as usize;
+            let all: Vec<Kernel> = (0..n)
+                .map(|i| k(&format!("v{i}"), flavours[(rng.next() % 4) as usize]))
+                .collect();
+            let running = if n == 0 || rng.next().is_multiple_of(10) {
+                "not-installed".to_owned()
+            } else {
+                format!("v{}", rng.next() % n as u64)
+            };
+            let ks = keep_set(&all, &running);
+            let Some(pos) = all.iter().position(|k| k.version == running) else {
+                assert_eq!(ks, KeepSet::NothingUnknownRunning, "case {case}");
+                continue;
+            };
+            let KeepSet::Remove(r) = ks else {
+                panic!("case {case}: running {running} is installed");
+            };
+            let fl = &all[pos].flavour;
+            let same: Vec<usize> = (0..n).filter(|i| all[*i].flavour == *fl).collect();
+            let newest = *same.last().unwrap();
+            let previous = same.iter().copied().rev().find(|i| *i < pos);
+            for x in &r {
+                assert_ne!(x.version, running, "case {case}");
+                assert_eq!(x.flavour, *fl, "case {case}");
+                assert_ne!(x.version, all[newest].version, "case {case}");
+                if let Some(p) = previous {
+                    assert_ne!(x.version, all[p].version, "case {case}");
+                }
+            }
+            let kept = same.len() - r.len();
+            assert!((1..=3).contains(&kept), "case {case}");
+            let want = same
+                .iter()
+                .filter(|i| **i != pos && **i != newest && Some(**i) != previous)
+                .count();
+            assert_eq!(r.len(), want, "case {case}");
+        }
+    }
+
+    #[test]
+    fn flavours() {
+        for (r, f) in [
+            ("6.12.74-amd64", "amd64"),
+            ("6.12.86+deb13-arm64", "arm64"),
+            ("6.12.86+deb13-rt-arm64", "rt-arm64"),
+            ("6.12.86+deb13-arm64-16k", "arm64-16k"),
+            ("6.1.0-28-amd64", "amd64"),
+            ("6.1.0-28-rt-amd64", "rt-amd64"),
+            ("6.1.0-28-cloud-amd64", "cloud-amd64"),
+            ("6.1.0-0.deb11.17-amd64", "amd64"),
+            ("6.8.0-45-generic", "generic"),
+            ("6.8.0-45-lowlatency", "lowlatency"),
+            ("6.8.0-1012-aws", "aws"),
+            ("7.0.0-56-generic-64k", "generic-64k"),
+            ("6.12.74", ""),
+        ] {
+            assert_eq!(deb_flavour(r), f, "{r}");
+        }
+        for (r, f) in [
+            ("7.3.9-200.fc44.aarch64", ""),
+            ("7.3.9-200.fc44.aarch64+64k", "64k"),
+            ("5.14.0-427.el9.x86_64+rt", "rt"),
+            ("6.19.10-300.fc44.x86_64+debug", "debug"),
+            ("5.14.0-741.38.1.el9_9.aarch64", ""),
+        ] {
+            assert_eq!(rpm_flavour(r), f, "{r}");
+        }
+    }
+
+    /// rpm's own cases (tests/rpmvercmp.at), plus 1.0 < 1.0.0.
+    #[test]
+    fn rpmvercmp_pairs() {
+        for (a, b, o) in [
+            ("1.0", "1.0.1", Less),
+            ("2.0~rc1", "2.0", Less),
+            ("1.0a", "1.0", Greater),
+            ("1.0", "1.0.0", Less),
+            ("1.0", "1.0", Equal),
+            ("1.0", "2.0", Less),
+            ("2.0", "1.0", Greater),
+            ("2.0.1", "2.0.1", Equal),
+            ("2.0", "2.0.1", Less),
+            ("2.0.1", "2.0", Greater),
+            ("2.0.1a", "2.0.1a", Equal),
+            ("2.0.1a", "2.0.1", Greater),
+            ("2.0.1", "2.0.1a", Less),
+            ("5.5p1", "5.5p1", Equal),
+            ("5.5p1", "5.5p2", Less),
+            ("5.5p2", "5.5p1", Greater),
+            ("5.5p10", "5.5p10", Equal),
+            ("5.5p1", "5.5p10", Less),
+            ("5.5p10", "5.5p1", Greater),
+            ("10xyz", "10.1xyz", Less),
+            ("10.1xyz", "10xyz", Greater),
+            ("xyz10", "xyz10", Equal),
+            ("xyz10", "xyz10.1", Less),
+            ("xyz10.1", "xyz10", Greater),
+            ("xyz.4", "xyz.4", Equal),
+            ("xyz.4", "8", Less),
+            ("8", "xyz.4", Greater),
+            ("xyz.4", "2", Less),
+            ("2", "xyz.4", Greater),
+            ("5.5p2", "5.6p1", Less),
+            ("5.6p1", "5.5p2", Greater),
+            ("5.6p1", "6.5p1", Less),
+            ("6.5p1", "5.6p1", Greater),
+            ("6.0.rc1", "6.0", Greater),
+            ("6.0", "6.0.rc1", Less),
+            ("10b2", "10a1", Greater),
+            ("10a2", "10b2", Less),
+            ("1.0aa", "1.0aa", Equal),
+            ("1.0a", "1.0aa", Less),
+            ("1.0aa", "1.0a", Greater),
+            ("10.0001", "10.0001", Equal),
+            ("10.0001", "10.1", Equal),
+            ("10.1", "10.0001", Equal),
+            ("10.0001", "10.0039", Less),
+            ("10.0039", "10.0001", Greater),
+            ("4.999.9", "5.0", Less),
+            ("5.0", "4.999.9", Greater),
+            ("20101121", "20101121", Equal),
+            ("20101121", "20101122", Less),
+            ("20101122", "20101121", Greater),
+            ("2_0", "2_0", Equal),
+            ("2.0", "2_0", Equal),
+            ("2_0", "2.0", Equal),
+            ("a", "a", Equal),
+            ("a+", "a+", Equal),
+            ("a+", "a_", Equal),
+            ("a_", "a+", Equal),
+            ("+a", "+a", Equal),
+            ("+a", "_a", Equal),
+            ("_a", "+a", Equal),
+            ("+_", "+_", Equal),
+            ("_+", "+_", Equal),
+            ("_+", "_+", Equal),
+            ("+", "_", Equal),
+            ("_", "+", Equal),
+            ("1.0~rc1", "1.0~rc1", Equal),
+            ("1.0~rc1", "1.0", Less),
+            ("1.0", "1.0~rc1", Greater),
+            ("1.0~rc1", "1.0~rc2", Less),
+            ("1.0~rc2", "1.0~rc1", Greater),
+            ("1.0~rc1~git123", "1.0~rc1~git123", Equal),
+            ("1.0~rc1~git123", "1.0~rc1", Less),
+            ("1.0~rc1", "1.0~rc1~git123", Greater),
+            ("1.0^", "1.0^", Equal),
+            ("1.0^", "1.0", Greater),
+            ("1.0", "1.0^", Less),
+            ("1.0^git1", "1.0^git1", Equal),
+            ("1.0^git1", "1.0", Greater),
+            ("1.0", "1.0^git1", Less),
+            ("1.0^git1", "1.0^git2", Less),
+            ("1.0^git2", "1.0^git1", Greater),
+            ("1.0^git1", "1.01", Less),
+            ("1.01", "1.0^git1", Greater),
+            ("1.0^20160101", "1.0^20160101", Equal),
+            ("1.0^20160101", "1.0.1", Less),
+            ("1.0.1", "1.0^20160101", Greater),
+            ("1.0^20160101^git1", "1.0^20160101^git1", Equal),
+            ("1.0^20160102", "1.0^20160101^git1", Greater),
+            ("1.0^20160101^git1", "1.0^20160102", Less),
+            ("1.0~rc1^git1", "1.0~rc1^git1", Equal),
+            ("1.0~rc1^git1", "1.0~rc1", Greater),
+            ("1.0~rc1", "1.0~rc1^git1", Less),
+            ("1.0^git1~pre", "1.0^git1~pre", Equal),
+            ("1.0^git1", "1.0^git1~pre", Greater),
+            ("1.0^git1~pre", "1.0^git1", Less),
+        ] {
+            assert_eq!(rpmvercmp(a, b), o, "rpmvercmp {a} {b}");
+        }
+    }
+
+    /// Debian policy §5.6.12: epoch, then upstream, then revision; `~`
+    /// before everything (the end included), letters before non-letters.
+    #[test]
+    fn debvercmp_policy_pairs() {
+        for (a, b, o) in [
+            // Epoch.
+            ("1:1.0", "2.0", Greater),
+            ("0:1.0", "1.0", Equal),
+            ("1:1.0", "1:1.0", Equal),
+            ("2:0.1", "1:9.9", Greater),
+            ("10:1", "9:1", Greater),
+            // Tilde.
+            ("1.0~rc1", "1.0", Less),
+            ("1.0~~", "1.0~~a", Less),
+            ("1.0~~a", "1.0~", Less),
+            ("1.0~", "1.0", Less),
+            ("1.0", "1.0a", Less),
+            ("1.0~rc1", "1.0~rc2", Less),
+            ("1.0-1~bpo12+1", "1.0-1", Less),
+            // Revision.
+            ("1.0-1", "1.0-2", Less),
+            ("1.0-10", "1.0-9", Greater),
+            ("1.0-1ubuntu1", "1.0-1", Greater),
+            ("1.0-1+deb12u1", "1.0-1", Greater),
+            ("1.0", "1.0-0", Equal),
+            ("1.0-2-3", "1.0-2-2", Greater),
+            ("1.0-2-1", "1.0-1-9", Greater),
+            // Upstream.
+            ("2.30-1", "2.4-1", Greater),
+            ("1.0.0", "1.0", Greater),
+            ("1.0a", "1.0+", Less),
+            ("1.0+", "1.0.", Less),
+            ("1.001", "1.1", Equal),
+            ("6.12.122-1~deb12u1", "6.1.148-1", Greater),
+        ] {
+            assert_eq!(debvercmp(a, b).unwrap(), o, "debvercmp {a} {b}");
+            let back = debvercmp(b, a).unwrap();
+            assert_eq!(back, o.reverse(), "debvercmp {b} {a}");
+        }
+        assert!(debvercmp("a:1", "1").is_err());
+    }
 }
