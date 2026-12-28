@@ -469,8 +469,83 @@ impl GoEncode for RawMessage {
 }
 
 /// [`RawMessage`]'s output for `raw`: appended to `out` when given; the
-/// output's length either way (the first pass sizes the buffer).
+/// output's length either way (the first pass sizes the buffer). Inside a
+/// string the bytes up to the next one the loop looks at
+/// ([`super::wire::RawHtml`] / [`super::wire::RawNoHtml`]) are copied in
+/// one step.
 fn compact_raw(raw: &[u8], no_html: bool, mut out: Option<&mut Vec<u8>>) -> usize {
+    use super::wire::{plain_run, RawHtml, RawNoHtml};
+    let mut n = 0usize;
+    let mut put = |b: &[u8]| {
+        n = n.saturating_add(b.len());
+        if let Some(o) = out.as_mut() {
+            o.extend_from_slice(b);
+        }
+    };
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    loop {
+        if in_string && !escaped {
+            let r = if no_html {
+                plain_run::<RawNoHtml>(raw, i)
+            } else {
+                plain_run::<RawHtml>(raw, i)
+            };
+            if r > i {
+                put(raw.get(i..r).unwrap_or_default());
+                i = r;
+            }
+        }
+        let Some(&c) = raw.get(i) else {
+            break;
+        };
+        i = i.saturating_add(1);
+        if !in_string {
+            if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                continue;
+            }
+            if c == b'"' {
+                in_string = true;
+            }
+            put(&[c]);
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            put(&[c]);
+            continue;
+        }
+        match c {
+            b'\\' => {
+                escaped = true;
+                put(&[c]);
+            }
+            b'"' => {
+                in_string = false;
+                put(&[c]);
+            }
+            b'<' | b'>' | b'&' if no_html => put(&[c]),
+            b'<' => put(b"\\u003c"),
+            b'>' => put(b"\\u003e"),
+            b'&' => put(b"\\u0026"),
+            0xe2 if raw.get(i) == Some(&0x80)
+                && matches!(raw.get(i.saturating_add(1)), Some(0xa8 | 0xa9)) =>
+            {
+                let last = raw.get(i.saturating_add(1)).copied().unwrap_or(0);
+                put(if last == 0xa8 { b"\\u2028" } else { b"\\u2029" });
+                i = i.saturating_add(2);
+            }
+            c => put(&[c]),
+        }
+    }
+    n
+}
+
+/// [`compact_raw`] byte by byte, as it was before
+/// [`super::wire::plain_run`]: the oracle of the equivalence tests.
+#[cfg(test)]
+fn compact_raw_bytewise(raw: &[u8], no_html: bool, mut out: Option<&mut Vec<u8>>) -> usize {
     let mut n = 0usize;
     let mut put = |b: &[u8]| {
         n = n.saturating_add(b.len());
@@ -733,5 +808,31 @@ mod tests {
                 assert_eq!(r.buf, e.buf);
             }
         }
+    }
+
+    /// `compact_raw` = its byte-by-byte original (bytes and length, both
+    /// modes) on every equivalence input: as it is (any bytes: in and out
+    /// of strings), as a string's contents, and inside an array.
+    #[test]
+    fn compact_raw_matches_bytewise() {
+        super::super::wire::equiv::inputs(|s| {
+            let mut quoted = b"\"".to_vec();
+            quoted.extend_from_slice(s);
+            quoted.push(b'"');
+            let mut arr = b" [ 1 , \"".to_vec();
+            arr.extend_from_slice(s);
+            arr.extend_from_slice(b"\" , \"<\" ] ");
+            for raw in [s, &quoted[..], &arr[..]] {
+                for no_html in [false, true] {
+                    let mut want = Vec::new();
+                    let wn = compact_raw_bytewise(raw, no_html, Some(&mut want));
+                    let mut got = Vec::new();
+                    let gn = compact_raw(raw, no_html, Some(&mut got));
+                    assert_eq!(got, want, "{raw:?} {no_html}");
+                    assert_eq!(gn, wn, "{raw:?} {no_html}");
+                    assert_eq!(compact_raw(raw, no_html, None), wn, "{raw:?}");
+                }
+            }
+        });
     }
 }

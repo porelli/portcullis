@@ -22,7 +22,7 @@
 
 use super::decode::{DecodeError, GoDecode, NO_OFFSET};
 use super::value::{GoMap, Number, Slice, Value};
-use super::wire::add;
+use super::wire::{add, plain_run, Quote, SegString};
 use std::collections::BTreeMap;
 
 /// go-sdk's `defaultMaxDepth` (internal/json/json.go:20).
@@ -276,13 +276,87 @@ fn parse_unicode(buf: &[u8], j: usize) -> Result<(u32, usize), (DecodeError, usi
     }
 }
 
-/// `ascii.ValidPrint`: every byte in 0x20..=0x7e.
+/// `ascii.ValidPrint`: every byte in 0x20..=0x7e (the oracle's fast
+/// path).
+#[cfg(test)]
 fn valid_print(b: &[u8]) -> bool {
     b.iter().all(|&c| (0x20..=0x7e).contains(&c))
 }
 
 /// `parseString` (parse.go:412): the end of the string at `i`.
+///
+/// Go's fast path (the bytes before the first quote hold no backslash and
+/// are `ascii.ValidPrint`) ends where its loop would, so one pass up to
+/// the first quote, backslash or control: a quote ends the string.
+/// Otherwise, as in Go, no quote anywhere after it is the missing-quote
+/// error (before any escape error), and Go's loop runs from that byte on
+/// (it passes the bytes before it unchanged), skipping plain runs the
+/// same way.
 fn parse_string(buf: &[u8], i: usize) -> Result<usize, PErr> {
+    let b = buf.get(i..).unwrap_or_default();
+    let end = buf.len();
+    if b.len() < 2 {
+        return Err((ueof(buf, i), end));
+    }
+    if at(b, 0) != Some(b'"') {
+        return Err((
+            syntax(buf, i, "expected '\"' at the beginning of a string value"),
+            i,
+        ));
+    }
+    let first = plain_run::<SegString>(b, 1);
+    if at(b, first) == Some(b'"') {
+        return Ok(add(add(i, first), 1));
+    }
+    if plain_run::<Quote>(b, first) >= b.len() {
+        return Err((
+            syntax(buf, i, "missing '\"' at the end of a string value"),
+            end,
+        ));
+    }
+    let mut k = first;
+    loop {
+        k = plain_run::<SegString>(b, k);
+        let Some(c) = at(b, k) else {
+            break;
+        };
+        match c {
+            b'\\' => {
+                k = add(k, 1);
+                if let Some(e) = at(b, k) {
+                    match e {
+                        b'"' | b'\\' | b'/' | b'n' | b'r' | b't' | b'f' | b'b' => {}
+                        b'u' => match parse_unicode(buf, add(add(i, k), 1)) {
+                            Err((e, skip)) => return Err((e, add(add(add(i, k), 1), skip))),
+                            Ok((_, w)) => k = add(k, w),
+                        },
+                        _ => {
+                            let msg =
+                                format!("invalid character '{}' in string escape code", pc(e));
+                            return Err((syntax(buf, i, &msg), i));
+                        }
+                    }
+                }
+            }
+            b'"' => return Ok(add(add(i, k), 1)),
+            c if c < 0x20 => {
+                let msg = format!("invalid character '{}' in string escape code", pc(c));
+                return Err((syntax(buf, i, &msg), i));
+            }
+            _ => {}
+        }
+        k = add(k, 1);
+    }
+    Err((
+        syntax(buf, i, "missing '\"' at the end of a string value"),
+        end,
+    ))
+}
+
+/// [`parse_string`] byte by byte, as it was before [`plain_run`]: the
+/// oracle of the equivalence tests.
+#[cfg(test)]
+fn parse_string_bytewise(buf: &[u8], i: usize) -> Result<usize, PErr> {
     let b = buf.get(i..).unwrap_or_default();
     let end = buf.len();
     if b.len() < 2 {
@@ -1250,4 +1324,40 @@ pub(crate) fn decode_map<V: GoDecode + Default>(
 /// The error of a type the segmentio mode has no codec for.
 pub(crate) fn unsupported() -> DecodeError {
     DecodeError::Other("gocompat: this Go type has no segmentio decode".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `parse_string` = its byte-by-byte original (the end, or the error
+    /// with its text and skip) on every equivalence input as a string's
+    /// contents: closed, unclosed, after a prefix and with bytes after it.
+    #[test]
+    fn parse_string_matches_bytewise() {
+        super::super::wire::equiv::inputs(|s| {
+            for (pre, close, post) in [
+                (&b""[..], true, &b""[..]),
+                (b"", false, b""),
+                (b"[1,", true, b",\"x\"]"),
+                (b"{\"k\":", false, b"\"tail"),
+                (b"  ", true, b"\\\""),
+            ] {
+                let mut buf = pre.to_vec();
+                buf.push(b'"');
+                buf.extend_from_slice(s);
+                if close {
+                    buf.push(b'"');
+                }
+                buf.extend_from_slice(post);
+                for i in [pre.len(), pre.len().saturating_add(1)] {
+                    assert_eq!(
+                        parse_string(&buf, i),
+                        parse_string_bytewise(&buf, i),
+                        "{buf:?} {i}"
+                    );
+                }
+            }
+        });
+    }
 }
