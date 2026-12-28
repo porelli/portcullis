@@ -684,42 +684,15 @@ fn error_ids() {
 
 // ---- §21.11 windows (window_vectors.json) -------------------------------------
 
-/// POSIX TZ rules for the vectors' zones (their 2027 rules), used only when
-/// the host has no tzdb (the alpine builder has no /usr/share/zoneinfo).
-/// `posix_fallbacks_match_the_tzdb` holds them to the tzdb where it exists.
-const POSIX_FALLBACKS: &[(&str, &str)] = &[
-    ("Europe/Rome", "CET-1CEST,M3.5.0,M10.5.0/3"),
-    ("Europe/Berlin", "CET-1CEST,M3.5.0,M10.5.0/3"),
-    ("America/New_York", "EST5EDT,M3.2.0,M11.1.0"),
-];
-
-fn has_tzdb() -> bool {
-    std::env::var_os("TZDIR").is_some() || std::path::Path::new("/usr/share/zoneinfo").is_dir()
-}
-
-fn posix_zone(name: &str) -> jiff::tz::TimeZone {
-    let rule = POSIX_FALLBACKS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .unwrap_or_else(|| panic!("no POSIX fallback for {name}"))
-        .1;
-    jiff::tz::TimeZone::posix(rule).unwrap()
-}
-
-/// The vector's zone: the tzdb's, or (only on a host without a tzdb) its
-/// POSIX rule. A tzdb that lacks the zone fails the test.
+/// The vector's zone from the host's tzdb. A host without a tzdb (or
+/// without the zone) fails: never skipped.
 fn zone(name: &str) -> jiff::tz::TimeZone {
     if name == "UTC" {
         return jiff::tz::TimeZone::UTC;
     }
-    match jiff::tz::TimeZone::get(name) {
-        Ok(tz) => tz,
-        Err(e) if !has_tzdb() => {
-            let _ = e;
-            posix_zone(name)
-        }
-        Err(e) => panic!("{name}: {e}"),
-    }
+    jiff::tz::TimeZone::get(name).unwrap_or_else(|e| {
+        panic!("{name}: no tzdb zone on this host (TZDIR or /usr/share/zoneinfo): {e}")
+    })
 }
 
 struct WindowCase {
@@ -781,26 +754,6 @@ fn window_vectors() {
             (got.start, got.end),
             (c.start, c.end),
             "{} (reversed)",
-            c.name
-        );
-    }
-}
-
-#[test]
-fn posix_fallbacks_match_the_tzdb() {
-    if !has_tzdb() {
-        // The alpine builder: window_vectors ran on the POSIX rules; macOS
-        // and CI (ubuntu) compare them with the tzdb here.
-        eprintln!("no tzdb on this host: fallbacks compared on hosts that have one");
-        return;
-    }
-    for c in window_cases().iter().filter(|c| c.tz != "UTC") {
-        let db = jiff::tz::TimeZone::get(&c.tz).unwrap();
-        let px = posix_zone(&c.tz);
-        assert_eq!(
-            next_window(&c.window, &db, c.now),
-            next_window(&c.window, &px, c.now),
-            "{}",
             c.name
         );
     }

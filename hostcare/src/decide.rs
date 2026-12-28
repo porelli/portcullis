@@ -100,6 +100,10 @@ pub struct Memory {
     /// The announcement: the first run that saw a reboot reason under mode A
     /// or C with valid settings. The run stores [`announced_at`]'s value.
     pub announced_at: Option<Timestamp>,
+    /// The mode `announced_at` was made under. A change of mode starts a
+    /// new announcement (§21.12: "the first run that saw a reboot reason
+    /// under mode C"). The run stores the settings' mode with it.
+    pub announced_mode: Option<Mode>,
     /// The time of the last reboot hostcare started, of any kind (U1).
     pub last_reboot: Option<Timestamp>,
     /// The boot-loop hold.
@@ -147,9 +151,11 @@ struct Candidate {
     origin: Option<RequestOrigin>,
 }
 
-/// The announcement time to keep in `state.json` after this run: under
-/// mode A or C, with valid settings and a reason pending, the stored one or
-/// else `now` (this run is the first to see it); otherwise `None` (cleared).
+/// The announcement time to keep in `state.json` after this run (with the
+/// settings' mode as [`Memory::announced_mode`]): under mode A or C, with
+/// valid settings and a reason pending, the stored one when it was made
+/// under the same mode, else `now` (this run is the first to see it under
+/// this mode); otherwise `None` (cleared).
 #[must_use]
 pub fn announced_at(
     m: &Memory,
@@ -161,7 +167,10 @@ pub fn announced_at(
     if s.mode == Mode::B || f.reboot_reasons.is_empty() {
         return None;
     }
-    Some(m.announced_at.unwrap_or(now))
+    match (m.announced_at, m.announced_mode) {
+        (Some(a), Some(mode)) if mode == s.mode => Some(a),
+        _ => Some(now),
+    }
 }
 
 /// The pending request's §21.6 `reboot.request.state` at `now`: `None`
@@ -329,10 +338,13 @@ pub fn decide(m: &Memory, s: Option<&Settings>, f: &Facts, tz: &TimeZone, now: T
     let auto = announced_at(m, Some(s), f, now)
         .and_then(|a| auto_candidate(s, f, &w, tz, a, now, sign_in_down));
     let req = request_candidate(m, s, &w, tz, now, sign_in_down);
-    // The earlier one; on a tie the request (it skips the announcement).
+    // A live request that is due now always wins (a CLI request must never
+    // be swallowed by a rate-limited automatic reboot, U1); otherwise the
+    // earlier one, on a tie the request (it skips the announcement).
     let chosen = match (auto, req) {
         (Some(a), Some(r)) => {
-            if r.scheduled.at <= a.scheduled.at {
+            let r_due = r.window.as_ref().is_none_or(|win| inside(win, now));
+            if r_due || r.scheduled.at <= a.scheduled.at {
                 r
             } else {
                 a
@@ -353,6 +365,9 @@ pub fn decide(m: &Memory, s: Option<&Settings>, f: &Facts, tz: &TimeZone, now: T
 
     // The window (window-bound kinds only).
     if let Some(win) = &chosen.window {
+        // `win` is already the window that ends after `now` (due_window rolls
+        // forward; a reboot_window's expires at its end), so steps begun
+        // before its start began in an earlier window that has ended.
         if f.acting_since.is_some_and(|t| t < win.start) && !inside(win, now) {
             return postpone(
                 PostponeReason::WindowEnded,
@@ -585,6 +600,7 @@ mod tests {
     fn due_auto() -> (Memory, Settings, Timestamp) {
         let m = Memory {
             announced_at: Some(t("2027-01-01T00:00:00Z")),
+            announced_mode: Some(Mode::A),
             ..Memory::default()
         };
         (m, settings(Mode::A, 14), t("2027-01-10T03:30:00Z"))
@@ -596,6 +612,7 @@ mod tests {
         let since = t("2027-01-04T10:00:00Z");
         let m = Memory {
             announced_at: Some(since),
+            announced_mode: Some(Mode::C),
             ..Memory::default()
         };
         let f = Facts {
@@ -633,6 +650,7 @@ mod tests {
         // The next run keeps it.
         let m = Memory {
             announced_at: Some(now),
+            announced_mode: Some(Mode::C),
             ..Memory::default()
         };
         let later = t("2027-01-21T12:00:00Z");
@@ -668,6 +686,7 @@ mod tests {
         // On the 10th, inside its window, it still waits.
         let m = Memory {
             announced_at: Some(now),
+            announced_mode: Some(Mode::C),
             ..Memory::default()
         };
         let p = run(&m, &s, &f, t("2027-01-10T03:30:00Z"));
@@ -679,6 +698,7 @@ mod tests {
         let s = settings(Mode::A, 14);
         let m = Memory {
             announced_at: Some(t("2027-01-09T04:00:00Z")),
+            announced_mode: Some(Mode::A),
             ..Memory::default()
         };
         for now in ["2027-01-09T05:00:00Z", "2027-01-10T03:30:00Z"] {
@@ -699,6 +719,7 @@ mod tests {
         };
         let m = Memory {
             announced_at: Some(start),
+            announced_mode: Some(Mode::B),
             ..Memory::default()
         };
         for i in 0..(100 * 4) {
@@ -1231,6 +1252,7 @@ mod tests {
         let announced = t("2027-01-09T04:00:00Z");
         let m = Memory {
             announced_at: Some(announced),
+            announced_mode: Some(Mode::A),
             ..Memory::default()
         };
         let back = announced.checked_sub(h(2)).unwrap();
@@ -1248,6 +1270,7 @@ mod tests {
         // Extremes overflow nothing: no window, so nothing happens.
         let far = Memory {
             announced_at: Some(Timestamp::MAX),
+            announced_mode: Some(Mode::C),
             last_reboot: Some(Timestamp::MAX),
             ..Memory::default()
         };
@@ -1259,5 +1282,64 @@ mod tests {
             let _ = run(&far, &settings(Mode::C, 90), &f, now);
             let _ = run(&d, &settings(Mode::C, 90), &f, now);
         }
+    }
+
+    /// Review fix: a request due now wins over an automatic reboot due in
+    /// the same window, so a CLI request is never rate-limited (U1).
+    #[test]
+    fn request_due_now_wins_over_auto() {
+        let (mut m, s, _) = due_auto();
+        let now = t("2027-01-10T03:30:00Z"); // window start + 30 min
+        m.last_reboot = Some(now.checked_sub(h(23)).unwrap());
+        m.pending_request = Some((request(RequestKind::RebootNow, now), RequestOrigin::Cli));
+        let p = run(&m, &s, &facts(), now);
+        assert!(is_backup(&p), "{p:?}");
+        assert_eq!(sched(&p).kind, ScheduledKind::Requested);
+        m.pending_request = Some((request(RequestKind::RebootNow, now), RequestOrigin::File));
+        let p = run(&m, &s, &facts(), now);
+        assert_eq!(reason(&p), PostponeReason::RateLimited);
+        assert_eq!(sched(&p).kind, ScheduledKind::Requested);
+        // A reboot_window request whose window is now open wins too.
+        m.last_reboot = None;
+        m.pending_request = Some((
+            request(RequestKind::RebootWindow, t("2027-01-09T12:00:00Z")),
+            RequestOrigin::File,
+        ));
+        assert_eq!(
+            sched(&run(&m, &s, &facts(), now)).kind,
+            ScheduledKind::Requested
+        );
+    }
+
+    /// Review fix: an announcement made under mode A doesn't carry over to
+    /// mode C (§21.12: the first run that saw a reason under mode C).
+    #[test]
+    fn mode_change_restarts_announcement() {
+        let c = settings(Mode::C, 1);
+        let f = Facts {
+            since: Some(t("2027-01-01T00:00:00Z")),
+            ..facts()
+        };
+        let m = Memory {
+            announced_at: Some(t("2027-01-01T00:00:00Z")),
+            announced_mode: Some(Mode::A),
+            ..Memory::default()
+        };
+        let now = t("2027-01-09T04:00:00Z");
+        assert_eq!(announced_at(&m, Some(&c), &f, now), Some(now));
+        let p = run(&m, &c, &f, now);
+        assert_eq!(sched(&p).announced_at, Some(now));
+        assert_eq!(sched(&p).at, t("2027-01-17T03:00:00Z"));
+        // Under the same mode it is kept; without a stored mode, restarted.
+        let a = settings(Mode::A, 1);
+        assert_eq!(
+            announced_at(&m, Some(&a), &f, now),
+            Some(t("2027-01-01T00:00:00Z"))
+        );
+        let no_mode = Memory {
+            announced_mode: None,
+            ..m.clone()
+        };
+        assert_eq!(announced_at(&no_mode, Some(&a), &f, now), Some(now));
     }
 }
