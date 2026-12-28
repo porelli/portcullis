@@ -76,7 +76,7 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 **Files:**
 - Modify: `internal/runtime/agent/backend.go` (`HostCarePutSettings`, `HostCarePutRequest`, `HostCarePutRunningOps`, `HostCareStatus`, each mapping the catch-all 404 to `ErrOlderAgent` like `usageJSON`)
 - Create: `internal/hostcare/worker.go` (a `WorkerSource` over a small interface `agentHostCare` the backend satisfies), `internal/hostcare/worker_test.go`
-- Modify: `internal/hub/hostcare.go` (`HostCareSource`: worker ids → `WorkerSource`; `RunHostCareOps`: per ready worker whose last status is on, push `RunningOpsFor(id)`; no container mapping, §21.16)
+- Modify: `internal/hub/hostcare.go` (`HostCareSource`: worker ids → `WorkerSource`; `RunHostCareOps`: per ready worker whose last status is on, push `RunningOpsFor(id)`)
 - Test: `internal/hostcare/worker_test.go`, `internal/hub/hostcare_test.go`
 
 **Interfaces:**
@@ -97,7 +97,6 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
   - `worker_offline_shows_stale_last_good`;
   - `worker_settings_seq_from_worker_status`;
   - `push_stops_on_409_off`.
-  - (No container-id mapping: §21.16 has no `containers` key, plan 03.)
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hostcare/ ./internal/hub/ ./internal/runtime/agent/`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care on workers — status through the agent, settings and running-ops pushed"`
 
@@ -114,12 +113,12 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
   - The boot unit orders `After=` the engine (docker / `user@<uid>`).
   - The post-boot health is `<checkout>/portcullis worker status --json` (hostcare's §21.13 worker rule), run by hostcare as the operator through `runuser` with `HOME=<operator.home>`, never as root (FR1). So the worker's `config.json` has `operator` (with `home`) and `checkout` set, like a primary's.
   - `host disable` on a worker follows plan 02 Task 4's order (controller ruling I1), with the worker's tree `worker-data/hostcare/`:
-    - (a) doesn't apply: a worker has no Hub and no overlay. The agent never creates the directory, so once it is gone its writes answer `409` off;
-    - (b) `hostcare disable` removes the tree itself (§21.14, plan 01 Task 11 step 6, through directory descriptors);
-    - (c) when that couldn't run (no `prior.json`, config or binary) or the tree is still there, the CLI removes it as root without following symlinks. It refuses a symlinked `worker-data/hostcare`, otherwise runs `rm -r --one-file-system -- "$PORTCULLIS_ROOT/worker-data/hostcare"`; `worker-data/` itself is kept;
-    - (d) checks it is gone, else exits 1 naming it;
+    - (a) a worker has no Hub and no overlay. Its one writer into the tree is the agent, which writes the Hub's pushed settings, request and running-ops files there (it never creates the directory). The agent is not stopped (it runs the worker's apps). Instead every removal of the tree, `hostcare`'s and the CLI's, retries an `ENOTEMPTY` (a file the agent wrote meanwhile) up to 5 times, 1 s apart, then fails. Once the directory is gone, the agent's writes answer `409` off and create nothing (planner's call: bounded retry, not stopping the agent);
+    - (b) `hostcare disable` removes the tree itself (§21.14, plan 01 Task 11 step 6, through directory descriptors), with the same branches as plan 02 Task 4 step 3: a present `prior.json` with a missing binary or config → both put back first (binary rebuilt from the checkout, config regenerated), else exit 1, changing nothing; an invalid `prior.json` → the fix-by-hand message; `prior.json` is never discarded;
+    - (c) when `prior.json` is really absent, or the tree is still there after `hostcare disable`, the CLI removes it as root. It refuses when `/proc/self/mountinfo` shows a mount at or under it. A symlinked `worker-data/hostcare` has only the link itself unlinked, and the CLI says so. Otherwise it runs `rm -r --one-file-system -- "$PORTCULLIS_ROOT/worker-data/hostcare"` with the bounded retry; `worker-data/` itself is kept. Without `prior.json` it also removes `/var/lib/portcullis-hostcare/` and the textfile `host.prom`, and prints the "no prior.json" warning (exit 1 at the end);
+    - (d) the gone-check `[ -e p ] || [ -L p ]`, else exit 1 naming it;
     - (e) only then removes the config, binary and units.
-    A re-run works from any leftover, with or without a config. Nothing host-care related is left on the worker (U3).
+    "Already off" includes `/var/lib/portcullis-hostcare/` and `host.prom`, as on a primary. A re-run works from any leftover, with or without a config. Print mode prints steps (b)–(e) as plan 02 Task 4 does. Nothing host-care related is left on the worker (U3).
   - A worker has no Hub, so no compose overlay: plan 02's `_runtime_hostcare_overlay` never runs there.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -128,6 +127,9 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
   - `host_enable_worker_agent_not_ready_refuses`;
   - `host_disable_worker_removes_dir` (the stubbed `hostcare disable` removes it; `worker-data/` kept);
   - `host_disable_worker_no_prior_removes_leftover` (I1(c): no `prior.json` → the CLI removes `worker-data/hostcare/`, a symlink inside unlinked and its target untouched, then the config, binary and units);
+  - `host_disable_worker_enotempty_retries` (a stub that adds a file once during the removal → the retry removes it; a stub that keeps adding → exit 1 after 5 tries, the config and units kept);
+  - `host_disable_worker_prior_present_binary_missing_reinstalls` (R-round: as plan 02's test, on a worker);
+  - `host_disable_worker_refuses_mount_under_tree` and `host_disable_worker_symlinked_top_unlinks_link_only`;
   - `host_disable_worker_rerun_after_failure` (I1: the stubbed `hostcare disable` exits 1 → everything kept, exit 1; a re-run with it fixed finishes; a re-run with no config and only the leftover tree removes it);
   - in prometheus: a unit-tests assertion (the existing "link keeps only its families" check, extended) that `portcullis_host_info` with a `server` label is kept by `link` and dropped by `wg`.
 - [ ] **Step 2: Fail, implement, pass** — `bash tests/test_cli.sh && bash tests/test_shell_libs.sh && promtool check config --syntax-only monitoring/prometheus/prometheus.yml`.
