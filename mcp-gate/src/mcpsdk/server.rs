@@ -1677,7 +1677,15 @@ struct InFlight {
     cause: Option<String>,
 }
 
-/// A request in the handler queue (`incomingRequest`).
+/// A message the transport handed in, boxed in the `incoming` channel.
+/// tokio's bounded channel allocates a block of 32 slots at creation
+/// whatever its capacity: unboxed, every session paid 32 × ~220 bytes
+/// (perf people_200x16). The capacity (10) and so the backpressure are
+/// unchanged.
+type Delivered = Box<(Message, Option<Arc<RequestExtra>>, Ctx)>;
+
+/// A request in the handler queue (`incomingRequest`), boxed there for
+/// the same reason as [`Delivered`].
 struct Queued {
     ctx: Ctx,
     id: Id,
@@ -1697,7 +1705,7 @@ pub struct ServerSession {
     conn: Arc<dyn Connection>,
     state: Mutex<SessionState>,
     supported_versions: Vec<String>,
-    incoming: mpsc::Sender<(Message, Option<Arc<RequestExtra>>, Ctx)>,
+    incoming: mpsc::Sender<Delivered>,
     seq: AtomicI64,
     outgoing: Mutex<HashMap<i64, oneshot::Sender<Message>>>,
     in_flight: Mutex<HashMap<Id, InFlight>>,
@@ -1778,7 +1786,7 @@ impl ServerSession {
     /// false once the session is closing.
     pub async fn deliver(&self, msg: Message, extra: Option<Arc<RequestExtra>>, ctx: Ctx) -> bool {
         tokio::select! {
-            r = self.incoming.send((msg, extra, ctx)) => r.is_ok(),
+            r = self.incoming.send(Box::new((msg, extra, ctx))) => r.is_ok(),
             _ = self.closed.done() => false,
         }
     }
@@ -1864,17 +1872,18 @@ impl ServerSession {
     /// handler queue that [`Self::handle_async`] drains.
     async fn read_loop(
         self: Arc<Self>,
-        mut rx: mpsc::Receiver<(Message, Option<Arc<RequestExtra>>, Ctx)>,
-        queue: mpsc::UnboundedSender<Queued>,
+        mut rx: mpsc::Receiver<Delivered>,
+        queue: mpsc::UnboundedSender<Box<Queued>>,
     ) {
         loop {
             let next = tokio::select! {
                 m = rx.recv() => m,
                 _ = self.closed.done() => None,
             };
-            let Some((msg, extra, ctx)) = next else {
+            let Some(next) = next else {
                 break;
             };
+            let (msg, extra, ctx) = *next;
             match msg {
                 Message::Response { id: Id::Int(n), .. } => {
                     let tx = lock(&self.outgoing).remove(&n);
@@ -1905,7 +1914,7 @@ impl ServerSession {
         method: String,
         params: Option<Arc<Vec<u8>>>,
         extra: Option<Arc<RequestExtra>>,
-        queue: &mpsc::UnboundedSender<Queued>,
+        queue: &mpsc::UnboundedSender<Box<Queued>>,
     ) {
         let is_call = id.is_valid();
         // The request's own cancel, under the transport's base (never
@@ -1964,13 +1973,13 @@ impl ServerSession {
             self.finish(hctx, id, method, Err(conn_closing())).await;
             return;
         }
-        let q = Queued {
+        let q = Box::new(Queued {
             ctx: hctx,
             id,
             method,
             params,
             extra,
-        };
+        });
         if let Err(mpsc::error::SendError(q)) = queue.send(q) {
             // The handler task is gone (the session closed).
             self.finish(q.ctx, q.id, q.method, Err(conn_closing()))
@@ -1984,7 +1993,7 @@ impl ServerSession {
     /// other than initialize is released to its own task once
     /// `ServerSession.handle`'s checks pass (`jsonrpc2.Async`), initialize
     /// and notifications run to their end before the next.
-    async fn handle_async(self: Arc<Self>, mut queue: mpsc::UnboundedReceiver<Queued>) {
+    async fn handle_async(self: Arc<Self>, mut queue: mpsc::UnboundedReceiver<Box<Queued>>) {
         while let Some(q) = queue.recv().await {
             let Queued {
                 ctx: hctx,
@@ -1992,7 +2001,7 @@ impl ServerSession {
                 method,
                 params,
                 extra,
-            } = q;
+            } = *q;
             if hctx.cancel.is_done() {
                 let cause = if id.is_valid() {
                     lock(&self.in_flight).get(&id).and_then(|f| f.cause.clone())
