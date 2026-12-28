@@ -352,32 +352,46 @@ def _is_listen(b):
     return isinstance(v, dict) and v.get("method") == "subscriptions/listen"
 
 
+def _session_of(b):
+    """target + the request's (masked) Mcp-Session-Id, "" without one:
+    one upstream session's id space (round 4)."""
+    sid = [v for k, v in b["headers"] if k.lower() == "mcp-session-id"]
+    return "%s|%s" % (b["target"], sid[0] if sid else "")
+
+
 def _listen_split(n):
-    """One side's backend → (the others in order, the listens, the ids per
-    target) with the JSON-RPC id as RPC_ID on every target that has a
-    listen; None when the side has no listen or its ids aren't in send
-    order: the others' ids strictly increasing on each target, every
-    listen's id above its target's first id (a listen never comes before
-    its session's first request)."""
+    """One side's backend → (the others in order, the listens, the request
+    ids per upstream session) with the requests' JSON-RPC ids as RPC_ID on
+    every target that has a listen; None when the side has no listen or
+    its order isn't one Go's race gives. Per session (target + session id,
+    round 4): the others' request ids strictly increasing, no id twice,
+    and no listen — POST or GET — before its session's first other request
+    of the step, by position and by id."""
     bs = n.get("backend", [])
     listens = [b for b in bs if _is_listen(b)]
     if not listens:
         return None
     lt = {b["target"] for b in listens}
-    others, ls, ids = [], [], {}
+    with_others = {_session_of(b) for b in bs if not _is_listen(b)}
+    others, ls, ids, seen = [], [], {}, set()
     for b in bs:
+        s, li = _session_of(b), _is_listen(b)
+        if li and s in with_others and s not in seen:
+            return None  # a listen before its session's first request
+        if not li:
+            seen.add(s)
         rid = _rpc_id(b) if b["target"] in lt else None
         c = dict(b, body=rid[1]) if rid else b
         if rid:
-            ids.setdefault(b["target"], []).append((rid[0], _is_listen(b)))
-        (ls if _is_listen(b) else others).append(c)
-    for t, seq in ids.items():
+            ids.setdefault(s, []).append((rid[0], li))
+        (ls if li else others).append(c)
+    for s, seq in ids.items():
         own = [i for i, li in seq if not li]
         if own != sorted(set(own)) or len({i for i, _ in seq}) != len(seq):
             return None
         if any(li and own and i < own[0] for i, li in seq):
             return None
-    return others, sorted(ls, key=backend_key), {t: sorted(i for i, _ in seq) for t, seq in ids.items()}
+    return others, sorted(ls, key=backend_key), {s: sorted(i for i, _ in seq) for s, seq in ids.items()}
 
 
 def listen_view(g, r):

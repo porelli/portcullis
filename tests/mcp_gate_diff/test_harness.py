@@ -678,6 +678,39 @@ class Units(unittest.TestCase):
         self.assertIsNone(compare._rpc_id(err))
         self.assertIsNone(compare._rpc_id(resp(6)))
         self.assertEqual(compare._rpc_id(rq("tools/call", 4))[0], 4)
+        # Round 4 (M1): a standalone SSE GET listen, per session.
+        def sid(b, s):
+            return dict(b, headers=b["headers"] + [["Mcp-Session-Id", s]])
+
+        def get(s, target="gitea/gitea"):
+            return {"target": target, "method": "GET", "path": "/mcp",
+                    "headers": [["Accept", "text/event-stream"], ["Mcp-Session-Id", s]], "body": ""}
+        g5 = n([sid(rq("notifications/initialized", 0), "<sid1>"), sid(rq("tools/list", 2), "<sid1>"),
+                get("<sid1>"), hub])
+        r5 = n([sid(rq("notifications/initialized", 0), "<sid1>"), get("<sid1>"),
+                sid(rq("tools/list", 2), "<sid1>"), hub])
+        self.assertEqual(compare.classify({}, g5, r5, {})[0], "equal")
+        # ... never before its session's first request of the step.
+        early = n([get("<sid1>"), sid(rq("notifications/initialized", 0), "<sid1>"),
+                   sid(rq("tools/list", 2), "<sid1>"), hub])
+        self.assertEqual(compare.classify({}, g5, early, {})[0], "allow-side")
+        # ... and a GET of another session isn't this one's.
+        other_s = n([sid(rq("notifications/initialized", 0), "<sid1>"), sid(rq("tools/list", 2), "<sid1>"),
+                     get("<sid2>"), hub])
+        self.assertEqual(compare.classify({}, g5, other_s, {})[0], "allow-side")
+        # A listen on another target is that target's: moved there, it differs.
+        g6 = n([rq("server/discover", 1), rq(L, 2), rq("server/discover", 1, target="grafana/grafana"),
+                rq(L, 2, target="grafana/grafana")])
+        r6 = n([rq("server/discover", 1), rq("server/discover", 1, target="grafana/grafana"),
+                rq(L, 2, target="grafana/grafana"), rq(L, 2)])
+        self.assertEqual(compare.classify({}, g6, r6, {})[0], "equal")
+        r6b = n([rq("server/discover", 1), rq("server/discover", 1, target="grafana/grafana"),
+                 rq(L, 2, target="grafana/grafana"), rq(L, 3, target="grafana/grafana")])
+        self.assertEqual(compare.classify({}, g6, r6b, {})[0], "allow-side")
+        # A fan-out step with an extra listen stays allow-side.
+        r6c = n(r6["backend"] + [rq(L, 3)])
+        self.assertEqual(compare.classify({"fanout": True}, g6, r6, {})[0], "equal")
+        self.assertEqual(compare.classify({"fanout": True}, g6, r6c, {})[0], "allow-side")
         # The same response at the same place on both sides is equal.
         g4 = n([rq("server/discover", 1), rq("tools/call", 2), resp(6), rq(L, 3)])
         r4 = n([rq("server/discover", 1), rq(L, 2), rq("tools/call", 3), resp(6)])
