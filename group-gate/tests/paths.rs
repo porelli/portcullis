@@ -523,7 +523,7 @@ fn signin_needs_the_people_host_and_a_domain() {
     ));
 }
 
-/// The new UI's Sign-in paths (contract §4 "Sign-in paths of the new UI",
+/// The new UI's Sign-in paths (contract §4 "Sign-in paths of the pages",
 /// plan 11 Task 2): exact, after the same normalising, every candidate.
 const NEW_UI_EXACT: [&str; 7] = [
     "/signin/",

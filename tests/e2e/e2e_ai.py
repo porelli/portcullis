@@ -745,15 +745,22 @@ def main() -> int:
             r = bob.request.get(url, max_redirects=0)
             print(f"    bob opens the page through Traefik: HTTP {r.status}", flush=True)
             assert r.status in (302, 403) and "echo-del" not in r.text(), f"bob got HTTP {r.status}: {r.text()[:200]}"
-            req = urllib.request.Request(f"{HUB_API}/confirm/{cid}", headers={
-                "X-Portcullis-Proxy-Secret": SECRET, "X-Forwarded-User": "bob"})
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    code = resp.status
-            except urllib.error.HTTPError as e:
-                code = e.code
-            print(f"    bob's identity on the Hub's /confirm/<id>: HTTP {code}", flush=True)
-            assert code == 404, f"the Hub showed root's confirmation to bob: HTTP {code}"
+            # /confirm/<id> itself is a 303 for any well-formed id (contract
+            # §15.6, the new UI's page): the Hub's refusal is on the data.
+            def read_confirmation(user: str) -> tuple[int, str]:
+                req = urllib.request.Request(f"{HUB_API}/api/me/confirmations/{cid}", headers={
+                    "X-Portcullis-Proxy-Secret": SECRET, "X-Forwarded-User": user})
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        return resp.status, resp.read().decode(errors="replace")
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read().decode(errors="replace")
+            code, _ = read_confirmation("root")
+            assert code == 200, f"control: root's own confirmation on the Hub: HTTP {code}"
+            code, text = read_confirmation("bob")
+            print(f"    bob's identity on the Hub's /api/me/confirmations/<id>: HTTP {code}", flush=True)
+            assert code == 404 and "label_write" not in text and "echo-del" not in text, \
+                f"the Hub showed root's confirmation to bob: HTTP {code} {text[:200]}"
             # root approves: the typed id, then a fresh passkey sign-in.
             goto(root, url)
             box = root.locator("#confirm")
@@ -896,9 +903,13 @@ def main() -> int:
             cid = url.rsplit("/", 1)[1]
             assert "ci-delete-me" in labels(), "the label went before the confirmation"
             # bob: people.<d> is open to him; the Hub answers another
-            # person's confirmation with 404.
-            r = bob.request.get(url)
-            print(f"    bob opens alice's confirmation: HTTP {r.status}", flush=True)
+            # person's confirmation with 404 (on the data: /confirm/<id>
+            # itself is a 303 to the static page for any well-formed id).
+            api = f"{PEOPLE}/api/me/confirmations/{cid}"
+            r = alice.request.get(api)
+            assert r.status == 200, f"control: alice's own confirmation: HTTP {r.status}: {r.text()[:200]}"
+            r = bob.request.get(api)
+            print(f"    bob reads alice's confirmation: HTTP {r.status}", flush=True)
             assert r.status == 404 and "label_write" not in r.text(), f"bob: HTTP {r.status}: {r.text()[:200]}"
             # alice: the page shows exactly the canonical arguments; the typed
             # check is the instance label (G75).

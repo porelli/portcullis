@@ -349,7 +349,7 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
 
 ### New-UI Sign-in paths (contract §4, cutover requirement)
 
-- **Class: allow-side by contract ruling, not a port difference.** Contract §4 "Sign-in paths of the new UI" (plan 11
+- **Class: allow-side by contract ruling, not a port difference.** Contract §4 "Sign-in paths of the pages" (plan 11
   Task 2) adds the Hub's Next.js Sign-in and Stop pages to the Sign-in paths, on `people.<main domain>` only, with
   `signin_path`'s signature, normalising and every-candidate rule unchanged: `SIGNIN_NEW_UI_EXACT` (`/signin/`,
   `/signin/index.txt`, `/signin/__next._tree.txt`, `/signin/__next.signin.__PAGE__.txt`, `/theme-init.js`,
