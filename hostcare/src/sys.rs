@@ -66,7 +66,10 @@ pub trait Sys {
     fn statvfs(&self, path: &Path) -> io::Result<Space>;
     /// Whether two absolute host paths (used as given, symlinks followed)
     /// are on the same filesystem (`stat`'s `st_dev`); an error when either
-    /// can't be stat'ed (`NotFound` when one is missing).
+    /// can't be stat'ed (`NotFound` when one is missing). A btrfs
+    /// subvolume counts as its own filesystem: it has its own `st_dev`, and
+    /// btrfs XORs the subvolume id into statvfs's `f_fsid` as well, so
+    /// comparing `f_fsid` wouldn't tell it apart either.
     fn same_filesystem(&self, a: &Path, b: &Path) -> io::Result<bool>;
     /// The running kernel's release (`uname -r`).
     fn uname_release(&self) -> io::Result<String>;

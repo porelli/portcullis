@@ -94,6 +94,7 @@ fn inputs<'a>(settings: Option<&'a SettingsContent>) -> CheckInputs<'a> {
             at: Some(now() - SignedDuration::from_hours(3)),
             ok: Some(true),
         }),
+        enabled_at: None,
     }
 }
 
@@ -147,6 +148,7 @@ fn checks_order_and_set() {
         reboot: None,
         settings: None,
         auto_run: None,
+        enabled_at: None,
     };
     let cs = run(&bare, &config("docker"), &f);
     assert_shape(&cs);
@@ -193,6 +195,7 @@ fn checks_pass_the_status_validator() {
             reboot: None,
             settings: None,
             auto_run: None,
+            enabled_at: None,
         },
     );
     assert_eq!(
@@ -272,6 +275,7 @@ fn boot_space_both_rules() {
     let c = one(&s, CheckId::BootSpace);
     assert_eq!(c.severity, Severity::Ok);
     assert_eq!(c.value, Some(0.15));
+    assert_eq!(c.text, "on /: 15 % free");
     s.set_space(Path::new("/"), permille(20));
     assert_eq!(sev(&s, CheckId::BootSpace), Severity::Critical);
     // Its own filesystem but its statvfs fails: unreadable.
@@ -283,6 +287,7 @@ fn boot_space_both_rules() {
     let (_t, s) = fake();
     s.set_space(Path::new("/"), permille(150));
     s.set_dev(Path::new("/"), 1);
+    assert_eq!(one(&s, CheckId::BootSpace).text, "on /: 15 % free");
     assert_eq!(sev(&s, CheckId::BootSpace), Severity::Ok);
     // / unreadable: unreadable.
     let (_t, s) = fake();
@@ -366,14 +371,40 @@ fn time_sync_chrony_fallback() {
     assert_eq!(sev(&s, CheckId::TimeSync), Severity::Ok);
     s.on(TIMEDATECTL, TD_ARGS, Ok(Output::failed(1, "")));
     assert_eq!(sev(&s, CheckId::TimeSync), Severity::Ok);
-    // A missing System time or Leap status line: unknown.
-    let no_leap: String = tracking
-        .lines()
-        .filter(|l| !l.starts_with("Leap status"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    s.on(CHRONYC, CHRONY_ARGS, Ok(Output::ok(no_leap)));
+    // No Leap status line: the offset alone decides (status_clock_synced);
+    // no System time line: unknown.
+    let without = |prefix: &str, text: &str| -> String {
+        text.lines()
+            .filter(|l| !l.starts_with(prefix))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    s.on(
+        CHRONYC,
+        CHRONY_ARGS,
+        Ok(Output::ok(without("Leap status", &tracking))),
+    );
+    assert_eq!(sev(&s, CheckId::TimeSync), Severity::Ok);
+    s.on(
+        CHRONYC,
+        CHRONY_ARGS,
+        Ok(Output::ok(without("Leap status", &offset("7.5")))),
+    );
+    assert_eq!(sev(&s, CheckId::TimeSync), Severity::Warning);
+    s.on(
+        CHRONYC,
+        CHRONY_ARGS,
+        Ok(Output::ok(without("System time", &tracking))),
+    );
     assert_eq!(sev(&s, CheckId::TimeSync), Severity::Note);
+    // A Leap status other than Normal wins even without a System time.
+    let unsynced = fx_text("fedora-45", "chronyc-tracking-unsynced");
+    s.on(
+        CHRONYC,
+        CHRONY_ARGS,
+        Ok(Output::ok(without("System time", &unsynced))),
+    );
+    assert_eq!(sev(&s, CheckId::TimeSync), Severity::Warning);
     s.on(CHRONYC, CHRONY_ARGS, Err(ExecError::Timeout));
     let c = one(&s, CheckId::TimeSync);
     assert_eq!((c.severity, c.value), (Severity::Note, None));
@@ -588,6 +619,68 @@ fn updates_tool_48h() {
     assert!(get(&cs, CheckId::UpdatesTool)
         .text
         .starts_with("dnf-automatic"));
+}
+
+fn updates_enabled(s: &FakeSys, auto: Option<AutoRun>, enabled_hours_ago: Option<i64>) -> Check {
+    let c = content(Mode::A, 14);
+    let mut f = inputs(Some(&c));
+    f.auto_run = auto;
+    f.enabled_at = enabled_hours_ago.map(|h| now() - SignedDuration::from_hours(h));
+    get(&run(s, &config("docker"), &f), CheckId::UpdatesTool)
+}
+
+#[test]
+fn updates_tool_not_run_yet_after_enable() {
+    let (_t, s) = healthy();
+    let never = Some(AutoRun { at: None, ok: None });
+    // Enabled an hour ago, never ran: a note.
+    let c = updates_enabled(&s, never, Some(1));
+    assert_eq!(c.severity, Severity::Note);
+    assert_eq!(c.text, "unattended-upgrades has not run yet");
+    // 48 h after the enable: a warning.
+    assert_eq!(
+        updates_enabled(&s, never, Some(48)).severity,
+        Severity::Warning
+    );
+    assert_eq!(
+        updates_enabled(&s, never, Some(47)).severity,
+        Severity::Note
+    );
+    // No enable time: a warning.
+    assert_eq!(updates_enabled(&s, never, None).severity, Severity::Warning);
+    // An enable time in the future: not trusted.
+    assert_eq!(
+        updates_enabled(&s, never, Some(-1)).severity,
+        Severity::Warning
+    );
+    // The distribution's own run before the enable (old, even failed): the
+    // same note within 48 h of the enable.
+    let c = updates_enabled(&s, ran(100, false), Some(2));
+    assert_eq!(c.severity, Severity::Note);
+    assert_eq!(c.text, "unattended-upgrades has not run yet");
+    assert_eq!(
+        updates_enabled(&s, ran(100, true), Some(2)).severity,
+        Severity::Note
+    );
+    assert_eq!(
+        updates_enabled(&s, ran(100, true), Some(48)).severity,
+        Severity::Warning
+    );
+    // A run after the enable is judged as usual.
+    assert_eq!(
+        updates_enabled(&s, ran(1, false), Some(2)).severity,
+        Severity::Warning
+    );
+    assert_eq!(
+        updates_enabled(&s, ran(1, true), Some(2)).severity,
+        Severity::Ok
+    );
+    // Unreadable stays unreadable.
+    let c = updates_enabled(&s, None, Some(1));
+    assert_eq!(
+        (c.severity, c.text.as_str()),
+        (Severity::Warning, "unreadable")
+    );
 }
 
 #[test]

@@ -88,6 +88,10 @@ pub struct CheckInputs<'a> {
     pub settings: Option<&'a SettingsContent>,
     /// Check `updates_tool` (`Adapter::auto_last_run`); `None`: unreadable.
     pub auto_run: Option<AutoRun>,
+    /// When host care was enabled on this host (`prior.json` / state);
+    /// `None`: unknown. Within 48 h of it, the automatic tool not having
+    /// run yet is a note, not a warning (ruling C26).
+    pub enabled_at: Option<Timestamp>,
 }
 
 /// The nine checks, in §21.6's order. `disk_root`, `disk_data`,
@@ -110,7 +114,7 @@ pub fn checks(sys: &dyn Sys, cfg: &Config, d: &Distro, f: &CheckInputs) -> Vec<C
         failed_units(sys),
         os_eol(d, now),
         reboot_pending(f, now),
-        updates_tool(d, f.auto_run, now),
+        updates_tool(d, f.auto_run, f.enabled_at, now),
     ]
 }
 
@@ -241,10 +245,20 @@ fn disk(id: CheckId, sp: &io::Result<Space>) -> Check {
 /// `boot_space`: `/boot` on its own filesystem is critical under 20 % or
 /// 100 MiB free; on `/` (or absent) it is `disk_root`'s result.
 fn boot_space(sys: &dyn Sys, root: &Check) -> Check {
+    // `disk_root`'s result; a readable one says it is `/`'s.
     let on_root = || Check {
         id: CheckId::BootSpace,
+        text: if root.value.is_some() {
+            clip(&format!("on /: {}", root.text))
+        } else {
+            root.text.clone()
+        },
         ..root.clone()
     };
+    // A btrfs subvolume mounted at /boot has its own st_dev (and btrfs
+    // mixes the subvolume id into statvfs's f_fsid too), so it is judged as
+    // its own filesystem: the stricter /boot rule on the pool's numbers.
+    // That errs towards an alert, never towards ok.
     match sys.same_filesystem(Path::new("/boot"), Path::new("/")) {
         Ok(true) => on_root(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => on_root(),
@@ -289,8 +303,8 @@ fn timedatectl(sys: &dyn Sys) -> Option<bool> {
 
 /// `chronyc -n tracking`: a `Leap status` other than `Normal` is not
 /// synced; else `System time : <s> seconds fast|slow of NTP time` under
-/// 5 s is synced. Anything else (a line without `:`, a key twice, either
-/// line missing, another number shape) is unknown.
+/// 5 s is synced. Anything else (a line without `:`, a key twice, no
+/// System time line, another number shape) is unknown.
 fn chrony(sys: &dyn Sys) -> Option<bool> {
     let cmd = Cmd::new(CHRONYC)
         .args(["-n", "tracking"])
@@ -312,7 +326,8 @@ fn parse_chrony(t: &str) -> Option<bool> {
             return None;
         }
     }
-    if leap? != "Normal" {
+    // No Leap status line: the offset alone decides (status_clock_synced).
+    if leap.is_some_and(|l| l != "Normal") {
         return Some(false);
     }
     let words: Vec<&str> = system?.split(' ').collect();
@@ -463,6 +478,9 @@ fn reboot_pending(f: &CheckInputs, now: Timestamp) -> Check {
         .map(|x| x.as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    // From `since`, else now. decide.rs's grace start falls back to the
+    // announcement instead (`since.unwrap_or(announced)`); the run always
+    // passes `since` with reasons pending, so the two agree in practice.
     let age = r
         .since
         .map_or(SignedDuration::ZERO, |s| now.duration_since(s))
@@ -514,13 +532,26 @@ fn reboot_pending(f: &CheckInputs, now: Timestamp) -> Check {
 
 // ---- updates_tool --------------------------------------------------------------
 
-fn updates_tool(d: &Distro, auto: Option<AutoRun>, now: Timestamp) -> Check {
+/// `updates_tool`. Ruling C26: within 48 h of host care's enable (an
+/// `enabled_at` not in the future), no run since the enable (none at all,
+/// or only the distribution's own run before it) is a note.
+fn updates_tool(
+    d: &Distro,
+    auto: Option<AutoRun>,
+    enabled_at: Option<Timestamp>,
+    now: Timestamp,
+) -> Check {
     let id = CheckId::UpdatesTool;
     let tool = adapter_for(d).tool().as_str();
     let Some(a) = auto else {
         return unreadable(id);
     };
+    let fresh_enable = enabled_at.filter(|e| *e <= now && now.duration_since(*e) < AUTO_MAX_AGE);
+    let not_yet = || check(id, Severity::Note, &format!("{tool} has not run yet"), None);
     let Some(at) = a.at else {
+        if fresh_enable.is_some() {
+            return not_yet();
+        }
         return check(
             id,
             Severity::Warning,
@@ -528,6 +559,9 @@ fn updates_tool(d: &Distro, auto: Option<AutoRun>, now: Timestamp) -> Check {
             None,
         );
     };
+    if fresh_enable.is_some_and(|e| at < e) {
+        return not_yet();
+    }
     let when = format_time(at);
     let (severity, text) = if at > now {
         (
