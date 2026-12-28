@@ -515,6 +515,13 @@ class Units(unittest.TestCase):
         self.assertEqual(compare.classify({"expect": "deny"}, no, no, {})[0], "equal")
         marked = {(s.name, st.name) for s in scenarios.load() for st in s.steps if st.expect == "deny"}
         self.assertTrue({("reloads_leaver_mid_session", "l_call_after_leaving")} <= marked, marked)
+        # Round 3: the in-flight cap's parallel step must see Go refuse.
+        self.assertIn(("pipeline_person_in_flight", "busy_parallel"), marked)
+        all200 = self.side(body='{"mints":0,"outcomes":{"200 ok":8}}', access=('{"decision":"allow"}',) * 8)
+        some429 = self.side(status="HTTP/1.1 599 parallel", body='{"mints":0,"outcomes":{"200 ok":6,"429 ok":2}}',
+                            access=('{"decision":"allow"}',) * 6 + ('{"decision":"rate_limited"}',) * 2)
+        self.assertEqual(compare.classify({"expect": "deny"}, all200, all200, {})[0], "coverage")
+        self.assertEqual(compare.classify({"expect": "deny"}, some429, some429, {})[0], "equal")
         self.assertEqual({n for _, n in marked} & {"gate_disabled", "gate_alice_removed"},
                          {"gate_disabled", "gate_alice_removed"})
 

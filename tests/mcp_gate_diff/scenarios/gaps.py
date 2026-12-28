@@ -200,7 +200,9 @@ def concurrency():
     from scenarios.confirmations import _carol_member
     mint = [Step("mint_parallel", _stateless_call("carol_gitea", 2), parallel=4, timeout=40, expect="allow",
                  before=_hub(mint={"kind": "ok", "delay": 1.0}))]
-    busy = [Step("busy_parallel", _stateless_call("alice_gitea", 3), parallel=8, timeout=30)]
+    # Round 3: expect="deny": Go must refuse some of the 8 (the parallel
+    # answer is a 599 unless every copy got a 200), else coverage.
+    busy = [Step("busy_parallel", _stateless_call("alice_gitea", 3), parallel=8, timeout=30, expect="deny")]
     return [Scenario("mint_single_flight", "confirmations", mint, needs_companions=True, gate=_carol_member),
             Scenario("pipeline_person_in_flight", "pipeline", busy, needs_companions=True,
                      companions={C: {"behaviour": {"list_issues": {"kind": "slow", "seconds": 2.0}}}})]
