@@ -190,14 +190,34 @@ def _outcome(a):
     return "%s %s" % (st, code)
 
 
-def parallel_answer(answers, mints):
-    """A parallel step's comparable answer: the outcome multiset and the
-    fake Hub's mint count (the order of the answers is the race's)."""
+def _masked_body_digest(a, raw):
+    """One parallel answer's body after the D3 masks (compare.normalise's
+    order: the request seeds, the headers' session ids, then the body),
+    each answer on its own Masks so the numbering doesn't follow the race's
+    order → sha256 hex ("none": no answer)."""
+    if a is None:
+        return "none"
+    m = compare.Masks()
+    m.seed(compare._text(raw or b""))
+    for k, v in getattr(a, "headers", None) or []:
+        m.header(k.decode("latin-1") if isinstance(k, bytes) else k,
+                 v.decode("latin-1") if isinstance(v, bytes) else v)
+    body = a.body.decode("utf-8", "surrogateescape") if isinstance(a.body, bytes) else (a.body or "")
+    return hashlib.sha256(m.text(body).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def parallel_answer(answers, mints, raw=b""):
+    """A parallel step's comparable answer: the outcome multiset, the
+    sorted multiset of the masked bodies' digests (round 3: a body that
+    differs on one copy is a difference) and the fake Hub's mint count
+    (the order of the answers is the race's)."""
     counts = {}
     for a in answers:
         k = _outcome(a)
         counts[k] = counts.get(k, 0) + 1
-    body = json.dumps({"outcomes": dict(sorted(counts.items())), "mints": mints}, sort_keys=True)
+    bodies = sorted(_masked_body_digest(a, raw) for a in answers)
+    body = json.dumps({"outcomes": dict(sorted(counts.items())), "bodies": bodies, "mints": mints},
+                      sort_keys=True)
     ok = all(k.startswith("200 ") for k in counts)
     # As clients.Answer.to_dict(): text, the length in bytes.
     return {"status_line": "HTTP/1.1 200 OK" if ok else "HTTP/1.1 599 parallel",
@@ -330,7 +350,7 @@ def run_side(side, sc, net, fakes, root):
                 answers = parallel_requests(gate.addr, raw, st.parallel, st.timeout, st.linger)
                 mints = sum(1 for b in net.recorder.of_step(i) if b["target"] == "hub"
                             and b["path"].split("?")[0] == "/internal/credentials")
-                s["answer"] = parallel_answer(answers, mints)
+                s["answer"] = parallel_answer(answers, mints, raw)
                 s["t_first_event"] = None
             elif st.client:
                 s["input"] = json.dumps(clients.mcpclient_argv(st.client) + ["--token", st.client["token"]]).encode()

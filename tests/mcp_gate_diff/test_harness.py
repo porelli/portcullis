@@ -498,9 +498,23 @@ class Units(unittest.TestCase):
         x = run.parallel_answer([ok, busy, ok], 1)
         y = run.parallel_answer([busy, ok, ok], 1)
         self.assertEqual(x, y)
-        self.assertEqual(json.loads(x["body"]), {"outcomes": {"200 ok": 2, "429 -32000": 1}, "mints": 1})
+        doc = json.loads(x["body"])
+        self.assertEqual({k: doc[k] for k in ("outcomes", "mints")}, {"outcomes": {"200 ok": 2, "429 -32000": 1}, "mints": 1})
         self.assertNotEqual(x, run.parallel_answer([busy, ok, ok], 3))
         self.assertTrue(run.parallel_answer([ok, ok], 1)["status_line"].startswith("HTTP/1.1 200 "))
+        # Round 3: the masked bodies' digests, sorted: one copy's changed
+        # body (same outcome) differs; a gate state masked per answer
+        # doesn't, whatever the order.
+        other = A(b"HTTP/1.1 200 OK", b'{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"x"}]}}')
+        self.assertEqual(len(doc["bodies"]), 3)
+        self.assertNotEqual(run.parallel_answer([ok, ok, busy], 1), run.parallel_answer([ok, other, busy], 1))
+        st = lambda s: A(b"HTTP/1.1 200 OK", b'{"state":"portcullis-gate:%s"}' % s)  # noqa: E731
+        self.assertEqual(run.parallel_answer([st(b"AAA"), st(b"BBB")], 0), run.parallel_answer([st(b"CCC"), st(b"DDD")], 0))
+        g = compare.normalise({"input": b"", "answer": run.parallel_answer([ok, ok, ok], 1), "backend": [],
+                               "access": [], "stderr": []}, "go", compare.Masks())
+        r = compare.normalise({"input": b"", "answer": run.parallel_answer([ok, ok, other], 1), "backend": [],
+                               "access": [], "stderr": []}, "rust", compare.Masks())
+        self.assertEqual(compare.classify({}, g, r, {})[0], "allow-side")
         steps = [st for s in scenarios.load() for st in s.steps if st.parallel]
         self.assertEqual(sorted(st.name for st in steps), ["busy_parallel", "mint_parallel"])
         self.assertTrue(all(st.fanout and not st.replay for st in steps))
