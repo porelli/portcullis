@@ -666,6 +666,22 @@ class Units(unittest.TestCase):
         # A step without a listen is compared as it was.
         plain = n([hub, rq("tools/list", 2)])
         self.assertEqual(compare.listen_view(plain, plain), (plain, plain))
+        # Round 4 (I1): the gate's response to a companion's own request
+        # (elicitation, sampling, roots) keeps the companion's int id.
+        def resp(mid):
+            return {"target": "gitea/gitea", "method": "POST", "path": "/mcp", "headers": [],
+                    "body": '{"jsonrpc":"2.0","id":%d,"result":{"action":"accept"}}' % mid}
+        g3 = n([rq("server/discover", 1), rq("tools/call", 4), rq(L, 5), resp(6)])
+        r3 = n([rq("server/discover", 1), rq("tools/call", 4), resp(5), rq(L, 6)])
+        self.assertEqual(compare.classify({}, g3, r3, {})[0], "allow-side")
+        err = dict(resp(6), body='{"jsonrpc":"2.0","id":6,"error":{"code":-1,"message":"x"}}')
+        self.assertIsNone(compare._rpc_id(err))
+        self.assertIsNone(compare._rpc_id(resp(6)))
+        self.assertEqual(compare._rpc_id(rq("tools/call", 4))[0], 4)
+        # The same response at the same place on both sides is equal.
+        g4 = n([rq("server/discover", 1), rq("tools/call", 2), resp(6), rq(L, 3)])
+        r4 = n([rq("server/discover", 1), rq(L, 2), rq("tools/call", 3), resp(6)])
+        self.assertEqual(compare.classify({}, g4, r4, {})[0], "equal")
 
     def test_pin_fits_headers_and_flat_backend(self):
         """Round 2: a pinned deny may differ in its content headers only;

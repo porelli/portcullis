@@ -314,12 +314,17 @@ RPC_ID = '"<rpc id>"'
 def _rpc_id(b):
     """A companion request's top-level JSON-RPC id (an int) and its body
     with that id as RPC_ID; None when it has none (GET, DELETE, a
-    notification) or the id isn't found where the encoders put it."""
+    notification), when it isn't a request (round 4: the gate's response
+    to a companion's own request — elicitation, sampling, roots — keeps
+    the companion's id, compared as it is), or the id isn't found where
+    the encoders put it."""
     try:
         v = json.loads(b["body"])
     except (ValueError, TypeError):
         return None
     if not isinstance(v, dict) or isinstance(v.get("id"), bool) or not isinstance(v.get("id"), int):
+        return None
+    if not isinstance(v.get("method"), str) or "result" in v or "error" in v:
         return None
     lit = '"id":%d' % v["id"]
     if b["body"].count(lit) < 1:
