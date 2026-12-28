@@ -1186,6 +1186,78 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+  # The Rust mcp-gate against the Go one (plan Task 22, proof bar B), while
+  # Go exists: .github/ci/mcp-gate-diff.sh. One images job (the harness's
+  # self-test, both images built, no cache), then one leg per scenario group
+  # (and perf), then the merge's single verdict. No :80 / :443 published.
+  mcp-gate-diff-images:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-diff ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Harness self-test, Go and Rust images
+        timeout-minutes: 35
+        run: bash .github/ci/mcp-gate-diff.sh images
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpgd-images
+          path: ${{ runner.temp }}/mcp-gate-diff-images.tar
+          retention-days: 1
+  mcp-gate-diff:
+    needs: [jobs-input, mcp-gate-diff-images]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [startup, pipeline, protocol, companions, confirmations, aggregate, portcullis, g28, reloads, logport, perf]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mcpgd-images
+          path: ${{ runner.temp }}
+      - name: Differential run (${{ matrix.group }})
+        timeout-minutes: 10
+        env:
+          MCP_GATE_DIFF_SEED: ${{ github.run_id }}
+        run: bash .github/ci/mcp-gate-diff.sh run "${{ matrix.group }}"
+      # Reports and exports only (secret-scanned, placeholders), never a
+      # transcript.
+      - name: Upload the report and export
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-gate-diff-${{ matrix.group }}
+          path: mcp-gate-diff-out/
+          if-no-files-found: ignore
+          retention-days: 30
+  mcp-gate-diff-merge:
+    needs: [jobs-input, mcp-gate-diff]
+    if: always() && needs.mcp-gate-diff.result != 'skipped'
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mcp-gate-diff-*
+          path: ${{ runner.temp }}/mcp-gate-diff-reports
+      - name: Merge the groups' reports
+        run: bash .github/ci/mcp-gate-diff.sh merge "$RUNNER_TEMP/mcp-gate-diff-reports"
+      - name: Upload the merged report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-gate-diff-report
+          path: mcp-gate-diff-out/
+          if-no-files-found: ignore
+          retention-days: 30
+
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):

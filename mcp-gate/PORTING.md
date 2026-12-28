@@ -1073,7 +1073,7 @@ Go allows, Rust refuses. Each is unreachable in shipped configs unless its entry
 
 ## Performance
 
-The harness's `perf` scenario group, both images in the same container shape (`mem_limit: 1g`, `pids_limit: 256`, read-only), cgroup `memory.peak` / `memory.current` and `cpu.stat`. Floor: Rust's peak RSS at most Go's in every row and below 800 MiB in the budget row; CPU per request at most 2× Go's (p99 too); time to first SSE event at most Go's + 5 ms. A miss goes to the user before merge.
+The harness's `perf` scenario group, both images in the same container shape (`mem_limit: 1g`, `pids_limit: 256`, read-only), cgroup `memory.peak` / `memory.current` and `cpu.stat`. Floor: Rust's peak RSS at most Go's in every row and below 800 MiB in the budget row; CPU per request at most 2× Go's (p99 too); time to first SSE event at most Go's + 5 ms. A miss goes to the user before merge. Measured by `tests/mcp_gate_diff/perf.py` (ci.yml `mcp-gate-diff`, leg `perf`: artifact `mcp-gate-diff-perf`, `perf.json`; the leg fails on a floor miss, which is reported, never tuned around); the table is filled from that run. The fixture corpus (five people, two companions; never regenerated) can't drive the last two rows: they stay to be measured.
 
 | Scenario | Measured | Go | Rust |
 |---|---|---|---|
