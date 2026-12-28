@@ -557,11 +557,17 @@ fn origin_path(uri: &[u8]) -> bool {
 #[cfg(feature = "test-hooks")]
 pub const PANIC_HOST: &str = "wg-test-hook-panic.invalid";
 
+/// test-hooks: the payload of `PANIC_HOST`'s panic (a `&'static str`),
+/// so the fuzz harness can keep libFuzzer's abort-on-panic hook off this
+/// one expected, caught panic (fuzz/src/harness.rs `people_http`).
+#[cfg(feature = "test-hooks")]
+pub const PANIC_MESSAGE: &str = "people test hook";
+
 #[cfg(feature = "test-hooks")]
 #[allow(clippy::panic)]
 fn test_hook_panic(req: &Request) {
     if req.host == PANIC_HOST.as_bytes() {
-        panic!("people test hook");
+        std::panic::panic_any(PANIC_MESSAGE);
     }
 }
 
