@@ -597,7 +597,8 @@ def rogue_worker():
     sh("bash", ".github/ci/e2e-servers-rogue.sh", KIND, timeout=1800)
 
 
-def keycloak_secret(client_like: str) -> str:
+def keycloak_admin():
+    """A GET on Keycloak's portcullis admin API (the 127.0.0.1:8080 publish)."""
     tok = json.loads(urllib.request.urlopen(urllib.request.Request(
         "http://127.0.0.1:8080/realms/master/protocol/openid-connect/token", method="POST",
         data=urllib.parse.urlencode({"client_id": "admin-cli", "grant_type": "password", "username": dotenv("KEYCLOAK_ADMIN"),
@@ -606,6 +607,26 @@ def keycloak_secret(client_like: str) -> str:
     def kc(path: str):
         return json.loads(urllib.request.urlopen(urllib.request.Request(
             "http://127.0.0.1:8080/admin/realms/portcullis" + path, headers={"Authorization": f"Bearer {tok}"}), timeout=20).read())
+    return kc
+
+
+def keycloak_imported(user: str) -> None:
+    """Have Keycloak import user from LLDAP before its setup link is
+    redeemed. A user's first lookup imports it; a second lookup running
+    at the same moment (the Hub's doctor lists every user, and the Hub
+    UI's nav counts run it on each Hub page load) can commit the import
+    between the other's database read and its LDAP read, and Keycloak's
+    LDAP search then drops the user as "already local": enroll's exact
+    search finds nobody and answers "the sign-in service is not
+    reachable". Imported first, every later search finds the user in
+    Keycloak's own database."""
+    kc = keycloak_admin()
+    q = urllib.parse.urlencode({"exact": "true", "username": user})
+    wait_for(f"Keycloak lists {user}", lambda: len(kc(f"/users?{q}")) == 1, 60)
+
+
+def keycloak_secret(client_like: str) -> str:
+    kc = keycloak_admin()
     cl = [c for c in kc("/clients?max=500") if client_like in c.get("clientId", "")]
     assert cl, f"no Keycloak client like {client_like}"
     v = kc(f"/clients/{cl[0]['id']}/client-secret")["value"]
@@ -686,6 +707,9 @@ def main() -> int:
                 ctx.set_default_timeout(30_000)
                 page = ctx.new_page()
                 key = base.Authenticator(page)
+                # alice's first Keycloak lookup must not race the admin's
+                # open Hub page (keycloak_imported).
+                keycloak_imported(who)
                 base.setup_link_signin(page, secret_file(f"{who}.invite"), who=who,
                                        mint=lambda: mint_link(who, "hub" if who == "admin" else "portal"),
                                        until=until, label=f"servers-{who}", expect_stepups=1)
