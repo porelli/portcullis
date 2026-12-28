@@ -23,7 +23,7 @@ use serde_json::Value;
 use mcp_gate::config;
 use mcp_gate::limits::rate::{self, Nanos};
 use mcp_gate::limits::{
-    charge, defaults, retry_after, InFlight, InFlightRefusal, Limits, RetryAfter,
+    charge, defaults, pool_charge, retry_after, InFlight, InFlightRefusal, Limits, RetryAfter,
 };
 
 const RES: &str = "https://gitea.example.com/mcp";
@@ -427,7 +427,10 @@ fn concurrent() {
 /// TestInFlightCaps.
 #[tokio::test]
 async fn in_flight_caps() {
-    let f = InFlight::with(2, charge(8 << 20) * 2, StdDuration::from_millis(50));
+    // Go's budget `Charge(8<<20) * 2` (two maximal bodies), in the pool's
+    // unit (8× a body since Task 22 round 5).
+    let budget = pool_charge(charge(8 << 20)) * 2;
+    let f = InFlight::with(2, budget, StdDuration::from_millis(50));
     let never = std::future::pending::<()>;
     let a1 = f.admit("alice", charge(1), never()).await.expect("a1");
     let a2 = f.admit("alice", charge(1), never()).await.expect("a2");
@@ -472,11 +475,7 @@ async fn in_flight_caps() {
     drop(c);
     drop(d);
     assert!(f.people().is_empty(), "people left {:?}", f.people());
-    assert_eq!(
-        f.available() as i64,
-        charge(8 << 20) * 2,
-        "budget not all back"
-    );
+    assert_eq!(f.available() as i64, budget, "budget not all back");
 }
 
 /// The request context's Done ends the budget wait as GateBusy, and the
@@ -677,7 +676,9 @@ async fn dropped_admit_gives_the_slot_back() {
 /// one even while the smaller one would fit.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn budget_head_of_line() {
-    let f = InFlight::with(6, 4 * M, StdDuration::from_secs(5));
+    // 4 M of share charges, in the pool's unit (`pool_charge`).
+    let budget = pool_charge(4 * M);
+    let f = InFlight::with(6, budget, StdDuration::from_secs(5));
     let alice = f
         .admit("alice", 3 * M, std::future::pending())
         .await
@@ -700,5 +701,5 @@ async fn budget_head_of_line() {
     assert_eq!(b.bytes() + c.bytes(), 3 * M);
     drop((b, c));
     assert!(f.people().is_empty());
-    assert_eq!(f.available() as i64, 4 * M);
+    assert_eq!(f.available() as i64, budget);
 }

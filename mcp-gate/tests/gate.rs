@@ -861,7 +861,9 @@ async fn parallel_max_bodies_bounded() {
         fwd as usize == per && codes.get(&429) == Some(&3),
         "one person: forwarded {fwd}, codes {codes:?}"
     );
-    let budget = limits::inflight::charge(8 << 20) * 2;
+    // Go's `Charge(8<<20) * 2`: room for two maximal bodies, in the pool's
+    // unit (8× a body since Task 22 round 5, `pool_charge`).
+    let budget = limits::inflight::pool_charge(limits::inflight::charge(8 << 20)) * 2;
     let (codes, fwd) = run(
         InFlight::with(
             limits::inflight::PER_PERSON_IN_FLIGHT,

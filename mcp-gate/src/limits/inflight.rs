@@ -12,6 +12,9 @@
 //! result lease never waits ([`PoolLease::grow`] takes the bytes at once or
 //! refuses), so a call holding a body charge can't deadlock on its result;
 //! a body still waits up to `BudgetWait` and is refused 503 no later.
+//! Task 22 round 5 (deny-side): a body reserves [`POOL_BODY_FACTOR`] (8×)
+//! of the pool and still [`BODY_FACTOR`] (3×) of its person's share; a
+//! result 28× of both.
 //! A response no call's answer waits on (the standalone stream) waits for
 //! room up to `BudgetWait` instead ([`PoolLease::grow_within`], fix round
 //! 2: never without a deadline, always within a person's share).
@@ -40,8 +43,15 @@ use tokio::sync::Semaphore;
 
 /// `PerPersonInFlight`.
 pub const PER_PERSON_IN_FLIGHT: i64 = 6;
-/// `BodyFactor`.
+/// `BodyFactor`: what a body takes of its person's share
+/// ([`PER_PERSON_CAP`]), as in Go.
 pub const BODY_FACTOR: i64 = 3;
+/// What a body takes of the gate-wide pool per byte (Task 22 round 5,
+/// deny-side): one 8 MiB tools/call holds 7.00× its body at its peak in a
+/// release build (seven copies live), so the pool reserves 8× and admits
+/// 14 maximal bodies (896 / 64 MiB) within the 1g limit. The person's
+/// share still takes [`BODY_FACTOR`]: the per-person rule is unchanged.
+pub const POOL_BODY_FACTOR: i64 = 8;
 /// The shared pool (I3): 896 MiB of weighted bytes. One maximal body
 /// charge (8 MiB × 3 = 24 MiB) and one maximal result charge (16 MiB × 28 =
 /// 448 MiB) fit together.
@@ -86,6 +96,17 @@ impl std::fmt::Display for InFlightRefusal {
 /// wrapping int64 product, at least 64 KiB).
 pub fn charge(n: i64) -> i64 {
     n.wrapping_mul(BODY_FACTOR).max(MIN_CHARGE)
+}
+
+/// What a body charged `share` (a [`charge`]) reserves in the pool:
+/// [`POOL_BODY_FACTOR`] per byte where the share takes [`BODY_FACTOR`]
+/// (`charge(n)` × 8 / 3 = 8n; the 64 KiB minimum scales the same way, so
+/// the pool never takes less than the share).
+pub fn pool_charge(share: i64) -> i64 {
+    share
+        .saturating_mul(POOL_BODY_FACTOR)
+        .saturating_div(BODY_FACTOR)
+        .max(share)
 }
 
 /// main.go's charge of a POST: `Charge(max)`, or `Charge(ContentLength)`
@@ -268,6 +289,9 @@ impl InFlight {
         // (An unrepresentable deadline refuses at once: the deny side.)
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(f.wait).unwrap_or(now);
+        // The pool's reservation (8×) comes from the share's (3×) before
+        // either is clamped to the pool's size.
+        let pool_n = u32::try_from(pool_charge(charge).min(f.max).max(0)).unwrap_or(u32::MAX);
         let charge = charge.min(f.max);
         let n = u32::try_from(charge.max(0)).unwrap_or(u32::MAX);
         // I3's per-person cap (deny-side): no share left = Go's 429 at
@@ -292,7 +316,7 @@ impl InFlight {
             biased;
             () = gone => None,
             () = tokio::time::sleep_until(deadline) => None,
-            r = f.budget.clone().acquire_many_owned(n) => r.ok(),
+            r = f.budget.clone().acquire_many_owned(pool_n) => r.ok(),
         };
         match acquired {
             Some(p) => {
@@ -304,7 +328,10 @@ impl InFlight {
                     f: self.inner.clone(),
                     user: slot.disarm(),
                     person,
-                    charge: Mutex::new(i64::from(n)),
+                    charge: Mutex::new(Held {
+                        share: i64::from(n),
+                        pool: i64::from(pool_n),
+                    }),
                 })
             }
             None => {
@@ -376,7 +403,15 @@ pub struct Charge {
     user: String,
     /// The person whose share the charge holds.
     person: Arc<str>,
-    charge: Mutex<i64>,
+    charge: Mutex<Held>,
+}
+
+/// What a [`Charge`] holds: of the person's share (3×) and of the pool
+/// (8×).
+#[derive(Clone, Copy)]
+struct Held {
+    share: i64,
+    pool: i64,
 }
 
 impl std::fmt::Debug for Charge {
@@ -386,7 +421,7 @@ impl std::fmt::Debug for Charge {
 }
 
 impl Charge {
-    fn held(&self) -> MutexGuard<'_, i64> {
+    fn held(&self) -> MutexGuard<'_, Held> {
         match self.charge.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -394,30 +429,40 @@ impl Charge {
     }
 
     /// `Shrink(n)`: gives back what the request holds above `charge(n)`
-    /// once its body is read (n bytes).
+    /// once its body is read (n bytes): of the share above `charge(n)`, of
+    /// the pool above [`pool_charge`] of it.
     pub fn shrink(&self, n: i64) {
         let mut held = self.held();
         let c = charge(n);
-        if c < *held {
-            let back = held.saturating_sub(c);
-            self.f.release(back);
+        if c < held.share {
+            let back = held.share.saturating_sub(c);
             self.f.shares.give(&self.person, back);
-            *held = c;
+            held.share = c;
+        }
+        let p = pool_charge(c);
+        if p < held.pool {
+            self.f.release(held.pool.saturating_sub(p));
+            held.pool = p;
         }
     }
 
-    /// What the request holds now.
+    /// What the request holds of its person's share now (Go's ticket).
     pub fn bytes(&self) -> i64 {
-        *self.held()
+        self.held().share
+    }
+
+    /// What the request holds of the gate-wide pool now.
+    pub fn pool_bytes(&self) -> i64 {
+        self.held().pool
     }
 }
 
 impl Drop for Charge {
-    /// `Done`: the budget and the slot back.
+    /// `Done`: the budget, the share and the slot back.
     fn drop(&mut self) {
-        let c = *self.held();
-        self.f.release(c);
-        self.f.shares.give(&self.person, c);
+        let h = *self.held();
+        self.f.release(h.pool);
+        self.f.shares.give(&self.person, h.share);
         self.f.leave(&self.user);
     }
 }

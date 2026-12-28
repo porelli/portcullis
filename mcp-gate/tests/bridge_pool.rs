@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mcp_gate::limits::{
-    charge, InFlight, InFlightRefusal, Pool, MAX_BODY_CHARGE, MAX_RESULT_CHARGE, PER_PERSON_CAP,
-    POOL_BYTES, RESULT_FACTOR,
+    charge, pool_charge, InFlight, InFlightRefusal, Pool, BUDGET_WAIT, MAX_BODY_CHARGE,
+    MAX_RESULT_CHARGE, PER_PERSON_CAP, POOL_BODY_FACTOR, POOL_BYTES, RESULT_FACTOR,
 };
 use mcp_gate::mcpsdk::client::{
     Client, ClientCapabilities, ClientOptions, ElicitationCapabilities, ElicitationHandler,
@@ -58,8 +58,9 @@ fn pin_in(file: &str, name: &str) -> serde_json::Value {
     c
 }
 
-/// Condition 1: one maximal body charge (8 MiB × 3) and one maximal
-/// result charge (16 MiB × 28) fit together on an idle gate.
+/// Condition 1: one maximal body (8 MiB × 8 of the pool, × 3 of the
+/// share) and one maximal result charge (16 MiB × 28) fit together on an
+/// idle gate.
 #[tokio::test]
 async fn one_max_body_and_one_max_result_fit() {
     let f = InFlight::new();
@@ -74,8 +75,10 @@ async fn one_max_body_and_one_max_result_fit() {
     assert!(res.grow(16 << 20), "the maximal result");
     assert_eq!(
         pool.available() as i64,
-        POOL_BYTES - (8 << 20) * 3 - (16 << 20) * RESULT_FACTOR
+        POOL_BYTES - (8 << 20) * POOL_BODY_FACTOR - (16 << 20) * RESULT_FACTOR
     );
+    assert_eq!(body.bytes(), (8 << 20) * 3, "the share's charge");
+    assert_eq!(body.pool_bytes(), (8 << 20) * POOL_BODY_FACTOR);
     drop(res);
     drop(body);
     assert_eq!(pool.available(), POOL_BYTES as usize);
@@ -85,7 +88,7 @@ async fn one_max_body_and_one_max_result_fit() {
 /// refuses a result charge at once; once a body ends, it fits.
 #[tokio::test]
 async fn result_charge_never_waits() {
-    let pool = Pool::new(charge(1 << 20) * 2);
+    let pool = Pool::new(pool_charge(charge(1 << 20)) * 2);
     let f = InFlight::with_pool(6, pool.clone(), Duration::from_secs(2));
     let b1 = f
         .admit("alice", charge(1 << 20), std::future::pending())
@@ -112,7 +115,7 @@ async fn result_charge_never_waits() {
 /// never later, also when result leases fill the pool.
 #[tokio::test(start_paused = true)]
 async fn body_refused_after_two_seconds_when_results_fill_the_pool() {
-    let pool = Pool::new(charge(1 << 20));
+    let pool = Pool::new(pool_charge(charge(1 << 20)));
     let f = InFlight::with_pool(6, pool.clone(), Duration::from_secs(2));
     let mut l = pool.lease();
     assert!(l.grow(1));
@@ -182,6 +185,79 @@ async fn per_person_share() {
     drop((body, res, more, b, bres));
     assert_eq!(pool.share_of("alice"), 0);
     assert_eq!(pool.share_of("bob"), 0);
+    assert_eq!(pool.available(), POOL_BYTES as usize);
+}
+
+/// Task 22 round 5 (deny-side): the pool reserves 8× a body, the share
+/// still 3×. Fourteen maximal bodies fill the 896 MiB pool; the fifteenth
+/// is Go's 503 after `BudgetWait`, and its refused pool reservation gives
+/// its share reservation and its slot back.
+#[tokio::test(start_paused = true)]
+async fn fourteen_max_bodies_fill_the_pool() {
+    assert_eq!(POOL_BODY_FACTOR, 8);
+    assert_eq!(pool_charge(charge(8 << 20)), 64 << 20);
+    assert_eq!(
+        pool_charge(charge(0)),
+        charge(0) * 8 / 3,
+        "the minimum scales too"
+    );
+    let f = InFlight::new();
+    let pool = f.pool();
+    let mut held = Vec::new();
+    for i in 0..14 {
+        let who = format!("p{i:02}");
+        let c = f
+            .admit(&who, charge(8 << 20), std::future::pending())
+            .await
+            .unwrap_or_else(|e| panic!("body {i}: {e}"));
+        assert_eq!(pool.share_of(&who), 24 << 20, "the share takes 3×");
+        held.push(c);
+    }
+    assert_eq!(pool.available(), 0, "14 × 64 MiB = 896 MiB");
+    let t = tokio::time::Instant::now();
+    let r = f
+        .admit("p14", charge(8 << 20), std::future::pending())
+        .await;
+    assert_eq!(r.err(), Some(InFlightRefusal::GateBusy));
+    assert_eq!(t.elapsed(), BUDGET_WAIT);
+    assert_eq!(pool.share_of("p14"), 0, "the share reservation given back");
+    assert!(!f.people().contains_key("p14"), "the slot given back");
+    // A person already holding a body is refused the same way, keeping
+    // only the body it holds.
+    let r = f
+        .admit("p00", charge(8 << 20), std::future::pending())
+        .await;
+    assert_eq!(r.err(), Some(InFlightRefusal::GateBusy));
+    assert_eq!(pool.share_of("p00"), 24 << 20);
+    assert_eq!(f.people().get("p00"), Some(&1));
+    drop(held.pop());
+    let c = f
+        .admit("p14", charge(8 << 20), std::future::pending())
+        .await
+        .expect("room again");
+    drop(c);
+    drop(held);
+    assert_eq!(pool.available(), POOL_BYTES as usize);
+    assert!(f.people().is_empty());
+}
+
+/// Shrink gives back both reservations down to the read body's: 3× of
+/// the share, 8× of the pool.
+#[tokio::test]
+async fn shrink_gives_back_both_reservations() {
+    let f = InFlight::new();
+    let pool = f.pool();
+    let c = f
+        .admit("alice", charge(8 << 20), std::future::pending())
+        .await
+        .expect("admitted");
+    c.shrink(1 << 20);
+    assert_eq!(c.bytes(), charge(1 << 20));
+    assert_eq!(c.pool_bytes(), pool_charge(charge(1 << 20)));
+    assert_eq!(pool.share_of("alice"), 3 << 20);
+    assert_eq!(pool.available() as i64, POOL_BYTES - (8 << 20));
+    drop(c);
+    assert_eq!(pool.share_of("alice"), 0);
     assert_eq!(pool.available(), POOL_BYTES as usize);
 }
 
