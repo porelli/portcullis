@@ -653,14 +653,22 @@ fn updates_tool_not_run_yet_after_enable() {
         updates_enabled(&s, never, Some(-1)).severity,
         Severity::Warning
     );
-    // The distribution's own run before the enable (old, even failed): the
-    // same note within 48 h of the enable.
-    let c = updates_enabled(&s, ran(100, false), Some(2));
+    // The distribution's own successful run before the enable: the same note
+    // within 48 h of the enable. A failed one (or one of unknown result)
+    // still warns.
+    let c = updates_enabled(&s, ran(100, true), Some(2));
     assert_eq!(c.severity, Severity::Note);
     assert_eq!(c.text, "unattended-upgrades has not run yet");
+    let c = updates_enabled(&s, ran(100, false), Some(2));
+    assert_eq!(c.severity, Severity::Warning);
+    assert!(c.text.contains("failed"), "{}", c.text);
+    let unknown = Some(AutoRun {
+        at: Some(now() - SignedDuration::from_hours(100)),
+        ok: None,
+    });
     assert_eq!(
-        updates_enabled(&s, ran(100, true), Some(2)).severity,
-        Severity::Note
+        updates_enabled(&s, unknown, Some(2)).severity,
+        Severity::Warning
     );
     assert_eq!(
         updates_enabled(&s, ran(100, true), Some(48)).severity,

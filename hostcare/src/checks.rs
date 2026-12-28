@@ -534,7 +534,7 @@ fn reboot_pending(f: &CheckInputs, now: Timestamp) -> Check {
 
 /// `updates_tool`. Ruling C26: within 48 h of host care's enable (an
 /// `enabled_at` not in the future), no run since the enable (none at all,
-/// or only the distribution's own run before it) is a note.
+/// or only the distribution's own successful run before it) is a note.
 fn updates_tool(
     d: &Distro,
     auto: Option<AutoRun>,
@@ -559,7 +559,9 @@ fn updates_tool(
             None,
         );
     };
-    if fresh_enable.is_some_and(|e| at < e) {
+    // Only a successful pre-enable run becomes the note; a failed one (or
+    // one of unknown result) warns as usual.
+    if fresh_enable.is_some_and(|e| at < e) && a.ok == Some(true) {
         return not_yet();
     }
     let when = format_time(at);
