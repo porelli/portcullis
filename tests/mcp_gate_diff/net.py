@@ -228,6 +228,7 @@ class ContainerNet(Net):
         self.images = {"go": go_image, "rust": rust_image}
         self.aliases = list(aliases)
         self.n = 0
+        self.holders = {}  # tree root -> busy-port holders, stopped by cleanup
 
     def can_companions(self):
         return True
@@ -238,35 +239,60 @@ class ContainerNet(Net):
     def urls(self, jwks_port, hub_port):
         return ("http://keycloak:%d%s" % (jwks_port, JWKS_PATH), "http://hub:%d" % hub_port)
 
+    BUSY_PORT = 8093
+
     def env(self, tree, jwks_url, hub_url, extra, log_port=False):
         e = {"MCP_GATE_JWKS_URL": jwks_url, "MCP_GATE_HUB_URL": hub_url}
         if log_port:
             e["MCP_GATE_LOG_LISTEN"] = ":8092"
+        busy = False
         for k, v in (extra or {}).items():
-            # {busy}: port 80 (uid 10005 may not bind it); {closed}: nothing listens.
+            # {busy}: a port a holder already listens on in the gate's own
+            # network namespace (I11: a real EADDRINUSE, start()); {closed}:
+            # nothing listens.
+            if v is not None and "{busy}" in v:
+                busy = True
             e[k] = None if v is None else v.replace("{hub_data}", "/hub-data").replace("{data}", "/data") \
                                          .replace("{secrets}", "/run/portcullis/mcp-gate") \
-                                         .replace("{busy}", ":80").replace("{closed}", "127.0.0.1:8081")
-        return e, None, log_port
+                                         .replace("{busy}", ":%d" % self.BUSY_PORT) \
+                                         .replace("{closed}", "127.0.0.1:8081")
+        return e, {"busy": busy, "urls": (jwks_url, hub_url)}, log_port
 
     def prepare_data(self, tree):
         subprocess.run(["sudo", "chown", "10005:10001", str(tree.data)], check=True)
         subprocess.run(["sudo", "chmod", "0750", str(tree.data)], check=True)
 
+    def _holder(self, side, tree, urls):
+        """A gate of the same image on the same tree listening on
+        BUSY_PORT: the scenario's gate joins its network namespace, where
+        that port is then really in use (I11)."""
+        hold = self.start(side, tree, ({"MCP_GATE_JWKS_URL": urls[0], "MCP_GATE_HUB_URL": urls[1],
+                                         "MCP_GATE_LISTEN": ":%d" % self.BUSY_PORT}, None, False))
+        if not hold.wait_line("listening on", 30):
+            hold.stop()
+            raise RuntimeError("the busy-port holder didn't start")
+        self.holders.setdefault(str(tree.root), []).append(hold)
+        return hold
+
     def start(self, side, tree, env, args=()):
-        e, _, log_port = env
+        e, opts, log_port = env
+        holder = self._holder(side, tree, opts["urls"]) if opts and opts.get("busy") else None
         self.n += 1
         name = "pc-mcpdiff-%d-%d" % (os.getpid(), self.n)
         cmd = ["docker", "run", "--rm", "--name", name, "--user", "10005:10005", "--group-add", "10001",
                "--read-only", "--tmpfs", "/tmp:size=16m", "--memory", "1g", "--memory-swap", "1g",
                "--pids-limit", "256", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-               "-p", "127.0.0.1::8080",
                "-v", "%s:/hub-data:ro" % tree.hub_data, "-v", "%s:/data" % tree.data,
-               "-v", "%s:/run/portcullis/mcp-gate:ro" % tree.secrets,
-               "--add-host", "keycloak:host-gateway", "--add-host", "hub:host-gateway"]
-        for a in self.aliases:
-            cmd += ["--add-host", "%s:host-gateway" % a]
-        if log_port:
+               "-v", "%s:/run/portcullis/mcp-gate:ro" % tree.secrets]
+        if holder is not None:
+            # The holder's namespace: no own ports or hosts (an exit
+            # scenario: the bind fails before anything is dialled).
+            cmd += ["--network", "container:%s" % holder.name]
+        else:
+            cmd += ["-p", "127.0.0.1::8080", "--add-host", "keycloak:host-gateway", "--add-host", "hub:host-gateway"]
+            for a in self.aliases:
+                cmd += ["--add-host", "%s:host-gateway" % a]
+        if log_port and holder is None:
             cmd += ["-p", "127.0.0.1::8092"]
         for k, v in e.items():
             if v is not None:
@@ -276,8 +302,8 @@ class ContainerNet(Net):
         p = subprocess.Popen(cmd + [self.images[side], *args], env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         g = Gate(p, None, None, "container", name=name)
-        g.addr = self._port(name, 8080, p)
-        if log_port:
+        g.addr = self._port(name, 8080, p) if holder is None else None
+        if log_port and holder is None:
             g.log_addr = self._port(name, 8092, p)
         cid = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", name], capture_output=True, text=True)
         g.cid = cid.stdout.strip() or None
@@ -310,6 +336,8 @@ class ContainerNet(Net):
         return subprocess.run(["sudo", *args], capture_output=True)
 
     def cleanup(self, tree):
+        for hold in self.holders.pop(str(tree.root), []):
+            hold.stop()
         if getattr(tree, "mounted", False):  # g28's tmpfs
             subprocess.run(["sudo", "umount", str(tree.data)], capture_output=True)
         subprocess.run(["sudo", "rm", "-rf", "--", str(tree.root)], capture_output=True)
