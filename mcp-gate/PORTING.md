@@ -244,7 +244,7 @@ Row format (the script parses it): `| <file>:<line> | `<function>` | <Rust path>
 | mcp/event.go:82 | `mcp.scanEventsLimited` | `mcpsdk::sse::Parser` | |
 | mcp/event.go:94 | `mcp.scanEventsLimited$1` | `mcpsdk::sse::Parser::{push, finish}` | |
 | mcp/event.go:112 | `mcp.scanEventsLimited$1$1` | `mcpsdk::sse::Parser` (the per-event yield) | |
-| mcp/event.go:359 | `mcp.readEventLine` | `mcpsdk::sse::Parser::push` (lines cut at `\n`, the cap counted per byte) | |
+| mcp/event.go:359 | `mcp.readEventLine` | `mcpsdk::sse::Parser::push` (lines cut at `\n`, the cap counted per byte; a line whole in one chunk is read in place, one spanning chunks in the line buffer, which keeps its capacity between lines up to `LINE_KEEP_MAX` 256 KiB, as Go's scanner keeps its buffer: tests/mcpsdk_wire.rs `sse_kept_line_buffer_same_events_at_every_chunking`) | |
 | mcp/protocol.go:427 | `(*mcp.CallToolResult).requestState` | `mcpsdk::protocol::CallToolResult::request_state` | |
 | mcp/protocol.go:428 | `(*mcp.CallToolResult).inputRequests` | `mcpsdk::protocol::CallToolResult::input_requests` | |
 | mcp/protocol.go:443 | `(*mcp.CallToolResult).NeedsInput` | `mcpsdk::protocol::CallToolResult::needs_input` | |

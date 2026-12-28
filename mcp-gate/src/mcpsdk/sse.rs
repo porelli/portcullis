@@ -100,6 +100,9 @@ impl std::fmt::Display for SseError {
 
 impl std::error::Error for SseError {}
 
+/// The largest line buffer a [`Parser`] keeps between lines.
+pub const LINE_KEEP_MAX: usize = 256 << 10;
+
 /// `scanEventsLimited` over bytes pushed as they arrive.
 #[derive(Debug)]
 pub struct Parser {
@@ -161,9 +164,15 @@ impl Parser {
                         self.fail(&mut out);
                         break;
                     }
-                    let mut line = std::mem::take(&mut self.line);
-                    line.extend_from_slice(head);
-                    self.process(line, false, &mut out);
+                    if self.line.is_empty() {
+                        // The whole line is in this chunk: no copy.
+                        self.process(head, false, &mut out);
+                    } else {
+                        let mut line = std::mem::take(&mut self.line);
+                        line.extend_from_slice(head);
+                        self.process(&line, false, &mut out);
+                        self.keep_line_buffer(line);
+                    }
                 }
                 None => {
                     if self.over(self.line.len().saturating_add(rest.len())) {
@@ -189,9 +198,24 @@ impl Parser {
             self.fail(&mut out);
             return out;
         }
-        self.process(line, true, &mut out);
+        self.process(&line, true, &mut out);
         self.done = true;
         out
+    }
+
+    /// The line buffer goes back emptied with its capacity, up to
+    /// [`LINE_KEEP_MAX`]: a stream of large events (perf sse_100x64k: 100
+    /// lines of 64 KiB) then grows it once, not once per line (each line
+    /// a fresh 4 KiB → 128 KiB series of reallocations, which musl's
+    /// allocator maps and unmaps every time). A larger one is freed, so a
+    /// long-lived stream never keeps a one-off big event's buffer. Not
+    /// zeroed: it never was (the old buffer went back to the allocator
+    /// as it was).
+    fn keep_line_buffer(&mut self, mut line: Vec<u8>) {
+        if line.capacity() <= LINE_KEEP_MAX {
+            line.clear();
+            self.line = line;
+        }
     }
 
     fn yield_event(&mut self, out: &mut Vec<Result<Event, SseError>>) {
@@ -204,10 +228,11 @@ impl Parser {
         out.push(Ok(std::mem::take(&mut self.evt)));
     }
 
-    fn process(&mut self, mut line: Vec<u8>, eof: bool, out: &mut Vec<Result<Event, SseError>>) {
+    fn process(&mut self, line: &[u8], eof: bool, out: &mut Vec<Result<Event, SseError>>) {
         self.event_bytes = self.event_bytes.saturating_add(line.len());
-        while matches!(line.last(), Some(b'\r' | b'\n')) {
-            line.pop();
+        let mut line = line;
+        while let Some((&(b'\r' | b'\n'), rest)) = line.split_last() {
+            line = rest;
         }
         if line.is_empty() {
             self.yield_event(out);
@@ -223,7 +248,7 @@ impl Parser {
                 let v = v.get(1..).unwrap_or_default();
                 (f, v.strip_prefix(b" ").unwrap_or(v))
             }
-            None => (line.as_slice(), &[][..]),
+            None => (line, &[][..]),
         };
         match field {
             b"event" => self.evt.name = value.to_vec(),

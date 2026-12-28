@@ -816,6 +816,69 @@ fn sse_over_cap_line_refused_without_waiting_e3_stall() {
     assert!(!p.is_done());
 }
 
+/// The parser keeps its line buffer between lines (perf sse_100x64k):
+/// lines that span chunks, one over `LINE_KEEP_MAX` (the buffer freed),
+/// then shorter ones (a fresh buffer, then a kept one), each field kind
+/// and CRLF ends give the same events at every chunk size as in one
+/// push, and the per-event cap still counts from each event's start.
+#[test]
+fn sse_kept_line_buffer_same_events_at_every_chunking() {
+    let big = sse::LINE_KEEP_MAX + 3000;
+    let mut script = Vec::new();
+    for (i, n) in [(0u8, 70_000usize), (1, big), (2, 5), (3, 9000), (4, 70_000)] {
+        script
+            .extend_from_slice(format!("id: e{i}\r\nevent: message\r\nretry: 1{i}\r\n").as_bytes());
+        script.extend_from_slice(b"data: ");
+        script.resize(script.len() + n, b'a' + i);
+        script.extend_from_slice(b"\r\ndata: second\n\n");
+    }
+    script.extend_from_slice(b"data: tail");
+    let all = {
+        let mut p = Parser::new(0);
+        let mut v = p.push(&script);
+        v.extend(p.finish());
+        v.into_iter().map(|e| e.expect("event")).collect::<Vec<_>>()
+    };
+    assert_eq!(all.len(), 6);
+    for (i, e) in all.iter().take(5).enumerate() {
+        assert_eq!(e.id, format!("e{i}").into_bytes());
+        assert_eq!(e.name, b"message");
+        assert_eq!(e.retry, format!("1{i}").into_bytes());
+        assert!(e.data.ends_with(b"\nsecond"));
+    }
+    assert_eq!(all[1].data.len(), big + "\nsecond".len());
+    assert_eq!(all[5].data, b"tail");
+    for chunk in [1usize, 2, 7, 4096, 65_536] {
+        let mut p = Parser::new(0);
+        let mut got = Vec::new();
+        for c in script.chunks(chunk) {
+            got.extend(p.push(c));
+        }
+        got.extend(p.finish());
+        let got: Vec<_> = got.into_iter().map(|e| e.expect("event")).collect();
+        assert!(got == all, "chunk {chunk}: the events differ");
+    }
+    // The cap counts each event's own bytes, newlines included, after a
+    // kept buffer: event 1 is 17 + 1 bytes; event 2 passes a cap of 18
+    // with the same size, one byte more is refused.
+    for (fill, ok) in [(10usize, true), (11, false)] {
+        let mut s = b"data: 0123456789\n\n".to_vec();
+        s.extend_from_slice(b"data: ");
+        s.resize(s.len() + fill, b'x');
+        s.extend_from_slice(b"\n\n");
+        for chunk in [1usize, 5, 64] {
+            let mut p = Parser::new(18);
+            let mut got = Vec::new();
+            for c in s.chunks(chunk) {
+                got.extend(p.push(c));
+            }
+            assert_eq!(got.len(), 2, "fill {fill} chunk {chunk}");
+            assert!(got[0].is_ok());
+            assert_eq!(got[1].is_ok(), ok, "fill {fill} chunk {chunk}");
+        }
+    }
+}
+
 // -------------------------------------------------------------- cursors
 
 /// The oracle server's tools t0..t9, page size 2: `featureSet.above`.
