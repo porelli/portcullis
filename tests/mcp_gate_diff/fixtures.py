@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIX = HERE / "fixtures"
+FIX = HERE.parent.parent / "mcp-gate" / "tests" / "diff_harness_fixtures"  # diff_fixed.rs reads them too
 REPO = HERE.parent.parent
 CONTRACT = REPO / "mcp-gate" / "tests" / "vectors" / "contract" / "mcp-gate.json"
 ACCEPTED = REPO / "mcp-gate" / "tests" / "vectors" / "accepted"

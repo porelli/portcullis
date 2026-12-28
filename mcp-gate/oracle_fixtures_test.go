@@ -1,7 +1,8 @@
 package main
 
 // oracle_fixtures_test.go: the differential harness's fixtures (Task 22,
-// tests/mcp_gate_diff/fixtures/), made once by Go and committed, never
+// made into tests/mcp_gate_diff/fixtures/, since moved to
+// mcp-gate/tests/diff_harness_fixtures/), made once by Go and committed, never
 // regenerated: the gate's age identity and the Hub secret, the
 // credentials and caller secrets encrypted to it by filippo.io/age (and
 // one entry encrypted to another identity), the JWT signing keys (RSA
@@ -10,7 +11,7 @@ package main
 // secret embeds RDSECRET<n>. Skipped unless MCP_GATE_DIFF_FIXTURES_OUT
 // names an empty directory:
 //
-//	MCP_GATE_DIFF_FIXTURES_OUT=$PWD/../tests/mcp_gate_diff/fixtures go test -run TestFixturesDiffHarness .
+//	MCP_GATE_DIFF_FIXTURES_OUT=$PWD/tests/diff_harness_fixtures go test -run TestFixturesDiffHarness .
 //
 // Not an oracle generator (nothing here is re-checked: the keys are
 // random); a PORTING row says so. Deleted with the Go code.

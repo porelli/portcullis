@@ -74,7 +74,7 @@ fn crate_dir() -> PathBuf {
 }
 
 fn fixtures_dir() -> PathBuf {
-    crate_dir().join("../tests/mcp_gate_diff/fixtures")
+    crate_dir().join("tests/diff_harness_fixtures")
 }
 
 fn load_export() -> Option<(Vec<u8>, String)> {
