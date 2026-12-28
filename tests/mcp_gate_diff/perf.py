@@ -18,10 +18,15 @@ Rows (each side, Go then Rust):
   budget          6 x 8 MiB POSTs from one person at once, then every
                   corpus person filling the body budget: peak RSS, the
                   first 503's time
-Not measured here (the report says so): the aggregate with 20 upstreams
-x 1000 tools (the fixture gate has one app_token and one identity_headers
-companion), and 200 people x 16 sessions (the fixture corpus has five
-people; the fixtures are never regenerated).
+  aggregate_20x1000
+                  alice's aggregate tools/list over 20 more identity_headers
+                  companions of 1000 tools each (the grafana resource
+                  cloned, one committed caller secret): the first list's
+                  CPU, time and peak, then the cached lists per request
+  people_200x16   the second fixture set's 200 people x 16 sessions x 2
+                  companions opened (mcp-gate/tests/diff_harness_fixtures_perf,
+                  oracle_fixtures_perf_test.go), then a list per person and
+                  companion: RSS with every session open, the peak, statuses
 
 Floor (spec): Rust's peak RSS <= Go's in every row and < 800 MiB in the
 budget row; CPU per request <= 2x Go's (p99 too); first SSE event <= Go's
@@ -49,6 +54,7 @@ sys.path.insert(0, str(HERE))
 import clients  # noqa: E402
 import fixtures  # noqa: E402
 import run  # noqa: E402
+from fake_companion import Companion  # noqa: E402
 from net import ContainerNet  # noqa: E402
 from scenarios import V2026, Scenario, get, meta2026, post, rpc  # noqa: E402
 
@@ -254,8 +260,238 @@ def row_budget(s, _):
             "first_503_s": round(min(first_503), 3) if first_503 else None}
 
 
+# The aggregate row: 20 identity_headers companions (the grafana resource
+# cloned under 20 instance names, all on the one committed caller secret
+# "grafana/grafana": no new fixture) of 1000 tools each, on the fakes'
+# :8000 listener by Host.
+AGG_N, AGG_TOOLS = 20, 1000
+A = "mcp.example.com"
+
+
+def agg_names():
+    return ["p%02d/grafana" % i for i in range(AGG_N)]
+
+
+def agg_alias(name):
+    inst, comp = name.split("/")
+    return "portcullis-mcp-%s--%s" % (inst, comp)
+
+
+def agg_gate(g):
+    base = fixtures.resource(g, "grafana")
+    for name in agg_names():
+        inst = name.split("/")[0]
+        r = json.loads(json.dumps(base))
+        host = "%s.example.com" % inst
+        r.update(url="https://%s/mcp" % host, scope="mcp:%s.grafana" % inst, instance=inst,
+                 label="P" + inst[1:], host=host, hosts=[host], app_url="https://" + host,
+                 upstream="http://%s:8000/mcp" % agg_alias(name), aggregate=True)
+        g["resources"].append(r)
+    return g
+
+
+AGG_SCENARIO = Scenario("perf_aggregate", "perf", [], gate=agg_gate, needs_companions=True, companions={
+    n: {"tools": [{"name": "t%04d" % k, "inputSchema": {"type": "object"}} for k in range(AGG_TOOLS)]}
+    for n in agg_names()})
+
+
+def agg_list():
+    return post(A, rpc("tools/list", meta2026()), token="alice_mcp", version=V2026)(Ctx())
+
+
+def tool_count(a):
+    try:
+        return len(json.loads(a.body)["result"]["tools"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def row_aggregate(s, _):
+    """alice's aggregate list over 22 companions (the two fixture ones and
+    the 20 clones): the first, uncached list's CPU and peak, then the
+    cached lists per request. The answer's status and tool count must be
+    Go's."""
+    raw = agg_list()
+    c0 = cpu_usec(s.cg)
+    t0 = time.monotonic()
+    a = s.req(raw, timeout=120)
+    first = {"status": "%s tools=%s" % (status_key(a), tool_count(a)), "cpu_us": cpu_usec(s.cg) - c0,
+             "ms": round((time.monotonic() - t0) * 1000, 1), "peak": mem(s.cg, "memory.peak")}
+    out = {"first": first, "cached": cpu_per_request(s, raw, n=50)}
+    out["peak"] = mem(s.cg, "memory.peak")
+    return out
+
+
+# The people row: the second fixture set's 200 people in both companions'
+# populations, each with its own gitea credential.
+PEOPLE_SESSIONS = 16  # = the gate's live sessions per (person, resource)
+GF = "grafana.example.com"
+
+
+def people_gate(g):
+    for name in ("gitea", "grafana"):
+        r = fixtures.resource(g, name)
+        r["population"] = sorted(set(r["population"]) | set(fixtures.PERF_PEOPLE))
+        if "people" in r:
+            for p in fixtures.PERF_PEOPLE:
+                r["people"][p] = {"email": p + "@example.org", "groups": ["users_" + name]}
+    return g
+
+
+def people_creds():
+    base = fixtures.creds_doc()
+    entries = base["credentials"] + fixtures.perf_credentials()
+    entries.sort(key=lambda c: (c["instance"], c["companion"], c["user"]))
+    return dict(base, credentials=entries)
+
+
+class _LazyCreds(Scenario):
+    """The perf set is read when the row runs, not at import."""
+
+    def creds_doc(self):
+        return people_creds()
+
+
+PEOPLE_SCENARIO = _LazyCreds("perf_people", "perf", [], gate=people_gate, needs_companions=True)
+
+
+def _bearer(person, res):
+    tok = fixtures.perf_token("%s_%s" % (person, res))
+    return lambda ctx: "Bearer " + tok
+
+
+def _proc_counts(gate):
+    """The gate process's open file descriptors and threads (sudo: the
+    container's /proc entries are its user's)."""
+    r = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", gate.name], capture_output=True, text=True)
+    pid = r.stdout.strip()
+    if not pid.isdigit() or pid == "0":
+        return {"fds": None, "threads": None}
+    fds = subprocess.run(["sudo", "ls", "/proc/%s/fd" % pid], capture_output=True, text=True)
+    st = subprocess.run(["sudo", "cat", "/proc/%s/status" % pid], capture_output=True, text=True)
+    threads = None
+    for ln in st.stdout.splitlines():
+        if ln.startswith("Threads:"):
+            threads = int(ln.split()[1])
+    return {"fds": len(fds.stdout.split()) if fds.returncode == 0 else None, "threads": threads}
+
+
+def _pool(jobs, fn, n=16):
+    lock = threading.Lock()
+    codes = {}
+
+    def worker():
+        while True:
+            with lock:
+                if not jobs:
+                    return
+                job = jobs.pop()
+            k = fn(job)
+            with lock:
+                codes[k] = codes.get(k, 0) + 1
+    ts = [threading.Thread(target=worker) for _ in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    return codes
+
+
+def row_people(s, _):
+    """200 people x 16 sessions x 2 companions on 2025-11-25: every
+    session initialized and holding an idle SSE GET stream (the spec's
+    row), then one tools/list per person and companion. Jobs run session
+    index first, so one (person, resource)'s requests are spread across
+    the run and its rate limit (30 burst, 2 / s) is never the bottleneck
+    — whatever it refuses must be what Go refuses. RSS, the peak, the
+    gate's file descriptors and threads with every stream open; every
+    phase's statuses (Go's)."""
+    from scenarios import V2025, init_params
+    keys = [(p, res, host) for p in fixtures.PERF_PEOPLE for res, host in (("gitea", G), ("grafana", GF))]
+    order = [(k, i) for i in range(PEOPLE_SESSIONS) for k in keys]  # session index first
+    sid = {}
+    lock = threading.Lock()
+
+    def init(job):
+        (p, res, host), i = job
+        a = s.req(post(host, rpc("initialize", init_params(V2025)), token=_bearer(p, res))(Ctx()))
+        v = a.header("mcp-session-id")
+        if v:
+            with lock:
+                sid[(p, res, host, i)] = v[0]
+        return status_key(a)
+
+    def initialized(job):
+        (p, res, host), i = job
+        v = sid.get((p, res, host, i))
+        if v is None:
+            return "no session"
+        return status_key(s.req(post(host, {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                                     token=_bearer(p, res), session=lambda ctx: v, version=V2025)(Ctx())))
+    streams = []
+
+    def stream(job):
+        (p, res, host), i = job
+        v = sid.get((p, res, host, i))
+        if v is None:
+            return "no session"
+        raw = clients.build("GET", "/mcp", [("Host", host), ("Authorization", _bearer(p, res)(None)),
+                                            ("Accept", "text/event-stream"), ("Mcp-Session-Id", v),
+                                            ("Mcp-Protocol-Version", V2025)])
+        c = socket.create_connection(s.gate.addr, timeout=30)
+        c.sendall(raw)
+        head = b""
+        try:
+            while b"\r\n" not in head and len(head) < 256:
+                b = c.recv(256 - len(head))
+                if not b:
+                    break
+                head += b
+        except OSError:
+            pass
+        with lock:
+            streams.append(c)
+        parts = head.split(b" ", 2)
+        return parts[1].decode("latin-1") if len(parts) > 1 else "closed"
+    t0 = time.monotonic()
+    out = {"init": {"codes": _pool(list(reversed(order)), init)}}
+    out["initialized"] = {"codes": _pool(list(reversed(order)), initialized)}
+    out["get"] = {"codes": _pool(list(reversed(order)), stream)}
+    out["open_s"] = round(time.monotonic() - t0, 1)
+    time.sleep(2.0)
+    out["rss"] = mem(s.cg, "memory.current")
+    out["peak"] = mem(s.cg, "memory.peak")
+    out.update(_proc_counts(s.gate))
+
+    def lst(key):
+        p, res, host = key
+        v = sid.get((p, res, host, 0))
+        if v is None:
+            return "no session"
+        return status_key(s.req(post(host, rpc("tools/list", mid=2), token=_bearer(p, res),
+                                     session=lambda ctx: v, version=V2025)(Ctx())))
+    out["list"] = {"codes": _pool(list(keys), lst)}
+    out["peak_after"] = mem(s.cg, "memory.peak")
+    for c in streams:
+        try:
+            c.close()
+        except OSError:
+            pass
+    return out
+
+
 ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("alice_gitea")),
-        ("verify_es256", row_verify("alice_gitea_es256")), ("large", row_large), ("budget", row_budget)]
+        ("verify_es256", row_verify("alice_gitea_es256")), ("large", row_large), ("budget", row_budget),
+        ("aggregate_20x1000", row_aggregate), ("people_200x16", row_people)]
+ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO}
+
+
+def add_agg_companions(net, fakes):
+    """The 20 clones' fake companions, routed on :8000 by their alias."""
+    srv = net.servers[8000]
+    for n in agg_names():
+        fakes.companions[n] = Companion(n)
+        srv.routes[agg_alias(n)] = fakes.companions[n]
 
 
 def floors(name, g, r):
@@ -285,9 +521,9 @@ def floors(name, g, r):
             return
         if not isinstance(gv, (int, float)) or not isinstance(rv, (int, float)) or isinstance(gv, bool):
             return
-        if key in ("rss", "peak") and rv > gv:
+        if key in ("rss", "peak", "peak_after") and rv > gv:
             miss.append("%s: Rust %d > Go %d bytes" % (where, rv, gv))
-        if key in ("p50_us", "p99_us") and rv > 2 * gv:
+        if key in ("p50_us", "p99_us", "cpu_us") and rv > 2 * gv:
             miss.append("%s: Rust %.0f > 2 x Go %.0f us" % (where, rv, gv))
         if key == "first_event_ms" and rv > gv + 5:
             miss.append("%s: Rust %.2f > Go %.2f + 5 ms" % (where, rv, gv))
@@ -304,17 +540,18 @@ def main(argv=None):
     ap.add_argument("--report", required=True)
     ap.add_argument("--rows", nargs="*", default=[n for n, _ in ROWS])
     args = ap.parse_args(argv)
-    net = ContainerNet(args.go, args.rust, [a for a, _ in run.COMPANIONS.values()])
+    net = ContainerNet(args.go, args.rust,
+                       [a for a, _ in run.COMPANIONS.values()] + [agg_alias(n) for n in agg_names()])
     fakes = run.Fakes(net)
-    sc = Scenario("perf", "perf", [], needs_companions=True)
-    report = {"rows": {}, "misses": [], "not_measured": [
-        "aggregate 20 upstreams x 1000 tools (the fixture gate has two companions)",
-        "200 people x 16 sessions x 2 companions (the fixture corpus has five people)"]}
+    add_agg_companions(net, fakes)
+    default_sc = Scenario("perf", "perf", [], needs_companions=True)
+    report = {"rows": {}, "misses": [], "not_measured": []}
     base = Path(tempfile.mkdtemp(prefix="mcp-gate-perf-"))
     try:
         for name, fn in ROWS:
             if name not in args.rows:
                 continue
+            sc = ROW_SCENARIOS.get(name, default_sc)
             res = {}
             for side in run.SIDES:
                 s = Side(side, net, fakes, base / name, sc)
@@ -332,8 +569,14 @@ def main(argv=None):
     finally:
         net.close()
         shutil.rmtree(base, ignore_errors=True)  # each side's tree went through net.cleanup
+    text = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    # Both fixture sets' secrets (the report holds numbers and statuses).
+    found = sorted({lbl.split(":")[0] for lbl, lit in fixtures.perf_secret_literals() if lit and lit in text})
+    if found:
+        report = {"rows": {}, "misses": ["secret scan: " + ", ".join(found)], "not_measured": []}
+        text = json.dumps(report, indent=2, sort_keys=True) + "\n"
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    Path(args.report).write_text(text)
     for m in report["misses"]:
         print("::warning::mcp-gate perf floor missed: %s" % m)
     print("mcp-gate perf: %d row(s), %d floor miss(es)" % (len(report["rows"]), len(report["misses"])))

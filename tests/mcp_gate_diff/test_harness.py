@@ -203,6 +203,62 @@ class FakeGates(unittest.TestCase):
         res = {r["step"]: r["outcome"] for r in run.compare_scenario(sc, recs, pins)}
         self.assertEqual(res["list"], "deny-side-new")
 
+    def test_perf_aggregate_gate(self):
+        """The 20 x 1000 row's gate: 20 grafana clones on the committed
+        caller secret, every host / scope / alias its own, all aggregated,
+        and each clone's fake serving 1000 tools."""
+        import perf
+        g = perf.agg_gate(fixtures.base_gate())
+        clones = [r for r in g["resources"] if r["instance"].startswith("p")]
+        self.assertEqual(len(clones), perf.AGG_N)
+        for k in ("url", "scope", "host", "upstream", "label"):
+            vals = [r[k] for r in g["resources"] if r[k]]  # the Portcullis / aggregate ones have no upstream
+            self.assertEqual(len(set(vals)), len(vals), k)
+        self.assertEqual(len({r["upstream"] for r in clones}), perf.AGG_N)
+        for r in clones:
+            self.assertTrue(r["aggregate"])
+            self.assertEqual(r["identity"]["secret_ref"], "grafana/grafana")
+            self.assertIn("alice", r["population"])
+        refs = {c["ref"] for c in fixtures.creds_doc()["caller_secrets"]}
+        self.assertIn("grafana/grafana", refs)
+        for n in perf.agg_names():
+            self.assertEqual(len(perf.AGG_SCENARIO.companions[n]["tools"]), perf.AGG_TOOLS)
+        self.assertIn("aggregate_20x1000", [n for n, _ in perf.ROWS])
+
+    def test_perf_people_fixtures(self):
+        """The second set: 200 people, a gitea credential each (age), a
+        gitea and a grafana token each signed by the first set's r1 (RSA
+        PKCS#1 v1.5 checked here with pow), RDSECRET12 / RDSECRET13."""
+        import perf
+        jwk = fixtures.public_jwks()["r1"]
+
+        def num(s):
+            return int.from_bytes(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)), "big")
+        n, e = num(jwk["n"]), num(jwk["e"])
+        prefix = bytes.fromhex("3031300d060960864801650304020105000420")
+        for p in ("p000", "p123", "p199"):
+            for res in ("gitea", "grafana"):
+                tok = fixtures.perf_token("%s_%s" % (p, res))
+                head, body, sig = tok.split(".")
+                k = (n.bit_length() + 7) // 8
+                em = pow(num(sig), e, n).to_bytes(k, "big")
+                digest = hashlib.sha256((head + "." + body).encode()).digest()
+                self.assertEqual(em, b"\x00\x01" + b"\xff" * (k - 3 - len(prefix) - 32) + b"\x00" + prefix + digest)
+                claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+                self.assertEqual(claims["preferred_username"], p)
+                self.assertEqual(claims["jti"], "RDSECRET13-%s-%s" % (p, res))
+                self.assertEqual(json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))["kid"], "r1")
+        creds = fixtures.perf_credentials()
+        self.assertEqual(sorted(c["user"] for c in creds), fixtures.PERF_PEOPLE)
+        self.assertTrue(all(c["age"].startswith("-----BEGIN AGE ENCRYPTED FILE-----") for c in creds))
+        self.assertEqual(len(perf.people_creds()["credentials"]), len(fixtures.creds_doc()["credentials"]) + 200)
+        g = perf.people_gate(fixtures.base_gate())
+        for name in ("gitea", "grafana"):
+            self.assertTrue(set(fixtures.PERF_PEOPLE) <= set(fixtures.resource(g, name)["population"]))
+        labels = {lbl.split(":")[0] for lbl, _ in fixtures.perf_secret_literals()}
+        self.assertTrue({"perf-token", "perf-token-signature", "perf-credential"} <= labels)
+        self.assertIn("people_200x16", [n for n, _ in perf.ROWS])
+
     def test_perf_floors(self):
         import perf
         self.assertEqual(perf.floors("cheap", {"a": {"p99_us": 10}}, {"a": {"p99_us": 20}}), [])

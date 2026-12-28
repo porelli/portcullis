@@ -1289,7 +1289,9 @@ jobs:
   mcp-gate-diff:
     needs: [jobs-input, mcp-gate-diff-images]
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    # perf's 200 x 16 x 2 sessions row and the 20 x 1000 aggregate row
+    # (constants: .github/ci/local/steps.py reads plain numbers).
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -1302,7 +1304,7 @@ jobs:
           name: mcpgd-images
           path: ${{ runner.temp }}
       - name: Differential run (${{ matrix.group }})
-        timeout-minutes: 10
+        timeout-minutes: 45
         env:
           MCP_GATE_DIFF_SEED: ${{ github.run_id }}
         run: bash .github/ci/mcp-gate-diff.sh run "${{ matrix.group }}"

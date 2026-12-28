@@ -103,6 +103,41 @@ def secret_literals():
     return out
 
 
+# --- the second set (perf.py's 200 people) ----------------------------------------------
+#
+# mcp-gate/oracle_fixtures_perf_test.go's one run, never regenerated: for
+# p000..p199 a gitea credential (RDSECRET12-gitea-<p>, encrypted to the
+# first set's age.pub) and a gitea and a grafana token (r1, jti
+# RDSECRET13-<p>-<res>). Only perf.py uses it; its report is scanned with
+# perf_secret_literals() (run.py's scans keep the first set's list: the
+# scenarios never send these).
+FIX_PERF = REPO / "mcp-gate" / "tests" / "diff_harness_fixtures_perf"
+PERF_PEOPLE = ["p%03d" % i for i in range(200)]
+
+
+@functools.lru_cache(maxsize=None)
+def _load_perf(name):
+    return json.loads((FIX_PERF / name).read_text())
+
+
+def perf_token(name):
+    return _load_perf("tokens.json")["tokens"][name]["token"]
+
+
+def perf_credentials():
+    return copy.deepcopy(_load_perf("credentials.json")["credentials"])
+
+
+def perf_secret_literals():
+    out = secret_literals()
+    for k, v in sorted(_load_perf("tokens.json")["tokens"].items()):
+        out.append(("perf-token:" + k, v["token"]))
+        out.append(("perf-token-signature:" + k, v["token"].rsplit(".", 1)[1]))
+    for p in PERF_PEOPLE:
+        out.append(("perf-credential:" + p, "RDSECRET12-gitea-" + p))
+    return out
+
+
 @functools.lru_cache(maxsize=None)
 def redactions():
     """literal -> placeholder, longest first (reports and the export carry

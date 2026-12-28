@@ -778,7 +778,7 @@ jsonschema-go v0.4.3 isn't a go-sdk module, so the script keys none of its funct
 
 ## Go test → Rust test mapping
 
-All 161 `func Test…` of `mcp-gate/**/*_test.go` (158 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests, plus the oracle generators `TestOracle<Area>` (`oracle_<area>_test.go`, ruling MG2), each a row whose Rust cell is `none: an oracle generator …` (`.github/ci/porting-go-tests.sh` skips only the exact name `TestOracle`). The eight `TestFuzzDiff<Area>` (`oracle_fuzzdiff_test.go`, Task 20) are the fuzz differential's Go side, likewise rows whose Rust cell is `none: …`. The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
+All 162 `func Test…` of `mcp-gate/**/*_test.go` (159 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests, plus the oracle generators `TestOracle<Area>` (`oracle_<area>_test.go`, ruling MG2), each a row whose Rust cell is `none: an oracle generator …` (`.github/ci/porting-go-tests.sh` skips only the exact name `TestOracle`). The eight `TestFuzzDiff<Area>` (`oracle_fuzzdiff_test.go`, Task 20) are the fuzz differential's Go side, likewise rows whose Rust cell is `none: …`. The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
 
 | Go test | Rust test | Go file |
 |---------|-----------|---------|
@@ -976,6 +976,7 @@ All 161 `func Test…` of `mcp-gate/**/*_test.go` (158 names: `TestConfirmationS
 | `TestFuzzDiffBridge` | none: the fuzz differential's Go side (Task 20): policy_match's Match and ValidToolName; Rust side tests/fuzz_diff.rs; deleted with the Go code | internal/bridge/oracle_fuzzdiff_test.go |
 | `TestFuzzDiffHubAPI` | none: the fuzz differential's Go side (Task 20): hubapi_answers through the oracle's scripted Hub (haServer.run); Rust side tests/fuzz_diff.rs; deleted with the Go code | internal/hubapi/oracle_fuzzdiff_test.go |
 | `TestFixturesDiffHarness` | none: the differential harness's fixture generator (Task 22): run once into an empty `tests/mcp_gate_diff/fixtures/` (MCP_GATE_DIFF_FIXTURES_OUT), since moved to `mcp-gate/tests/diff_harness_fixtures/` (diff_fixed.rs reads them after Task 26) to make its age key, hub secret, credentials, JWKS keys and signed tokens; skipped otherwise; never regenerated; deleted with the Go code | oracle_fixtures_test.go |
+| `TestFixturesDiffHarnessPerf` | none: the harness's second fixture set's generator (Task 22, the perf row 200 people × 16 sessions × 2 companions): run once into the empty new `mcp-gate/tests/diff_harness_fixtures_perf/` (MCP_GATE_DIFF_FIXTURES_PERF_OUT), reading the first set's r1 and age.pub read-only, to make 200 gitea credentials and 400 tokens (RDSECRET12 / RDSECRET13); skipped otherwise; never regenerated; deleted with the Go code | oracle_fixtures_perf_test.go |
 | `TestHandler` | tests/gate.rs `handler_basics` (the handler alone on its deps, the log captured through `gocompat::log::set_output`); the stage order is also pinned by tests/gate.rs `pipeline_order_vectors` | main_test.go |
 | `TestHubSecretLength` | tests/main.rs `hub_secret_length`; the binary's start-up refusals in main.go's order: tests/main.rs `startup_order_and_texts` | main_test.go |
 | `TestBodyReadDeadline` | tests/gate.rs `body_read_deadline` | main_test.go |
@@ -1073,7 +1074,7 @@ Go allows, Rust refuses. Each is unreachable in shipped configs unless its entry
 
 ## Performance
 
-The harness's `perf` scenario group, both images in the same container shape (`mem_limit: 1g`, `pids_limit: 256`, read-only), cgroup `memory.peak` / `memory.current` and `cpu.stat`. Floor: Rust's peak RSS at most Go's in every row and below 800 MiB in the budget row; CPU per request at most 2× Go's (p99 too); time to first SSE event at most Go's + 5 ms. A miss goes to the user before merge. Measured by `tests/mcp_gate_diff/perf.py` (ci.yml `mcp-gate-diff`, leg `perf`: artifact `mcp-gate-diff-perf`, `perf.json`; the leg fails on a floor miss, which is reported, never tuned around); the table is filled from that run. The fixture corpus (five people, two companions; never regenerated) can't drive the last two rows: they stay to be measured.
+The harness's `perf` scenario group, both images in the same container shape (`mem_limit: 1g`, `pids_limit: 256`, read-only), cgroup `memory.peak` / `memory.current` and `cpu.stat`. Floor: Rust's peak RSS at most Go's in every row and below 800 MiB in the budget row; CPU per request at most 2× Go's (p99 too); time to first SSE event at most Go's + 5 ms. A miss goes to the user before merge. Measured by `tests/mcp_gate_diff/perf.py` (ci.yml `mcp-gate-diff`, leg `perf`: artifact `mcp-gate-diff-perf`, `perf.json`; the leg fails on a floor miss, which is reported, never tuned around); the table is filled from that run. The aggregate row clones the grafana resource under 20 instance names on the committed caller secret (no new fixture); the people row uses the second fixture set, `tests/diff_harness_fixtures_perf/` (`TestFixturesDiffHarnessPerf`: 200 people, made once, never regenerated).
 
 | Scenario | Measured | Go | Rust |
 |---|---|---|---|
@@ -1082,8 +1083,14 @@ The harness's `perf` scenario group, both images in the same container shape (`m
 | RS256 and ES256 verify on an allowed `tools/list` through a companion | CPU per request, p99, throughput at 16 / 64 concurrent | TODO | TODO |
 | `tools/call` with an 8 MiB body; a 16 MiB JSON result; a 16 MiB SSE event; 100 × 64 KiB SSE events | peak RSS, time to first event | TODO | TODO |
 | 6 × 8 MiB POSTs from one person; then the 896 MiB pool (Go: the 512 MiB body budget) filled by many people | peak RSS, the 503 timing | TODO | TODO |
-| the aggregate with 20 upstreams × 1000 tools and 4-way fan-out | refresh time, peak RSS | TODO | TODO |
-| 200 people × 16 sessions × 2 companions open (idle SSE GET streams) | RSS, file descriptors, threads | TODO | TODO |
+| the aggregate with 20 upstreams × 1000 tools and 4-way fan-out (perf.py `aggregate_20x1000`) | refresh time, peak RSS | TODO | TODO |
+| 200 people × 16 sessions × 2 companions open (idle SSE GET streams; perf.py `people_200x16`) | RSS, file descriptors, threads | TODO | TODO |
+
+Not driven by the live harness (review I13's non-blocking notes; the deny-side pins and the unit tests hold them):
+
+- **The slow reader at the real 60 s `WRITE_STALL`** (class 14): deny-side (Rust cuts where Go holds), pinned by `tests/write_timeout.rs`, rust-shared/gocompat/tests/http_server_write_stall.rs and `tests/vectors/accepted/server_write_timeout.json`; no live scenario stops reading for more than 60 s (about 2 min per side, which a leg could hold: a candidate for later).
+- **G28's stuck writer** (a write blocked > 5 s): no stock runner has a filesystem that blocks; the disk-full case runs live (scenarios/g28.py), the stuck case is `tests/accesslog.rs` `reserve_refused_when_stuck` (Review Focus 6).
+- **Concurrency classes** (the in-flight 429 / 503 and the 2 s wait, mint single flight, the log port's 4-connection bound) and the log port's 410 / 503 while pruning: the step model sends one request at a time and a leg can't wait for a prune; their unit tests hold them.
 
 RS256-2048 verify alone (Task 7, 2026-12-25, Apple M4 Pro, one thread, under the lane's heavy lock): `parse_compact` + `verify` of jws.json's `rs256_r1` against its set, 20,000 iterations after 1,000 warm-up — Go `BenchmarkOracleJOSEVerifyRS256` (`go test -run '^$' -bench BenchmarkOracleJOSEVerifyRS256 -benchtime 20000x -count 3 ./internal/authz/`, go1.27.5: `jose.ParseSigned` + `Verify`) 24.8 / 23.4 / 23.4 µs/op; Rust tests/jose.rs `rs256_timing` (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --locked --release --test jose -- --ignored --nocapture rs256_timing`: the crate's `test-hooks` dev feature refuses a build without debug assertions) 41.4 / 41.2 / 41.4 µs/op — 1.77× Go, inside the 2× floor. The gap is likely the `rsa` crate's `BoxedUint` modexp against Go's assembly bignum (not profiled); the request-level row above stays to be measured by the harness.
 
