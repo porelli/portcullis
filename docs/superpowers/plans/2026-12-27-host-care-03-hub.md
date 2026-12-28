@@ -40,7 +40,8 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 ## Global Constraints
 
 - **No container gets host root.** The Hub writes exactly three files (`settings.json`, `request.json`, `running-ops.json`), each built from typed Go values, never from a client's bytes, validated by the same rules hostcare uses (the shared vectors), `0640`, through `fsutil.WriteFileAtomicGroup`. It never writes into `hostcare-data/host`.
-- **Admin-only and audited.** Every write route calls `adminOnly`, then `RefuseWhileImpersonated`, then `decodeStrict`. Each is audited (`host.settings`, `host.reboot_request`, `host.node_enabled`), as are refusals. The reboot route requires `s.fresh(…, "host.reboot_request", <server>, …)`.
+- **Off means off (user ruling 2026-12-28, U3).** `/project/hostcare-data/hub` exists in the Hub only while host care is on: core's overlay binds it then and only then (plan 02 Task 2). The Hub never creates that directory (no `MkdirAll`, no `O_CREAT` on a directory), and it writes `running-ops.json`, `settings.json` and `request.json` only while the directory is there (mounted).
+- **Admin-only and audited.** Every write route calls `adminOnly`, then `RefuseWhileImpersonated`, then `decodeStrict`. Each is audited (`host.settings`, `host.reboot_request`; plan 05 adds `host.node_disabled`), as are refusals. The reboot route requires `s.fresh(…, "host.reboot_request", <server>, …)`.
 - **Fail closed when reading.** A missing status file means `off`. An unreadable, oversized or invalid one means `unreadable`, shown as "can't read host care's status" with the error class (`errClass`), never a guess. A `written_at` older than 2 h means `stale`.
 - **Off means one line.** With host care off the section shows exactly one line per server, "Host care is off on <name>. To turn it on, run `./portcullis host enable` on that server.", with no warnings or badges.
 - **New UI only.** No change under `web/`. If the old UI's parity checklist (`Parity checklist up to date` step) needs an entry, mark host care as new-UI only.
@@ -90,7 +91,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - `type Request struct { V int; ID, Kind string; At time.Time; Actor string }`;
   - `type RunningOps struct { V int; WrittenAt time.Time; Ops []Op }`, `type Op struct { OpID, Op, Key string; StartedAt time.Time }`;
   - `type Status struct { … }`, mirroring §21.6 field for field, with nested types;
-  - `func DecodeSettings(b []byte) (Settings, error)` (and `DecodeRequest`, `DecodeRunningOps`, `DecodeStatus`): the cap first, then `jsonstrict.Decode`, then `Validate`. Errors are `*DocError{ID string}`, whose `ID` is the vectors' reason ids;
+  - `func DecodeSettings(b []byte) (Settings, error)` (and `DecodeRequest(b, now)`, `DecodeRunningOps(b, now)`, `DecodeStatus`): the vectors README's check order — the cap (trailing whitespace counted), the parse (`bad_utf8` for invalid UTF-8 or a lone-surrogate `\u` escape, which Go's decoder would silently replace, so check the bytes first; `trailing_data`), the key checks, `v`, `Validate` (FR6's time grammar `bad_time`, integers without fraction or exponent, the status string patterns), the cross-field checks, then the clock checks at `now` (`future`, `stale`; FR2). Errors are `*DocError{ID string}`, whose `ID` is the vectors' reason ids;
   - `func (s Settings) Validate() error`, likewise for the others;
   - `func (o RunningOps) Freshness(now time.Time) string` (`fresh` / `stale` / `future`);
   - `func EncodeSettings(s Settings) ([]byte, error)` (validates, compact), and likewise `EncodeRequest` and `EncodeRunningOps`.
@@ -112,7 +113,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 **Interfaces:**
 - Produces:
   - `type State string` with `Off`, `On`, `Stale`, `Unreadable`, `OlderAgent` (the last one is used by plan 04).
-  - `type View struct { Server string; State State; Status *Status; ReadAt time.Time; Err string; PendingSettings *Settings; PendingRequest *Request }`.
+  - `type View struct { Server string; State State; Status *Status; ReadAt time.Time; Err string; PendingSettings *Settings; PendingRequest *Request; LastOff *OffRecord; WindowLog []WindowEntry }` (the last two filled by plan 05's nodeadm source only).
   - `type Source interface`:
     - `Status(ctx context.Context) (View, error)`;
     - `WriteSettings(ctx context.Context, s Settings) error`;
@@ -123,10 +124,10 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
     - The writes use `fsutil.WriteFileAtomicGroup(<dir>/<name>, b, 0o640, gid)`.
     - A missing `dir` makes every write return `ErrOff` ("host care is off on primary").
     - `PendingSettings` / `PendingRequest` are the Hub's own last-written docs (read back from `dir`) whose seq the status hasn't reached, or whose id isn't in `reboot.request` yet.
-  - `func (h *Hub) RunningOps() hostcare.RunningOps`: every `h.ops` entry with `Running == true`, `op_id` / `op` / key / `At` as `started_at`, sorted by key. It is taken under `h.opsMu`.
-  - `func (h *Hub) RunHostCareOps(ctx context.Context)`: on every `hostcareOpsChanged` and every 60 s, it calls `PushRunningOps` on the primary's source (plans 04 and 05 add the worker and nodeadm pushes here). A write error is logged once per distinct error class.
+  - `func (h *Hub) RunningOps() hostcare.RunningOps`: every `h.ops` entry with `Running == true`, `op_id` / `op` / key / `At` as `started_at`, sorted by key, **at most 255** (FR9: when more run, the first 255 by key; the file is non-empty, so it reads as running either way). It is taken under `h.opsMu`.
+  - `func (h *Hub) RunHostCareOps(ctx context.Context)`: on every `hostcareOpsChanged` and every 60 s, it calls `PushRunningOps` on the primary's source (plans 04 and 05 add the worker and nodeadm pushes here). A write error is logged once per distinct error class. With the directory missing, `PushRunningOps` returns `ErrOff` and nothing is written or created (U3); the loop keeps ticking, so the first tick after `host enable` recreated the Hub writes a fresh file.
   - Env: `HUB_HOSTCARE_DIR` (default `<ProjectDir>/hostcare-data/hub`), `HUB_HOSTCARE_STATUS_FILE` (default `<ProjectDir>/hostcare-data/host/status.json`). The gid is the Hub's own (`os.Getgid()`).
-  - Planner's call: the Hub publishes running-ops whenever the directory exists, host care on or off. Its cost is one small file a minute, and a host turned on later reads a fresh file at once.
+  - The Hub writes into the directory only while it is mounted, i.e. while host care is on (user ruling 2026-12-28, U3; this replaces the earlier planner's call to publish while off).
 
 - [ ] **Step 1: Write the failing tests:**
   - `TestFileSourceOffWhenMissing`;
@@ -136,7 +137,10 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - `TestWriteSettingsMode0640Gid`;
   - `TestRunningOpsListsOnlyRunning`;
   - `TestRunHostCareOpsWritesWithin1sOfChange` (a fake clock and channel);
-  - `TestRunningOpsEmptyIsFreshEveryMinute`.
+  - `TestRunningOpsEmptyIsFreshEveryMinute`;
+  - `TestRunHostCareOpsNeverCreatesDir` (U3: the directory missing → no write, the directory still missing after several ticks, no error log flood);
+  - `TestRunHostCareOpsWritesOnceMounted` (the directory appears → the next tick writes a fresh file);
+  - `TestRunningOpsCapped255` (FR9: 300 running ops → 255 written, valid).
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hostcare/ ./internal/hub/ -run 'FileSource|RunningOps|RunHostCare'`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care status reader and running-operations file (primary)"`
 
@@ -184,7 +188,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - **`GET /api/servers/{id}/hostcare`:** `noStore`, `adminOnly`, the id through `serverIDOf` (`primary` accepted). It answers `{"server", "state", "status", "read_at", "pending_settings", "pending_request", "containers", "fresh_auth"}`, where `fresh_auth` = `s.Hub.AdminFreshAuthInfo()`.
   - **`PUT /api/servers/{id}/hostcare/settings`:** `adminOnly`, `RefuseWhileImpersonated`, `decodeStrict(w, r, &SettingsInput, hostcareSettingsUsage)` → `200 {"seq"}`.
   - **`POST /api/servers/{id}/hostcare/reboot`:** body `{when, freshBody}`. `when` ∈ `now`/`window` (else `400`). Then `s.fresh(w, r, "host.reboot_request", id, b.freshBody)` → `202 {"request_id"}`.
-  - `PUT /api/servers/{id}/hostcare/node` is registered by plan 05, not here.
+  - `PUT /api/servers/{id}/hostcare/node` is registered by plan 05, not here. User ruling 2026-12-28 (U2): it accepts only `{"enabled": false}` (audited `host.node_disabled`); `{"enabled": true}` is a `400` naming the on-node commands. Plan 05 also adds the Hub control socket's `hub hostcare …` verbs (`cluster off`, `node <id> off`, `settings`, `status`; no `on`), and the Kubernetes node card's "turned off by <actor> at <time>" line and the host-care window log (U4). `View` (Task 2) leaves room for them: `LastOff *OffRecord` and `WindowLog []WindowEntry`, nil on the primary and workers, and the GET answer carries them per §21.16 as amended for U2 / U4.
   - The openapi schemas are `HostCareView`, `HostCareSettingsInput`, `HostCareRebootBody` and `HostCareStatus` (full §21.6).
 
 - [ ] **Step 1: Write the failing tests:**
@@ -215,7 +219,7 @@ Expected: typecheck passes. `packages/api/src/schema.d.ts` has changed, and it i
   - `useSaveHostSettings(serverId)` and `useRequestReboot(serverId)`, the latter wrapped in `useFreshThen` (`lib/access/fresh.ts`) for `fresh_auth_required`.
   - `toHostCareModel(v: HostCareView, now: Date): HostCareModel`, with these pure, tested functions:
     - `stateLine`: `off` / `stale (<age>)` / `unreadable (<class>)` / `on`;
-    - `rebootLine`: "Reboot pending since <date> (<reasons in words>)", "Scheduled for <time in the server's tz> — announced <age> ago", "Postponed: <text>; next try <time>", "Hold: <why>. Run `sudo ./portcullis host clear-hold` on <server>", "Not scheduled: mode B reminds only", "Report only: no settings yet";
+    - `rebootLine`: "Reboot pending since <date> (<reasons in words>)", "Scheduled for <time in the server's tz> — announced <age> ago", "Postponed: <text>; next try <time>" (for `rate_limited`: "Waiting: at most one reboot per 24 hours, and this server rebooted <age> ago; the request runs after that, inside its validity", user ruling 2026-12-28, U1), "Hold: <why>. Run `sudo ./portcullis host clear-hold` on <server>", "Not scheduled: mode B reminds only", "Report only: no settings yet";
     - `checks` (each with a badge: ok hidden by default, note grey, warning amber, critical red);
     - `kernelGroups` (sorted critical → note, then newest; container shown as "<instance> / <service>" when mapped, else the id's first 12);
     - `updatesLine` ("2 security, 11 other pending; held until the window: docker-ce, containerd.io").
@@ -225,6 +229,7 @@ Expected: typecheck passes. `packages/api/src/schema.d.ts` has changed, and it i
   - `off shows one line and nothing else`;
   - `scheduled shows tz and announcement`;
   - `postponed names the reason and next try`;
+  - `rate limited request says it waits for the 24 h limit` (U1);
   - `hold names clear-hold command`;
   - `mode B never says scheduled`;
   - `kernel groups order and mapping`;
@@ -253,6 +258,7 @@ Expected: typecheck passes. `packages/api/src/schema.d.ts` has changed, and it i
     - Save. A 400 shows the reason id in words, a 409 the off text.
   - **The dialog** says what will happen:
     - "The server reboots now, after a core backup, if no Portcullis operation is running. Sign-in is down until it is back." (for a non-core server, "Its apps are down until it is back.");
+    - the 24 h rule (U1): "Host care reboots a server at most once in 24 hours. If it rebooted in the last 24 hours, this request waits until then (a reboot now stays valid for 6 hours, one for the window until that window ends)." When the status's `reboot.last` is by `hostcare` and its `at` is less than 24 h old, the dialog names the time the request can run;
     - a stale warning when stale;
     - then the fresh sign-in.
   - **Off:** the one line of the Global Constraints, no buttons.
@@ -267,6 +273,7 @@ Expected: typecheck passes. `packages/api/src/schema.d.ts` has changed, and it i
   - `shows pending settings`;
   - `reboot now goes through fresh sign-in` (the fixture answers 403 `fresh_auth_required` first, then 202 after the popup stub);
   - `reboot warns when stale`;
+  - `reboot dialog names the 24 h limit` (U1: a fixture with `reboot.last.at` 3 h ago shows the earliest run time);
   - `read-only while impersonating`;
   - `host_care_phone_no_horizontal_scroll` (`many_groups`, phone project, `expectNoHorizontalScroll`);
   - `no a11y violations` (`expectNoA11yViolations`).
@@ -296,7 +303,7 @@ Expected: all pass.
 - [ ] **Step 2: Push, open the PR, and run the Hub CI** — `gh workflow run build.yml --ref feat/host-care-hub` — green.
 - [ ] **Step 3: Add the Hub e2e scenarios on core.** Once plan 02's `e2e_hostcare.py` exists on core main, add `hc_hub_settings` and `hc_hub_reboot_request` on a core branch `feat/host-care-hub` (same-named, so core CI builds this Hub):
   - `hc_hub_settings`: as the CI admin through the Hub API, save mode A with a window, and see the host apply it within one run (`settings.source` `hub`, seq matches);
-  - `hc_hub_reboot_request`: a `reboot_window` request with the fresh-auth proof made the way `e2e_servers.py`'s fresh sign-ins are → a reboot in the window, `reboot.request.state` `done`.
+  - `hc_hub_reboot_request`: a `reboot_window` request with the fresh-auth proof made the way `e2e_servers.py`'s fresh sign-ins are. It runs after plan 02's reboot scenarios, so first (U1) the status shows `postponed.reason` `rate_limited` with `reboot.request.state` `accepted` and no reboot; then the clock offset file moves hostcare's clock 24 h on, into the next day's window (still the request's first window after `at`) → a reboot in the window, `reboot.request.state` `done`.
 
 Run: `gh workflow run ci.yml --ref feat/host-care-hub -f runner=builder -f jobs=e2e-hostcare-vm -f scenarios=hc_hub_settings,hc_hub_reboot_request` in core.
 Expected: green on both VMs.
@@ -312,7 +319,7 @@ Expected: green on both VMs.
   - Kernel groups with severity, the other checks, scheduled / postponed: Task 6.
 - **Planner's calls in this plan:**
   - the section lives on the doctor page, since the spec says "health/doctor page", and there is no standalone server page in the new UI;
-  - running-ops are published also while off;
+  - running-ops are published only while `hostcare-data/hub` is mounted, i.e. while host care is on (user ruling 2026-12-28, U3, replacing "also while off"); at most 255 ops (FR9);
   - the OOM container id is mapped by the Hub, where the runtime can, and shown raw otherwise;
   - no MCP tool for host care in this version (a reboot is disruptive; it can be added later through the confirmation flow);
   - host-care findings are not doctor findings. The section is the surface, and alerts go through Alertmanager. That avoids a second alert path.

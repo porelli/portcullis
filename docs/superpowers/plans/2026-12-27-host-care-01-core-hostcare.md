@@ -141,11 +141,12 @@ git commit -m "feat(hostcare): crate skeleton, scratch image with both static bi
 
 **Interfaces:**
 - Produces (all `#[serde(deny_unknown_fields)]`, no `Option` for keys the contract requires; `null` only where the contract allows it):
-  - `pub enum DocError { UnknownKey, DuplicateKey, MissingKey, NullKey, TrailingData, TooLarge, BadVersion, Field(&'static str) }`. Its `fn id(&self) -> &'static str` returns the contract reason ids (`unknown_key`, …, and `bad_<field>` via `Field`).
-  - `pub fn decode<T: Doc>(bytes: &[u8]) -> Result<T, DocError>`. It does the cap check (`T::CAP`), then a duplicate-key-aware parse (decode into `serde_json::Value` with a duplicate-detecting visitor, then into `T`), then `T::validate()`.
-  - `pub trait Doc: DeserializeOwned { const CAP: usize; fn validate(&self) -> Result<(), DocError>; }`.
-  - Types: `Config` (8 KiB), `Settings` (4 KiB), `Window { days: Vec<Weekday>, start: HhMm, minutes: u16 }`, `Mode { A, B, C }`, `Updates { Security, All }`, `Request` (1 KiB), `RunningOps` (64 KiB) with `fn is_fresh(&self, now: Timestamp) -> Freshness` (`Fresh` / `Stale` / `Future`), `Maintenance` (1 KiB), `Status` (64 KiB, serialised compactly; `fn to_bytes(&self) -> Result<Vec<u8>, DocError>` refuses > 65 536).
-  - `pub fn settings_newer(last_seq: u64, s: &Settings) -> Result<(), DocError>` returns `Field("seq_not_newer")`.
+  - `pub enum DocError { BadUtf8, UnknownKey, DuplicateKey, MissingKey, NullKey, TrailingData, TooLarge, BadVersion, BadTime, Future, Stale, Field(&'static str) }`. Its `fn id(&self) -> &'static str` returns the contract reason ids (`bad_utf8`, `unknown_key`, …, `bad_time`, `future`, `stale`, and `bad_<leaf key>` via `Field`). FR2: `bad_time` is only a malformed time; the clock checks are `future` / `stale`.
+  - `pub fn decode<T: Doc>(bytes: &[u8], now: Timestamp) -> Result<T, DocError>`. It follows the vectors README's check order: the cap (`T::CAP`, trailing whitespace counted), then a duplicate-key-aware parse (decode into `serde_json::Value` with a duplicate-detecting visitor, then into `T`; serde_json's invalid-UTF-8 and lone-surrogate errors map to `bad_utf8`; whitespace after the value is accepted, any other byte is `trailing_data`), the key checks, `v`, `T::validate()`, the cross-field checks, then `T::clock(now)` (request `at`, running-ops `written_at`).
+  - **Reader value rules (FR6, every document):** times exactly `YYYY-MM-DDTHH:MM:SSZ` with a valid date (else `bad_time`); `os.eol_date` exactly `YYYY-MM-DD` or null (`bad_eol_date`); integers are JSON integers without a fraction or an exponent, 0 … 2^53 − 1 unless tighter (`1.0`, `1e3` → `bad_<leaf key>`, or the document's own id such as `bad_grace`); `checks[].value` a finite number or null; the status string patterns of §21.6. A test `integer_with_fraction_or_exponent_refused` covers `seq: 1.0` and `minutes: 1e2`.
+  - `pub trait Doc: DeserializeOwned { const CAP: usize; fn validate(&self) -> Result<(), DocError>; fn clock(&self, now: Timestamp) -> Result<(), DocError> { Ok(()) } }`.
+  - Types: `Config` (8 KiB; `operator { user, uid, gid, home, runtime_dir }` and `checkout` required when `holds_core` or `carrier` = `worker`, else null, FR1 / FR9), `Settings` (4 KiB), `Window { days: Vec<Weekday>, start: HhMm, minutes: u16 }`, `Mode { A, B, C }`, `Updates { Security, All }`, `Request` (1 KiB), `RunningOps` (64 KiB) with `fn is_fresh(&self, now: Timestamp) -> Freshness` (`Fresh` / `Stale` / `Future`), `Maintenance` (1 KiB), `Status` (64 KiB, serialised compactly; `fn to_bytes(&self) -> Result<Vec<u8>, DocError>` refuses > 65 536).
+  - `pub fn settings_apply(last: Option<&StoredSettings>, s: &Settings) -> Result<Apply, DocError>`: `Apply::New` when `seq` > the last applied seq; `Apply::Same` (accepted silently, nothing changes, no refusal) when `seq` ≤ it and the content (`mode`, `window` with sorted days, `grace_days`, `updates`) equals the stored settings'; else `Err(Field("seq_not_newer"))` (FR9).
   - `pub fn redact_sample(line: &str) -> String`: printable ASCII only, hex runs of 8+ (optionally `0x`-prefixed) → `…`, ≤ 200 chars.
 
 - [ ] **Step 1: Write the failing test.**
@@ -155,7 +156,7 @@ git commit -m "feat(hostcare): crate skeleton, scratch image with both static bi
 fn contract_vectors() {
     for file in ["settings", "request", "running_ops", "status"] {
         for case in load(file) {
-            let got = decode_case(file, &case);          // dispatch by file
+            let got = decode_case(file, &case, case.now); // dispatch by file; the case's `now` for the clock checks
             assert_eq!(got.is_ok(), case.valid, "{file}/{}", case.name);
             if let (Err(e), Some(why)) = (&got, &case.why) { assert_eq!(e.id(), why, "{file}/{}", case.name); }
         }
@@ -168,6 +169,12 @@ fn redact_strips_addresses() {
 }
 #[test]
 fn status_cap_is_64k() { /* a Status padded to 65 537 bytes → to_bytes() Err(TooLarge) */ }
+#[test]
+fn settings_same_seq_same_content_accepted_silently() { /* seq 7 stored, the same file again → Apply::Same */ }
+#[test]
+fn settings_lower_seq_other_content_seq_not_newer() { /* seq 7 stored, seq 6 with another mode → seq_not_newer */ }
+#[test]
+fn config_worker_requires_checkout_and_operator() { /* FR1: carrier worker, checkout null → Err; operator.home relative → Err */ }
 ```
 
 - [ ] **Step 2: Run it and see it fail**
@@ -199,24 +206,29 @@ git commit -m "feat(hostcare): contract §21 documents with strict decoding, the
 - Produces:
   - `pub fn next_window(w: &Window, tz: &jiff::tz::TimeZone, now: Timestamp) -> Span2 { start: Timestamp, end: Timestamp }`: the first window whose end is after `now` (§21.11, the DST rules).
   - `pub struct Facts { reboot_reasons: Vec<Reason>, since: Option<Timestamp>, ops: OpsState, cli_lock_held: bool, nodeadm_busy: bool, maintenance: Option<Maintenance>, carrier: Carrier, holds_core: bool, backup_age: Option<Duration> }`, with `pub enum OpsState { None, Running, Stale }`.
-  - `pub struct Memory { announced_at: Option<Timestamp>, last_auto_reboot: Option<Timestamp>, hold: Option<Hold>, seen_requests: Vec<String>, pending_request: Option<Request> }` (the slice of `state.json` that `decide` reads).
+  - `pub struct Memory { announced_at: Option<Timestamp>, last_reboot: Option<Timestamp>, hold: Option<Hold>, seen_requests: Vec<String>, pending_request: Option<(Request, RequestOrigin)> }` (the slice of `state.json` that `decide` reads), with `pub enum RequestOrigin { File, Cli }`. **User ruling 2026-12-28 (U1):** `last_reboot` is the time of every reboot `hostcare` started, of any kind (automatic, a §21.4 file request, a CLI request). The 24 h limit (§21.12 step 2) applies to automatic reboots and to `File` requests (written by the Hub, the agent or nodeagent: postponed `rate_limited`, the request stays `accepted` until it runs or expires). A `Cli` request (`hostcare request`, from `./portcullis host reboot`) is never limited, but its reboot still sets `last_reboot`, so a later automatic or file-requested reboot waits 24 h after it. Every other safety step applies to all of them.
   - `pub fn decide(m: &Memory, s: Option<&Settings>, f: &Facts, tz: &TimeZone, now: Timestamp) -> Plan`.
   - `pub enum Plan { Nothing { scheduled: Option<Scheduled> }, Postpone { scheduled: Scheduled, reason: PostponeReason, text: String, until: Option<Timestamp> }, WantMaintenance { scheduled: Scheduled }, Backup { scheduled: Scheduled }, Reboot { scheduled: Scheduled, install_runtime: bool } }`.
   - `Scheduled { at, kind: Auto|Requested, announced_at, sign_in_down: bool }`. `sign_in_down` is true when `holds_core`, or on a `solo` maintenance.
   - The `PostponeReason` variants are exactly the contract's `reason` ids.
 
-The order of the checks is §21.12 steps 1–5, then 6–9 (contract after plan 00's final review: 6 list the containers, 7 runtime packages, 8 check §21.5 / maintenance again, 9 marker, status, reboot). `decide` is called again after each acting step (backup done → `Reboot`). `Backup` is returned only when `holds_core` and `backup_age` is `None` or ≥ 2 h on kubernetes (on primary and worker, always before the reboot in the same run).
+The order of the checks is §21.12 steps 1–5, then 6–9 (contract after plan 00's final review: 6 list the containers, 7 runtime packages, 8 check §21.5 / maintenance again (FR4), 9 marker, status, reboot). Step 2 (the rate limit) skips `Cli` requests only (U1). `decide` is called again after each acting step (backup done → `Reboot`). `Backup` is returned only when `holds_core` and `backup_age` is `None` or ≥ 2 h on kubernetes (on primary and worker, always before the reboot in the same run).
 
 - [ ] **Step 1: Write the failing tests** (in `decide.rs`). Each test builds `Memory` / `Facts` / `Settings` with a helper, picks a fixed `now` and checks the `Plan`:
   - `mode_c_due_first_window_after_grace`: since Mon 2027-01-04 10:00 UTC, grace 14, window sun 03:00+120 UTC → `scheduled.at` = 2027-01-24T03:00Z. At 2027-01-24T03:10Z with nothing running → `Backup`.
-  - `mode_c_announced_from_since`: `announced_at == since`.
+  - `mode_c_announced_at_first_run_seen` (FR3, replaces `mode_c_announced_from_since`): `announced_at` = the first run that saw a reboot reason under mode C with valid settings, never `since`. `scheduled.at` = the first window start ≥ max(`since + grace_days`, `announced_at + 24 h`).
+  - `mode_c_late_announcement_waits_24h` (FR3): `since` 30 days ago (the reason was pending before mode C was set), settings switched to C on Sat 2027-01-09 04:00 with window sun 03:00 → `announced_at` = that run, `at` = 2027-01-17T03:00Z (the 10th is only 23 h after the announcement).
   - `mode_a_waits_24h_after_announcement`: announced Sat 2027-01-09 04:00, window sun 03:00 → the 10th is too early (23 h) → `at` = 2027-01-17T03:00Z.
   - `mode_b_never_schedules`: `Plan::Nothing { scheduled: None }` for 100 days.
   - `postpone_operation_running` / `postpone_ops_stale` / `postpone_cli_lock` / `postpone_nodeadm_busy`: `until` = the next window start.
   - `outside_window_does_nothing`: due, but now is 1 min after the window end → `Nothing` with `scheduled` set to the next window.
   - `window_ended_mid_steps`: `Backup` at 04:58 of a 03:00+120 window finishing at 05:01 → the next `decide` returns `Postpone(window_ended)`.
   - `hold_blocks_requests_too`: a `reboot_now` request with a hold set → `Postpone`, text "a boot-loop hold is set: sudo ./portcullis host clear-hold".
-  - `rate_limit_24h`: last automatic reboot 23 h ago → `Postpone(rate_limited)`.
+  - `rate_limit_24h`: last reboot 23 h ago, an automatic reboot due → `Postpone(rate_limited)`.
+  - `file_request_rate_limited` (U1): a `reboot_now` from the request file, last reboot 23 h ago → `Postpone(rate_limited)`, the request still `accepted`; at 24 h 1 min (still within its 6 h) → `Backup`.
+  - `cli_request_never_rate_limited` (U1): a `Cli` `reboot_now`, last reboot 1 h ago → `Backup`.
+  - `cli_reboot_time_limits_next_auto` (U1): `last_reboot` set by a CLI reboot 23 h ago, an automatic reboot due → `Postpone(rate_limited)`.
+  - `cli_request_still_needs_safety_steps` (U1): a `Cli` request with a hold set → `Postpone(hold)`; with ops running → `Postpone(operation_running)`.
   - `request_now_skips_announcement`: a `reboot_now` → `Backup` at once, `kind` `Requested`.
   - `request_now_expires_after_6h` and `request_window_expires_after_window`.
   - `no_settings_never_reboots`: `s = None` → `Nothing { scheduled: None }`, even with a request.
@@ -265,7 +277,8 @@ git commit -m "feat(hostcare): window maths and the pure reboot decision (§21.1
     - `pub fn open_dir(sys: &dyn Sys, path: &Path) -> Result<Dir, FsError>` walks from `sys.root()` with `O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` per component (rustix `openat`);
     - `pub fn read_input<T: Doc>(dir: &Dir, name: &str, writer_uid: u32) -> Result<T, InputError>` (§21.1's rule; `InputError::{Missing, Owner, Mode, NotRegular, TooLarge, Doc(DocError)}`);
     - `pub fn write_atomic(dir: &Dir, name: &str, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> Result<(), FsError>` (temp `.<name>.tmp-<pid>` `O_EXCL|O_NOFOLLOW`, fchown, fchmod, fsync, `renameat`, fsync dir);
-    - `pub fn remove(dir: &Dir, name: &str)` (`unlinkat`, a missing file is ok).
+    - `pub fn remove(dir: &Dir, name: &str)` (`unlinkat`, a missing file is ok);
+    - `pub fn refused_why(e: &InputError) -> &'static str` (§21.3, R15): `TooLarge` → `too_large`; `Owner`, `Mode`, `NotRegular` → `owner`; an open or read failure (a symlink included) → `unreadable`; `Doc(seq_not_newer)` → `seq_not_newer`; every other `Doc` id → `invalid`.
   - `RealSys` (the only non-test implementation) and `FakeSys` (`#[cfg(any(test, feature = "test-hooks"))]`). `FakeSys` serves commands from a map `(prog, args) → Output | Timeout`, records calls, uses a settable clock and records `reboot()` calls.
   - Under `test-hooks`:
     - `RealSys` reads `HOSTCARE_TEST_ROOT` (prefix);
@@ -281,6 +294,7 @@ git commit -m "feat(hostcare): window maths and the pure reboot decision (§21.1
   - `write_atomic_leaves_no_temp_on_error`.
   - `exec_timeout_kills`: `/bin/sleep 5` with a 200 ms timeout → `Timeout` within 11 s.
   - `exec_env_is_clean`: `/usr/bin/env` prints only the fixed variables.
+  - `refused_why_maps_reader_outcomes`: one case per mapping row.
 - [ ] **Step 2: Run them and see them fail** — `cd hostcare && cargo test --locked safefs exec` — FAIL.
 - [ ] **Step 3: Implement** per the Interfaces block.
 - [ ] **Step 4: Run them and see them pass** — the same command — PASS.
@@ -537,6 +551,8 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
 5. remove `packages_installed`;
 6. remove `status.json`, `host.prom`, `<in>/settings.json`, `<in>/request.json`, `state.json`, `prior.json` and the state dir.
 
+The input and output directories themselves are the carrier's (user ruling 2026-12-28, U3: off means nothing host-care related is left): `./portcullis host disable` removes `<root>/hostcare-data/` (plan 02) or `worker-data/hostcare/` (plan 04), and nodeagent removes its host-care directory after `hostcare disable` (plan 05). `hostcare` never creates `<in>` or `<out>`: a missing one fails the run (exit 1, stderr names it, no reboot), and nothing is created in its place. Test `run_missing_in_dir_creates_nothing` (Task 12).
+
 - [ ] **Step 1: Write the failing tests:**
   - `enable_then_disable_restores_bytes` (a temp root with a pre-existing `20auto-upgrades` and `50unattended-upgrades` of known bytes and `apt-daily-upgrade.timer` `disabled` → after enable and disable, every file's sha256, mode and owner equal, the unit `disabled` again, the `FakeSys` call log has `apt-get purge -y unattended-upgrades` only when it was installed by enable);
   - `enable_twice_keeps_first_record`;
@@ -559,7 +575,9 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
 - Produces:
   - `pub fn run(sys, cfg) -> Result<RunOutcome>`. It follows §21.12 "Every run" with `decide` between steps.
     - It takes `/run/portcullis-hostcare.lock` (flock, non-blocking → exit 6).
-    - On primary and worker, before the backup and reboot, it takes the CLI lock: `flock(LOCK_EX|LOCK_NB)` on `cfg.lock_file`, opened `O_RDWR|O_CREAT|O_NOFOLLOW`. A created file is `fchown`ed to the operator. It holds the lock until exit or reboot.
+    - On primary and worker, before the backup and reboot, it takes the CLI lock: `flock(LOCK_EX|LOCK_NB)` on `cfg.lock_file`. It opens the file `O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW` mode `0644` and `fchown`s to the operator only a file it created this way (FR9). On `EEXIST` it reopens `O_RDWR|O_NOFOLLOW` and never `fchown`s (ledger ruling). It holds the lock until exit or reboot.
+    - **The running-ops file → facts.** Missing, unreadable, invalid, `stale` or `future` → `ops_file_stale`; valid and fresh with ops → `operation_running`. On kubernetes, an op `{"op_id": "0000000000000000", "op": "cluster_busy", "key": "_nodeadm"}` is reported as `nodeadm_busy` (user ruling 2026-12-28, U4: nodeagent writes it from nodeadm's `busy`), any other op as `operation_running`.
+    - **Post-boot health per carrier** (§21.13): primary `<as operator> <checkout>/portcullis status --json`; worker `<as operator> <checkout>/portcullis worker status --json`, exit 0 and the agent `ready` (FR1: as the operator through `runuser`, `HOME=<operator.home>`, never as root); kubernetes the `--health` argument.
     - The backup is `Cmd { prog: "/usr/sbin/runuser", … }` per §21.12 step 4. Its output goes to the journal only (hostcare's stderr) and is never copied into the status.
   - `pub fn post_boot(sys, cfg, health: Option<Health>) -> Result<()>` (§21.13: a 15 min wait, polling the health command every 30 s).
   - **Main's call (test-server finding 2026-12-27).** On 2026-12-27 an `apt dist-upgrade` upgraded docker-ce, which stopped the daemon mid-run. After the reboot the Hub and 3 app containers stayed `Exited (255)` despite `restart: unless-stopped`, and hub.<d> showed the VPN-only fallback page. So, per contract §21.8 / §21.12 / §21.13 (primary and worker; never kubernetes):
@@ -570,7 +588,7 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
     - Missing or still down means unhealthy: the hold is set and `why` names them. Started ones are named in `reboot.last.detail`.
     - Never start a container that wasn't running before, or one with another restart policy.
     - Tests: `marker_records_restart_policy_containers`, `container_list_failed_postpones`, `post_boot_starts_exited_recorded_container`, `post_boot_recorded_container_still_down_sets_hold`, `post_boot_never_starts_unrecorded_container`.
-  - `pub fn request(sys, cfg, kind, actor) -> Result<()>`, `pub fn clear_hold(sys, cfg, actor) -> Result<()>`.
+  - `pub fn request(sys, cfg, kind, actor) -> Result<()>` (stored in state with `RequestOrigin::Cli`: never rate-limited, U1), `pub fn clear_hold(sys, cfg, actor) -> Result<()>`.
   - `pub fn render_metrics(s: &Status, with_server_label: bool) -> String` (§21.10's families). hostcare writes it only on a primary, to `textfile_dir/host.prom`, with `server="primary"`.
   - Planner's call: the worker agent (plan 04) and nodeadm (plan 05) render the same families from the status document themselves. Nothing root-written is served as metrics text. All three renderers must equal the shared golden `hostcare/testdata/contract/metrics_golden.prom` (plan 00), rendered from the full status vector.
 
@@ -590,7 +608,14 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
   - `status_never_exceeds_64k` (500 groups in state);
   - `exit_codes` (not root → 4 via `HOSTCARE_TEST_EUID=1000`; bad config → 5; lock held → 6; usage → 2);
   - `read_input_refuses_wrong_owner` (runs only when the test process is root; CI runs `run_e2e.rs` once more under `sudo -E` in the `hostcare-rust` job).
-  - In `metrics.rs`: `metrics_match_contract_golden`. It renders the full status vector with `with_server_label = false` and compares it byte for byte with `hostcare/testdata/contract/metrics_golden.prom`. It also renders with `true` and checks every line carries `server="primary"`.
+  - `lock_file_created_and_chowned` and `lock_file_existing_never_chowned` (root only, like the case above: a pre-existing lock file owned by another uid keeps its owner; a symlinked one is refused).
+  - `ops_started_during_backup_postpones` (FR4, step 8): the fake backup writes a non-empty `running-ops.json` → `operation_running`, no marker, no reboot line.
+  - `kubernetes_grant_expired_before_marker` (FR4): `maintenance.json`'s `until` passes during the run → `maintenance_refused`, no reboot.
+  - `cluster_busy_op_postpones_nodeadm_busy` (U4).
+  - `run_missing_in_dir_creates_nothing` (U3).
+  - `file_request_waits_rate_limit` and `cli_request_reboots_within_24h` (U1, end to end: the clock offset file puts the last reboot 2 h back).
+  - `post_boot_worker_runs_worker_status_as_operator` (FR1: the fake `runuser` records `-u pc -- env -i … HOME=/home/pc … /srv/portcullis/portcullis worker status --json`; root never runs it).
+  - In `metrics.rs`: `metrics_match_contract_golden`. It renders the full status vector with `with_server_label = false` and compares it byte for byte with `hostcare/testdata/contract/metrics_golden.prom`. It also renders with `true` and checks every line carries `server="primary"`. `metrics_match_contract_golden_none` (FR7) does the same for the source-`none` case against `metrics_golden_none.prom`.
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `cd hostcare && cargo test --locked --features test-hooks --test run_e2e`
@@ -638,3 +663,4 @@ Expected: all exit 0.
   - drop-ins over edits, with the whole dnf4 `automatic.conf` rewritten;
   - each carrier renders its metrics itself from the status, against one shared golden file;
   - the test-hooks env names.
+- **Rulings carried (after plan 00's reviews):** FR1 (worker checkout and operator; the worker health as the operator), FR2 (`bad_time` vs `future` / `stale`), FR3 (mode C announcement), FR4 (step 8 re-check), FR6 (reader value rules, `bad_utf8`), FR7 (`metrics_golden_none.prom`), FR9 (`operator.home`, same-content settings, the lock file, `sign_in_down`), the lock-file `EEXIST` ruling, MC1 / MC2 (Task 12); user rulings 2026-12-28 U1 (Hub-relayed requests rate-limited, CLI requests not but recorded), U3 (`hostcare` never creates its directories), U4 (`cluster_busy` → `nodeadm_busy`).

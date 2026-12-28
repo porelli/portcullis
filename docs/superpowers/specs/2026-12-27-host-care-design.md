@@ -197,7 +197,7 @@ How it is installed and how its files travel differs by host:
 |---|---|---|---|---|
 | Single server (Docker/Podman) | `./portcullis host enable` | the `portcullis-host.timer` system unit (the root-owned `/usr/local/lib/portcullis/hostcare run`) | the Hub writes a bounded settings/request file into a volume the host reads | a status file the Hub reads read-only via `/project`, plus textfile metrics |
 | Multi-server worker | `./portcullis host enable` on the worker (`worker_role_guard` allows `host …` there) | the same timer | the primary's Hub → the worker agent (contract §17.7 gains host-care messages) → `worker-data/hostcare/settings.json`, which the root run validates | `worker-data/hostcare/status.json` (read by the agent, read-only) → the agent's report to the primary |
-| Kubernetes node | `nodeadm/join.sh` (and the node upgrade path) installs `hostcare` next to `nodeagent`; enabled cluster-wide by `./portcullis host enable` on the install host, which sets it in nodeadm; per-node off possible | `nodeagent` runs it hourly (a host unit, root) | the Hub → nodeadm (the Hub's existing client certificate) → the node's own nodeagent | nodeagent → nodeadm (a new route for the node's own identity, about its own node only) → the Hub |
+| Kubernetes node | `nodeadm/join.sh` (and the node upgrade path) installs `hostcare` next to `nodeagent`; turned on per node, on the node itself (`./portcullis host enable` on the install host, the join command's `--hostcare`, or `sudo nodeagent hostcare enable`); per-node off possible, also from the Hub (user ruling 2026-12-28) | `nodeagent` runs it hourly (a host unit, root) | the Hub → nodeadm (the Hub's existing client certificate) → the node's own nodeagent | nodeagent → nodeadm (a new route for the node's own identity, about its own node only) → the Hub |
 
 **Kubernetes reboots:**
 - nodeagent asks nodeadm for a maintenance window on its own node only. This is a new route admitted for the node's own identity; it can never name another node.
@@ -215,7 +215,7 @@ How it is installed and how its files travel differs by host:
    - `needrestart` is set to list only. "Services need a restart" counts as reboot-pending.
 2. **"A Portcullis operation is running"** means either of these:
    - the CLI's lock (`cli_lock`) is held;
-   - the Hub's running-operations file is not empty. This is a new read-only file the Hub writes (its op records), carried like the status on workers and Kubernetes.
+   - the Hub's running-operations file is not empty. This is a new read-only file the Hub writes (its op records), carried like the status on workers; on Kubernetes nodeadm reduces it to one cluster-wide "busy" flag per node answer (user ruling 2026-12-28).
    - On Kubernetes, nodeadm's own op lock also counts, enforced by nodeadm.
    - An unreadable or stale file (older than 10 min) counts as running: postpone, fail closed.
 3. **The pre-reboot backup:**

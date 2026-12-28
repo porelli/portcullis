@@ -4,7 +4,7 @@
 
 **Goal:** Wire `hostcare` into the server CLI. This means:
 - `./portcullis host enable|disable|status|run|reboot|clear-hold` (contract §21.15);
-- the units, the config and the Hub's bind directory;
+- the units, the config, `hostcare-data/` and the Hub's host-care overlay (both only while host care is on);
 - the "Host" block in `./portcullis status`;
 - the alerts with promtool tests;
 - `worker_role_guard`;
@@ -38,8 +38,9 @@
   - Under rootless Podman the CLI itself is never run as root (the runtime layer refuses). `host enable` must work as the operator there with sudo for the root steps only.
 - **Off means off.**
   - Without `enable` there is no unit, no `/etc/portcullis-hostcare`, no `/usr/local/lib/portcullis/hostcare`, no `/var/lib/portcullis-hostcare` and no `host.prom`.
+  - **User ruling 2026-12-28 (U3): while host care is off nothing host-care related is created or written.** There is no `<root>/hostcare-data/` (never made by `stack_prepare`), and the Hub has no host-care bind: its read-write `hostcare-data/hub` bind is a compose overlay that `runtime_export` adds only while `hostcare-data/hub` exists (only `enable` makes it), and never a bind Docker could create on its own. `enable` creates the tree and recreates the Hub; `disable` removes the whole tree, the Hub's `running-ops.json` included, and recreates the Hub without the overlay.
   - `./portcullis status` prints exactly one neutral line, `· host care is off (./portcullis host enable)`, and its exit code never depends on host care.
-- **Off means nothing left behind.** After `disable` the same four paths are gone and the distro config is byte-identical (plan 01's restore). The e2e proves it.
+- **Off means nothing left behind.** After `disable` the same four paths and `<root>/hostcare-data/` are gone, the Hub has no host-care mount, and the distro config is byte-identical (plan 01's restore). The e2e proves it.
 - **Secrets.** None are involved. Still, nothing from `status.json` but enums and numbers goes into `.env` or argv. `tests/test_cli.sh`'s argv grep stays clean.
 - **Never test outbound port 25.** The VMs run `ACME_STAGING`-equivalent Pebble only, as in `e2e-ha-vm`.
 
@@ -65,11 +66,13 @@
 | `scripts/lib/host.sh` (new) | `cmd_host`, helps, enable / disable / status / run / reboot / clear-hold, image build + extract, config + units, status lines + JSON |
 | `portcullis` | source `host`; dispatch `host`; `help_main` "Host care" group |
 | `scripts/lib/worker.sh` | `worker_role_guard` allows `host` |
-| `scripts/lib/common.sh` | `stack_prepare`: `hostcare-data/`, `hostcare-data/hub` (`ct_own 10001:10001`, `0750`), `hostcare-data/host` (operator `0755`, left alone when root-owned) |
+| `scripts/lib/common.sh` | `stack_prepare` unchanged: it never creates `hostcare-data/` (U3) |
 | `scripts/lib/status.sh` | the Host block in `status_run` and `host{}` in `--json` |
-| `docker-compose.yml` | the Hub: `./hostcare-data/hub:/project/hostcare-data/hub:rw` |
-| `docker-compose.podman-selinux.yml` | the long-syntax entry for that bind (`Z`) and `./hostcare-data/host` → `/project/hostcare-data/host` read-only (`z`) inside the Hub's tmpfs `/project`; the bind count bumped |
-| `tests/k8s_parity_deltas.yaml` | a reviewed delta: "host care: the Hub's hostcare-data binds are Docker/Podman only (kubernetes: nodeadm, plan 05)" |
+| `docker-compose.hostcare.yml` (new) | the Hub only: `./hostcare-data/hub` → `/project/hostcare-data/hub` rw, long syntax with `bind: {create_host_path: false}` |
+| `docker-compose.hostcare.podman-selinux.yml` (new) | the same bind labelled `Z`, and `./hostcare-data/host` → `/project/hostcare-data/host` read-only (`z`) inside the Hub's tmpfs `/project` |
+| `scripts/lib/runtime.sh` | `runtime_export` → `_runtime_hostcare_overlay`: adds the overlay(s) to `COMPOSE_FILE` only while host care is enabled (primary only; never on a worker or Kubernetes) |
+| `docker-compose.yml`, `docker-compose.podman-selinux.yml` | unchanged (the base has no host-care bind; the SELinux bind count is unchanged) |
+| `tests/k8s_parity_deltas.yaml` | a reviewed delta: "host care: the Hub's hostcare-data overlay is Docker/Podman only (kubernetes: nodeadm, plan 05)" |
 | `.gitignore` | `hostcare-data/` |
 | `monitoring/prometheus/alerts.yml`, `monitoring/prometheus/tests/alerts_test.yml` | the 13 alerts of §21.10 and their tests |
 | `tests/test_cli.sh` | host command tests (stub `docker` / `sudo` / `systemctl`) |
@@ -95,7 +98,7 @@
 **Interfaces:**
 - Produces:
   - `cmd_host <sub> [args]`, which dispatches to `host_enable`, `host_disable`, `host_status`, `host_run`, `host_reboot` and `host_clear_hold`. No sub prints `help_host` and exits 2.
-  - `help_host`, and `help_host_enable` … `help_host_clear_hold`, with exactly §21.15's synopsis lines.
+  - `help_host`, and `help_host_enable` … `help_host_clear_hold`, with exactly §21.15's synopsis lines as amended for U2: `host enable` has no `--node`; `host disable [--node ID | --all-nodes]`.
   - `host_window_parse <spec>` prints `{"days": [...], "start": "HH:MM", "minutes": N}` (compact JSON, days in `mon…sun` order). It exits 2 via `usage_error host "--window: <why>"` for each bad form.
   - `host_settings_json <mode> <window-json> <grace> <updates> <seq> <actor>` prints the §21.3 document (jq `-n` with `--arg` / `--argjson` for non-secret values).
   - `help_main` lines:
@@ -118,7 +121,8 @@ Host care (opt-in: OS updates, reboots, host health):
   - `host enable --grace 0` and `--grace 91` exit 2;
   - `host enable --all-updates --security-only` exits 2;
   - `host reboot --at later` exits 2;
-  - `host enable --node x` off Kubernetes exits 2 ("--node is for a Kubernetes install host").
+  - `host enable --node x` exits 2 on every runtime (user ruling 2026-12-28, U2: the Hub can only turn host care off), naming the on-node commands: "host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare";
+  - `host disable --node x` and `host disable --all-nodes` off Kubernetes exit 2 ("--node and --all-nodes are for a Kubernetes install host"); `--node` with `--all-nodes` exits 2 (plan 05 Task 6 implements both).
   - `tests/test_shell_libs.sh`:
     - `host_window_parse 'sun@03:00+120'` → `{"days":["sun"],"start":"03:00","minutes":120}`;
     - `daily@04:30` → all seven, 120;
@@ -130,26 +134,33 @@ Host care (opt-in: OS updates, reboots, host health):
 - [ ] **Step 4: Run them and see them pass, and shellcheck** — `bash tests/test_cli.sh && bash tests/test_shell_libs.sh && shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh` — PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(cli): ./portcullis host — help, arguments, window grammar; host allowed on workers"`
 
-### Task 2: The Hub's bind directory, stack_prepare, compose and the overlays
+### Task 2: The Hub's host-care overlay (only while on)
+
+User ruling 2026-12-28 (U3): off means off. Nothing here exists, and the Hub has no host-care mount, until `host enable` (Task 3) makes the tree.
 
 **Files:**
-- Modify: `scripts/lib/common.sh` (`stack_prepare` next to the `appfiles/` block), `docker-compose.yml` (the Hub's volumes after `./appfiles:/project/appfiles:rw`), `docker-compose.podman-selinux.yml`, `tests/k8s_parity_deltas.yaml`, `.gitignore`, the overlay's bind-count constant in `.github/ci/unit-tests-*.sh` (wherever "the count bumped" is checked), `tests/test_shell_libs.sh` (the static "every bind source is made by stack_prepare" check)
-- Test: `tests/test_shell_libs.sh`, `tests/test_cli.sh`, CI unit-tests (`docker compose config -q`)
+- Create: `docker-compose.hostcare.yml`, `docker-compose.hostcare.podman-selinux.yml`
+- Modify: `scripts/lib/runtime.sh` (`runtime_export` → `_runtime_hostcare_overlay`, after the Podman overlays and before `_runtime_db_pin`, so the database pin stays last), `tests/k8s_parity_deltas.yaml`, `.gitignore` (`hostcare-data/`), the SELinux overlay checks in `.github/ci/unit-tests-*.sh` (the new overlay's binds follow the Z/z rule and the forbidden-sources lint), `tests/test_shell_libs.sh` (the static "every bind source is made by stack_prepare or is in git" check gains: the host-care overlay's sources are made by `host enable`)
+- Test: `tests/test_shell_libs.sh`, `tests/test_cli.sh`, CI unit-tests (`docker compose config -q` with and without the overlay)
 
 **Interfaces:**
 - Produces:
-  - `<root>/hostcare-data/` (operator, `0755`);
-  - `<root>/hostcare-data/hub/` (`ct_own "$CT_UID_HUB:$CT_UID_HUB"`, `0750`);
-  - `<root>/hostcare-data/host/` (operator `0755`; when it is already `0:0`-owned, `stack_prepare` leaves it alone);
-  - the Hub sees `/project/hostcare-data/hub` (rw) and `/project/hostcare-data/host` (ro, through `.:/project:ro` on the base; the SELinux overlay binds it into its tmpfs).
-- Planner's call: these directories exist while host care is off. They are Portcullis's own project directories, like `appfiles/`, not host config. The Hub writes `running-ops.json` there whether host care is on or not (plan 03), so the first host-care run already has a fresh file.
+  - **`docker-compose.hostcare.yml`:** the Hub's `volumes` gains `{type: bind, source: ./hostcare-data/hub, target: /project/hostcare-data/hub, read_only: false, bind: {create_host_path: false}}`. `create_host_path: false` makes a missing source fail `up` instead of Docker creating a root-owned directory.
+  - **`docker-compose.hostcare.podman-selinux.yml`** (added after it when `_rt_selinux_enforcing`): the same bind with `selinux: Z`, plus `./hostcare-data/host` → `/project/hostcare-data/host` read-only, `z` (the Hub's `/project` is a tmpfs there). On Docker and non-SELinux Podman the Hub sees `hostcare-data/host` through the base's `.:/project:ro`.
+  - **`_runtime_hostcare_overlay`** (controller ruling): on a primary (not `PORTCULLIS_ROLE=worker`, not Kubernetes), when `$PORTCULLIS_ROOT/hostcare-data/hub` exists as a directory (not a symlink), append the overlay(s) to `COMPOSE_FILE` (absolute paths, no duplicates, the existing dedupe loop). Only `host enable` makes that directory and `disable` removes it, so its presence is the "on" test; without it nothing is added and no bind can be created by the engine. A config without the directory is reported by `host status` (Task 5).
+  - `stack_prepare` never creates `hostcare-data/` or anything in it.
+- The overlay files live in the checkout (`$PORTCULLIS_HOME`), like the Podman overlays.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `tests/test_shell_libs.sh` `stack_prepare_makes_hostcare_dirs`: stub `ct_own` and check its calls and the modes;
-  - and `stack_prepare_leaves_root_owned_host_dir`.
-- [ ] **Step 2: Fail, implement, pass.** Run: `bash tests/test_shell_libs.sh && PORTCULLIS_ROOT=/Volumes/workspace/portcullis/tmp/hc-env ./portcullis init --env-only --runtime docker --non-interactive --domain ci.example.org --dns-provider none && docker compose -f docker-compose.yml --env-file /Volumes/workspace/portcullis/tmp/hc-env/.env config -q`
-Expected: PASS and `config -q` exit 0.
-- [ ] **Step 3: Commit** — `git commit -m "feat(core): hostcare-data/ directories and the Hub's bind (host care inputs)"`
+  - `tests/test_shell_libs.sh`:
+    - `stack_prepare_never_makes_hostcare_data` (a temp root, `stack_prepare` with stubs → no `hostcare-data/`);
+    - `runtime_export_adds_hostcare_overlay_only_when_dir_exists` (no dir → absent; dir → present, before the db pin; a symlink → absent; worker role → absent);
+    - `runtime_export_config_without_dir_no_overlay`;
+    - `hostcare_overlay_never_auto_creates` (static: every bind in both overlay files has `create_host_path: false`, the base `docker-compose.yml` names no `hostcare-data` path).
+  - CI unit-tests: `docker compose config -q` with the base alone and with the overlay (and the SELinux pair on a stubbed Enforcing).
+- [ ] **Step 2: Fail, implement, pass.** Run: `bash tests/test_shell_libs.sh && PORTCULLIS_ROOT=/Volumes/workspace/portcullis/tmp/hc-env ./portcullis init --env-only --runtime docker --non-interactive --domain ci.example.org --dns-provider none && docker compose -f docker-compose.yml --env-file /Volumes/workspace/portcullis/tmp/hc-env/.env config -q && docker compose -f docker-compose.yml -f docker-compose.hostcare.yml --env-file /Volumes/workspace/portcullis/tmp/hc-env/.env config -q`
+Expected: PASS and both `config -q` exit 0.
+- [ ] **Step 3: Commit** — `git commit -m "feat(core): the Hub's host-care overlay, added only while host care is on"`
 
 ### Task 3: Build, extract, install — `host enable`
 
@@ -168,20 +179,22 @@ Expected: PASS and `config -q` exit 0.
     - `server` `primary`, `holds_core` true;
     - `in_dir` / `out_dir` / `textfile_dir` / `lock_file` under `$PORTCULLIS_ROOT`;
     - `writer_uid` = `ct_host_id 10001`;
-    - `operator` = the invoking user (`id -un`, `id -u`, `id -g`; `runtime_dir` = `$XDG_RUNTIME_DIR` under podman, else null);
+    - `operator` = the invoking user (`id -un`, `id -u`, `id -g`; `home` = the user's home from `getent passwd`, absolute, ≤ 256 bytes (FR9); `runtime_dir` = `$XDG_RUNTIME_DIR` under podman, else null);
     - `checkout` = `$PORTCULLIS_ROOT`;
     - `runtime` from `.env`.
-    - For a worker: `server` = the agent's `server_id` (`_worker_agent status | jq -r .server_id`, as `worker_status_json` reads it; an agent not `ready` refuses with "the worker's agent isn't ready: ./portcullis worker status"); `holds_core` false; `in_dir` = `out_dir` = `$PORTCULLIS_ROOT/worker-data/hostcare`; `writer_uid` = `ct_host_id 10008`; `textfile_dir` null.
+    - For a worker: `server` = the agent's `server_id` (`_worker_agent status | jq -r .server_id`, as `worker_status_json` reads it; an agent not `ready` refuses with "the worker's agent isn't ready: ./portcullis worker status"); `holds_core` false; `in_dir` = `out_dir` = `$PORTCULLIS_ROOT/worker-data/hostcare`; `writer_uid` = `ct_host_id 10008`; `textfile_dir` null; `operator` and `checkout` set exactly as on a primary (FR1: the worker's post-boot health runs `./portcullis worker status --json` as the operator).
   - `host_enable [opts]`. In order:
     1. need systemd (`/run/systemd/system`), else fail "host care needs systemd";
     2. build and extract to a `mktemp` file under `$PORTCULLIS_ROOT/tmp`, or `mktemp -d` (removed by an EXIT trap);
     3. `<tmp> check-host`: exit 3 prints its reason, and the CLI exits 1 with nothing installed;
     4. write the config and units to the temp dir;
-    5. as root: `install -d -m 0755 /usr/local/lib/portcullis /etc/portcullis-hostcare`, `install -o 0 -g 0 -m 0755 <tmp> /usr/local/lib/portcullis/hostcare`, `install -m 0644` the config and units, `chown 0:0 <out_dir>` (primary; the worker dir is plan 04's), `systemctl daemon-reload`;
-    6. `hostcare enable --settings-stdin` with the settings document on stdin (seq = the current `status.json` `settings.seq` + 1, else 1; actor `cli:<user>`);
-    7. `systemctl enable --now portcullis-host.timer portcullis-host-request.path`, `systemctl enable portcullis-host-boot.service`;
-    8. print `ok "Host care is on: mode <m>, window <w>, grace <g> days, <updates> updates"` and the first status block.
-  - With print mode (sudo failed), every step-5–7 command is printed, in order, with the temp files copied to `$PORTCULLIS_ROOT/hostcare-data/install/` (operator `0700`, removed on the next successful enable).
+    5. **the host-care tree (U3, primary)**, only now: `<root>/hostcare-data/` (operator `0755`), `<root>/hostcare-data/hub/` (`ct_own "$CT_UID_HUB:$CT_UID_HUB"`, `0750`), `<root>/hostcare-data/host/` (`0755`; chowned `0:0` in step 6). An existing tree is kept (a second `enable`). The worker's `worker-data/hostcare/` is plan 04's;
+    6. as root: `install -d -m 0755 /usr/local/lib/portcullis /etc/portcullis-hostcare`, `install -o 0 -g 0 -m 0755 <tmp> /usr/local/lib/portcullis/hostcare`, `install -m 0644` the config and units, `chown 0:0 <out_dir>` (primary), `systemctl daemon-reload`;
+    7. **recreate the Hub with the overlay**: `runtime_export` again (the directory now exists, so `_runtime_hostcare_overlay` adds it), then `rt_up_service hub`. A failed recreate stops here (exit 1) and prints `./portcullis up`;
+    8. `hostcare enable --settings-stdin` with the settings document on stdin (seq = the current `status.json` `settings.seq` + 1, else 1; actor `cli:<user>`). Its first run may postpone with `ops_file_stale` until the Hub writes `running-ops.json` (fail closed);
+    9. `systemctl enable --now portcullis-host.timer portcullis-host-request.path`, `systemctl enable portcullis-host-boot.service`;
+    10. print `ok "Host care is on: mode <m>, window <w>, grace <g> days, <updates> updates"` and the first status block.
+  - With print mode (sudo failed), every step-6–9 root command is printed, in order (with `./portcullis up` after the installs, for the Hub), with the temp files copied to `$PORTCULLIS_ROOT/tmp/hostcare-install/` (operator `0700`, removed on the next successful enable and by `disable`). In print mode the step-5 tree is kept, because the printed commands need it; `disable` removes it. Any other failure before step 6 removes the tree this run created (`host_enable_failure_leaves_no_tree`).
 
 **The units** (generated text; `<bin>` = `/usr/local/lib/portcullis/hostcare`):
 
@@ -232,12 +245,15 @@ WantedBy=multi-user.target
 Planner's call: the request path unit starts a run within seconds of a Hub "Reboot now". Otherwise "now" would mean up to an hour. The unit only triggers a run; the run validates the file.
 
 - [ ] **Step 1: Write the failing tests** (`tests/test_cli.sh`, stubs on `PATH`):
-  - `host_enable_as_operator_uses_sudo`: the stub `sudo` records `-n install …`, and the order is binary, config, units, chown, `daemon-reload`, `hostcare enable --settings-stdin`, `systemctl enable --now …`;
+  - `host_enable_as_operator_uses_sudo`: the stub `sudo` records `-n install …`, and the order is the tree, binary, config, units, chown, `daemon-reload`, the Hub recreated, `hostcare enable --settings-stdin`, `systemctl enable --now …`;
+  - `host_enable_makes_hostcare_data_and_recreates_hub` (U3: `hostcare-data/hub` via `ct_own 10001:10001` `0750`, `rt_up_service hub` called with the overlay in `COMPOSE_FILE`);
+  - `host_enable_failure_leaves_no_tree` (U3: `check-host` exits 3 → no `hostcare-data/`);
+  - `host_config_worker_json` (FR1: `operator` with `home`, `checkout` set, `holds_core` false);
   - `host_enable_sudo_noninteractive`: `sudo -n` fails, stdin is not a tty → exit 1, the printed lines contain `install -o 0 -g 0 -m 0755`, no root step ran;
   - `host_enable_unsupported_installs_nothing`: the fake `check-host` exits 3 → exit 1, the reason printed, no `sudo` call;
   - `host_enable_again_updates`: an existing status with seq 4 → the settings on stdin have seq 5;
   - `host_units_docker_vs_podman`: `After=docker.service` vs `user@1000.service`;
-  - `host_config_primary_json` (jq-checked keys, `writer_uid` from a stubbed rootless map);
+  - `host_config_primary_json` (jq-checked keys incl. `operator.home`, `writer_uid` from a stubbed rootless map);
   - `host_enable_refuses_without_systemd`.
 - [ ] **Step 2: Fail, implement, pass** — `bash tests/test_cli.sh`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(cli): host enable — build and install hostcare, config, units (root via sudo or printed)"`
@@ -256,16 +272,19 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
     3. remove the four unit files, `daemon-reload`;
     4. remove `/etc/portcullis-hostcare/config.json`, `/etc/portcullis-hostcare`, `/usr/local/lib/portcullis/hostcare`;
     5. `/usr/local/lib/portcullis` only when empty (nodeagent may live there on Kubernetes);
-    6. `chown <operator>:<operator gid> <out_dir>`.
+    6. **remove the whole `<root>/hostcare-data/` tree** as root (`rm -r -- "$PORTCULLIS_ROOT/hostcare-data"`, the Hub's `running-ops.json` included), and `$PORTCULLIS_ROOT/tmp/hostcare-install/` if present. The Hub's writes into the bound directory fail from here on (its `ErrOff`, plan 03);
+    7. **recreate the Hub without the overlay** (U3): `runtime_export` again (the directory is gone, so no overlay), `rt_up_service hub`.
 
-    Every removal is a literal path built from constants, never from `config.json`. Then `ok "Host care is off; the package-manager configuration is as it was before enable"`.
+    Every removal is a literal path built from constants and `$PORTCULLIS_ROOT`, never from `config.json`. Then `ok "Host care is off; the package-manager configuration is as it was before enable"`.
   - `host_run`: `_host_root /usr/local/lib/portcullis/hostcare run`, passing its exit code through. 6 prints "a host care run is already going".
-  - `host_reboot [--at window|now]` (default `window`): `_host_root <bin> request --kind reboot_window|reboot_now --actor "cli:$(id -un)"`, then `systemctl start --no-block portcullis-host.service`.
+  - `host_reboot [--at window|now]` (default `window`): `_host_root <bin> request --kind reboot_window|reboot_now --actor "cli:$(id -un)"`, then `systemctl start --no-block portcullis-host.service`. User ruling 2026-12-28 (U1): a reboot asked here is never held by the 24 h limit (every other safety step still applies), and it counts as the last reboot, so a later automatic or Hub-requested one waits 24 h after it. `help_host_reboot` says both.
   - `host_clear_hold`: `_host_root <bin> clear-hold --actor "cli:$(id -un)"`.
   - All four refuse, exit 1 and print "host care is off (./portcullis host enable)" when `/etc/portcullis-hostcare/config.json` is missing.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `host_disable_order_and_literal_paths`;
+  - `host_disable_order_and_literal_paths` (the tree removed, then the Hub recreated without the overlay);
+  - `host_disable_removes_hostcare_data_tree` (U3: no `hostcare-data/` afterwards, `running-ops.json` included; the next `runtime_export` adds no overlay);
+  - `host_reboot_help_names_rate_limit_rule` (U1);
   - `host_disable_stops_on_hostcare_failure`;
   - `host_run_passes_exit_6`;
   - `host_reboot_default_window`;
@@ -284,7 +303,7 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
   - `host_status_json`: `{"enabled", "status", "stale", "problems": [...], "binary": {"installed": "<ver>"|null, "checkout": "<ver>"}, "checkout_ok": bool}`.
     - `enabled` = `/etc/portcullis-hostcare/config.json` exists.
     - `stale` = `written_at` > 2 h old.
-    - `problems` lists every check of severity ≥ warning, plus postponed, hold, stale, outdated binary and moved checkout (text only).
+    - `problems` lists every check of severity ≥ warning, plus postponed, hold, stale, outdated binary, moved checkout, and (U3) "hostcare-data/hub is missing, so the Hub can't reach host care: ./portcullis host enable again" when the config exists without the directory (text only).
   - `host_status_lines`, one line per item, `_st_line` style:
     - off: `note "host care is off (./portcullis host enable)"`;
     - on: mode / window / grace; updates pending and held; the reboot line ("reboot pending since <date>: scheduled <time> (announced)" / "postponed: <text>" / "hold: <why> — sudo ./portcullis host clear-hold"); the kernel groups (≤ 5, then "+N more in ./portcullis host status"); each non-ok check.
@@ -299,6 +318,7 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
   - `host_status_stale`;
   - `host_status_checkout_moved`;
   - `host_status_binary_outdated`;
+  - `host_status_hostcare_data_missing` (U3);
   - `status_json_has_host`.
 - [ ] **Step 2: Fail, implement, pass.**
 - [ ] **Step 3: Commit** — `git commit -m "feat(status): the Host block (host care) in ./portcullis status and host{} in --json"`
@@ -395,12 +415,13 @@ User ruling 2026-12-27: no new VMs and no new IAM policy. The host-care VM e2e r
     - Different: the diff goes in the job summary, the job fails, and the golden fallback runs (`e2e-ha-vm-golden.sh restore`, when a matching set exists). With no set, the VM gets `/var/lib/e2e-hostcare-dirty`.
   - **Scenarios** in `e2e_hostcare.py`, each `check("<name>: …", fn)`:
     - `hc_enable_restore`:
-      1. `./portcullis host enable` (the VMs' `ubuntu` user already has passwordless sudo);
-      2. assert the four units, the binary `0755 0:0`, `status.json` present, `./portcullis status` shows the Host block and exits 0;
+      1. before enable (U3): no `hostcare-data/` under the install, and the Hub container has no mount whose destination starts `/project/hostcare-data` (`docker inspect`); then `./portcullis host enable` (the VMs' `ubuntu` user already has passwordless sudo);
+      2. assert the four units, the binary `0755 0:0`, `status.json` present, the Hub's rw mount of `hostcare-data/hub` and a fresh `running-ops.json` within 90 s, `./portcullis status` shows the Host block and exits 0;
       3. `host enable --mode B` again → seq + 1;
       4. a run upgrades `pc-hc-e2e` to 1.1, and nothing else changes in `dpkg-query -W`; `status.json`'s `held` lists the runtime packages (docker-ce, containerd.io);
       5. `host disable` → `hostcare-prior-check.sh compare vm1 frozen after_disable` (`frozen` = a snapshot taken right after `freeze`, with the `pc-hc-e2e` line ignored) reports identical files (sha256, mode, owner), the same `systemctl is-enabled` / `is-active` words, and the same package set;
-      6. the four paths are gone.
+      6. the four paths are gone, and so is `hostcare-data/` (U3); the Hub has no host-care mount again and is healthy.
+    - `hc_cli_reboot_unlimited` (U1), right after `hc_reboot_window` (whose reboot was < 24 h ago): `./portcullis host reboot --at now` → the boot id changes within 15 min although the last reboot was < 24 h ago, a backup was taken first, `reboot.last.result` `healthy`. Then a `request.json` written as the Hub's uid (a `reboot_now` file request) → `postponed.reason` `rate_limited`, `reboot.request.state` `accepted`, no reboot within 10 min; the request file is then removed.
     - `hc_reboot_window`:
       1. enable mode C, grace 1, a window starting at the VM's local time + 2 min for 60 min;
       2. touch `/var/run/reboot-required` (the running kernel stays the same);
@@ -408,7 +429,7 @@ User ruling 2026-12-27: no new VMs and no new IAM policy. The host-care VM e2e r
       4. wait for the run (start `portcullis-host.service`);
       5. assert a new backup in `backups/`, the boot id changed within 15 min, after boot `reboot.last.result` `healthy`, no hold, `./portcullis status` exit 0.
     - `hc_backup_failed_postponed`: make the backup fail (`chmod 000` on `backups/`; the operator's backup then fails) → status `postponed.reason` `backup_failed`, no reboot (boot id unchanged after 10 min), `PortcullisHostRebootPostponed`'s metric line in `monitoring/textfile/host.prom`; then restore the mode.
-    - `hc_ops_running_postponed`: write a `running-ops.json` with one op (as the Hub's uid via `ct_own`) → `operation_running`; an mtime 11 min old → `ops_file_stale`.
+    - `hc_ops_running_postponed`: write a `running-ops.json` with one op (as the Hub's uid via `ct_own`) → `operation_running`; a `written_at` 11 min old (§21.5 judges `written_at`, not the mtime) → `ops_file_stale`. The Hub is stopped for this scenario (`rt_stop hub`, started again after), or it would overwrite the file within 60 s.
     - `hc_boot_hold`: before the reboot, a CI override (`docker-compose.override.yml` on that VM only) sets the Hub's `restart: "no"`. After the boot the Hub isn't running and `./portcullis status` exits 1. Assert `reboot.last.result` `unhealthy`, the hold set, the next window not rebooting, and `host clear-hold` clearing it; then remove the override and `./portcullis up`.
     - `hc_old_kernels`: `dpkg -i` 3 kernel packages older than the running one (the `.deb`s `freeze` downloaded) → after a run, only the keep set is installed; `putback` purges what is left of them.
     - Plan 03 adds `hc_hub_settings` and `hc_hub_reboot_request` to this file when the Hub section lands. They drive the Hub API with the admin's session as the other e2e jobs do.
@@ -429,7 +450,7 @@ Expected: green, and `putback`'s compare reports identical on vm1 and vm2.
 
 **Files:**
 - Modify: `CLAUDE.md`:
-  - an "Admin CLI" bullet for `./portcullis host …` (root through sudo, the units run the root-owned binary, `hostcare-data/`, status never fails for host care);
+  - an "Admin CLI" bullet for `./portcullis host …` (root through sudo, the units run the root-owned binary, `hostcare-data/` and the Hub's `docker-compose.hostcare*.yml` overlay only while on, a CLI reboot never rate-limited, status never fails for host care);
   - a "Testing" bullet for `e2e-hostcare-vm`: the HA test VMs, the shared group `e2e-ha-vm-test-vms`, freeze / putback, and the dirty marker;
   - **the release gate** (the "Release gate (until a CI runner with SELinux exists)" bullet under Deployment) gains host care on Fedora with SELinux enforcing and rootless Podman:
     - `./portcullis host enable` then `disable`, with `hostcare-prior-check.sh`-equivalent before/after lists (`rpm -qa`, the dnf5 automatic file, unit states), identical;
@@ -461,7 +482,9 @@ Expected: all exit 0.
   - `status` integration: Task 5. Textfile and alerts: plan 01 Task 12 and Task 6. `worker_role_guard`: Task 1. e2e: Task 8 on Ubuntu 24.04 (the HA VMs). The dnf family is covered by plan 01's fixture tests and the manual Fedora gate.
 - **Planner's calls in this plan:**
   - the root steps go via `sudo -n` / tty `sudo`, else printed (the `kube_check_timer_install` pattern, matching the spec's "install directly … otherwise print");
-  - `hostcare-data/` exists while off;
+  - `hostcare-data/` exists only while host care is on, and the Hub's bind is an overlay added only then (user ruling 2026-12-28, U3, replacing the earlier call that kept it while off; Tasks 2–4);
+  - the install staging for print mode lives in `$PORTCULLIS_ROOT/tmp/hostcare-install/`, not under `hostcare-data/` (U3);
+  - the overlay's "on" test is the directory itself (controller ruling), so `host disable` removes the tree first and then recreates the Hub; the Hub never creates the directory, so its writes in between just fail;
   - the request `.path` unit;
   - host-care findings never change `./portcullis status`'s exit code;
   - the HA test VMs are put back by an exact compare plus the existing reset, with the golden restore as the fallback, else a dirty marker (user ruling: reuse the HA VMs, never leave them changed);

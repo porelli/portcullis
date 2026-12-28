@@ -25,7 +25,7 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 - **The agent never runs anything for host care.** It only writes three files and reads one. hostcare (root) re-validates all of them (plan 01). The agent's container keeps its hardening exactly. There is no new mount: `worker-data` is already its `AGENT_DATA`.
 - **Workers skip the backup** (`holds_core` false) but still need no running operation on their apps (§21.5's filter).
 - **Version skew.** An agent without these routes answers the catch-all `404` "not found". The Hub shows the section's `OlderAgent` state, "this server's agent is older than the Hub: ./portcullis worker upgrade on it", and pushes nothing else to it.
-- **Off means off on the worker.** Without `worker-data/hostcare/`, every write route answers `409` "host care is off on this server" and `GET status` answers `204`.
+- **Off means off on the worker.** Without `worker-data/hostcare/`, every write route answers `409` "host care is off on this server" and `GET status` answers `204`. User ruling 2026-12-28 (U3): the agent never creates `worker-data/hostcare/` (no `MkdirAll`); only `./portcullis host enable` on the worker makes it and `disable` removes it (Task 3).
 
 ## Review Focus
 
@@ -50,20 +50,23 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 - Produces:
   - `func (a *API) hostCareDir() string` = `<AGENT_DATA>/hostcare`.
   - The handlers:
-    - `PUT` handlers: if the dir is missing → 409 `{"error":"host care is off on this server"}`. Otherwise decode strictly with the cap (413 over it; 400 with the reason id), write `<dir>/<name>.json` with 0640 via a group-aware atomic write (gid 10001; the agent runs with group 10001), and answer 204.
+    - `PUT` handlers: if the dir is missing → 409 `{"error":"host care is off on this server"}`, and nothing is created. Otherwise decode strictly with the cap (413 over it; an invalid document → 400 `{"error": "<text>", "kind": "<reader id>"}`, FR9), with the clock checks at the agent's own clock (`future` for a request's `at`, `stale` / `future` for running-ops' `written_at`; FR2), write `<dir>/<name>.json` with 0640 via a group-aware atomic write (gid 10001; the agent runs with group 10001), and answer 204.
     - `GET status`: read `<dir>/status.json` with `O_NOFOLLOW` (`os.OpenInRoot` / `fsutil.OpenRoot`), capped at `MaxStatus`, decode strictly, and answer 200 with the original bytes. Missing → 204. Invalid → 502 `{"error":"host care's status is unreadable"}`.
-  - `func renderHostMetrics(s *hostcare.Status) []byte`: §21.10's families without a `server` label. It must equal `internal/hostcare/testdata/contract/metrics_golden.prom` byte for byte for the full status vector.
+  - `func renderHostMetrics(s *hostcare.Status) []byte`: §21.10's families without a `server` label. It must equal `internal/hostcare/testdata/contract/metrics_golden.prom` byte for byte for the full status vector, and `metrics_golden_none.prom` for the source-`none` case (FR7).
   - Planner's call: put the renderer in `internal/hostcare/metrics.go`, so nodeadm's copy (plan 05) can be checked against the same golden, and the agent imports it.
 
 - [ ] **Step 1: Write the failing tests:**
   - `TestHostCareOffIs409`;
+  - `TestHostCareNeverCreatesDir` (U3: a PUT with the dir missing → 409, the dir still missing);
   - `TestHostCareSettingsWritten0640` (bytes re-encoded from the typed value, not the request bytes);
-  - `TestHostCareSettingsUnknownField400`;
+  - `TestHostCareSettingsUnknownField400` (body `{"error", "kind": "unknown_key"}`);
+  - `TestHostCareRunningOpsStale400` and `TestHostCareRequestFuture400` (FR2: `kind` `stale` / `future` at the agent's clock; `bad_time` only for a malformed time);
+  - `TestHostCareVectorsAtAgent` (every shared vector case through the PUT handlers: `valid` → 204, else 400 with the case's `why`);
   - `TestHostCareRunningOpsCap413`;
   - `TestHostCareStatusMissing204`;
   - `agent_status_too_large_refused`;
   - `TestHostCareStatusSymlinkRefused`;
-  - `TestHostCareMetricsGolden`;
+  - `TestHostCareMetricsGolden` and `TestHostCareMetricsGoldenNone` (FR7);
   - `TestHostCareRoutesNeedReadyAndControl` (CN `link.control` → 403; enrolling → 409).
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/agent/ ./internal/agentapi/ ./internal/hostcare/`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(agent): host-care routes (settings, request, running-ops down; status up) and metrics"`
@@ -109,11 +112,13 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 - Produces, on a worker:
   - `host enable` makes `worker-data/hostcare/` with `ct_own 10008:10001` and `0750`, then proceeds as plan 02 with `carrier: worker`.
   - The boot unit orders `After=` the engine (docker / `user@<uid>`).
-  - The post-boot health is `<checkout>/portcullis worker status --json` (hostcare's §21.13 worker rule).
-  - `host disable` removes `worker-data/hostcare/` after `hostcare disable` (the literal path under `$PORTCULLIS_ROOT`, `ct_own` back first when needed, then `rm -r` of that one directory).
+  - The post-boot health is `<checkout>/portcullis worker status --json` (hostcare's §21.13 worker rule), run by hostcare as the operator through `runuser` with `HOME=<operator.home>`, never as root (FR1). So the worker's `config.json` has `operator` (with `home`) and `checkout` set, like a primary's.
+  - `host disable` removes `worker-data/hostcare/` after `hostcare disable` (the literal path under `$PORTCULLIS_ROOT`, `ct_own` back first when needed, then `rm -r` of that one directory). Nothing host-care related is left on the worker (U3).
+  - A worker has no Hub, so no compose overlay: plan 02's `_runtime_hostcare_overlay` never runs there.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `host_enable_worker_makes_dir_and_config` (`writer_uid` = the stubbed mapped 10008, `holds_core` false, `checkout` set, `server` = the stubbed agent `server_id`);
+  - `host_enable_worker_makes_dir_and_config` (`writer_uid` = the stubbed mapped 10008, `holds_core` false, `checkout` and `operator` (with `home`) set (FR1), `server` = the stubbed agent `server_id`);
+  - `worker_off_has_no_hostcare_dir` (U3: `worker join` and `worker upgrade` make no `worker-data/hostcare/`);
   - `host_enable_worker_agent_not_ready_refuses`;
   - `host_disable_worker_removes_dir`;
   - in prometheus: a unit-tests assertion (the existing "link keeps only its families" check, extended) that `portcullis_host_info` with a `server` label is kept by `link` and dropped by `wg`.

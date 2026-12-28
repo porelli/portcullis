@@ -36,7 +36,7 @@ Core CI builds the Hub from a same-named Hub branch (`.github/actions/hub-image`
 - **00 merges first, in all three repos.** Nothing else starts before the docs contract section §21 and the shared vectors are on main.
 - **Once 00 is merged, these run in parallel:** 01, 03 and 06 (06 writes its pages from the contract and restates the real `--help` output at the end).
 - **02** starts when 01 is merged. It needs the binary, its image and its exit codes. Its `hc_hub_*` e2e scenarios also need 03 on Hub main, or the same-named Hub branch. Run them last in 02, or move them to the final e2e if 03 isn't merged yet.
-- **03** doesn't need the core bind to merge. The Hub treats a missing `/project/hostcare-data/` as "host care is off". The bind lands with 02.
+- **03** doesn't need the core overlay to merge. The Hub treats a missing `/project/hostcare-data/` as "host care is off" and never creates it. The overlay (added only while host care is on) lands with 02.
 - **04** starts when 01 and 03 are merged. Its Hub half needs 03's `internal/hostcare` package and section, and its core half needs 02's `host.sh`. Its agent half (Hub repo, `internal/agent`) needs only 00, so an implementer may start that half as soon as 00 merges.
 - **05** starts when 02 and 03 are merged. Its nodeadm half (core `nodeadm/`) needs only 00 and 01, so it may start as soon as 01 merges.
 - **06** is merged last, after 02–05, so its `cli.md` sections restate the final `--help` texts.
@@ -69,10 +69,10 @@ Run it after 01–05 are merged on main in every repo, before 06 merges. Use `wo
 
 1. **`e2e-hostcare-vm`** (plan 02's job, extended by plan 04), on the HA test VMs vm1 and vm2 (Ubuntu 24.04, Docker; user ruling 2026-12-27: no new VMs, no new IAM policy):
    - vm1 gets a fresh single-server install (`ACME_STAGING=true`), which turns into a primary with vm2 joined as a worker.
-   - Scenarios `hc_enable_restore`, `hc_reboot_window`, `hc_backup_failed_postponed`, `hc_ops_running_postponed`, `hc_boot_hold`, `hc_old_kernels`, `hc_hub_settings`, `hc_hub_reboot_request` and `hc_worker_*`.
+   - Scenarios `hc_enable_restore`, `hc_reboot_window`, `hc_cli_reboot_unlimited`, `hc_backup_failed_postponed`, `hc_ops_running_postponed`, `hc_boot_hold`, `hc_post_boot_container_restart`, `hc_old_kernels`, `hc_hub_settings`, `hc_hub_reboot_request` and `hc_worker_*`.
    - The job shares the HA job's concurrency group `e2e-ha-vm-test-vms`.
    - Its `putback` must report both VMs identical to their `before` snapshot.
-2. **`e2e-ha-vm` with `-f scenarios=ha_vm_hostcare_enable,ha_vm_hostcare_reboot_one_at_a_time,ha_vm_hostcare_install_host,ha_vm_hostcare_disable`** (plan 05), on fresh VMs (`vm_base=fresh`). Its host-care put-back is identical on all four VMs.
+2. **`e2e-ha-vm` with `-f scenarios=ha_vm_hostcare_enable,ha_vm_hostcare_node_off,ha_vm_hostcare_reboot_one_at_a_time,ha_vm_hostcare_install_host,ha_vm_hostcare_disable`** (plan 05), on fresh VMs (`vm_base=fresh`). Its host-care put-back is identical on all four VMs.
 3. **A plain `e2e-ha-vm` run** (`vm_base=fresh`, all scenarios) after 1 and 2, green: the HA drills are unharmed.
 4. **Hub `test` job** (Playwright `host-care.spec.ts`) green on Hub main.
 5. **Promtool.** core unit-tests' `promtool test rules` covers every host-care alert.
@@ -85,7 +85,7 @@ Then the main session runs the manual test-server check:
 
 The test server's 28 unused kernels must be down to the keep set after the first run. The user decides when to switch the test server to mode C.
 
-## Rulings (2026-12-27, after the plans were written)
+## Rulings (2026-12-27 and 2026-12-28, after the plans were written)
 
 - **Main's ruling: the units run the root-owned binary.** `portcullis-host.service` and the other units run `/usr/local/lib/portcullis/hostcare`, not `./portcullis host run`, because root never runs the operator-writable checkout. The spec's timer line was updated to match, in the same commit as this ruling.
 - **User ruling: the test VMs.**
@@ -94,6 +94,11 @@ The test server's 28 unused kernels must be down to the keep set after the first
   - There is no Fedora run in CI. Fedora with SELinux enforcing is in the manual release gate (plan 02 Task 9).
 - **User ruling: the public `portcullis-node` router** goes from 9 to 14 paths exactly as plan 05 and contract §21.17 list. Accepted.
 - **Main's ruling: no k3d-side test of nodeagent's loop.** HA VM plus unit coverage is accepted (plan 05).
+- **Main's call (test-server finding 2026-12-27):** `apt dist-upgrade` upgraded docker-ce and stopped the daemon mid-run; after the reboot the Hub and 3 app containers stayed `Exited (255)` despite `restart: unless-stopped`, and hub.<d> showed the VPN-only fallback page. So `hostcare` lists the operator engine's running `unless-stopped` / `always` containers before the runtime-package install and records them in the reboot marker (a failed listing postpones with `container_list_failed`); post-boot starts a recorded container that exists but isn't running once, as the operator, and re-checks every 30 s within the 15 min; a missing or still-down one sets the hold, naming it. The runtime-package hold exists because such an upgrade takes the whole stack down. Primary and worker only (plan 01 Task 12, plan 02 `hc_post_boot_container_restart`).
+- **User ruling 2026-12-28: reboot rate limit (U1).** Every reboot requested through the Hub (a request file written by the Hub, the agent or nodeagent) counts toward and is held by the 24 h limit like an automatic one: postponed `rate_limited`, the request stays `accepted` until it runs or expires. A reboot from the host's own CLI (`./portcullis host reboot`) is never limited, but records its time, so a later automatic or Hub-requested reboot waits 24 h after it. Every other safety step applies to all (plans 01, 02, 03).
+- **User ruling 2026-12-28: the Hub only turns host care off (U2).** `PUT /api/servers/{id}/hostcare/node` accepts only `{"enabled": false}` (audited `host.node_disabled`). nodeadm keeps settings only (no cluster "enabled" flag); `POST /v1/hostcare/off` (`node` or `*`) is the only switch and makes a one-shot off order per node, which nodeagent acts on once per id, so a later local ON is never undone. ON happens only on the node: `./portcullis host enable` on the install host (its own node), `join.sh --hostcare`, or `sudo nodeagent hostcare enable`. `host enable --node` is refused; `host disable` = this host, `--node ID`, `--all-nodes`. The Hub shows "turned off by <actor> at <time>" (plans 02, 03, 05).
+- **User ruling 2026-12-28: off means off (U3).** While host care is off nothing host-care related is created or written: `stack_prepare` never makes `hostcare-data/`; `enable` makes it and `disable` removes the whole tree; the Hub's read-write bind is a compose overlay added only while `hostcare-data/hub` exists, and the Hub writes `running-ops.json` only while it is mounted and never creates it; the agent never creates `worker-data/hostcare/`; nodeagent has its host-care directory only while its node is on (plans 01–05).
+- **User ruling 2026-12-28: node scope (U4).** A node's `GET /node/v1/hostcare` carries only its own data and a cluster-wide `busy` bit (no running-ops document, instance ids, domain keys or other nodes); nodeagent writes the running-ops file from it (an empty list, or one `cluster_busy` op reported as `nodeadm_busy`). A node enters maintenance itself only during its host-care window, or while a Hub-relayed reboot request for it is pending, and at most once per 24 h (`outside_window`, `rate_limited`). nodeadm logs host-care windows (the last 100) and the Hub shows them (plans 01, 05).
 
 ## Planner's calls and open questions
 
