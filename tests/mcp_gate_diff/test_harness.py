@@ -282,6 +282,20 @@ class FakeGates(unittest.TestCase):
         self.assertEqual(len(perf.floors("row", {"a": {"p99_us": 1}}, {"b": 1})), 1)
         self.assertIn("GOMEMLIMIT", perf.COMPOSE_ENV)
 
+    def test_perf_status_of_real_answers(self):
+        """Round 5 (CI 52241503506, row_cheap TypeError): the rows read
+        clients.Answer, whose status line is bytes."""
+        import perf
+        a = clients.Answer()
+        a.status_line = b"HTTP/1.1 503 Service Unavailable"
+        self.assertEqual(perf.status_key(a), "503")
+        self.assertEqual(perf.status_text(a), "HTTP/1.1 503 Service Unavailable")
+        self.assertEqual(perf._code(perf.status_text(a)), "503")
+        gone = clients.Answer()
+        gone.end = "reset"
+        self.assertEqual(perf.status_key(gone), "reset")
+        json.dumps({"status": perf.status_text(a)})  # the rows' JSON export
+
     def test_perf_expected(self):
         """Round 2 I2: each row's expected outcome, a miss on either side
         when it isn't met — even when Go and Rust agree on the refusal."""

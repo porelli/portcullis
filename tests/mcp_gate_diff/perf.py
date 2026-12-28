@@ -155,7 +155,15 @@ class Side:
 
 
 def status_key(a):
-    return a.status_line.split(" ")[1] if a.status_line else a.end
+    """The answer's status as text ("200"), else how it ended. Round 5
+    (CI 52241503506): status_line is bytes, so its code is read through
+    Answer.status."""
+    return str(a.status) if a.status_line else a.end
+
+
+def status_text(a):
+    """The status line as text (clients.Answer keeps it as bytes)."""
+    return a.status_line.decode("latin-1")
 
 
 def cpu_per_request(s, raw, n=200):
@@ -230,13 +238,13 @@ def row_large(s, fakes):
     comp = fakes.companions[GITEA]
     out = {}
     a = s.req(call("alice_gitea", {"blob": "x" * BLOB}), timeout=120)
-    out["body_8mib"] = {"status": a.status_line, "peak": mem(s.cg, "memory.peak")}
+    out["body_8mib"] = {"status": status_text(a), "peak": mem(s.cg, "memory.peak")}
     comp.script["behaviour"] = {"list_issues": {"kind": "big", "bytes": RESULT}}
     a = s.req(call("alice_gitea", mid=2), timeout=120)
-    out["result_16mib"] = {"status": a.status_line, "peak": mem(s.cg, "memory.peak")}
+    out["result_16mib"] = {"status": status_text(a), "peak": mem(s.cg, "memory.peak")}
     comp.script["sse"] = True
     a = s.req(call("alice_gitea", mid=3), timeout=120)
-    out["sse_16mib"] = {"status": a.status_line, "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
+    out["sse_16mib"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
                         "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
     # 100 progress events of 64 KiB, each released as soon as the one
     # before reached the client (the companion's gates).
@@ -247,7 +255,7 @@ def row_large(s, fakes):
         comp.release(k + 1)
     a = clients.request(s.gate.addr, call("alice_gitea", mid=4), timeout=120, on_event=on_event,
                         idle_after=run.answered)
-    out["sse_100x64k"] = {"status": a.status_line, "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
+    out["sse_100x64k"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
                           "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
     return out
 
@@ -274,7 +282,7 @@ def row_budget(s, _):
 
     def one(token, mid):
         a = s.req(call(token, big, mid=mid), timeout=120)
-        if a.status_line and " 503 " in a.status_line + " ":
+        if a.status == 503:
             first_503.append(time.monotonic() - t0)
         return a
     seen = set()
