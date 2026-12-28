@@ -103,6 +103,65 @@ def health_cmd(test):
     return None
 
 
+HTTP_CHECK_URL = re.compile(r"^http://((?:127\.0\.0\.1|localhost):([0-9]{1,5}))(/[!-~]*)?$")
+CURL_SHORT = re.compile(r"^-[fsSL]+$")
+PROBE_PERIOD_MAX = 10  # K17: readiness / liveness every min(interval, 10 s)
+
+
+def http_check(test):
+    """K17: an exec-form (CMD) wget / curl of a loopback URL is an httpGet
+    {path, port, scheme, httpHeaders: Host = the URL's host:port}; None
+    otherwise (the chart's portcullis.httpCheck and the Hub's httpProbe)."""
+    if not test or test[0] != "CMD" or len(test) < 3 or test[1] not in ("wget", "curl"):
+        return None
+    argv = test[1:]
+    m = HTTP_CHECK_URL.match(argv[-1])
+    if not m or not 1 <= int(m.group(2)) <= 65535:
+        return None
+    wget, ok, need = argv[0] == "wget", False, ""
+    for a in argv[1:-1]:
+        if need == "dest":
+            if a not in ("/dev/null", "-"):
+                return None
+            need = ""
+        elif need == "num":
+            if not re.fullmatch(r"[0-9]{1,5}", a):
+                return None
+            need = ""
+        elif wget and a == "-q":
+            pass
+        elif wget and a == "--spider":
+            ok = True
+        elif wget and a == "-O":
+            need, ok = "dest", True
+        elif not wget and a == "-o":
+            need = "dest"
+        elif wget and a == "-T" or not wget and a in ("-m", "--max-time"):
+            need = "num"
+        elif not wget and CURL_SHORT.match(a):
+            ok = ok or "f" in a
+        elif not wget and a == "--fail":
+            ok = True
+        elif not wget and a in ("--silent", "--show-error", "--location"):
+            pass
+        else:
+            return None
+    if need or not ok:
+        return None
+    return {"path": m.group(3) or "/", "port": int(m.group(2)), "scheme": "HTTP",
+            "httpHeaders": [{"name": "Host", "value": m.group(1)}]}
+
+
+def probe_handler(test):
+    """The probe handler K17 maps a compose test to: httpGet or exec."""
+    g = http_check(test)
+    return {"httpGet": g} if g else {"exec": {"command": health_cmd(test)}}
+
+
+def got_handler(p):
+    return {k: p[k] for k in ("exec", "httpGet") if k in p}
+
+
 def mount_covers(target, mounts, vols):
     """A compose target is a chart mount target, or a path inside one whose
     volume carries it (an item path / the whole object)."""
@@ -216,10 +275,11 @@ def check_services(comp, docs):
         # probes (K17)
         hc = svc.get("healthcheck")
         if hc and not hc.get("disable"):
-            cmd = health_cmd(hc["test"])
+            handler = probe_handler(hc["test"])
             iv, to, re_ = K.seconds(hc.get("interval", "30s")), K.seconds(hc.get("timeout", "30s")), int(hc.get("retries", 3))
+            period = min(iv, PROBE_PERIOD_MAX)
             rp, lp, sp = c.get("readinessProbe"), c.get("livenessProbe"), c.get("startupProbe")
-            want = {"command": cmd, "periodSeconds": iv, "timeoutSeconds": to}
+            want = {"handler": handler, "periodSeconds": period, "timeoutSeconds": to}
             for nm, p, fth in (("readiness", rp, re_), ("liveness", lp, re_ * 2)):
                 if not p:
                     F.add(f"{name}: no {nm}Probe for the compose healthcheck")
@@ -228,16 +288,16 @@ def check_services(comp, docs):
                     for why in ready_login_problems(p):
                         F.add(f"{name}: readinessProbe: {why}")
                     continue
-                got = {"command": p["exec"]["command"], "periodSeconds": p["periodSeconds"], "timeoutSeconds": p["timeoutSeconds"]}
+                got = {"handler": got_handler(p), "periodSeconds": p["periodSeconds"], "timeoutSeconds": p["timeoutSeconds"]}
                 if got != want or p["failureThreshold"] != fth or "initialDelaySeconds" in p:
                     F.add(f"{name}: {nm}Probe {p} != compose healthcheck {hc}")
             if "start_period" in hc:
-                # K17: every start_interval (else interval) for the start
-                # period plus the retries' time, as Docker counts them.
+                # K17: every start_interval (else the probes' period) for the
+                # start period plus the retries' time, as Docker counts them.
                 st = K.seconds(hc["start_period"])
-                si = K.seconds(hc.get("start_interval", hc.get("interval", "30s")))
+                si = K.seconds(hc["start_interval"]) if "start_interval" in hc else period
                 fth = math.ceil(st / si) + math.ceil(re_ * iv / si)
-                if not sp or sp["exec"]["command"] != cmd or sp["periodSeconds"] != si or sp["failureThreshold"] != fth:
+                if not sp or got_handler(sp) != handler or sp["periodSeconds"] != si or sp["failureThreshold"] != fth:
                     F.add(f"{name}: startupProbe {sp} != start_period {hc['start_period']} (want periodSeconds {si}, failureThreshold {fth})")
             elif sp:
                 F.add(f"{name}: a startupProbe without a compose start_period")

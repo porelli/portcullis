@@ -12,8 +12,9 @@ docker compose -f docker-compose.yml -f docker-compose.podman-selinux.yml --prof
 tests/lint_healthchecks.sh .env
 # The podman overlay: restart: always (what podman-restart.service
 # starts at boot) on exactly the core services that have a restart
-# policy, and the start_interval reset (`!reset null`, plus the old
-# interval and retries) on exactly those whose healthcheck sets
+# policy, and the start_interval reset (`!reset null`, plus its own
+# interval and retries: 15 s for waited-on services, 30 s for leaf
+# ones, 10 s for the socket proxies) on exactly those whose healthcheck sets
 # start_interval (compose refuses it below Engine API 1.44; Podman 5
 # reports 1.41), nothing else; Docker keeps unless-stopped.
 docker compose -f docker-compose.yml -f docker-compose.podman.yml --profile '*' config -q

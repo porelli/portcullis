@@ -481,10 +481,13 @@ services:
       - portcullis
     healthcheck:
       # Vault's HTTP health, not `vault status` (a Go CLI start per check):
-      # 200 exactly when `vault status` exits 0 — initialised and unsealed,
-      # active or any kind of standby (the query maps every unsealed state
-      # to 200; uninitialised 501 and sealed 503 fail). No token.
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health?standbyok=true&perfstandbyok=true&drsecondarycode=200&haunhealthycode=200&removedcode=200"]
+      # 200 when `vault status` exits 0 — initialised and unsealed, active or
+      # any kind of standby (the query maps those states to 200;
+      # uninitialised 501 and sealed 503 fail). A node removed from the raft
+      # cluster keeps the default 530 and fails: Vault seals it on removal,
+      # so `vault status` exits 2 there too (sys/health checks "removed"
+      # before "sealed"). No token.
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health?standbyok=true&perfstandbyok=true&drsecondarycode=200&haunhealthycode=200"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -541,10 +544,13 @@ services:
       traefik.http.services.lldap.loadbalancer.server.port: "17170"
     healthcheck:
       # Not `lldap healthcheck`: its process start derives the private key
-      # from the seed on every run. The same two listeners instead (HTTP
-      # /health answers 200, the LDAP port accepts); neither check reaches
-      # the database. No secret involved.
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:17170/health && nc -z 127.0.0.1 3890"]
+      # from the seed on every run. The same two checks instead: HTTP
+      # /health answers 200, and an anonymous LDAP search of the root DSE
+      # (one raw BER SearchRequest + UnbindRequest, octal escapes for
+      # busybox's printf) answers objectClass `top`. Neither reaches the
+      # database; no bind, no secret. The reply is binary, so it is split
+      # into words first (busybox grep doesn't match in non-UTF-8 lines).
+      test: ["CMD-SHELL", 'wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890 | tr -c "a-zA-Z" "\n" | grep -qx top']
       interval: 30s
       timeout: 3s
       retries: 3
@@ -637,7 +643,11 @@ services:
       test: ["CMD-SHELL", "bash -c '{ printf \"HEAD /health/ready HTTP/1.0\\r\\n\\r\\n\" >&0; grep \"HTTP/1.0 200\"; } 0<>/dev/tcp/localhost/9000'"]
       interval: 30s
       timeout: 5s
-      retries: 3
+      # 12, as before start_interval: /health/ready needs the database, and
+      # on Kubernetes (K17: readiness every 10 s × retries, liveness × 2)
+      # a Postgres failover of up to a minute must not restart Keycloak
+      # (liveness 240 s, readiness 120 s, as before).
+      retries: 12
       # 300 s: Keycloak's `start` re-augments on every start, and a busy
       # 2-vCPU host needed ~160 s after an image change (test server
       # 2026-11-13). A check that passes during start_period marks it
@@ -1555,7 +1565,7 @@ services:
       interval: 60s
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 120s
       start_interval: 2s
     mem_limit: 256m
     pids_limit: 128
@@ -1793,7 +1803,7 @@ services:
       interval: 60s
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 120s
       start_interval: 2s
     mem_limit: 128m
     pids_limit: 128
@@ -1857,7 +1867,7 @@ services:
       interval: 60s
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 300s
       start_interval: 2s
     mem_limit: 1g
     pids_limit: 256
@@ -1997,7 +2007,7 @@ services:
       interval: 60s
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 180s
       start_interval: 2s
     mem_limit: 512m
     pids_limit: 256

@@ -21,7 +21,7 @@ unsealed voter; a standby forwards to the leader). */ -}}
   "memory" "512Mi" "nets" (list "portcullis") "egress" true
   "hashes" (list "config-vault" "secrets-vault-unseal" "secrets-vault-join-tls")
   "command" (list "/bin/sh" "/vault/portcullis/entrypoint.sh")
-  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:8200/v1/sys/health?standbyok=true&perfstandbyok=true&drsecondarycode=200&haunhealthycode=200&removedcode=200") "interval" 30 "timeout" 3 "retries" 3 "startPeriod" 60 "startInterval" 2)
+  "health" (dict "test" (list "wget" "-q" "-T" "2" "-O" "/dev/null" "http://127.0.0.1:8200/v1/sys/health?standbyok=true&perfstandbyok=true&drsecondarycode=200&haunhealthycode=200") "interval" 30 "timeout" 3 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "vault" "port" 8200) (dict "name" "cluster" "port" 8201) (dict "name" "join" "port" 8202))
   "env" (list
     (dict "name" "VAULT_ADDR" "value" "http://127.0.0.1:8200")

@@ -32,20 +32,86 @@ healthcheck), labelled with its component and its compose networks.
 {{- end }}
 
 {{/*
+portcullis.httpCheck <argv> — the httpGet of an exec-form HTTP healthcheck
+as JSON ({} = none; K17): `wget` with only -q, --spider, -O /dev/null|-,
+-T <n> and either -O or --spider, or `curl` with only -f/-s/-S/-L (combined
+or long), -o /dev/null|-, -m / --max-time <n> and a fail flag, then a URL
+http://127.0.0.1|localhost:<port>[/<printable path>] last. The probe sends
+the URL's host:port as Host. The Hub's translator (httpProbe) and
+tests/k8s_parity.py use the same rule.
+*/}}
+{{- define "portcullis.httpCheck" -}}
+{{- $a := . -}}{{- $n := len $a -}}
+{{- $st := dict "ok" false "bad" false "need" "" -}}
+{{- $url := "" -}}
+{{- if and (ge $n 2) (has (index $a 0) (list "wget" "curl")) -}}
+{{- $url = index $a (sub $n 1) -}}
+{{- $wget := eq (index $a 0) "wget" -}}
+{{- if not (regexMatch "^http://(127\\.0\\.0\\.1|localhost):[0-9]{1,5}(/[!-~]*)?$" $url) -}}{{- $_ := set $st "bad" true -}}{{- end -}}
+{{- range $x := slice $a 1 (sub $n 1) -}}
+{{- if eq $st.need "dest" -}}
+{{- if not (has $x (list "/dev/null" "-")) -}}{{- $_ := set $st "bad" true -}}{{- end -}}{{- $_ := set $st "need" "" -}}
+{{- else if eq $st.need "num" -}}
+{{- if not (regexMatch "^[0-9]{1,5}$" $x) -}}{{- $_ := set $st "bad" true -}}{{- end -}}{{- $_ := set $st "need" "" -}}
+{{- else if and $wget (eq $x "-q") -}}
+{{- else if and $wget (eq $x "--spider") -}}{{- $_ := set $st "ok" true -}}
+{{- else if and $wget (eq $x "-O") -}}{{- $_ := set $st "need" "dest" -}}{{- $_ := set $st "ok" true -}}
+{{- else if and (not $wget) (eq $x "-o") -}}{{- $_ := set $st "need" "dest" -}}
+{{- else if and $wget (eq $x "-T") -}}{{- $_ := set $st "need" "num" -}}
+{{- else if and (not $wget) (has $x (list "-m" "--max-time")) -}}{{- $_ := set $st "need" "num" -}}
+{{- else if and (not $wget) (regexMatch "^-[fsSL]+$" $x) -}}{{- if contains "f" $x -}}{{- $_ := set $st "ok" true -}}{{- end -}}
+{{- else if and (not $wget) (eq $x "--fail") -}}{{- $_ := set $st "ok" true -}}
+{{- else if and (not $wget) (has $x (list "--silent" "--show-error" "--location")) -}}
+{{- else -}}{{- $_ := set $st "bad" true -}}
+{{- end -}}
+{{- end -}}
+{{- if ne $st.need "" -}}{{- $_ := set $st "bad" true -}}{{- end -}}
+{{- else -}}{{- $_ := set $st "bad" true -}}
+{{- end -}}
+{{- $port := 0 -}}
+{{- if not $st.bad -}}{{- $port = atoi (regexReplaceAll "^http://[^:/]+:([0-9]+).*$" $url "${1}") -}}{{- end -}}
+{{- if and $st.ok (not $st.bad) (ge $port 1) (le $port 65535) -}}
+{{- $path := regexReplaceAll "^http://[^/]+" $url "" | default "/" -}}
+{{- dict "path" $path "port" $port "host" (regexReplaceAll "^http://([^/]+).*$" $url "${1}") | toJson -}}
+{{- else -}}{}{{- end -}}
+{{- end }}
+
+{{/* portcullis.probeHandler <argv> — httpGet (portcullis.httpCheck) or exec. */}}
+{{- define "portcullis.probeHandler" -}}
+{{- $get := include "portcullis.httpCheck" . | fromJson -}}
+{{- if $get.port }}
+httpGet:
+  path: {{ $get.path | quote }}
+  port: {{ $get.port }}
+  scheme: HTTP
+  httpHeaders:
+    - name: Host
+      value: {{ $get.host | quote }}
+{{- else }}
+exec:
+  command: {{ toJson . }}
+{{- end }}
+{{- end }}
+
+{{/*
 portcullis.probes <healthcheck dict> — compose healthcheck → probes (Task 4's
-mapping, K17): readiness = the exec, periodSeconds = interval, timeoutSeconds
-= timeout, failureThreshold = retries; liveness the same with failureThreshold
-× 2; start_period → a startupProbe (periodSeconds = start_interval, else
-interval; failureThreshold = ceil(start_period / period) + ceil(retries ×
+mapping, K17): the handler is an httpGet for an exec-form HTTP check
+(portcullis.httpCheck: no exec per probe), else the exec; readiness every
+min(interval, 10) s (the compose intervals are for a docker exec per
+check; kubelet keeps the fast cadence), timeoutSeconds = timeout,
+failureThreshold = retries; liveness the same with failureThreshold × 2;
+start_period → a startupProbe (periodSeconds = start_interval, else that
+period; failureThreshold = ceil(start_period / period) + ceil(retries ×
 interval / period): the start period plus the retries' time, as Docker
 counts it). Never initialDelaySeconds. A CMD-SHELL test runs as ["sh",
-"-c", <string>]. The Hub's translator and tests/k8s_parity.py use the same
-mapping.
+"-c", <string>] (always an exec). The Hub's translator and
+tests/k8s_parity.py use the same mapping.
 */}}
 {{- define "portcullis.probes" -}}
 {{- $h := . -}}
 {{- $cmd := $h.test -}}
 {{- $iv := int $h.interval -}}{{- $to := int $h.timeout -}}{{- $re := int $h.retries -}}
+{{- $p := min $iv 10 -}}
 readinessProbe:
   {{- /* readyGet {path, port}: readiness is that httpGet instead of the
   test (the HA Traefik: Task 31 fix round 1, M3); liveness and startup stay
@@ -64,35 +130,41 @@ readinessProbe:
     path: {{ $h.readyGet.path }}
     port: {{ $h.readyGet.port }}
   periodSeconds: 2
-  {{- else }}
+  {{- else if $h.serving }}
+  {{- /* every 5 s, as before start_interval (Vault's old interval): a new
+  active voter joins the Service within seconds of a failover. */}}
   exec:
-    command: {{ toJson ($h.serving | default $cmd) }}
-  periodSeconds: {{ $iv }}
+    command: {{ toJson $h.serving }}
+  periodSeconds: 5
+  {{- else }}
+  {{- include "portcullis.probeHandler" $cmd | nindent 2 }}
+  periodSeconds: {{ $p }}
   {{- end }}
   {{- if not $h.ready }}
   timeoutSeconds: {{ $to }}
   failureThreshold: {{ $re }}
   {{- end }}
 {{- /* serving [argv] + liveGrace (seconds): readiness and liveness are that
-exec instead of the test, liveness every 10 s for liveGrace (the HA Vault
-voter's vault/serving.sh: Task 31 fix round 2); startup stays the test. */}}
+exec instead of the test, readiness every 5 s, liveness every 10 s for
+liveGrace (the HA Vault voter's vault/serving.sh: Task 31 fix round 2);
+startup stays the test. */}}
 livenessProbe:
-  exec:
-    command: {{ toJson ($h.serving | default $cmd) }}
   {{- if $h.serving }}
+  exec:
+    command: {{ toJson $h.serving }}
   periodSeconds: 10
   timeoutSeconds: {{ $to }}
   failureThreshold: {{ div (int (required "health.liveGrace is required with health.serving" $h.liveGrace)) 10 }}
   {{- else }}
-  periodSeconds: {{ $iv }}
+  {{- include "portcullis.probeHandler" $cmd | nindent 2 }}
+  periodSeconds: {{ $p }}
   timeoutSeconds: {{ $to }}
   failureThreshold: {{ mul $re 2 }}
   {{- end }}
 {{- if $h.startPeriod }}
-{{- $si := int ($h.startInterval | default $iv) }}
+{{- $si := int ($h.startInterval | default $p) }}
 startupProbe:
-  exec:
-    command: {{ toJson $cmd }}
+  {{- include "portcullis.probeHandler" $cmd | nindent 2 }}
   periodSeconds: {{ $si }}
   timeoutSeconds: {{ $to }}
   failureThreshold: {{ add (div (add (int $h.startPeriod) (sub $si 1)) $si) (div (add (mul $re $iv) (sub $si 1)) $si) }}
