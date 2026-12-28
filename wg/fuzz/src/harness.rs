@@ -189,7 +189,8 @@
 //! after them), through G-W1 `serve_conn` with the role's options and
 //! redirect handler (Task 11). Checked: every answer's status is one the
 //! server may give (500 only for the test-hooks panic Host); a 308 has
-//! one `Location` = `https://` + a non-empty host, no body and
+//! one `Location` = `https://` + a non-empty host the client sent (its
+//! port dropped), then the end, `?` or one `/` (never `//`), no body and
 //! `Content-Length: 0`; the handler's 400 is `no host\n` as text/plain
 //! with nosniff; nothing follows an answer with `Connection: close`; no
 //! header line holds a CR.
@@ -499,6 +500,54 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
     rs
 }
 
+/// Every host the client's bytes could name: each line's `Host:` value
+/// (any case, SP / HT trimmed) and each request line's target host (the
+/// target parsed as Go's server does, and with `http://` before it, as
+/// for CONNECT). More than the server reads, never less.
+fn sent_hosts(input: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for line in input.split(|&c| c == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.len() >= 5 && line[..5].eq_ignore_ascii_case(b"host:") {
+            let v = &line[5..];
+            let a = v.iter().position(|&c| c != b' ' && c != b'\t');
+            let b = v.iter().rposition(|&c| c != b' ' && c != b'\t');
+            if let (Some(a), Some(b)) = (a, b) {
+                out.push(v[a..=b].to_vec());
+            }
+        }
+        let parts: Vec<&[u8]> = line.split(|&c| c == b' ').collect();
+        if parts.len() >= 3 {
+            let t = parts[1];
+            let mut http = b"http://".to_vec();
+            http.extend_from_slice(t);
+            for raw in [t, &http[..]] {
+                if let Ok(u) = wg::gocompat::url::parse_request_uri(raw) {
+                    if !u.host.is_empty() {
+                        out.push(u.host.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `auth` is the host `h` names: `h` itself, or `h` with its
+/// port dropped (`auth:port`, `[auth]:port`).
+fn host_of(h: &[u8], auth: &[u8]) -> bool {
+    if h == auth {
+        return true;
+    }
+    if let Some(after) = h.strip_prefix(auth) {
+        return after.first() == Some(&b':');
+    }
+    let mut b = b"[".to_vec();
+    b.extend_from_slice(auth);
+    b.extend_from_slice(b"]:");
+    h.starts_with(&b)
+}
+
 /// **people_http**: `sel` u8, then the bytes a client sends to the people
 /// role's :80 (the stream ends after them), through the role's server:
 /// G-W1 `serve_conn` with Go's people timeouts and the redirect handler
@@ -506,8 +555,10 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
 /// read size (0 = 4096). Checked: every answer is a status the server may
 /// give (500 only for the test-hooks panic Host); a 308 has exactly one
 /// `Location`, `https://` then a host that is neither empty nor starts a
-/// path (`/`, `?`), an authority (up to the first `/` or `?`) without
-/// `@`, `\`, space or a control byte, no body and `Content-Length: 0`;
+/// path (`/`, `?`), an authority (up to the first `/` or `?`) equal to a
+/// host the client sent (a Host value or a target's host, its port
+/// dropped) without `@`, `\`, space or a control byte, then the end, `?`
+/// or a path that doesn't start with `//`, no body and `Content-Length: 0`;
 /// the handler's 400 says `no host\n` as text/plain with nosniff; no
 /// answer follows one that closes the connection, and a closing answer
 /// without a length holds no `HTTP/1.` anywhere in its body.
@@ -567,23 +618,33 @@ pub fn people_http(data: &[u8]) {
                 let rest = loc[0]
                     .strip_prefix(b"https://")
                     .unwrap_or_else(|| panic!("Location {:?}", loc[0]));
-                assert!(
-                    matches!(rest.first(), Some(c) if *c != b'/' && *c != b'?'),
-                    "a redirect without a host: {:?}",
-                    loc[0]
-                );
-                // The authority (up to the first `/` or `?`): not empty,
-                // no userinfo, backslash, space or control byte.
-                let auth = rest
+                // The authority (up to the first `/` or `?`) is a host the
+                // client sent (a Host value or a request target's host),
+                // its port dropped, exactly; then the end, `?` or one `/`
+                // not followed by another (deny-side class
+                // `people-redirect-target`: never request-target bytes in
+                // the authority, never a `//` path).
+                let i = rest
                     .iter()
                     .position(|&c| c == b'/' || c == b'?')
-                    .map_or(rest, |i| &rest[..i]);
+                    .unwrap_or(rest.len());
+                let (auth, path) = rest.split_at(i);
+                assert!(!auth.is_empty(), "a redirect without a host: {:?}", loc[0]);
                 assert!(
-                    !auth.is_empty()
-                        && !auth
-                            .iter()
-                            .any(|&c| matches!(c, b'@' | b'\\' | b' ') || c < 0x20 || c == 0x7f),
+                    sent_hosts(r.0).iter().any(|h| host_of(h, auth)),
                     "a redirect to a bad authority: {:?}",
+                    loc[0]
+                );
+                assert!(
+                    !auth
+                        .iter()
+                        .any(|&c| matches!(c, b'@' | b'\\' | b' ') || c < 0x20 || c == 0x7f),
+                    "a redirect to a bad authority: {:?}",
+                    loc[0]
+                );
+                assert!(
+                    !path.starts_with(b"//"),
+                    "a redirect to a `//` path: {:?}",
                     loc[0]
                 );
                 assert!(body.is_empty(), "a 308 with a body");

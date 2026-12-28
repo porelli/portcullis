@@ -763,8 +763,11 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   any bytes) and refuses an empty host or one with `/`, `\`, `@` or a
   space (`no host`, 400); over the wire Go's server already refuses those
   characters as a malformed Host, so only the empty host reaches it
-  (`redirect_vectors`). All 135 cases byte-equal, same ends: no deny-side
-  class and no pin.
+  (`redirect_vectors`). The handler also refuses, with the same `no
+  host` 400, a target whose RequestURI doesn't start with exactly one
+  `/` (deny-side class `people-redirect-target`: Go put such target
+  bytes into the Location's authority). 129 of the 135 cases are
+  byte-equal with the same ends; the 6 others are that class's pins.
 - **Serve.** Listens 443, 80, 53/tcp, 53/udp in Go's order; a failure
   returns `people: listening on <port> failed` with the earlier listeners
   dropped (closed), the others free (`serve_vectors`). On ctx's end
@@ -2150,6 +2153,46 @@ Task 10 (the edge):
     the cap, and checks the people server after the release from a ninth
     device that carried no load (the loaded devices' closing sockets
     count until freed).
+- **`people-redirect-target`** (fuzz finding, CI run 52174520776
+  `wg-fuzz` `people_http`; ruling by main 2026-12-27).
+  - *Input:* a request to the people role's :80 with a valid Host whose
+    target's RequestURI doesn't start with exactly one `/`: an opaque
+    absolute-form target (`http:a@b`, `mailto:a@b`, `http:opaque`,
+    `http:.evil.example/`), the asterisk form `*` outside `OPTIONS`, or
+    a path starting with `//` (`//evil.example/`, `///x`).
+  - *Go:* `RedirectHandler` answered 308 to `"https://" + host +
+    r.URL.RequestURI()`, so the target's bytes joined the Location's
+    authority: `https://app.example.orga@b` (userinfo: an open redirect
+    to `b`), `https://app.example.orgopaque` / `https://app.example.org*`
+    (an extended host name; `http:.evil.example/` gives
+    `https://<host>.evil.example/`), or made a `//` path
+    (`https://app.example.org//evil.example/`). The fuzz crash was
+    `GET http:@@@…//a…/abs?q` with `Host: x` →
+    `https://x@@@…`.
+  - *Rust:* `redirect_answer` refuses it with the handler's own 400 `no
+    host\n` (text/plain, nosniff, the connection kept open: Go's answer
+    to an empty Host) unless the RequestURI starts with `/` followed by
+    the end, `?` or a byte other than `/` (`origin_path`). Targets Go's
+    server refuses itself (`p`, `?x`, `@evil.example/x`, `\\evil`, an
+    empty target) keep Go's server 400; absolute-form targets with their
+    own authority (`target_abs*`: the URL's host replaces Host, as the
+    client could set Host itself) stay as recorded.
+  - *Why:* every redirect wg emits is `https://<validated host>` and a
+    path that starts with exactly one `/`, never an authority holding
+    request-target bytes or a scheme-relative-shaped path. Browsers
+    never send such targets to an origin server, so no browser request
+    changes.
+  - *Pinned:* `tests/vectors/accepted/people_redirect_target.json`, 6
+    cases of `people_redirect.json` (`target_star`,
+    `target_double_slash`, `target_triple_slash`, `target_opaque`,
+    `target_opaque_at`, `target_mailto`; the vector file is unchanged),
+    replayed by `tests/people.rs::redirect_vectors` (each pinned case
+    gives exactly the pinned Rust answer, Go's answer as pinned, every
+    other case Go's); `redirect_target_is_origin_safe` (the shapes above,
+    `http://other.example/x` and `/x?q`); the crash input in
+    `fuzz/regressions/people_http/`, and the fuzz check now requires the
+    Location's authority to be a host the client sent (port dropped)
+    followed by the end, `?` or a path not starting with `//`.
 
 Not tightened (controller ruling 2026-12-23, Go already refuses or the
 ruling says keep): two link.json peers whose keys decode to the same 32
@@ -3431,7 +3474,7 @@ harness needs is refused in an optimised build without them).
 | `agent_body` | `flags` u8 (bits 0–5: read size, 0 = 4096; bit 6: a second agent reads the same response; bit 7: a third agent failed), then an agent's raw response after the scrape's request, through `link::agent::gather::read_agent` (Task 16: `http1::read_agent_body` (identity only), `gather::parse_agent` with the caps) and `merge` | a read holds ≤ 2000 families, ≤ 20000 series and ≤ 128 labels a series; the merge starts with `wg_link_agent_scrape_ok`, one series per agent in order, 1 exactly for those read; every other family is `portcullis_agent_*`, not empty, sorted and unique; every series has exactly one `server` label, an agent that was read, labels sorted; no agent has more series in a family than it gave without a `server` label naming another (mutation check: the forged-series filter removed → "2 series of a, it gave 1" on a seed); every merged series' labels other than `server` are exactly a label set its agent gave in that family; a family's merged type is the first type any agent read gave it (fix round 1) |
 | `edge_inbound` | a selector (the listener's provider, a wrong port or gateway, four clocks, no document at either read) and the bytes a gateway sends, through `serve_gateway`'s checks in its order (`edge::hooks::gateway_bytes` calls `serve_gateway`'s own stage functions, `gateway_stage` → the PROXY header through the same 4096-byte reader → `header_stage` → `ingress_of` → the second document → `admit`; only the socket plumbing — the caps, the header timeout, the reject's close — stays outside) against a fixed document of two hook providers | an admission is exactly one of the document's devices of the listener's own provider, unexpired, at a clock where the document is valid and the provider fresh, with that device's id and user and the listener's port and gateway as its ingress (written independently of `admit`); nothing passes the gateway stage with a wrong port, gateway or no document, and nothing is read before it; every reject is a reason of its stage; the reader takes at most 4096 bytes and what it buffered past the header is the stream's next bytes |
 | `link_connect` | a selector (control or data path; the live and applied documents: both, no live, live without w3, none applied) and up to 4096 bytes a client sends on one connection, through gocompat's `serve_conn` and link's real handler (`Link::handler`) over a fake stack whose dials reach in-memory recording agents, against a fixed document (w1 ready, w2 enrolling, w3 ready; relays gitea and gitea-b on w1, app on w3) | a 200 only for a request starting `CONNECT ` with both documents present, exactly one dial; a control dial only to a listed peer's :7443 (never w3 when the live document lacks it); a data dial only to the relay's server's :7000, the agent's first line exactly the preamble `{"instance","service","port"}` with `I.S.relay:P` and `Bearer <I's token>` in the input and a service matching Go's `serviceRe` (written independently); every byte an agent got past the preamble is a suffix of the input (the hijack's buffered bytes, then the rest, in order); nothing but a preamble without a 200; no stream left once the connection is done |
-| `people_http` | `sel` u8 (bits 0–5: read size, 0 = 4096), then the bytes a client sends to the people role's :80 (the stream ends after them), through G-W1 `serve_conn` with `people::http_options()` (ReadHeaderTimeout 10 s, IdleTimeout 30 s) and `people::redirect_handler` on an in-memory stream | every answer's status is one the server may give (100, 200 for `OPTIONS *` with no body, 308, 400, 417, 431, 501, 505; 500 only with the test-hooks panic Host in the input); a 308 has one `Location` = `https://` + a host that is not empty (not `/` or `?` next), its authority (up to the first `/` or `?`) without `@`, `\`, space or a control byte, no body, `Content-Length` 0 or none (HEAD); the handler's 400 is `no host\n` as text/plain with nosniff; nothing follows an answer with `Connection: close`, and such an answer without a length has no `HTTP/1.` anywhere in its body (Go's closing bodies are fixed texts without a trailing CRLF, so a response after one would follow it directly); no header line holds a CR; an ended in-memory connection never waits (5 s bound) |
+| `people_http` | `sel` u8 (bits 0–5: read size, 0 = 4096), then the bytes a client sends to the people role's :80 (the stream ends after them), through G-W1 `serve_conn` with `people::http_options()` (ReadHeaderTimeout 10 s, IdleTimeout 30 s) and `people::redirect_handler` on an in-memory stream | every answer's status is one the server may give (100, 200 for `OPTIONS *` with no body, 308, 400, 417, 431, 501, 505; 500 only with the test-hooks panic Host in the input); a 308 has one `Location` = `https://` + a host that is not empty (not `/` or `?` next), its authority (up to the first `/` or `?`) a host the client sent (a Host value or a request target's host, its port dropped) without `@`, `\`, space or a control byte, followed by the end, `?` or a path not starting with `//` (class `people-redirect-target`), no body, `Content-Length` 0 or none (HEAD); the handler's 400 is `no host\n` as text/plain with nosniff; nothing follows an answer with `Connection: close`, and such an answer without a length has no `HTTP/1.` anywhere in its body (Go's closing bodies are fixed texts without a trailing CRLF, so a response after one would follow it directly); no header line holds a CR; an ended in-memory connection never waits (5 s bound) |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
