@@ -637,17 +637,39 @@ def pin_fits(pin, spec, g, r, step_input=None):
         if not str(y.get("decision", "")).startswith("deny:"):
             return "Rust's line isn't a deny"
         free = ACCESS_FIELDS_DENY | named
+        if pin["class"] == "R5" and protocol_stage_line(y):
+            free = free | PROTOCOL_STAGE_EMPTY
         if {k: v for k, v in x.items() if k not in free} != {k: v for k, v in y.items() if k not in free}:
             return "access lines differ outside decision / upstream_status / duration"
     # The answer may differ in its status, body and content headers only
     # (round 2): a refusal's other headers (Mcp-Session-Id, Retry-After,
-    # WWW-Authenticate, ...) must be Go's.
-    if not_content(g.get("headers")) != not_content(r.get("headers")):
+    # WWW-Authenticate, ...) must be Go's. Round 3: where the pin says Go
+    # allows, Go's answer is a success (a session id, SSE framing) no
+    # refusal carries, so Rust's other headers must be among Go's.
+    gh, rh = not_content(g.get("headers")), not_content(r.get("headers"))
+    if ga:
+        left = list(gh)
+        for h in rh:
+            if h not in left:
+                return "an answer header other than Content-* that Go's answer lacks: %s" % h[0]
+            left.remove(h)
+    elif gh != rh:
         return "an answer header other than Content-* differs"
     for k in diff_fields(g, r):
         if k not in ANSWER_FIELDS | {"backend", "access"}:
             return "%s differs, which no pin may accept" % k
     return None
+
+
+# Round 3 (the controller's ruling on CI 52221456333 decoy_initialize):
+# Go's CheckProtocol refuses before parseCall (main.go:331-339), so its
+# deny:protocol line has these three empty; Rust's R5 refusals are in its
+# CheckProtocol port and write the same shape. Only for R5-class pins.
+PROTOCOL_STAGE_EMPTY = frozenset({"method", "tool", "args_sha256"})
+
+
+def protocol_stage_line(ln):
+    return ln.get("decision") == "deny:protocol" and all(ln.get(k) == "" for k in PROTOCOL_STAGE_EMPTY)
 
 
 def not_content(headers):

@@ -539,6 +539,58 @@ class Units(unittest.TestCase):
         self.assertEqual({n for _, n in marked} & {"gate_disabled", "gate_alice_removed"},
                          {"gate_disabled", "gate_alice_removed"})
 
+    def test_r5_protocol_stage_line(self):
+        """Round 3 (CI 52221456333 decoy_initialize, the controller's
+        ruling): an R5 pin accepts Rust's CheckProtocol-stage line (method,
+        tool and args_sha256 empty, deny:protocol), as Go writes for its own
+        CheckProtocol refusals; nothing else is loosened."""
+        from scenarios import protocol
+        pins = compare.load_pins()
+        spec = {"file": "protocol_r5_initialize_protocolversion.json", "class": "R5", "go_allows": True,
+                "input_path": "request.body"}
+
+        def line(**kw):
+            v = {"time": "<time>", "user": "alice", "client": "portcullis-ai-claude-code",
+                 "resource": "https://gitea.example.com/mcp", "instance": "gitea", "companion": "gitea",
+                 "via": "direct", "method": "initialize", "tool": "", "args_sha256": "", "decision": "allow",
+                 "upstream_status": 0, "duration_ms": "<1s"}
+            v.update(kw)
+            return json.dumps(v, separators=(",", ":"))
+        msg = "request params hold a key that differs from a checked field only in letter case"
+        go = {"status_line": "HTTP/1.1 200 OK",
+              "headers": [["Cache-Control", "no-cache, no-transform"], ["Connection", "keep-alive"],
+                          ["Content-Type", "text/event-stream"], ["Mcp-Session-Id", "<sid1>"],
+                          ["X-Accel-Buffering", "no"], ["Transfer-Encoding", "chunked"]],
+              "body": 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{}}\n\n', "end": "closed",
+              "_events": ['{"jsonrpc":"2.0","id":1,"result":{}}'], "backend": [], "access": [line()], "stderr": []}
+
+        def rust(**kw):
+            hs = kw.pop("headers", [["Content-Type", "application/json"], ["Content-Length", "<body length>"]])
+            return {"status_line": "HTTP/1.1 400 Bad Request", "headers": hs,
+                    "body": '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"%s"}}' % msg,
+                    "end": "closed", "_events": [], "backend": [], "stderr": [],
+                    "access": [line(method="", decision="deny:protocol", **kw)]}
+        pin = pins[spec["file"]]
+        raw = b"POST /mcp HTTP/1.1\r\nHost: gitea.example.com\r\n\r\n" + protocol.DECOY
+        self.assertIsNone(compare.pin_fits(pin, spec, go, rust(), raw))
+        step = {"pin": spec, "input": raw}
+        self.assertEqual(compare.classify(step, go, rust(), pins)[0], "accepted:" + spec["file"])
+        bad = {
+            # (Go's own method, "initialize", isn't a difference at all.)
+            "another method logged": dict(rust(), access=[line(method="tools/list", decision="deny:protocol")]),
+            "another user": rust(user="bob"),
+            "another resource": rust(resource="https://grafana.example.com/mcp"),
+            "a tool logged": rust(tool="x"),
+            "another decision": dict(rust(), access=[line(method="", decision="deny:busy")]),
+            "a header Go's answer lacks": rust(headers=[["Content-Type", "application/json"],
+                                                         ["Set-Cookie", "a=1"]]),
+        }
+        for why, r in bad.items():
+            self.assertIsNotNone(compare.pin_fits(pin, spec, go, r, raw), why)
+        # A non-R5 pin with the same content: the empty method is a mismatch.
+        other = dict(pin, **{"class": "R8"})
+        self.assertIn("access lines differ", compare.pin_fits(other, dict(spec, **{"class": "R8"}), go, rust(), raw))
+
     def test_fake_server_peer_gone_quiet(self):
         """Round 3: a peer's reset is counted without a traceback; any other
         handler error keeps socketserver's."""
