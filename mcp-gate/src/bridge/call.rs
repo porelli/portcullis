@@ -181,7 +181,7 @@ impl Bridge {
         ctx: &server::Ctx,
         ev: &mut Event,
         req: &Request,
-        r: &Resource,
+        r: &Arc<Resource>,
         l: &Link,
         cs: &ClientSession,
         mut p: CallP,
@@ -267,7 +267,7 @@ impl Bridge {
                     Call {
                         user: ev.user.clone(),
                         client: ev.client.clone(),
-                        resource: r.clone(),
+                        resource: Arc::clone(r),
                         tool: p.name.clone(),
                         args: p.args.clone(),
                         reason,

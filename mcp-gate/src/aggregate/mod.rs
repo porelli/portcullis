@@ -597,7 +597,7 @@ impl Aggregate {
                     return Err("off");
                 }
                 refresh::Upstream {
-                    res: r.r.clone(),
+                    res: r.shared(),
                     prefix: r.instance.clone(),
                     people: false,
                 }
@@ -607,7 +607,7 @@ impl Aggregate {
                     return Err("off");
                 }
                 refresh::Upstream {
-                    res: r.r.clone(),
+                    res: r.shared(),
                     prefix: PORTCULLIS_PREFIX.to_string(),
                     people: true,
                 }

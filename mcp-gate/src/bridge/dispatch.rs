@@ -176,7 +176,7 @@ impl Bridge {
         ev: &mut Event,
         method: &str,
         req: &Request,
-        r: &Resource,
+        r: &Arc<Resource>,
         l: &Link,
         cs: &ClientSession,
         call: Option<CallP>,

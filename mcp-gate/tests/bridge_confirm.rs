@@ -720,7 +720,7 @@ fn person_answers_never_in_debug() {
     let c = Call {
         user: "alice".to_string(),
         client: "c".to_string(),
-        resource: sn.resource("gitea.example.com", "/mcp").unwrap().r.clone(),
+        resource: sn.resource("gitea.example.com", "/mcp").unwrap().shared(),
         tool: "delete_repo".to_string(),
         args: mcp_gate::canon::arguments(br#"{"repo":"RDSECRET8-arg"}"#).unwrap(),
         reason: "confirm",

@@ -247,12 +247,12 @@ fn setup() -> (confirm::Gate, Arc<FakeHub>, Arc<Lim>, Call) {
     let c = Call {
         user: "alice".to_string(),
         client: "portcullis-ai-claude".to_string(),
-        resource: Resource {
+        resource: std::sync::Arc::new(Resource {
             url: "https://gitea.example.com/mcp".to_string(),
             label: "Gitea".to_string(),
             kind: "companion".to_string(),
             ..Resource::default()
-        },
+        }),
         tool: "delete_repo".to_string(),
         args: args(r#"{"repo":"x","b":1}"#),
         reason: "confirm",

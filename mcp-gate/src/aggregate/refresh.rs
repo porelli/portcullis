@@ -30,7 +30,8 @@ use crate::portcullis::PeopleError;
 /// `upstream`: one resource the person reaches through the aggregate.
 #[derive(Clone, Debug)]
 pub(crate) struct Upstream {
-    pub(crate) res: Resource,
+    /// The snapshot's own resource, shared (never a copy of its roster).
+    pub(crate) res: Arc<Resource>,
     pub(crate) prefix: String,
     pub(crate) people: bool,
 }

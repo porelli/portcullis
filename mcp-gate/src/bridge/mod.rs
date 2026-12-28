@@ -98,7 +98,9 @@ impl Event {
 pub struct Call {
     pub user: String,
     pub client: String,
-    pub resource: Resource,
+    /// The snapshot's own resource, shared for as long as the
+    /// confirmation is pending (never a copy of its roster).
+    pub resource: std::sync::Arc<Resource>,
     pub tool: String,
     pub args: CanonArgs,
     /// "confirm" (a confirm pattern) or "destructive" (the annotation).

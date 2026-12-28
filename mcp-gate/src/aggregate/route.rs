@@ -134,16 +134,18 @@ impl Aggregate {
         let admitted = {
             let sn = self.snapshot();
             let cur = by_url(sn.as_ref(), &t.url);
-            let res = cur.as_ref().map(|r| r.r.clone());
+            let res = cur.as_ref().map(|r| r.shared());
             self.admit(cur, &e.key).map_err(|reason| (reason, res))
         };
         let u: Upstream = match admitted {
             Ok(u) => u,
             Err((reason, res)) => {
-                let res = res.unwrap_or_else(|| Resource {
-                    url: t.url.clone(),
-                    label: "this app".to_string(),
-                    ..Resource::default()
+                let res = res.unwrap_or_else(|| {
+                    Arc::new(Resource {
+                        url: t.url.clone(),
+                        label: "this app".to_string(),
+                        ..Resource::default()
+                    })
                 });
                 let tool = tool_of(method, &t.name);
                 let d = format!("deny:{reason}");
