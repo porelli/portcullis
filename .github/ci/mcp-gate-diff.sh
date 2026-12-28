@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ci.yml jobs mcp-gate-diff-images / mcp-gate-diff / mcp-gate-diff-merge:
+# ci.yml jobs mcp-gate-diff-images / mcp-gate-diff (the groups) /
+# mcp-gate-diff-perf (`run perf`) / mcp-gate-diff-merge:
 # the mcp-gate Rust port's live differential harness (tests/mcp_gate_diff,
 # spec "3. The live differential harness", proof bar B), while the Go gate
 # exists. Run from the workspace root.
@@ -91,7 +92,7 @@ case "${1:-}" in
     dir="${2:?usage: mcp-gate-diff.sh merge <dir>}"
     mapfile -t reports < <(find "$dir" -name 'report-*.json' | sort)
     [ "${#reports[@]}" -gt 0 ] || { echo "::error::no mcp-gate-diff report found under $dir"; exit 1; }
-    # The perf leg's report is required: a missing one fails the merge.
+    # The perf job's report is required: a missing one fails the merge.
     perf="$(find "$dir" -name perf.json | sort | head -n 1)"
     # Every group's export merged into one (written only on a pass).
     exports=()
