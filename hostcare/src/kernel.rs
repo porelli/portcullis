@@ -433,8 +433,11 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
 // 4. no `.*` before a fixed prefix of more than 16 bytes, so a comm can't
 //    reach any later text; the OOM summary's markers must each be there
 //    once;
-// 5. a netfilter log line (`IN=… OUT=` anywhere: its rule's prefix is free
-//    text at any level, facility 0) is never classified;
+// 5. a netfilter log line (its rule's prefix is free text at any level,
+//    facility 0) is never classified, recognised only in its structural
+//    position ([`NF_LOG`]) and only on the kernel's own text ([`Nf`],
+//    ruling C21): the comm-led lines and the two OOM lines, exact to their
+//    end, always win; ext4 errors are checked before their " comm ";
 // 6. a container id only from this host's configured engine's exact memcg
 //    path, the rootless one bound to the operator's uid ([`Engine`], ruling
 //    C20);
@@ -443,8 +446,12 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
 //
 // Residuals: a holder of CAP_NET_ADMIN in the host network namespace (or
 // any, with `net.netfilter.nf_log_all_netns=1`) writes kernel lines with a
-// chosen prefix; they always carry `IN=… OUT=` (rule 5), so the remaining
-// cost is noise, not a forged category. Another kernel source that prints
+// chosen prefix. They carry netfilter's tail (rule 5), so the cost is
+// noise, except where C21 lets process text win: a prefix shaped like a
+// segfault / `traps:` line counts as one (a note), and one shaped like an
+// ext4 error up to and including its " comm " field counts as that error
+// (no structure tells it from a real line whose path holds the tail).
+// Hiding is never possible: process text can't hide its own line. Another kernel source that prints
 // user text at a line's start would need its own rule. The rootless
 // operator's own processes can name any id in their own tree (they are the
 // operator); the Hub maps ids to its instances.
@@ -474,9 +481,30 @@ struct Pattern {
     max_priority: u8,
     /// The `_KERNEL_SUBSYSTEM` it must carry (dev_printk lines).
     subsystem: Option<&'static str>,
+    /// Where a netfilter log line's shape refuses a match.
+    nf: Nf,
 }
 
-type Spec = (KernelCategory, &'static str, Name, u8, Option<&'static str>);
+/// Where [`NF_LOG`] is checked on a matched line (ruling C21).
+#[derive(Clone, Copy)]
+enum Nf {
+    /// Never: a comm-led line, or one exact to its end (the OOM lines).
+    Wins,
+    /// The whole message (no process text in it).
+    Line,
+    /// The text before the first " comm " (ext4: the process's comm and
+    /// path follow it).
+    BeforeComm,
+}
+
+type Spec = (
+    KernelCategory,
+    &'static str,
+    Name,
+    u8,
+    Option<&'static str>,
+    Nf,
+);
 
 // Priorities: 0 emerg, 1 alert, 2 crit, 3 err, 4 warning, 6 info. Source
 // references are to upstream Linux (6.1 – 6.18 unless noted).
@@ -492,6 +520,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             6,
             None,
+            Nf::Wins,
         ),
         // arch/x86/kernel/traps.c show_signal(): pr_info("%s[%d] %s%s
         // ip:%lx sp:%lx error:%lx"), pr_fmt "traps: ".
@@ -501,6 +530,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             6,
             None,
+            Nf::Wins,
         ),
         // block/blk-mq.c blk_print_req_error(): printk_ratelimited(KERN_ERR
         // "%s error, dev %s, sector %llu op 0x%x:(%s) …"); 5.x:
@@ -511,6 +541,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             3,
             None,
+            Nf::Line,
         ),
         // fs/buffer.c buffer_io_error(): printk_ratelimited(KERN_ERR
         // "Buffer I/O error on dev %pg, logical block %llu%s").
@@ -520,6 +551,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             3,
             None,
+            Nf::Line,
         ),
         // drivers/nvme/host/core.c nvme_log_error(): pr_err_ratelimited("%s:
         // %s(0x%x) @ LBA %llu, %u blocks, %s (sct 0x%x / sc 0x%x) %s%s").
@@ -529,6 +561,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             3,
             None,
+            Nf::Line,
         ),
         // drivers/nvme/host/pci.c nvme_timeout(): dev_warn(dev->ctrl.device,
         // "I/O %d QID %d timeout, aborting") (6.1), later "I/O tag %d (%04x)
@@ -541,6 +574,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             4,
             Some("nvme"),
+            Nf::Line,
         ),
         // drivers/nvme/host/pci.c nvme_timeout(): dev_warn(…, "controller is
         // down; will reset: CSTS=0x%x, PCI_STATUS=0x%hx").
@@ -550,6 +584,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             4,
             Some("nvme"),
+            Nf::Line,
         ),
         // drivers/ata/libata-eh.c ata_eh_link_report(): ata_dev_err() /
         // ata_link_err() "exception Emask 0x%x SAct 0x%x SErr 0x%x action
@@ -562,6 +597,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             3,
             None,
+            Nf::Line,
         ),
         // fs/ext4/super.c ext4_handle_error(): ext4_msg(sb, KERN_CRIT,
         // "Remounting filesystem read-only").
@@ -571,15 +607,20 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             2,
             None,
+            Nf::Line,
         ),
         // fs/ext4/super.c __ext4_error(): printk(KERN_CRIT "EXT4-fs error
-        // (device %s): %s:%d: …").
+        // (device %s): %s:%d: comm %s: %pV"); __ext4_error_inode() /
+        // __ext4_error_file() add "inode #%lu: [block %llu: ]" before the
+        // comm and "path %pd: " after it: the process's text starts at
+        // " comm ".
         (
             FsReadonly,
             r"^EXT4-fs error \(device ([^ )]+)\): [a-z0-9_]+:[0-9]+: ",
             Name::Group,
             2,
             None,
+            Nf::BeforeComm,
         ),
         // fs/xfs/xfs_error.c xfs_corruption_error() / xfs_verifier_error():
         // xfs_alert(mp, "Corruption detected. Unmount and run xfs_repair").
@@ -589,6 +630,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             1,
             None,
+            Nf::Line,
         ),
         // fs/xfs/xfs_fsops.c xfs_do_force_shutdown(): xfs_alert_tag(mp, tag,
         // "%s (0x%x) detected at %pS (%s:%d).  Shutting down filesystem."),
@@ -600,6 +642,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             1,
             None,
+            Nf::Line,
         ),
         // fs/btrfs/messages.c __btrfs_handle_fs_error(): pr_crit("BTRFS:
         // error (device %s%s) in %s:%d: errno=%d %s") (6.x adds ": state
@@ -610,6 +653,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             2,
             None,
+            Nf::Line,
         ),
         // The same function: btrfs_info(fs_info, "forced readonly").
         (
@@ -618,6 +662,7 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             6,
             None,
+            Nf::Line,
         ),
         // fs/fat/misc.c __fat_fs_error(): fat_msg(sb, KERN_ERR, "Filesystem
         // has been set read-only") (FAT, exFAT's "exFAT-fs").
@@ -627,27 +672,37 @@ const PATTERNS: &[Spec] = {
             Name::Group,
             3,
             None,
+            Nf::Line,
         ),
         // mm/oom_kill.c dump_oom_victim(): pr_info("oom-kill:constraint=%s,
-        // nodemask=%*pbl", …), pr_cont ",cpuset=…,mems_allowed=…",
-        // [",oom_memcg=…" | ",global_oom"], ",task_memcg=…,task=%s,pid=%d,
-        // uid=%d". The memcg comes from [`oom_memcg`].
+        // nodemask=%*pbl", …), kernel/cgroup/cpuset.c
+        // cpuset_print_current_mems_allowed() (CONFIG_CPUSETS) pr_cont
+        // ",cpuset=%s,mems_allowed=%*pbl", mm/memcontrol.c
+        // mem_cgroup_print_oom_context() [",oom_memcg=<path>" |
+        // ",global_oom"] ",task_memcg=<path>", then ",task=%s,pid=%d,uid=%d".
+        // Exact to the end, so it wins over the netfilter check (ruling
+        // C21). The memcg comes from [`oom_memcg`].
         (
             OomKill,
-            r"^oom-kill:constraint=CONSTRAINT_[A-Z]+,nodemask=[^,]*.*,task_memcg=/.*,task=(.{1,16}),pid=([0-9]+),uid=-?[0-9]+$",
+            r"^oom-kill:constraint=CONSTRAINT_[A-Z_]+,nodemask=(?:\(null\)|[0-9,-]*)(?:,cpuset=.*,mems_allowed=[0-9,-]*)?,(?:oom_memcg=/.*|global_oom),task_memcg=/.*,task=(.{1,16}),pid=([0-9]+),uid=-?[0-9]+$",
             Name::OomSummary,
             6,
             None,
+            Nf::Wins,
         ),
         // mm/oom_kill.c __oom_kill_process(): pr_err("%s: Killed process %d
-        // (%s) total-vm:%lukB, …"), message "Out of memory" / "Memory cgroup
-        // out of memory".
+        // (%s) total-vm:%lukB, anon-rss:%lukB, file-rss:%lukB,
+        // shmem-rss:%lukB, UID:%u pgtables:%lukB oom_score_adj:%hd"),
+        // message "Out of memory" / "Memory cgroup out of memory" (no
+        // pgtables before 5.10). Exact to the end, so it wins over the
+        // netfilter check (ruling C21).
         (
             OomKill,
-            r"^(?:Memory cgroup out of memory|Out of memory(?: \(oom_kill_allocating_task\))?): Killed process ([0-9]+) \((.{1,16})\) total-vm:",
+            r"^(?:Memory cgroup out of memory|Out of memory(?: \(oom_kill_allocating_task\))?): Killed process ([0-9]+) \((.{1,16})\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:[0-9]+(?: pgtables:[0-9]+kB)? oom_score_adj:-?[0-9]+$",
             Name::OomKilled,
             3,
             None,
+            Nf::Wins,
         ),
         // arch/x86/kernel/cpu/mce/core.c __print_mce(): pr_emerg(HW_ERR "CPU
         // %d: Machine Check%s: %Lx Bank %d: %016Lx"), pr_fmt "mce: ".
@@ -657,6 +712,7 @@ const PATTERNS: &[Spec] = {
             Name::Cpu,
             0,
             None,
+            Nf::Line,
         ),
         // The same file, mce_notify_irq(): pr_info(HW_ERR "Machine check
         // events logged").
@@ -666,6 +722,7 @@ const PATTERNS: &[Spec] = {
             Name::Fixed("mce"),
             6,
             None,
+            Nf::Line,
         ),
         // drivers/edac/edac_mc.c edac_raw_mc_handle_error(): edac_mc_printk(
         // mci, KERN_WARNING, "%d CE %s%son %s (…)") and KERN_EMERG for UE;
@@ -678,6 +735,7 @@ const PATTERNS: &[Spec] = {
             Name::Lower,
             4,
             None,
+            Nf::Line,
         ),
         // drivers/acpi/apei/ghes.c __ghes_print_estatus(): "%s{%u}" HW_ERR
         // "Hardware error from APEI Generic Hardware Error Source: %d" at
@@ -688,6 +746,7 @@ const PATTERNS: &[Spec] = {
             Name::Fixed("apei"),
             4,
             None,
+            Nf::Line,
         ),
     ]
 };
@@ -696,11 +755,22 @@ const PATTERNS: &[Spec] = {
 /// the process's own text.
 const COMM_LED: &str = r"^(?:traps: )?.{1,16}\[[0-9]+\]:? ";
 
-/// netfilter's log targets (net/netfilter/nf_log_syslog.c for ip / ip6 /
-/// arp / netdev / bridge, net/bridge/netfilter/ebt_log.c) print the
-/// rule's prefix (≤ 127 bytes, any level, facility 0) then always
-/// `IN=%s OUT=%s `: such a line is never one of ours.
-const NF_LOG: &str = r"IN=[^ ]* OUT=";
+/// A netfilter log line, in its structural position only (ruling C21):
+/// the rule's prefix (nftables / xt_LOG: `NF_LOG_PREFIXLEN` 128 with the
+/// NUL, so ≤ 127 bytes; ebt_log ≤ 29), any level, facility 0, then what
+/// the kernel prints next. net/netfilter/nf_log_syslog.c
+/// nf_log_dump_packet_common(): "%c%sIN=%s OUT=%s " (interface names ≤ 15
+/// bytes, no space), with bridge netfilter "PHYSIN=%s " / "PHYSOUT=%s ";
+/// dump_mac_header(): "MACSRC=%pM MACDST=%pM " [nf_log_dump_vlan()
+/// "VPROTO=%04x VID=%u "] "MACPROTO=%04x " or "MAC=" + ':'-joined hex +
+/// " "; dump_ipv6_mac_header()'s "TUNNEL=%pI4->%pI4 "; then
+/// dump_ipv4_packet() / dump_ipv6_packet() "SRC=%pI4|%pI6 DST=… " and
+/// "LEN=", dump_arp_packet() "ARP HTYPE=", "TRUNCATED" for a short header,
+/// or nothing (nf_log_unknown_packet() ends after the MAC). ebt_log.c
+/// ebt_log_packet(): "%c%s IN=%s OUT=%s MAC source = %pM …". A comm (≤ 15
+/// bytes) can't hold any of those tails but the bare end of line, and is
+/// never checked: [`Nf`].
+const NF_LOG: &str = r"^.{0,127}?IN=[^ ]{0,15} OUT=[^ ]{0,15}(?: |$)(?:PHYSIN=[^ ]{0,15} )?(?:PHYSOUT=[^ ]{0,15} )?(?:(?:MACSRC=[0-9a-f:]{17} MACDST=[0-9a-f:]{17} (?:VPROTO=[0-9a-f]{4} VID=[0-9]+ )?MACPROTO=[0-9a-f]{4}|MAC=[0-9a-f:]*)(?: |$))?(?:TUNNEL=[0-9.]+->[0-9.]+ )?(?:SRC=[0-9a-f.:]+ DST=[0-9a-f.:]+ LEN=|ARP HTYPE=|TRUNCATED|MAC source = |$)";
 
 struct Compiled {
     patterns: Vec<Pattern>,
@@ -765,13 +835,14 @@ fn compiled() -> Option<&'static Compiled> {
         let re = |s: &str| Regex::new(&format!("(?s-u){s}")).ok();
         let patterns = PATTERNS
             .iter()
-            .map(|(category, s, name, max_priority, subsystem)| {
+            .map(|(category, s, name, max_priority, subsystem, nf)| {
                 re(s).map(|re| Pattern {
                     category: *category,
                     re,
                     name: *name,
                     max_priority: *max_priority,
                     subsystem: *subsystem,
+                    nf: *nf,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -865,6 +936,14 @@ fn pid(b: Option<regex::bytes::Match<'_>>) -> Option<u64> {
     std::str::from_utf8(b?.as_bytes()).ok()?.parse().ok()
 }
 
+/// The text before the first " comm " (all of it without one).
+fn before_comm(b: &[u8]) -> &[u8] {
+    b.windows(6)
+        .position(|w| w == b" comm ")
+        .and_then(|i| b.get(..i))
+        .unwrap_or(b)
+}
+
 fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
     let c = compiled()?;
     // Kernel entries only (facility 0), with a priority.
@@ -873,10 +952,6 @@ fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
     }
     let priority = ev.priority?;
     let bytes = ev.message.as_slice();
-    // A netfilter log line, whatever its prefix says.
-    if c.nf_log.is_match(bytes) {
-        return None;
-    }
     let comm_led = c.comm_led.is_match(bytes);
     for p in &c.patterns {
         if comm_led && p.category != KernelCategory::Segfault {
@@ -895,6 +970,16 @@ fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
         let Some(caps) = p.re.captures(bytes) else {
             continue;
         };
+        // A netfilter log line shaped like this one (ruling C21), checked
+        // only on the kernel's own text.
+        let kernel_text = match p.nf {
+            Nf::Wins => None,
+            Nf::Line => Some(bytes),
+            Nf::BeforeComm => Some(before_comm(bytes)),
+        };
+        if kernel_text.is_some_and(|t| c.nf_log.is_match(t)) {
+            return None;
+        }
         let one = || caps.get(1).map(|m| m.as_bytes());
         let (subject, container, oom) = match p.name {
             Name::Group => (Subject::from_bytes(one()?), None, None),
@@ -937,7 +1022,8 @@ fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
 /// `None` for an entry no pattern knows: the message's shape, the
 /// priority the kernel logs that line with, `SYSLOG_FACILITY` 0 and, for
 /// the nvme controller lines, `_KERNEL_SUBSYSTEM` `nvme`; never a
-/// netfilter log line. The container id only from `engine`'s own cgroup
+/// netfilter log line (in its structural position, on the kernel's own
+/// text: ruling C21). The container id only from `engine`'s own cgroup
 /// shape.
 #[must_use]
 pub fn classify(
@@ -1299,7 +1385,7 @@ mod tests {
             &mut g,
             &[
                 event(a, &format!("oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg=/d,task_memcg=/system.slice/docker-{id}.scope,task=app,pid=7,uid=0")),
-                event(a, "Memory cgroup out of memory: Killed process 8 (app) total-vm:1kB"),
+                event(a, &killed("Memory cgroup out of memory", 8, "app")),
             ],
             now,
         );
@@ -1436,28 +1522,123 @@ mod tests {
 
     #[test]
     fn netfilter_log_lines_never_classify() {
-        // nftables `log prefix "<p>" level <any>`: the prefix, then
-        // always `IN=… OUT=…`, at the chosen priority, facility 0.
-        let nf = |prefix: &str| {
-            format!("{prefix}IN=eth0 OUT= MAC=52:54:00:12:34:56:52:54:00:65:43:21:08:00 SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 DF PROTO=TCP SPT=1 DPT=2 WINDOW=1 RES=0x00 SYN URGP=0")
-        };
-        for prefix in [
+        // The tails netfilter prints after the rule's prefix (synthetic
+        // values in the kernel's formats): nf_log_syslog.c ip / ip6 / arp,
+        // the bridge / netdev MAC decode (with a VLAN), netdev's unknown
+        // protocol, ebt_log.c.
+        let tails = [
+            "IN=eth0 OUT= MAC=52:54:00:12:34:56:52:54:00:65:43:21:08:00 SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 DF PROTO=TCP SPT=1 DPT=2 WINDOW=1 RES=0x00 SYN URGP=0",
+            "IN= OUT=eth0 SRC=2001:0db8:0000:0000:0000:0000:0000:0001 DST=2001:0db8:0000:0000:0000:0000:0000:0002 LEN=80 TC=0 HOPLIMIT=64 FLOWLBL=0 PROTO=UDP SPT=1 DPT=2 LEN=40",
+            "IN=eth0 OUT= ARP HTYPE=1 PTYPE=0x0800 OPCODE=1 MACSRC=52:54:00:12:34:56 IPSRC=192.0.2.1 MACDST=00:00:00:00:00:00 IPDST=192.0.2.2",
+            "IN=br0 OUT=br0 PHYSIN=veth1 PHYSOUT=veth2 MACSRC=52:54:00:12:34:56 MACDST=52:54:00:65:43:21 VPROTO=8100 VID=7 MACPROTO=0800 SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 PROTO=ICMP TYPE=8 CODE=0 ID=1 SEQ=1",
+            "IN=eth0 OUT= MACSRC=52:54:00:12:34:56 MACDST=01:80:c2:00:00:0e MACPROTO=88cc ",
+            "IN=eth0 OUT= MAC= ",
+            "IN=eth0 OUT= TRUNCATED",
+        ];
+        // The round-2 forgeries: a rule prefix (≤ 127 bytes) shaped like
+        // one of our lines.
+        let prefixes = [
+            "",
+            "nft-drop: ",
             "I/O error, dev sda, sector 1 op 0x0:",
+            "Buffer I/O error on dev sda1, logical block 1, ",
             "EXT4-fs error (device sda): a:1: ",
             "ata1: failed command: R",
+            "ata1.00: exception Emask 0x0 SAct ",
+            "BTRFS: error (device sda) in f:1: errno=-5 ",
             "Out of memory: Killed process 1 (x) total-vm:",
+            "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),global_oom,task_memcg=/x,task=a,pid=1,uid=0 ",
             "EDAC MC0: 1 CE x on y (z) ",
             "mce: [Hardware Error]: Machine check events logged ",
             "XFS (sda): Corruption detected. Unmount and run xfs_repair ",
-            "python3[1]: segfault at 0 ip ",
-        ] {
-            for p in 0..=7 {
-                assert!(classify(&line(p, &nf(prefix))).is_none(), "{p} {prefix}");
+        ];
+        for prefix in prefixes {
+            assert!(prefix.len() <= 127);
+            for tail in tails {
+                let m = format!("{prefix}{tail}");
+                for p in 0..=7 {
+                    assert!(classify(&line(p, &m)).is_none(), "{p} {m}");
+                }
             }
-            // ebt_log / arp / bridge forms too: `IN=… OUT=` anywhere.
-            let ebt = format!("{prefix} IN=br0 OUT=br0 MAC source = 52:54:00:12:34:56");
-            assert!(classify(&line(0, &ebt)).is_none(), "{prefix}");
+            // ebt_log: "%s IN=%s OUT=%s MAC source = %pM MAC dest = %pM
+            // proto = 0x%04x" (its prefix ≤ 29 bytes, but any is refused).
+            let ebt = format!("{prefix} IN=veth1 OUT=veth2 MAC source = 52:54:00:12:34:56 MAC dest = 52:54:00:65:43:21 proto = 0x0800");
+            assert!(classify(&line(0, &ebt)).is_none(), "{ebt}");
         }
+        // Only in its structural position: `IN=` within the first 128
+        // bytes, then netfilter's own fields. Past that, or with other
+        // text after `OUT=`, the line is ours.
+        let far = format!(
+            "I/O error, dev sda, sector 1 op 0x0:(READ) {}{}",
+            "x".repeat(100),
+            tails[0]
+        );
+        assert_eq!(classify(&line(3, &far)).unwrap().0, IoError);
+        let loose = "I/O error, dev sda, sector 1 op 0x0:(READ) IN= OUT= SRC=1 DST=2";
+        assert_eq!(classify(&line(3, loose)).unwrap().0, IoError);
+        // A comm-led prefix always wins (ruling C21): a forged segfault is
+        // the accepted cost (a note), never a hidden one.
+        let seg = format!("python3[1]: segfault at 0 ip {}", tails[0]);
+        assert_eq!(classify(&line(6, &seg)).unwrap().0, Segfault);
+    }
+
+    /// A "Killed process" line in the kernel's exact format.
+    fn killed(head: &str, pid: u32, comm: &str) -> String {
+        format!("{head}: Killed process {pid} ({comm}) total-vm:1048576kB, anon-rss:524288kB, file-rss:0kB, shmem-rss:0kB, UID:999 pgtables:1232kB oom_score_adj:0")
+    }
+
+    #[test]
+    fn process_text_never_hides_a_line() {
+        // Ruling C21: a comm, basename, task or cgroup name that looks like
+        // netfilter's `IN= OUT=` never hides the process's own line.
+        let cases: &[(u8, &str, KernelCategory, &str)] = &[
+            (6, "IN= OUT=[42]: segfault at 0 ip 00007f0000001000 sp 00007ffc00000000 error 4 in x[7f0000000000+1000]", Segfault, "IN= OUT="),
+            (6, "traps: IN= OUT=[42] general protection fault ip:7f0000001000 sp:7ffc00000000 error:0 in x[7f0000000000+1000]", Segfault, "IN= OUT="),
+            (6, "python3[42]: segfault at 0 ip 00007f0000001000 sp 00007ffc00000000 error 4 in IN= OUT= SRC=1 DST=2[7f0000000000+1000]", Segfault, "python3"),
+            (6, "python3[42]: segfault at 0 ip 00007f0000001000 sp 00007ffc00000000 error 4 in IN=eth0 OUT= SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00[7f0000000000+1000]", Segfault, "python3"),
+            (2, "EXT4-fs error (device sda1): ext4_lookup:1855: inode #2: comm IN= OUT=: deleted inode referenced: 12", FsReadonly, "sda1"),
+            (2, "EXT4-fs error (device sda1): ext4_readdir:253: inode #2: block 9: comm ls: path /home/IN=eth0 OUT= SRC=192.0.2.1 DST=192.0.2.2 LEN=60: bad entry in directory", FsReadonly, "sda1"),
+        ];
+        for (p, m, cat, subject) in cases {
+            let (c, s, _) = classify(&line(*p, m)).unwrap_or_else(|| panic!("{m}"));
+            assert_eq!((c, s.as_str()), (*cat, *subject), "{m}");
+        }
+        let (c, s, _) = classify(&line(3, &killed("Out of memory", 42, "IN= OUT="))).unwrap();
+        assert_eq!((c, s.as_str()), (OomKill, "IN= OUT="));
+        let (c, s, _) = classify(&line(
+            3,
+            &killed("Memory cgroup out of memory", 42, "IN= OUT= SRC=1"),
+        ))
+        .unwrap();
+        assert_eq!((c, s.as_str()), (OomKill, "IN= OUT= SRC=1"));
+        // The OOM summary: a memcg or task with netfilter's text is a
+        // kill, the id only from the engine's exact path.
+        let summary = |memcg: &str, task: &str| {
+            classify(&line(6, &format!("oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg={memcg},task_memcg={memcg},task={task},pid=7,uid=0")))
+        };
+        let evil = "/user.slice/user-1000.slice/user@1000.service/IN= OUT= SRC=1 DST=2";
+        let (c, s, id) = summary(evil, "app").unwrap();
+        assert_eq!((c, s.as_str(), id), (OomKill, "app", None));
+        let ok = format!("/system.slice/docker-{}.scope", "ab".repeat(32));
+        let (c, s, id) = summary(&ok, "IN= OUT=").unwrap();
+        assert_eq!((c, s.as_str()), (OomKill, "IN= OUT="));
+        assert_eq!(id.unwrap().as_str(), "ab".repeat(32));
+        // Without CONFIG_CPUSETS, and a global OOM: still structured.
+        let g = "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),global_oom,task_memcg=/IN= OUT= SRC=1 DST=2,task=a,pid=7,uid=0";
+        assert_eq!(classify(&line(6, g)).unwrap().0, OomKill);
+        // The OOM lines are exact: a partial or extended one is nothing.
+        for m in [
+            "Out of memory: Killed process 1 (x) total-vm:1kB",
+            "Out of memory: Killed process 1 (x) total-vm:1kB, anon-rss:0kB",
+            &format!("{} IN=eth0 OUT=", killed("Out of memory", 1, "x")),
+            "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),task_memcg=/x,task=a,pid=7,uid=0",
+            "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),global_oom,task_memcg=/x,task=a,pid=7,uid=0 IN=eth0 OUT=",
+        ] {
+            assert!(classify(&line(3, m)).is_none(), "{m}");
+        }
+        // Older kernels print no pgtables field.
+        let old = "Out of memory: Killed process 9 (java) total-vm:8kB, anon-rss:4kB, file-rss:0kB, shmem-rss:0kB, UID:997 oom_score_adj:0";
+        assert_eq!(classify(&line(3, old)).unwrap().0, OomKill);
     }
 
     #[test]
@@ -1906,7 +2087,7 @@ mod tests {
             (1, "XFS (dm-2): Corruption detected. Unmount and run xfs_repair"),
             (2, "EXT4-fs (sdb1): Remounting filesystem read-only"),
             (3, "I/O error, dev sda, sector 1 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0"),
-            (3, "Memory cgroup out of memory: Killed process 1 (x) total-vm:1kB, anon-rss:0kB"),
+            (3, "Memory cgroup out of memory: Killed process 1 (x) total-vm:1kB, anon-rss:0kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4kB oom_score_adj:0"),
             (0, "mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 5: be00000000800400"),
             (6, "python3[1]: segfault at 0 ip 0 sp 0 error 4"),
         ];

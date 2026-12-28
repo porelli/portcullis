@@ -10,9 +10,10 @@
 //! instead ends the run: reading stops, the group gets SIGTERM, the grace,
 //! SIGKILL (the same signalling rules as below), and the output so far is
 //! returned truncated, with the signal's status. Threads for the pipes,
-//! no async runtime. A command line is never built from a string an input file supplied: `prog` is a static
-//! path or a config path (`<checkout>/portcullis`), the env names are
-//! `&'static str`, arguments come from config and enums.
+//! no async runtime. A command line is never built from a string an input
+//! file supplied: `prog` is a static path or a config path
+//! (`<checkout>/portcullis`), the env names are `&'static str`, arguments
+//! come from config and enums.
 //!
 //! **Process groups and reaping.** The child leads its own process group.
 //! The group is only ever signalled while the leader is unreaped (alive or
