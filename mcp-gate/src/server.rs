@@ -279,7 +279,9 @@ pub struct ReqInfo {
     start: tokio::time::Instant,
     user: String,
     client: String,
-    resource: Option<Resource>,
+    /// The snapshot's shared resource (Go's reqInfo keeps the Decision's
+    /// `*config.Resource`): a refcount, never a copy of its roster.
+    resource: Option<Arc<Resource>>,
     method: String,
     tool: String,
     /// `digestFor(method, args)`, computed once when the call is parsed
@@ -1279,7 +1281,7 @@ impl GateHandler {
             Decision::Allowed(d) => {
                 ri.user = d.user().to_string();
                 ri.client = d.client().to_string();
-                ri.resource = Some(d.resource().clone());
+                ri.resource = Some(d.shared_resource());
                 Ok((sn, d))
             }
             Decision::Refused(f) => {

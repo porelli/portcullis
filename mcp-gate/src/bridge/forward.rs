@@ -442,7 +442,9 @@ impl Bridge {
         if let Some(d) = rt.deadline {
             uctx = uctx.with_deadline(d);
         }
-        let res: Resource = r.r.clone();
+        // The snapshot's shared resource (a refcount, not a roster copy):
+        // the snapshot itself is dropped here.
+        let res: Arc<Resource> = r.shared();
         drop(sn);
         let cs = match l.session(&uctx).await {
             Ok(cs) => cs,

@@ -13,7 +13,7 @@
 //! the leftmost-first match, go through gocompat's regexp.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use gocompat::regexp::Pattern;
 use gocompat::strings::{to_lower, trim_space_str};
@@ -239,6 +239,13 @@ fn contains(list: &[String], s: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct GateFile {
     file: File,
+    /// Each resource, shared (Go's `*config.Resource` into the snapshot):
+    /// a request holds its matched resource as a refcount, never as a
+    /// copy of its roster (CI 52336782773: two deep copies per held
+    /// stream were ~170 KB with 200 people). Equal to `file.resources`;
+    /// a snapshot is never changed once validated, so a reload makes new
+    /// Arcs and a request keeps the ones it matched.
+    shared: Vec<Arc<Resource>>,
     /// Each resource's URL path.
     paths: Vec<String>,
     /// Each resource's population as a set.
@@ -251,6 +258,7 @@ pub struct GateFile {
 #[derive(Debug, Clone, Copy)]
 pub struct Res<'a> {
     pub r: &'a Resource,
+    shared: &'a Arc<Resource>,
     path: &'a str,
     pop: &'a BTreeSet<String>,
 }
@@ -266,6 +274,12 @@ impl<'a> Res<'a> {
     /// The resource's URL path (the lookup key with the host).
     pub fn path(&self) -> &'a str {
         self.path
+    }
+
+    /// The resource as the snapshot's shared value (a refcount, never a
+    /// copy): what a request keeps of the resource it matched.
+    pub fn shared(&self) -> Arc<Resource> {
+        Arc::clone(self.shared)
     }
 
     /// The RFC 9728 metadata URL of the resource (§15.1).
@@ -308,26 +322,32 @@ impl GateFile {
     /// Test hook (aggregate_test.go's changes to a decoded file, past the
     /// validator: `Limits.Fanout = 10`, a resource's `Rule`). Only fields
     /// the derived index doesn't hold (URLs, hosts, populations) may
-    /// change.
+    /// change. The shared resources are made again from the edited file.
     #[cfg(feature = "test-hooks")]
-    pub fn file_mut_for_tests(&mut self) -> &mut File {
-        &mut self.file
+    pub fn edit_file_for_tests(&mut self, edit: impl FnOnce(&mut File)) {
+        edit(&mut self.file);
+        self.shared = shared_of(&self.file);
     }
 
     /// Every resource, in the file's order.
     pub fn resources(&self) -> impl Iterator<Item = Res<'_>> {
-        self.file
-            .resources
-            .as_slice()
+        self.shared
             .iter()
             .zip(&self.paths)
             .zip(&self.pops)
-            .map(|((r, path), pop)| Res { r, path, pop })
+            .map(|((shared, path), pop)| Res {
+                r: shared,
+                shared,
+                path,
+                pop,
+            })
     }
 
     fn res(&self, i: usize) -> Option<Res<'_>> {
+        let shared = self.shared.get(i)?;
         Some(Res {
-            r: self.file.resources.as_slice().get(i)?,
+            r: shared,
+            shared,
             path: self.paths.get(i)?,
             pop: self.pops.get(i)?,
         })
@@ -428,12 +448,23 @@ impl GateFile {
             }
         }
         Ok(GateFile {
+            shared: shared_of(&file),
             file,
             paths,
             pops,
             index,
         })
     }
+}
+
+/// The file's resources as [`GateFile::shared`].
+fn shared_of(file: &File) -> Vec<Arc<Resource>> {
+    file.resources
+        .as_slice()
+        .iter()
+        .cloned()
+        .map(Arc::new)
+        .collect()
 }
 
 /// `Resource.validate`: the URL path and the population set.

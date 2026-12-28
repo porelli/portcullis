@@ -8,6 +8,8 @@
 //! decode ([`jose::gate_claims`]). The Go `Verifier`'s issuer pin is ""
 //! in production (main.go `NewVerifier("", …)`), so it isn't ported.
 
+use std::sync::Arc;
+
 use gocompat::gotime::Time;
 use gocompat::strings;
 use zeroize::Zeroizing;
@@ -83,8 +85,9 @@ pub struct Refusal {
     pub user: String,
     /// The token's azp (403s only).
     pub client: String,
-    /// The resource the request named (401s and 403s).
-    pub resource: Option<Resource>,
+    /// The resource the request named (401s and 403s): the snapshot's
+    /// shared value, as Go's `*config.Resource`.
+    pub resource: Option<Arc<Resource>>,
     /// The token's sign-in methods (403s only).
     pub methods: Methods,
 }
@@ -92,7 +95,9 @@ pub struct Refusal {
 /// An admitted request. Made only by [`check`]: nothing outside this
 /// module can build one, so holding one proves the checks passed.
 pub struct Admitted {
-    resource: Resource,
+    /// The snapshot's shared resource (Go's `*config.Resource`): never a
+    /// copy of its roster.
+    resource: Arc<Resource>,
     path: String,
     user: String,
     client: String,
@@ -124,6 +129,10 @@ impl Admitted {
     pub fn resource(&self) -> &Resource {
         &self.resource
     }
+    /// The resource as the snapshot's shared value (a refcount).
+    pub fn shared_resource(&self) -> Arc<Resource> {
+        Arc::clone(&self.resource)
+    }
     /// The resource's URL path.
     pub fn path(&self) -> &str {
         &self.path
@@ -144,7 +153,7 @@ impl Admitted {
     pub fn for_tests(resource: Resource, user: &str, client: &str) -> Admitted {
         Admitted {
             path: String::new(),
-            resource,
+            resource: Arc::new(resource),
             user: user.to_string(),
             client: client.to_string(),
             methods: Methods::default(),
@@ -298,7 +307,7 @@ pub async fn check(r: &Request, sn: &Snapshot, keys: &KeySet, now: Time) -> Deci
             )),
             user: String::new(),
             client: String::new(),
-            resource: Some(res.r.clone()),
+            resource: Some(res.shared()),
             methods: Methods::default(),
         })
     };
@@ -362,7 +371,7 @@ pub async fn check(r: &Request, sn: &Snapshot, keys: &KeySet, now: Time) -> Deci
             www_authenticate: www,
             user: user.clone(),
             client: c.azp.clone(),
-            resource: Some(res.r.clone()),
+            resource: Some(res.shared()),
             methods,
         })
     };
@@ -406,7 +415,7 @@ pub async fn check(r: &Request, sn: &Snapshot, keys: &KeySet, now: Time) -> Deci
         return deny403(DenyReason::Origin, "not allowed".to_string(), None);
     }
     Decision::Allowed(Admitted {
-        resource: res.r.clone(),
+        resource: res.shared(),
         path: res.path().to_string(),
         user,
         client: c.azp.clone(),

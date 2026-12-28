@@ -1430,14 +1430,15 @@ async fn leaver_names_pruned_at_once() {
 /// The vector with one resource's rule replaced past the validator.
 fn with_rule(instance: &str, rule: &str) -> GateFile {
     let mut f = vf();
-    let fm = f.file_mut_for_tests();
-    let mut rs = std::mem::take(&mut fm.resources).into_vec();
-    for r in &mut rs {
-        if r.instance == instance {
-            r.rule = signin::Rule::parse(rule.as_bytes()).unwrap();
+    f.edit_file_for_tests(|fm| {
+        let mut rs = std::mem::take(&mut fm.resources).into_vec();
+        for r in &mut rs {
+            if r.instance == instance {
+                r.rule = signin::Rule::parse(rule.as_bytes()).unwrap();
+            }
         }
-    }
-    fm.resources = gocompat::json::Slice::from_vec(rs);
+        fm.resources = gocompat::json::Slice::from_vec(rs);
+    });
     f
 }
 
@@ -1702,9 +1703,7 @@ async fn fanout_4_within_30s() {
     big.file
         .as_mut()
         .unwrap()
-        .file_mut_for_tests()
-        .limits
-        .fanout = 10;
+        .edit_file_for_tests(|fm| fm.limits.fanout = 10);
     h.store_sn(big);
     tool_map(&h.connect("bob", V1, "").await).await;
     assert!(
