@@ -1450,14 +1450,15 @@ def hub_lease_handover() -> None:
         # LeaseDuration for the second pod's Lease, and only then listens.
         def answers() -> bool:
             # Back = a pod of the Deployment holds the Lease (it writes) and
-            # the API answers (a person's lookup: 200 or 404, never a 5xx).
+            # the API answers (a person's apps: 200 or 404, never a 5xx; a
+            # GET route of its own — the bare user path has no GET, a 405).
             holder = lease_holder()
             assert holder in hub_pods(), f"the Lease held by {holder!r}, not a Hub pod of the Deployment {hub_pods()}"
             try:
-                code, out = hub("GET", "/api/directory/users/e2e-ha-pub")
+                code, out = hub("GET", "/api/directory/users/e2e-ha-pub/apps")
             except (OSError, urllib.error.URLError, http.client.HTTPException, AssertionError) as e:
                 raise AssertionError(str(e))
-            assert code in (200, 404), f"GET /api/directory/users/e2e-ha-pub: {code} {str(out)[:200]}"
+            assert code in (200, 404), f"GET /api/directory/users/e2e-ha-pub/apps: {code} {str(out)[:200]}"
             return True
         t_back = time.time()
         try:

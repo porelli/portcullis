@@ -2200,7 +2200,7 @@ def ha_vm_interrupted_removal() -> None:
     first = redact(open(logf.name).read())
     os.unlink(logf.name)
     note(f"  the first removal ended (exit {p.returncode}): {first.strip().splitlines()[-1][:200] if first.strip() else '(no output)'}")
-    wait_for("the Hub answering again", lambda: hub("GET", "/api/directory/users/e2e-ha-pub")[0] in (200, 404), 600, 5)
+    wait_for("the Hub answering again", lambda: hub("GET", "/api/directory/users/e2e-ha-pub/apps")[0] in (200, 404), 600, 5)
     if any(n["metadata"]["name"] == agent for n in Kj("get", "nodes")["items"]):
         out = pc("node", "remove", agent, inp=agent + "\n", timeout=900, check=False)
         note(f"  the removal again: {redact(out).strip().splitlines()[-1][:200] if out.strip() else '(no output)'}")
