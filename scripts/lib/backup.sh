@@ -940,8 +940,11 @@ _backup_offsite_retention() {
 # tags, "-" when missing). 1: restic failed or no such snapshot.
 _restic_core_snapshot() {
   local out
-  out="$(_restic snapshots --json --host "$BACKUP_RESTIC_HOST" --tag portcullis "$1")" || return 1
-  printf '%s' "$out" | jq -er 'sort_by(.time) | last | select(. != null)
+  local -a filter=()
+  # restic ignores --host / --tag with an explicit id: the tag is checked below.
+  [ "$1" != latest ] || filter=(--host "$BACKUP_RESTIC_HOST" --tag portcullis)
+  out="$(_restic snapshots --json ${filter[@]+"${filter[@]}"} "$1")" || return 1
+  printf '%s' "$out" | jq -er '[.[] | select((.tags // []) | index("portcullis"))] | sort_by(.time) | last | select(. != null)
     | def t($p): ([.tags[]? | select(startswith($p)) | ltrimstr($p)] | first // "-") | if . == "" then "-" else . end;
       "\(.id) \(t("backup=")) \(t("domain="))"' 2>/dev/null
 }
@@ -1021,14 +1024,15 @@ _restore_app_backups_sink() { if _rt_is_kube; then _kube_app_backups_sink; else 
 # to hub_data's backups/ by _BACKUP_PY_APP_UNTAR as the Hub (10001), never
 # root; hub_data must exist (the core restore, or the stack, made it).
 _restore_app_backups_sink_docker() {
-  local full
+  local full img
   _rt_docker_only
   full="$(_volume_name hub_data)"; [ -n "$full" ] || full="portcullis_hub_data"
   docker volume inspect "$full" >/dev/null 2>&1 || { echo "no volume $full (restore the core first)" >&2; return 1; }
+  img="$(_py_image)" || return 1
   docker run --rm -i --network none --user "$CT_UID_HUB:$CT_UID_HUB" --cap-drop ALL --security-opt no-new-privileges:true \
     --read-only --tmpfs /tmp -e PYTHONDONTWRITEBYTECODE=1 -e "APP_DST=$BACKUP_PY_MOUNT/backups" \
     -e "APP_GZ=$([ "${1:-}" = gz ] && echo 1 || echo 0)" -e "APP_PREFIX=${2:-}" -v "$full:$BACKUP_PY_MOUNT" \
-    "$(_py_image)" python3 -c "$_BACKUP_PY_APP_UNTAR"
+    "$img" python3 -c "$_BACKUP_PY_APP_UNTAR"
 }
 
 # restore --from-offsite <snapshot> --app-backups-only — only the core
@@ -1036,6 +1040,8 @@ _restore_app_backups_sink_docker() {
 # backups (nothing else touched; the Hub may keep running).
 restore_app_backups_only() {
   local snap="$1" core name dom rc=0
+  # The compose config (volume names, the pyhelper image) on Docker / Podman.
+  _rt_is_kube || { _BACKUP_CFG=""; _backup_load_cfg; }
   read -r core name dom < <(_restic_core_snapshot "$snap" || true) || true
   [ -n "${core:-}" ] || fail "no core snapshot $snap in $BACKUP_REPOSITORY (or restic failed): ./portcullis backup --list --offsite lists them"
   [ "$name" != - ] || fail "core snapshot $core has no backup= tag: it was made before the app backups went up apart (they are inside it: restore it whole)"

@@ -492,9 +492,10 @@ dest)
   echo "PASS: the core offsite went to <url>/core (restic), recorded for the Hub's backup_stale"
   # Review M3: hub-backups went up as its own snapshot, paired with every
   # core one by backup= and domain= (the repository read on the bucket's
-  # disk by the host restic; the password by environment, masked).
+  # disk by the host restic, --no-lock: the bucket's directory has no
+  # locks/ until the S3 side makes one; the password by environment, masked).
   rpw="$(sed -n 's/^BACKUP_PASSWORD=//p' .env)"; echo "::add-mask::$rpw"
-  snaps="$(RESTIC_PASSWORD="$rpw" restic -r "$t/data/e2e-bucket/k3s/core" snapshots --no-cache --json --host portcullis)" || fail "restic can't list <url>/core"
+  snaps="$(RESTIC_PASSWORD="$rpw" restic -r "$t/data/e2e-bucket/k3s/core" snapshots --no-lock --no-cache --json --host portcullis)" || fail "restic can't list <url>/core"
   unset rpw
   jq -e 'def key: [.tags[] | select(startswith("backup=") or startswith("domain="))] | sort;
     [.[] | select(.tags | index("portcullis"))] as $c | [.[] | select(.tags | index("portcullis-app-backups"))] as $a
