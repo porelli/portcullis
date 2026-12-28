@@ -1,0 +1,2 @@
+logrotate.service loaded failed failed Rotate log files
+dnf-automatic.service loaded failed failed Automatic package updates

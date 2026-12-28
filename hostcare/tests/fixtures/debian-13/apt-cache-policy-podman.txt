@@ -1,0 +1,6 @@
+podman:
+  Installed: (none)
+  Candidate: 5.4.2+ds1-2+b2
+  Version table:
+     5.4.2+ds1-2+b2 500
+        500 http://deb.debian.org/debian trixie/main arm64 Packages

@@ -1,0 +1,2 @@
+needrestart	3.6-7ubuntu4.6	install ok installed
+unattended-upgrades	2.9.1+nmu4ubuntu1	install ok installed

@@ -1,0 +1,2 @@
+Result=exit-code
+ExecMainExitTimestamp=Sun 2026-12-27 06:12:44 UTC

@@ -1,0 +1,1 @@
+package dnf-automatic is not installed

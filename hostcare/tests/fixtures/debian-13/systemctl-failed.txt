@@ -1,0 +1,2 @@
+logrotate.service loaded failed failed Rotate log files
+apt-daily-upgrade.service loaded failed failed Automatic package updates

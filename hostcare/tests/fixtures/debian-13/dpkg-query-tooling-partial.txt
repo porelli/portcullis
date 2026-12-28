@@ -1,0 +1,2 @@
+needrestart		unknown ok not-installed
+unattended-upgrades	2.12	install ok installed

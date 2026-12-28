@@ -1,0 +1,71 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following NEW packages will be installed:
+  apparmor linux-image-6.12.122+deb13-arm64
+The following packages will be upgraded:
+  ca-certificates containerd.io curl docker-ce docker-ce-cli
+  docker-ce-rootless-extras docker-compose-plugin libbrotli1 libcom-err2
+  libcurl4t64 libgnutls30t64 libgssapi-krb5-2 libk5crypto3 libkrb5-3
+  libkrb5support0 libnghttp2-14 libsodium23 libssh2-1t64 libtasn1-6 linux-base
+  linux-image-arm64 openssh-client rsync sudo vim vim-common vim-runtime
+27 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.
+Inst docker-ce-cli [5:29.10.0-1~debian.13~trixie] (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])
+Inst containerd.io [2.4.2-3~debian.13~trixie] (2.4.3-1~debian.13~trixie Docker CE:trixie [arm64])
+Inst docker-ce [5:29.10.0-1~debian.13~trixie] (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])
+Inst linux-image-6.12.122+deb13-arm64 (6.12.122-1 Debian-Security:13/stable-security [arm64])
+Inst rsync [3.4.1+ds1-5] (3.5.0+ds1-0+deb13u2 Debian:13.8/stable [arm64])
+Inst sudo [1.9.16p2-3] (1.9.16p2-3+deb13u9 Debian-Security:13/stable-security [arm64])
+Inst vim [2:9.1.1230-2] (2:9.1.1230-2+deb13u2 Debian:13.8/stable, Debian-Security:13/stable-security [arm64]) []
+Inst vim-common [2:9.1.1230-2] (2:9.1.1230-2+deb13u2 Debian:13.8/stable, Debian-Security:13/stable-security [all]) []
+Inst vim-runtime [2:9.1.1230-2] (2:9.1.1230-2+deb13u2 Debian:13.8/stable, Debian-Security:13/stable-security [all])
+Inst libsodium23 [1.0.18-1+b2] (1.0.18-1+deb13u1 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Inst ca-certificates [20250419] (20250419+deb13u1 Debian:13.8/stable, Debian-Security:13/stable-security [all])
+Inst libgssapi-krb5-2 [1.21.3-5] (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64]) []
+Inst libkrb5-3 [1.21.3-5] (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64]) []
+Inst libkrb5support0 [1.21.3-5] (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64]) [libk5crypto3:arm64 ]
+Inst libk5crypto3 [1.21.3-5] (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64])
+Inst libcom-err2 [1.47.2-3+b3] (1.47.2-3+b12 Debian:13.8/stable [arm64])
+Inst openssh-client [1:10.0p1-7] (1:10.0p1-7+deb13u4 Debian:13.8/stable [arm64])
+Inst apparmor (4.1.0-1 Debian:13.8/stable [arm64])
+Inst libbrotli1 [1.1.0-2+b7] (1.1.0-2+deb13u1 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Inst libnghttp2-14 [1.64.0-1.1] (1.64.0-1.1+deb13u2 Debian:13.8/stable [arm64])
+Inst libssh2-1t64 [1.11.1-1] (1.11.1-1+deb13u2 Debian:13.8/stable [arm64])
+Inst curl [8.14.1-2] (8.14.1-2+deb13u7 Debian:13.8/stable, Debian-Security:13/stable-security [arm64]) []
+Inst libcurl4t64 [8.14.1-2] (8.14.1-2+deb13u7 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Inst docker-ce-rootless-extras [5:29.10.0-1~debian.13~trixie] (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])
+Inst docker-compose-plugin [5.7.2-1~debian.13~trixie] (5.8.1-1~debian.13~trixie Docker CE:trixie [arm64])
+Inst libtasn1-6 [4.20.0-2] (4.20.0-2+deb13u1 Debian:13.8/stable [arm64])
+Inst libgnutls30t64 [3.8.9-3] (3.8.9-3+deb13u4 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Inst linux-base [4.12] (4.12.1 Debian:13.8/stable [all])
+Inst linux-image-arm64 [6.12.38-1] (6.12.122-1 Debian-Security:13/stable-security [arm64])
+Conf docker-ce-cli (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])
+Conf containerd.io (2.4.3-1~debian.13~trixie Docker CE:trixie [arm64])
+Conf docker-ce (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])
+Conf linux-image-6.12.122+deb13-arm64 (6.12.122-1 Debian-Security:13/stable-security [arm64])
+Conf rsync (3.5.0+ds1-0+deb13u2 Debian:13.8/stable [arm64])
+Conf sudo (1.9.16p2-3+deb13u9 Debian-Security:13/stable-security [arm64])
+Conf vim (2:9.1.1230-2+deb13u2 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf vim-common (2:9.1.1230-2+deb13u2 Debian:13.8/stable, Debian-Security:13/stable-security [all])
+Conf vim-runtime (2:9.1.1230-2+deb13u2 Debian:13.8/stable, Debian-Security:13/stable-security [all])
+Conf libsodium23 (1.0.18-1+deb13u1 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf ca-certificates (20250419+deb13u1 Debian:13.8/stable, Debian-Security:13/stable-security [all])
+Conf libgssapi-krb5-2 (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64])
+Conf libkrb5-3 (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64])
+Conf libkrb5support0 (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64])
+Conf libk5crypto3 (1.21.3-5+deb13u2 Debian-Security:13/stable-security [arm64])
+Conf libcom-err2 (1.47.2-3+b12 Debian:13.8/stable [arm64])
+Conf openssh-client (1:10.0p1-7+deb13u4 Debian:13.8/stable [arm64])
+Conf apparmor (4.1.0-1 Debian:13.8/stable [arm64])
+Conf libbrotli1 (1.1.0-2+deb13u1 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf libnghttp2-14 (1.64.0-1.1+deb13u2 Debian:13.8/stable [arm64])
+Conf libssh2-1t64 (1.11.1-1+deb13u2 Debian:13.8/stable [arm64])
+Conf curl (8.14.1-2+deb13u7 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf libcurl4t64 (8.14.1-2+deb13u7 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf docker-ce-rootless-extras (5:29.10.2-1~debian.13~trixie Docker CE:trixie [arm64])
+Conf docker-compose-plugin (5.8.1-1~debian.13~trixie Docker CE:trixie [arm64])
+Conf libtasn1-6 (4.20.0-2+deb13u1 Debian:13.8/stable [arm64])
+Conf libgnutls30t64 (3.8.9-3+deb13u4 Debian:13.8/stable, Debian-Security:13/stable-security [arm64])
+Conf linux-base (4.12.1 Debian:13.8/stable [all])
+Conf linux-image-arm64 (6.12.122-1 Debian-Security:13/stable-security [arm64])
