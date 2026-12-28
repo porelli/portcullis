@@ -25,7 +25,7 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 - **The agent never runs anything for host care.** It only writes three files and reads one. hostcare (root) re-validates all of them (plan 01). The agent's container keeps its hardening exactly. There is no new mount: `worker-data` is already its `AGENT_DATA`.
 - **Workers skip the backup** (`holds_core` false) but still need no running operation on their apps (§21.5's filter).
 - **Version skew.** An agent without these routes answers the catch-all `404` "not found". The Hub shows the section's `OlderAgent` state, "this server's agent is older than the Hub: ./portcullis worker upgrade on it", and pushes nothing else to it.
-- **Off means off on the worker.** Without `worker-data/hostcare/`, every write route answers `409` "host care is off on this server" and `GET status` answers `204`. User ruling 2026-12-28 (U3): the agent never creates `worker-data/hostcare/` (no `MkdirAll`); only `./portcullis host enable` on the worker makes it and `disable` removes it (Task 3).
+- **Off means off on the worker.** Without `worker-data/hostcare/`, every write route answers `409` "host care is off on this server" and `GET status` answers `204`. User ruling 2026-12-28 (U3): the agent never creates `worker-data/hostcare/` (no `MkdirAll`); only `./portcullis host enable` on the worker makes it, and `hostcare disable` (run by `./portcullis host disable`) removes it (Task 3, §21.14).
 
 ## Review Focus
 
@@ -76,7 +76,7 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
 **Files:**
 - Modify: `internal/runtime/agent/backend.go` (`HostCarePutSettings`, `HostCarePutRequest`, `HostCarePutRunningOps`, `HostCareStatus`, each mapping the catch-all 404 to `ErrOlderAgent` like `usageJSON`)
 - Create: `internal/hostcare/worker.go` (a `WorkerSource` over a small interface `agentHostCare` the backend satisfies), `internal/hostcare/worker_test.go`
-- Modify: `internal/hub/hostcare.go` (`HostCareSource`: worker ids → `WorkerSource`; `RunHostCareOps`: per ready worker whose last status is on, push `RunningOpsFor(id)`; `HostCare`: container mapping via that worker's backend `List`)
+- Modify: `internal/hub/hostcare.go` (`HostCareSource`: worker ids → `WorkerSource`; `RunHostCareOps`: per ready worker whose last status is on, push `RunningOpsFor(id)`; no container mapping, §21.16)
 - Test: `internal/hostcare/worker_test.go`, `internal/hub/hostcare_test.go`
 
 **Interfaces:**
@@ -96,8 +96,8 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
   - `worker_source_status_cap`;
   - `worker_offline_shows_stale_last_good`;
   - `worker_settings_seq_from_worker_status`;
-  - `push_stops_on_409_off`;
-  - `oom_container_mapped_via_agent_list`.
+  - `push_stops_on_409_off`.
+  - (No container-id mapping: §21.16 has no `containers` key, plan 03.)
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hostcare/ ./internal/hub/ ./internal/runtime/agent/`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care on workers — status through the agent, settings and running-ops pushed"`
 
@@ -113,14 +113,14 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
   - `host enable` makes `worker-data/hostcare/` with `ct_own 10008:10001` and `0750`, then proceeds as plan 02 with `carrier: worker`.
   - The boot unit orders `After=` the engine (docker / `user@<uid>`).
   - The post-boot health is `<checkout>/portcullis worker status --json` (hostcare's §21.13 worker rule), run by hostcare as the operator through `runuser` with `HOME=<operator.home>`, never as root (FR1). So the worker's `config.json` has `operator` (with `home`) and `checkout` set, like a primary's.
-  - `host disable` removes `worker-data/hostcare/` after `hostcare disable` (the literal path under `$PORTCULLIS_ROOT`, `ct_own` back first when needed, then `rm -r` of that one directory). Nothing host-care related is left on the worker (U3).
+  - `hostcare disable` removes `worker-data/hostcare/` itself (§21.14, plan 01 Task 11 step 6, through directory descriptors). `host disable` then only checks it is gone and exits 1 naming it if not. Nothing host-care related is left on the worker (U3).
   - A worker has no Hub, so no compose overlay: plan 02's `_runtime_hostcare_overlay` never runs there.
 
 - [ ] **Step 1: Write the failing tests:**
   - `host_enable_worker_makes_dir_and_config` (`writer_uid` = the stubbed mapped 10008, `holds_core` false, `checkout` and `operator` (with `home`) set (FR1), `server` = the stubbed agent `server_id`);
   - `worker_off_has_no_hostcare_dir` (U3: `worker join` and `worker upgrade` make no `worker-data/hostcare/`);
   - `host_enable_worker_agent_not_ready_refuses`;
-  - `host_disable_worker_removes_dir`;
+  - `host_disable_worker_removes_dir` (the stubbed `hostcare disable` removes it; the CLI has no `rm` of it and fails if it is left);
   - in prometheus: a unit-tests assertion (the existing "link keeps only its families" check, extended) that `portcullis_host_info` with a `server` label is kept by `link` and dropped by `wg`.
 - [ ] **Step 2: Fail, implement, pass** — `bash tests/test_cli.sh && bash tests/test_shell_libs.sh && promtool check config --syntax-only monitoring/prometheus/prometheus.yml`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(cli): host care on workers; Prometheus link job keeps portcullis_host_*"`

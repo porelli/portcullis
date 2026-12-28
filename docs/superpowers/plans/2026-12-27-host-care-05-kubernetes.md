@@ -90,7 +90,7 @@
   - `type hostCareState struct { Settings *Settings; Offs map[string]offOrder /* {ID, Actor, At, Delivered bool} */; LastOff map[string]offRecord /* {Actor, At} */; LastWindowAt map[string]time.Time /* last_window_at: the node's last host-care grant, read by the 24 h cap (P7), kept apart from the log */; PinnedTZ map[string]string /* the zone of the node's first stored report after it turned on (P6) */; WindowLog []windowEntry /* {Node, OnAt, OffAt *time.Time, Why: "window"|"request"}, the last 100, display only */ }`, persisted. There is no `Enabled` and no `NodesOff` (U2). An off clears the node's `PinnedTZ` entry (the next ON pins afresh); `LastWindowAt` survives an off, so turning off and on again doesn't reset the 24 h cap.
   - **A node is on in nodeadm** while it has a stored report and no unread off order (P1, §20.2). ON is the node's own act, and its status post is how nodeadm learns of it. An off drops the report, so the node is off until it posts again after it has read the order.
   - In memory: `statuses map[string]nodeStatus{At time.Time; Raw []byte}`, `ops *RunningOps` with `opsAt`, and `requests map[string]Request` (one per node, cleared once the node's status shows it as `done` / `refused` / `expired`).
-  - `func (s *Server) hostCareGet(w, r)`: `200` `{"v": 1, "settings", "nodes": [{"node", "enabled", "reported_at", "status", "last_off", "tz"}], "window_log": [...]}` (the §20.2 shape as amended; every known node listed, `status` raw, `tz` = the pinned zone or `null`, P6).
+  - `func (s *Server) hostCareGet(w, r)`: `200` `{"v": 1, "settings": <§21.3>|null, "nodes": [{"node", "enabled", "reported_at": …|null, "status": <raw>|null, "zone": <the pinned time zone>|null, "last_off": {"actor", "at"}|null}], "windows": [{"node", "on_at", "off_at": …|null, "why": "window"|"request"}]}` (§20.2 exactly; every cluster node listed by name, `status` raw, `zone` = the pinned zone, P6; `windows` = the window log).
   - `hostCarePut`: body `{"settings": <§21.3>}` only (an `enabled` or `nodes_off` key is `400` `unknown_key`); `204`. The Hub writes seq = the stored seq + 1 (FR9). A stored seq ≥ the new one is `409` `seq_not_newer`, and an invalid settings document is `400` with the reader id as `kind` (P4).
   - `hostCareOff`: `POST /v1/hostcare/off` `{"node": "<id>" | "*", "actor"}`. For each targeted known node: a new order `{id: 16 random hex, actor, at: now, delivered: false}` (replacing an older one), `last_off = {actor, at}`, its stored report, metrics, pinned zone and pending request dropped (FR8). It does **not** end an open host-care window (P2): nodeagent sends `{"on": false}` after its `hostcare disable`, and an unhealthy or unreachable node's window still ends at `maintMax`. `204`; an unknown node `404 unknown_node`; `*` covers every known node. Orders older than 7 days are pruned.
   - `hostCareRequest` (`404 unknown_node`; `409 hostcare_off` for an off node, i.e. no stored report or an unread off order, P1 / P8), `hostCareRunningOps` (memory only).
@@ -112,7 +112,7 @@
   - `TestHostCareGetShowsLastOffAndWindowLog`;
   - `TestHostCareWindowLogKeeps100`;
   - `TestHostCareRequestOffNode409` (P8: no stored report, and a stored report with an unread order);
-  - `TestHostCareGetShowsPinnedTZ` (P6);
+  - `TestHostCareGetShowsZoneAndWindows` (P6: each node's `zone`; the top-level `windows`; no `tz` or `window_log` key);
   - `TestHostCareRunningOpsClockChecks400` (FR2: `stale` / `future` kinds, `bad_time` only when malformed);
   - `TestHostCareNotLeader503`;
   - `TestHostCareFrontdoorRefused403`;
@@ -152,7 +152,7 @@
       - A grant sets `LastWindowAt[id] = now` and appends a window-log entry `{node, on_at: now, off_at: null, why: "window" | "request"}` (`request` when a pending request allowed it outside the window).
     - **Off:** ends the window only when host care opened it (`maintenanceEnd`, the log entry's `off_at` set) → `204`; an admin window or no window → `204`, nothing changes (FR5). A window ending at `maintMax` sets `off_at` too.
   - Planner's call: a node never confirms a below-3-servers window (`confirm_needed` stays a refusal for host care). Only an admin's `./portcullis ha maintenance … --confirm` may accept that risk.
-  - P4 (was a planner's call for a deferred minor of plan 00): an admin `on` over a host-care window on the same node takes the window over: its `Opener` becomes `admin`, its log entry gets `off_at`, and host care's later `off` leaves it alone. The node's next `on` is then a new entry: `admin_window` while the admin's window is open, `rate_limited` after it within 24 h. The admin route's API is unchanged.
+  - P4 (was a planner's call for a deferred minor of plan 00): an admin `on` over a host-care window on the same node takes the window over: its `Opener` becomes `admin`, its log entry gets `off_at`, and host care's later `off` leaves it alone. The node's next `on` is then a new entry, and within 24 h it is refused in §20.2's order: `outside_window` when now is outside the window and no request is pending, else `rate_limited` (check 4 comes before `admin_window`'s check 6; vector case 36). It is never `admin_window` within those 24 h, even while the admin's window is open. The admin route's API is unchanged.
   - **Rate limits** (R10, FR9): the signed `GET` and both `POST`s take nodeadm's per-source and global limits before any work (`429` without `kind`).
   - **The window maths** in nodeadm (Go, `time.LoadLocation` with `time/tzdata` embedded, so the image needs no zoneinfo) follow §21.11; they are tested on `nodeadm/testdata/hostcare/window_vectors.json`, the byte copy plan 00 (core PR #236) already added to nodeadm's 8 files and to `hostcare-vectors-match.sh`'s nodeadm list (P4). This plan only reads it.
 
@@ -170,7 +170,8 @@
   - `maintenance_outside_window_409` (DST: a Europe/Berlin node, the R6 example);
   - `maintenance_window_uses_pinned_tz` (P6: the first report pins Europe/Berlin; a later report with Pacific/Kiritimati doesn't move the window);
   - `maintenance_off_node_with_open_window_409` (P2: an off order arrives while the node holds its window; the repeat `on` → `409 hostcare_off`, not `200`; plan 00's P9 maintenance vector);
-  - `maintenance_on_after_admin_end_rate_limited` (P2: an admin ends the node's window; the next `on` → `rate_limited`);
+  - `maintenance_on_after_admin_end_rate_limited` (P2: an admin ends the node's window; the next `on` inside the window → `rate_limited`);
+  - `maintenance_on_after_admin_takeover_rate_limited` (P4, vector case 36: an admin takes the node's window over and it is still open; the next `on` inside the window → `rate_limited`, not `admin_window`);
   - `maintenance_rate_limit_reads_last_window_at` (P7: the 100-entry log rotated past the grant; still `rate_limited`);
   - `host_care_off_does_not_end_window` (P2: `POST /v1/hostcare/off` leaves `st.Windows` alone; nodeagent's `off` ends it);
   - `maintenance_pending_request_allows_outside_window` (log `why: request`);
@@ -260,7 +261,7 @@
          - `hostcare run` when the last run is ≥ 1 h ago, a request arrived, or a grant arrived;
       4. after each run, read `status.json` and `POST /node/v1/hostcare/status`. The last status is re-posted every 10 min. A `409 hostcare_off` answer is logged once and not retried until the next GET (the order it waits for arrives there).
     - `enabled` in the answer is informational: nodeagent never turns itself on or off from it.
-    - When the status's `maintenance.state` is `wanted` or `granted` (P2: on every poll while hostcare wants its window, not only the first time): `POST …/maintenance {"on": true}`, write `maintenance.json` from the answer (granted with its `until`, or refused with nodeadm's text and `kind`), and run `hostcare run` again at once after a change. While nodeadm keeps answering `200` with the same window, the file is only refreshed. Once an admin has ended the window early, the repeat is a new entry, refused `rate_limited` (or `admin_window` while the admin's window is open), so the file says `refused` and §21.12 step 8 postpones. An `outside_window` or `rate_limited` refusal is written like any other refusal (`maintenance_refused`). This replaces "refresh `maintenance.json` until the granted `until`" as the only source of a granted file: a refresh never turns a refused answer back into granted.
+    - When the status's `maintenance.state` is `wanted` or `granted` (P2: on every poll while hostcare wants its window, not only the first time): `POST …/maintenance {"on": true}`, write `maintenance.json` from the answer (granted with its `until`, or refused with `until` `null` and nodeadm's text in `why`: the §21.7 document is strict and has no `kind` key, so the kind goes into `why` only), and run `hostcare run` again at once after a change. While nodeadm keeps answering `200` with the same window, the file is only refreshed. Once an admin has ended or taken over the window, the repeat is a new entry, refused within 24 h in §20.2's order (`outside_window` outside the window with no pending request, else `rate_limited`; never `admin_window`, which is checked after them), so the file says `refused` and §21.12 step 8 postpones. An `outside_window` or `rate_limited` refusal is written like any other refusal (`maintenance_refused`). This replaces "refresh `maintenance.json` until the granted `until`" as the only source of a granted file: a refresh never turns a refused answer back into granted.
   - `func PostBoot(ctx, d Deps)`:
     - only while `HostCareDir` exists; if the reboot marker exists (`hostcare status --json` → `reboot.last.result == "pending"`), wait up to 15 min for `node_ready`, then run `hostcare post-boot --health ok|unhealthy`;
     - when healthy, `POST …/maintenance {"on": false}` (FR5). When unhealthy, send nothing: the window ends at `maintMax`.
@@ -286,7 +287,7 @@
   - `admin_end_makes_maintenance_refused` (P2: the fake nodeadm answers `rate_limited` to the repeat → `maintenance.json` `refused`);
   - `enable_once` (`hostcare enable` only when `prior.json` is missing);
   - `wanted_requests_window_then_runs`;
-  - `refused_writes_refused_file` (incl. `outside_window`, `rate_limited`);
+  - `refused_writes_refused_file` (incl. `outside_window`, `rate_limited`; the file decodes with §21.7's strict reader: `until` `null`, the text in `why`, no `kind` key);
   - `maintenance_file_refreshed_each_poll_while_granted`;
   - `post_boot_healthy_ends_window`;
   - `unhealthy_keeps_window_until_maintmax` (no off call);
@@ -304,12 +305,12 @@
 **Files:**
 - Modify:
   - `internal/nodeadm/client.go` (`HostCare(ctx)`, `PutHostCareSettings(ctx, Settings)`, `HostCareOff(ctx, node string /* id or "*" */, actor string)`, `HostCareRequest(ctx, node, Request)`, `PutRunningOps(ctx, RunningOps)`);
-  - `internal/hostcare/nodeadm.go` (new `NodeadmSource`): `Status` picks the node's entry and decodes it strictly (a node with `enabled: false` → `Off`, with `LastOff` from `last_off`; `WindowLog` = the log's entries for that node), `WriteSettings` = `PutHostCareSettings` with seq = nodeadm's stored seq + 1 (FR9; cluster-wide), `WriteRequest` = `HostCareRequest`, `TurnOff(ctx, actor)` = `HostCareOff`;
+  - `internal/hostcare/nodeadm.go` (new `NodeadmSource`): `Status` picks the node's entry and decodes it strictly (a node with `enabled: false` → `Off`; `View.LastOff` from the node's `last_off`, `View.Zone` from its `zone`, `View.Windows` = the top-level `windows` entries for that node, without the `node` key, §21.16), `WriteSettings` = `PutHostCareSettings` with seq = nodeadm's stored seq + 1 (FR9; cluster-wide), `WriteRequest` = `HostCareRequest`, `TurnOff(ctx, actor)` = `HostCareOff`;
   - `internal/hub/hostcare.go` (`HostCareSource` on Kubernetes: every node name → `NodeadmSource`; `RunHostCareOps` pushes `RunningOpsFor("primary")` = every running op (≤ 256, §21.5; FR9's 255 cap is superseded by U4) to nodeadm every 60 s and on change, while nodeadm's `GET /v1/hostcare` lists at least one node on — there is no cluster flag any more, U2);
   - `internal/httpapi/hostcare.go` (`PUT /api/servers/{id}/hostcare/node`, `adminOnly`, `RefuseWhileImpersonated`, strict body `{"enabled": false}` only → `TurnOff` → `204`, audited `host.node_disabled`; `{"enabled": true}` → `400` "host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare", audited as refused; U2);
   - `cmd/hub/hostcare.go` (new: `hub hostcare cluster off` (`HostCareOff("*")`), `hub hostcare node <id> off`, `hub hostcare settings` (stdin), `hub hostcare status [--json]`, over the control socket like `cmd/hub/ha.go`; `cluster on` and `node <id> on` don't exist: exit 2 with the same on-node text; audited with `actor` `cli:<user>`);
-  - `api/openapi.yaml` + the generated types (the GET answer's last off and window log, §21.16 as amended);
-  - `ui/apps/hub/lib/host-care/model.ts` (Kubernetes wording: "Settings apply to every node", the maintenance state, the `solo` note "single-node cluster: sign-in is down during the reboot"; an off node: "Host care is off on <node>. To turn it on, run `sudo nodeagent hostcare enable` on that node (or `./portcullis host enable` on the install host, or join it with --hostcare)", plus "Turned off by <actor> at <time>" when `last_off` is set; the node's pinned time zone, "Window times in <tz> (from the node's first report)" (P6); the node's host-care windows from the log: on, off, "in its window" / "for a reboot request"), the node card's "Turn host care off" button (a confirm dialog; no "turn on" control anywhere), `ui/e2e/host-care.spec.ts` (+ fixtures `kube_nodes`, `kube_node_off`, `kube_node_turned_off_by`, `kube_maintenance_wanted`, `kube_window_log`).
+  - `api/openapi.yaml` + the generated types (the GET answer's `last_off`, `zone` and `windows`, §21.16; plan 03 already has the keys, null / `[]` off Kubernetes);
+  - `ui/apps/hub/lib/host-care/model.ts` (Kubernetes wording: "Settings apply to every node", the maintenance state, the `solo` note "single-node cluster: sign-in is down during the reboot"; an off node: "Host care is off on <node>. To turn it on, run `sudo nodeagent hostcare enable` on that node (or `./portcullis host enable` on the install host, or join it with --hostcare)", plus "Turned off by <actor> at <time>" when `last_off` is set; the node's pinned zone from the answer's `zone`, shown next to the window: "Window times in <zone> (from the node's first report)" (P6); the node's host-care windows from `windows`: on, off, "in its window" / "for a reboot request"), the node card's "Turn host care off" button (a confirm dialog; no "turn on" control anywhere), `ui/e2e/host-care.spec.ts` (+ fixtures `kube_nodes`, `kube_node_off`, `kube_node_turned_off_by`, `kube_maintenance_wanted`, `kube_windows`).
 - Test: Go tests for each, Vitest, Playwright
 
 - [ ] **Step 1: Write the failing tests:**
@@ -321,9 +322,9 @@
   - `node_off_audited_host_node_disabled`;
   - `hub_hostcare_cli_cluster_off` and `hub_hostcare_cli_on_refused` (the control-socket test harness);
   - `push_running_ops_only_while_a_node_is_on`;
-  - `nodeadm_source_pinned_tz` (P6);
-  - Vitest `kube wording`, `turned off by line`, `window log rows`, `pinned zone line`;
-  - Playwright `kube node turn off (no turn on control)`, `off node shows turned off by and the on-node command`, `window log shows self-entries`, `settings sheet says every node`.
+  - `nodeadm_source_zone_and_windows` (P6: `View.Zone` from the node's `zone`, `View.Windows` = only that node's `windows` entries);
+  - Vitest `kube wording`, `turned off by line`, `windows rows`, `zone line`;
+  - Playwright `kube node turn off (no turn on control)`, `off node shows turned off by and the on-node command`, `windows show self-entries`, `zone shown next to the window`, `settings sheet says every node`.
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./... && cd ui && npm test && npm run build && cd e2e && npx playwright test host-care.spec.ts`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care on Kubernetes nodes through nodeadm; off-only node switch; hub hostcare CLI"`
 
@@ -338,13 +339,13 @@
   - **`host enable` on the install host** (Kubernetes runtime, this host a node, i.e. `systemctl cat k3s.service` succeeds; else refuse with "host care on Kubernetes runs on the cluster's own nodes: run this on the install host"):
     1. the settings doc → `kube_ctl exec -i <hub pod> -c hub -- hub hostcare settings` (stdin);
     2. as root, write `/etc/portcullis-hostcare/config.json` (`carrier: kubernetes`, `server` = this node's name, `holds_core: true`, `in_dir` = `out_dir` = `/var/lib/portcullis/nodeagent/hostcare`, `writer_uid: 0`, `operator` with `home`, `checkout`, `lock_file`, `runtime: kubernetes`);
-    3. as root, `nodeagent hostcare enable` (this node only, U2; it keeps the config just written, and downloads and checks the hostcare binary, P5: `up` never installs it).
+    3. as root, `nodeagent hostcare enable` (this node only, U2; it keeps the config just written, and downloads and checks the hostcare binary, P5: `up` never installs it). If it fails, `host enable` removes the `/etc/portcullis-hostcare/config.json` it wrote in step 2 (and `/etc/portcullis-hostcare` when empty), prints nodeagent's error and exits 1 (fail closed, U3: an off host keeps nothing host-care related). The settings sent in step 1 are the cluster's and stay.
     - No `cluster on` (it doesn't exist) and no units: nodeagent runs it. Other nodes are turned on on themselves (`sudo nodeagent hostcare enable`, `join.sh --hostcare`); the command prints that.
   - **`host enable --node <id>`:** refused, exit 2, with the on-node text (plan 02 Task 1).
   - **`host disable`** (controller ruling): this host only — `hub hostcare node <this node> off` (so nodeadm records who and when, and drops its report), then as root `nodeagent hostcare disable` (it removes the binary, P5, and ends its window, P2), then remove the install host's `config.json`.
   - **`host disable --node <id>`:** `hub hostcare node <id> off` (the Hub's off; nodeagent acts on its next poll, ≤ 5 min).
   - **`host disable --all-nodes`** (controller ruling): `hub hostcare cluster off` (nodeadm's `POST /v1/hostcare/off` with `"*"`) and this host as above. It waits up to 15 min for every node to show off in `hub hostcare status --json`, printing each node that remains.
-  - **`host status [--json]`:** `hub hostcare status --json` (`enabled` is this node's; each node with its `enabled`, `status` and last off).
+  - **`host status [--json]`:** from `hub hostcare status --json`. `--json` prints exactly `{"nodes": [{"node", "enabled", "status", "last_off"}]}` (§21.15), with no top-level `enabled`. The text form prints one Host block per node, this node first.
   - **`host run|reboot|clear-hold` on the install host** act on this node only (`hostcare` directly as root, as on a primary). `reboot` runs `hostcare request --kind … --actor cli:<operator>` (stored in hostcare's state as a CLI request: never held by hostcare's 24 h limit, U1), and the next `run` asks nodeadm for the window like any other reboot. P3: on Kubernetes a CLI reboot still needs nodeadm's maintenance grant, so nodeadm's window rule and once-per-24 h cap apply (a CLI request is not a Hub-relayed one); hostcare's own 24 h limit never applies to it. `--at now` outside the window waits for it, and within 24 h of the node's last host-care window it waits for the cap. The command says so: "on Kubernetes the reboot waits for this node's host-care window and nodeadm's once-per-24 h limit".
 
 - [ ] **Step 1: Write the failing tests:**
@@ -355,7 +356,9 @@
   - `host_disable_node_sends_off`;
   - `host_disable_all_nodes_waits_for_nodes` (`cluster off`, then the wait);
   - `host_reboot_kube_now_says_window` (P3: the printed text names the window and nodeadm's 24 h limit);
-  - `host_enable_kube_no_binary_before_enable` (P5: the stubbed `nodeagent hostcare enable` is what installs it; nothing else in the CLI writes `/usr/local/lib/portcullis/hostcare`).
+  - `host_enable_kube_no_binary_before_enable` (P5: the stubbed `nodeagent hostcare enable` is what installs it; nothing else in the CLI writes `/usr/local/lib/portcullis/hostcare`);
+  - `host_enable_kube_nodeagent_fails_removes_config` (U3, fail closed: the stubbed `nodeagent hostcare enable` exits 1 → no `/etc/portcullis-hostcare/config.json` left, exit 1);
+  - `host_status_kube_json_nodes_only` (§21.15: the keys are exactly `nodes`, and each entry is exactly `node`, `enabled`, `status`, `last_off`).
 - [ ] **Step 2: Fail, implement, pass** — `bash tests/test_cli.sh`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(cli): host care on Kubernetes — on per node on the node, off per node or all nodes"`
 

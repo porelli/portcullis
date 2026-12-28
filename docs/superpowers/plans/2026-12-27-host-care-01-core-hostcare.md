@@ -550,10 +550,10 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
 3. restore files (bytes, mode, owner; `existed: false` → unlink);
 4. units (`systemctl enable|disable|mask|unmask` and `start|stop` to the recorded state);
 5. remove `packages_installed`;
-6. remove `status.json`, `host.prom`, `<in>/settings.json`, `<in>/request.json`, `state.json`, `prior.json` and the state dir;
+6. remove `host.prom`, `state.json`, `prior.json` and the state dir; then `<in>` and `<out>` with everything in them (`status.json`, `settings.json`, `request.json`, `running-ops.json`, `maintenance.json`, and anything else found there), and on a primary their parent `<root>/hostcare-data/` too (§21.14, §21.1, §21.15). Each removal goes through a directory descriptor (`openat` `O_DIRECTORY|O_NOFOLLOW`, `unlinkat`): no symlink is followed, and a symlinked entry is unlinked, never its target. The primary's parent is removed only when it is the common parent of `<in>` and `<out>` and is named `hostcare-data`; anything else is left alone and named on stderr;
 7. on the kubernetes carrier only (controller ruling P5, 2026-12-28: the binary is on a node only while host care is on there), unlink its own binary `/usr/local/lib/portcullis/hostcare` as the very last step (the running process keeps its inode; `std::env::current_exe` is never trusted for the path: the fixed path, `lstat`, a regular root-owned file, else left alone and named on stderr). Primary and worker keep the binary: it belongs to the checkout's install (plan 02).
 
-The input and output directories themselves are the carrier's (user ruling 2026-12-28, U3: off means nothing host-care related is left): `./portcullis host disable` removes `<root>/hostcare-data/` (plan 02) or `worker-data/hostcare/` (plan 04), and nodeagent removes its host-care directory after `hostcare disable` (plan 05). `hostcare` never creates `<in>` or `<out>`: a missing one fails the run (exit 1, stderr names it, no reboot), and nothing is created in its place. Test `run_missing_in_dir_creates_nothing` (Task 12).
+The carriers make the input and output directories (user ruling 2026-12-28, U3), and `hostcare disable` removes them (step 6, §21.14: off means nothing host-care related is left). On a primary that means `<root>/hostcare-data/`, on a worker `worker-data/hostcare/`, on kubernetes nodeagent's host-care directory. A carrier removes a leftover only when `hostcare disable` couldn't run (no `prior.json`): plans 02, 04 and 05. `hostcare` never creates `<in>` or `<out>`: a missing one fails the run (exit 1, stderr names it, no reboot), and nothing is created in its place. Test `run_missing_in_dir_creates_nothing` (Task 12).
 
 - [ ] **Step 1: Write the failing tests:**
   - `enable_then_disable_restores_bytes` (a temp root with a pre-existing `20auto-upgrades` and `50unattended-upgrades` of known bytes and `apt-daily-upgrade.timer` `disabled` → after enable and disable, every file's sha256, mode and owner equal, the unit `disabled` again, the `FakeSys` call log has `apt-get purge -y unattended-upgrades` only when it was installed by enable);
@@ -562,7 +562,10 @@ The input and output directories themselves are the carrier's (user ruling 2026-
   - `disable_without_prior_refuses_and_changes_nothing`;
   - `dnf4_conf_restored_exactly`;
   - `disable_kubernetes_removes_binary` (P5: the temp root's `/usr/local/lib/portcullis/hostcare` gone after a kubernetes disable; a symlink there is left alone and named);
-  - `disable_primary_keeps_binary`.
+  - `disable_primary_keeps_binary`;
+  - `disable_removes_in_out_and_hostcare_data` (§21.14: a primary temp root with every file of §21.1 in `<in>` / `<out>`, `running-ops.json` and `maintenance.json` included → no `hostcare-data/` left);
+  - `disable_worker_removes_in_out` (the worker's `worker-data/hostcare/` gone, `worker-data/` kept);
+  - `disable_never_follows_symlinks` (a symlink in `<in>` pointing at a file outside: the link gone, its target unchanged).
 - [ ] **Step 2–4:** fail, implement, pass (`cargo test --locked prior enable disable`).
 - [ ] **Step 5: Commit** — `git commit -m "feat(hostcare): prior-state record and exact restore (enable / disable)"`
 

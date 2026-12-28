@@ -1,5 +1,7 @@
 # Host care — 00 Contract Implementation Plan
 
+> **Historical.** The published contract §21 (docs repo) supersedes this plan's pre-U text (`op_lock`, `nodes_off`, `cluster on`, `host.node_enabled` and the rest); read §21, not this body.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix every interface the host-care plans share (files, schemas, bounds, owners, modes, agent and nodeadm routes, metrics, alerts, CLI signatures, the `hostcare` binary's CLI) as contract §21 in the docs repo, with shared vector files byte-copied into core and the Hub.

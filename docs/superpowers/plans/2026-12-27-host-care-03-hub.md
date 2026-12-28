@@ -113,7 +113,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 **Interfaces:**
 - Produces:
   - `type State string` with `Off`, `On`, `Stale`, `Unreadable`, `OlderAgent` (the last one is used by plan 04).
-  - `type View struct { Server string; State State; Status *Status; ReadAt time.Time; Err string; PendingSettings *Settings; PendingRequest *Request; LastOff *OffRecord; WindowLog []WindowEntry }` (the last two filled by plan 05's nodeadm source only).
+  - `type View struct { Server string; State State; Status *Status; ReadAt time.Time; Err string; PendingSettings *Settings; PendingRequest *Request; LastOff *OffRecord; Zone *string; Windows []WindowEntry /* {OnAt, OffAt *time.Time, Why} */ }` (the last three filled by plan 05's nodeadm source only; elsewhere `nil`, `nil` and an empty list, §21.16).
   - `type Source interface`:
     - `Status(ctx context.Context) (View, error)`;
     - `WriteSettings(ctx context.Context, s Settings) error`;
@@ -154,7 +154,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 - Consumes: `Source`, `h.auditOp(actor, action, target, detail, err)`, and the runtime's container list (`h.rt` `List` with `all`, which gives the id, the compose project label `portcullis-<id>` and the service label).
 - Produces:
   - `func (h *Hub) HostCareSource(server string) (hostcare.Source, error)`. `primary` → the `FileSource`. Any other id → `ErrUnknownServer` for now (plans 04 and 05 add workers and nodes).
-  - `func (h *Hub) HostCare(ctx, server string) (HostCareView, error)` returns the `hostcare.View` plus `Containers map[string]ContainerRef{Instance, Service}` for every `kernel.groups[].container_id` it can map. It looks ids up on that server's runtime: the primary's engine here, the worker's agent in plan 04, none on Kubernetes. An unmapped id is left out.
+  - `func (h *Hub) HostCare(ctx, server string) (hostcare.View, error)` returns the `hostcare.View` and nothing else. §21.16's answer has no `containers` key, so the Hub maps no container ids: a kernel group's `container_id` is shown raw (its first 12 characters). Mapping ids to instances needs a contract change first.
   - `type SettingsInput struct { Mode string; Window hostcare.Window; GraceDays int; Updates string }` (the body).
   - `func (h *Hub) SetHostCareSettings(ctx, a directory.Actor, server string, in SettingsInput) (uint64, error)`. Under `h.hostcareMu`:
     - seq = max(status `settings.seq`, last written seq) + 1;
@@ -171,7 +171,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - `settings_off_is_409_and_audited_refused`;
   - `settings_invalid_window_400_reason`;
   - `reboot_request_ids_unique_and_audited`;
-  - `oom_container_mapped_to_instance` (a fake runtime list);
+  - `hostcare_get_keys_exact` (§21.16: exactly the ten keys; no `containers`; `last_off` / `zone` `null` and `windows` `[]` on the primary);
   - `oom_unknown_container_left_out`.
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hub/ -run HostCare`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care settings and reboot requests (seq rule, audit, container mapping)"`
@@ -185,11 +185,11 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 
 **Interfaces:**
 - Produces, exactly §21.16:
-  - **`GET /api/servers/{id}/hostcare`:** `noStore`, `adminOnly`, the id through `serverIDOf` (`primary` accepted). It answers `{"server", "state", "status", "read_at", "pending_settings", "pending_request", "containers", "fresh_auth"}`, where `fresh_auth` = `s.Hub.AdminFreshAuthInfo()`.
+  - **`GET /api/servers/{id}/hostcare`:** `noStore`, `adminOnly`, the id through `serverIDOf` (`primary` accepted). It answers exactly §21.16's keys: `{"server", "state", "status", "read_at", "pending_settings", "pending_request", "last_off", "zone", "windows", "fresh_auth"}`, where `fresh_auth` = `s.Hub.AdminFreshAuthInfo()`. `last_off`, `zone` and `windows` are Kubernetes only (plan 05), else `null`, `null` and `[]`. There is no `containers` key: §21.16 has none.
   - **`PUT /api/servers/{id}/hostcare/settings`:** `adminOnly`, `RefuseWhileImpersonated`, `decodeStrict(w, r, &SettingsInput, hostcareSettingsUsage)` → `200 {"seq"}`.
   - **`POST /api/servers/{id}/hostcare/reboot`:** body `{when, freshBody}`. `when` ∈ `now`/`window` (else `400`). Then `s.fresh(w, r, "host.reboot_request", id, b.freshBody)` → `202 {"request_id"}`.
   - `PUT /api/servers/{id}/hostcare/node` is registered by plan 05, not here. User ruling 2026-12-28 (U2): it accepts only `{"enabled": false}` (audited `host.node_disabled`); `{"enabled": true}` is a `400` naming the on-node commands. Plan 05 also adds the Hub control socket's `hub hostcare …` verbs (`cluster off`, `node <id> off`, `settings`, `status`; no `on`), and the Kubernetes node card's "turned off by <actor> at <time>" line and the host-care window log (U4). `View` (Task 2) leaves room for them: `LastOff *OffRecord` and `WindowLog []WindowEntry`, nil on the primary and workers, and the GET answer carries them per §21.16 as amended for U2 / U4.
-  - The openapi schemas are `HostCareView`, `HostCareSettingsInput`, `HostCareRebootBody` and `HostCareStatus` (full §21.6).
+  - The openapi schemas are `HostCareView` (§21.16's keys exactly), `HostCareSettingsInput`, `HostCareRebootBody` and `HostCareStatus` (full §21.6).
 
 - [ ] **Step 1: Write the failing tests:**
   - `TestHostCareGetAdminOnly` (a non-admin session → 403);
@@ -221,7 +221,7 @@ Expected: typecheck passes. `packages/api/src/schema.d.ts` has changed, and it i
     - `stateLine`: `off` / `stale (<age>)` / `unreadable (<class>)` / `on`;
     - `rebootLine`: "Reboot pending since <date> (<reasons in words>)", "Scheduled for <time in the server's tz> — announced <age> ago", "Postponed: <text>; next try <time>" (for `rate_limited`: "Waiting: at most one reboot per 24 hours, and this server rebooted <age> ago; the request runs after that, inside its validity", user ruling 2026-12-28, U1), "Hold: <why>. Run `sudo ./portcullis host clear-hold` on <server>", "Not scheduled: mode B reminds only", "Report only: no settings yet";
     - `checks` (each with a badge: ok hidden by default, note grey, warning amber, critical red);
-    - `kernelGroups` (sorted critical → note, then newest; container shown as "<instance> / <service>" when mapped, else the id's first 12);
+    - `kernelGroups` (sorted critical → note, then newest; the container shown as the id's first 12 characters: the answer carries no mapping, §21.16);
     - `updatesLine` ("2 security, 11 other pending; held until the window: docker-ce, containerd.io").
   - Times are shown in the server's `tz` with its name (`Intl.DateTimeFormat` with `timeZone: status.tz`).
 
@@ -303,7 +303,7 @@ Expected: all pass.
 - [ ] **Step 2: Push, open the PR, and run the Hub CI** — `gh workflow run build.yml --ref feat/host-care-hub` — green.
 - [ ] **Step 3: Add the Hub e2e scenarios on core.** Once plan 02's `e2e_hostcare.py` exists on core main, add `hc_hub_settings` and `hc_hub_reboot_request` on a core branch `feat/host-care-hub` (same-named, so core CI builds this Hub):
   - `hc_hub_settings`: as the CI admin through the Hub API, save mode A with a window, and see the host apply it within one run (`settings.source` `hub`, seq matches);
-  - `hc_hub_reboot_request`: a `reboot_window` request with the fresh-auth proof made the way `e2e_servers.py`'s fresh sign-ins are. It runs after plan 02's reboot scenarios, so first (U1) the status shows `postponed.reason` `rate_limited` with `reboot.request.state` `accepted` and no reboot; then the clock offset file moves hostcare's clock 24 h on, into the next day's window (still the request's first window after `at`) → a reboot in the window, `reboot.request.state` `done`.
+  - `hc_hub_reboot_request`: a `reboot_window` request with the fresh-auth proof made the way `e2e_servers.py`'s fresh sign-ins are. The request is written **inside the current window**. Before it, the scenario saves a daily window that opened 5 min ago (by hostcare's clock) for 120 min. §21.4 keeps a `reboot_window` valid until the end of the first window that starts after its `at`, and from inside a window that is the next day's. A request written outside the window would have expired by the time the clock moves 24 h on. It runs after plan 02's reboot scenarios, so first (U1) the status shows `postponed.reason` `rate_limited` with `reboot.request.state` `accepted` and no reboot; then the clock offset file moves hostcare's clock 24 h on, into the next day's window (the first window that starts after the request's `at`, so the request is still valid) → a reboot in the window, `reboot.request.state` `done`, never `expired`.
 
 Run: `gh workflow run ci.yml --ref feat/host-care-hub -f runner=builder -f jobs=e2e-hostcare-vm -f scenarios=hc_hub_settings,hc_hub_reboot_request` in core.
 Expected: green on both VMs.
@@ -320,6 +320,6 @@ Expected: green on both VMs.
 - **Planner's calls in this plan:**
   - the section lives on the doctor page, since the spec says "health/doctor page", and there is no standalone server page in the new UI;
   - running-ops are published only while `hostcare-data/hub` is mounted, i.e. while host care is on (user ruling 2026-12-28, U3, replacing "also while off"); at most 256 ops (§21.5; FR9's 255 superseded by U4);
-  - the OOM container id is mapped by the Hub, where the runtime can, and shown raw otherwise;
+  - the OOM container id is shown raw (first 12 characters). The earlier `containers` mapping key is dropped because §21.16 doesn't have it (P-round re-review);
   - no MCP tool for host care in this version (a reboot is disruptive; it can be added later through the confirmation flow);
   - host-care findings are not doctor findings. The section is the surface, and alerts go through Alertmanager. That avoids a second alert path.
