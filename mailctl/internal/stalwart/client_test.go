@@ -3,13 +3,16 @@ package stalwart
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fixture struct {
@@ -215,6 +218,93 @@ func TestQueryFailsClosed(t *testing.T) {
 			got, err := New(srv.URL, Bearer("k")).Query(context.Background(), "AppPassword", nil)
 			if err == nil || got != nil {
 				t.Fatalf("want an error and no ids, got %v %v", got, err)
+			}
+		})
+	}
+}
+
+// ErrNotConnected only when no connection was obtained: refused, the name
+// not resolving, a deadline while connecting. An HTTP error or a timeout
+// once connected is an answer from a running Stalwart.
+func TestErrNotConnected(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	ln.Close()
+	hang := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(slow.Close)
+	t.Cleanup(func() { close(hang) })
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	t.Cleanup(failing.Close)
+	connectHangs := New("http://stalwart:8080", Bearer("k"))
+	connectHangs.hc.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	// The name not resolving yet, as the dialer reports it (no real lookup).
+	noName := New("http://stalwart:8080", Bearer("k"))
+	noName.hc.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "stalwart", IsNotFound: true}}
+	}}
+	for _, tc := range []struct {
+		name string
+		c    *Client
+		want bool
+	}{
+		{"refused", New(refused, Bearer("k")), true},
+		{"name not resolving", noName, true},
+		{"deadline while connecting", connectHangs, true},
+		{"HTTP 500", New(failing.URL, Bearer("k")), false},
+		{"deadline once connected", New(slow.URL, Bearer("k")), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []error
+			c := tc.c.OnNotConnected(func(err error) { seen = append(seen, err) })
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			err := c.Call(ctx, "x:Domain/get", nil, nil)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if got := errors.Is(err, ErrNotConnected); got != tc.want {
+				t.Fatalf("ErrNotConnected %v, want %v: %v", got, tc.want, err)
+			}
+			if (len(seen) == 1) != tc.want || (tc.want && seen[0] != err) {
+				t.Fatalf("hook saw %v", seen)
+			}
+			if tc.want && !strings.HasPrefix(err.Error(), "stalwart: x:Domain/get: ") {
+				t.Fatalf("text %q", err)
+			}
+		})
+	}
+	// A context already over before the call never tried Stalwart: not
+	// unreachable, even against a refusing address.
+	for name, ctx := range map[string]func() (context.Context, context.CancelFunc){
+		"cancelled": func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		},
+		"deadline passed": func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		},
+	} {
+		t.Run("already "+name, func(t *testing.T) {
+			hooked := false
+			c := New(refused, Bearer("k")).OnNotConnected(func(error) { hooked = true })
+			ctx, cancel := ctx()
+			defer cancel()
+			err := c.Call(ctx, "x:Domain/get", nil, nil)
+			if err == nil || errors.Is(err, ErrNotConnected) || hooked {
+				t.Fatalf("err %v, hook %v", err, hooked)
 			}
 		})
 	}

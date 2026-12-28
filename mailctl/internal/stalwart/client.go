@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +48,8 @@ type Client struct {
 	auth      Auth
 	hc        *http.Client
 	accountID string
+	// notConnected sees every ErrNotConnected error (OnNotConnected).
+	notConnected func(error)
 }
 
 // As returns a client whose calls name accountID (`accountId`: the
@@ -55,6 +59,30 @@ func (c *Client) As(accountID string) *Client {
 	cp.accountID = accountID
 	return &cp
 }
+
+// OnNotConnected returns a client that also hands every ErrNotConnected
+// error to f (the checks: a new call can't miss it, whatever the caller
+// does with the error).
+func (c *Client) OnNotConnected(f func(error)) *Client {
+	cp := *c
+	cp.notConnected = f
+	return &cp
+}
+
+// ErrNotConnected: the call never got a connection to Stalwart (refused,
+// no route, the name not resolving yet, a connect timeout or a deadline
+// that ran out while connecting): Stalwart wasn't reachable. A context
+// already over when the call starts isn't. An error once
+// a connection is open (a timeout included) never wraps it: that answer
+// came from a running Stalwart.
+var ErrNotConnected = errors.New("stalwart: not connected")
+
+// notConnectedError keeps the transport error's text and wraps both it and
+// ErrNotConnected.
+type notConnectedError struct{ err error }
+
+func (e notConnectedError) Error() string   { return e.err.Error() }
+func (e notConnectedError) Unwrap() []error { return []error{ErrNotConnected, e.err} }
 
 // New returns a client for the management listener at url (no trailing /jmap).
 func New(url string, auth Auth) *Client {
@@ -125,9 +153,26 @@ func (c *Client) Call(ctx context.Context, method string, args any, out any) err
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	c.auth.apply(req)
+	// connected: the latest connection asked for was obtained (new or
+	// reused; a redial after a stale reused one starts over).
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { connected.Store(false) },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
+	// A context already over before the call never tried Stalwart: not
+	// a sign it's unreachable.
+	expired := ctx.Err() != nil
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("stalwart: %s: %w", method, errors.Unwrap(err))
+		err = fmt.Errorf("stalwart: %s: %w", method, errors.Unwrap(err))
+		if !connected.Load() && !expired {
+			err = notConnectedError{err}
+			if c.notConnected != nil {
+				c.notConnected(err)
+			}
+		}
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
