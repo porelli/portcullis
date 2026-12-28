@@ -1,6 +1,8 @@
 // Package checks is mailctl's deliverability checks (contract §19.8,
 // GET /v1/checks): every 6 h and on refresh (one run at a time; a refresh
-// within 60 s answers the last result). No check ever dials port 25 of
+// within 60 s answers the last result). A run that couldn't reach Stalwart
+// (the adapter starting before it after a host reboot) is retried after
+// RetryFirst, doubling up to RetryMax, until one reaches it. No check ever dials port 25 of
 // anyone: port25 reads Stalwart's queue only, and the certificate check
 // dials mail's own listeners on portcullis-mail (10025 / 10465 / 10587 /
 // 10993).
@@ -8,12 +10,15 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -48,6 +53,9 @@ type Check struct {
 type Result struct {
 	CheckedAt time.Time `json:"checked_at"`
 	Checks    []Check   `json:"checks"`
+	// unreached: a call to Stalwart or a dial to mail's listeners failed
+	// to connect (the Loop retries soon).
+	unreached bool
 }
 
 // Value is the metric value of a severity (1 ok / info, 0 otherwise).
@@ -84,6 +92,31 @@ type Deps struct {
 	DNS   Querier
 	Dial  func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logf  func(string, ...any)
+
+	unreached *atomic.Bool // set by note (Run's own)
+}
+
+// note records err when it says Stalwart couldn't be reached, and
+// returns it.
+func (d Deps) note(err error) error {
+	if d.unreached != nil && unreachable(err) {
+		d.unreached.Store(true)
+	}
+	return err
+}
+
+// unreachable: err is a failure to connect (refused, no route, the name
+// not resolving yet), not an answer. An HTTP or JMAP error, a handshake
+// error or a timeout once connected came from a running Stalwart: those
+// are real results.
+func unreachable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var op *net.OpError
+	var dnsErr *net.DNSError
+	return (errors.As(err, &op) && op.Op == "dial") || errors.As(err, &dnsErr) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
 }
 
 func (d Deps) now() time.Time {
@@ -97,6 +130,16 @@ func (d Deps) now() time.Time {
 func Run(ctx context.Context, d Deps) Result {
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
+	d.unreached = &atomic.Bool{}
+	dial := d.Dial
+	if dial == nil {
+		var nd net.Dialer
+		dial = nd.DialContext
+	}
+	d.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		return c, d.note(err)
+	}
 	p := d.Store.Get()
 	var want []string
 	if p.Doc != nil {
@@ -104,6 +147,7 @@ func Run(ctx context.Context, d Deps) Result {
 	}
 	var out []Check
 	q, qerr := readQueue(ctx, d)
+	d.note(qerr)
 	out = append(out, port25(d, q, qerr, p))
 	out = append(out, fcrdns(ctx, d, d.Cfg.PublicIPv4, false), fcrdns(ctx, d, d.Cfg.PublicIPv6, true))
 	out = append(out, blocklist(ctx, d, p.Doc))
@@ -119,7 +163,7 @@ func Run(ctx context.Context, d Deps) Result {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return Result{CheckedAt: d.now(), Checks: out}
+	return Result{CheckedAt: d.now(), Checks: out, unreached: d.unreached.Load()}
 }
 
 // Runner caches the last result.
@@ -136,6 +180,8 @@ type Runner struct {
 	certMu    sync.Mutex
 	certLast  string      // the last cert outcome
 	certFails []time.Time // consecutive definite cert failures
+
+	after func(time.Duration) <-chan time.Time // time.After (tests)
 }
 
 // CertDowngradeGap: MTA-STS enforce → testing needs two consecutive
@@ -189,9 +235,14 @@ const RefreshWithin = 60 * time.Second
 // and no longer than its own context (then it gets the last result, with
 // its checked_at; none yet: an empty one).
 func (r *Runner) Get(ctx context.Context, refresh bool) Result {
+	return r.get(ctx, refresh, false)
+}
+
+// get is Get; force runs even within RefreshWithin (the Loop's retries).
+func (r *Runner) get(ctx context.Context, refresh, force bool) Result {
 	r.mu.Lock()
 	gen := r.D.Store.Get().Generation
-	if r.running == nil && r.last != nil && (!refresh || (r.D.now().Sub(r.lastAt) < RefreshWithin && gen == r.lastGen)) {
+	if r.running == nil && r.last != nil && !force && (!refresh || (r.D.now().Sub(r.lastAt) < RefreshWithin && gen == r.lastGen)) {
 		res := *r.last
 		r.mu.Unlock()
 		return res
@@ -245,14 +296,36 @@ func (r *Runner) Last(id string) (Check, bool) {
 	return Check{}, false
 }
 
-// Loop runs every 6 h (the first run at once).
+// Retries of a run that couldn't reach Stalwart: RetryFirst, doubling,
+// capped at RetryMax.
+const (
+	RetryFirst = 30 * time.Second
+	RetryMax   = 5 * time.Minute
+)
+
+// Loop runs every 6 h (the first run at once). A result that couldn't
+// reach Stalwart is retried sooner (RetryFirst, doubling up to RetryMax)
+// until a run reaches it: at boot the adapter can start before Stalwart's
+// listeners, and those results mustn't stand for 6 h. A run that reached
+// Stalwart keeps its failures until the next period.
 func (r *Runner) Loop(ctx context.Context, every time.Duration) {
+	after := r.after
+	if after == nil {
+		after = time.After
+	}
+	var retry time.Duration
 	for {
-		r.Get(ctx, true)
+		wait := every
+		if r.get(ctx, true, retry > 0).unreached {
+			retry = min(max(2*retry, RetryFirst), RetryMax)
+			wait = min(retry, every)
+		} else {
+			retry = 0
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(every):
+		case <-after(wait):
 		}
 	}
 }

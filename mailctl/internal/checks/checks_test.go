@@ -13,11 +13,13 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -759,5 +761,119 @@ func TestCheckIDsInCatalog(t *testing.T) {
 		if InCatalog(bad) {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// downEnv is newEnv with Stalwart not up yet (the adapter starting
+// before it after a host reboot): its management listener refuses
+// connections and so do mail's listeners, until up is set. bring starts
+// the management listener on the same address.
+func downEnv(t *testing.T) (e *env, up *atomic.Bool, bring func()) {
+	t.Helper()
+	e = newEnv(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	c := stalwart.New("http://"+addr, stalwart.Bearer("API_k"))
+	e.m.C = c
+	e.d.C = c
+	up = &atomic.Bool{}
+	e.d.Dial = func(ctx context.Context, network, a string) (net.Conn, error) {
+		if strings.HasSuffix(a, ":25") {
+			t.Fatalf("dialled port 25: %s", a)
+		}
+		if !up.Load() {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return nil, errors.New("no listener in this test")
+	}
+	bring = func() {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: e.f}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+		up.Store(true)
+	}
+	return e, up, bring
+}
+
+// A run that couldn't reach Stalwart says so; one that reached it and
+// got an error (HTTP 500) doesn't: that failure is real.
+func TestRunNotesStalwartUnreached(t *testing.T) {
+	e, _, bring := downEnv(t)
+	if res := Run(context.Background(), e.d); !res.unreached {
+		t.Fatalf("Stalwart down: not noted\n%+v", res.Checks)
+	}
+	bring()
+	if res := Run(context.Background(), e.d); res.unreached {
+		t.Fatalf("Stalwart up: noted\n%+v", res.Checks)
+	}
+	e.f.Fail("x:QueuedMessage", 100)
+	e.f.Fail("x:DmarcExternalReport", 100)
+	res := Run(context.Background(), e.d)
+	if res.unreached {
+		t.Fatal("a refused call counted as Stalwart unreached")
+	}
+	if c := find(t, res.Checks, "port25"); c.Severity == OK {
+		t.Fatalf("port25 %+v", c)
+	}
+}
+
+// Boot order: checks that failed only because Stalwart wasn't up yet are
+// retried soon (RetryFirst, doubling, capped at RetryMax) until a run
+// reaches Stalwart, then every period again; a run that reached it keeps
+// its failures until the next period.
+func TestLoopRetriesUntilStalwartReached(t *testing.T) {
+	e, _, bring := downEnv(t)
+	var runs atomic.Int32
+	r := &Runner{D: e.d, OnResult: func(Result) { runs.Add(1) }}
+	waits := make(chan time.Duration)
+	tick := make(chan time.Time)
+	r.after = func(d time.Duration) <-chan time.Time { waits <- d; return tick }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Loop(ctx, 6*time.Hour); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	next := func() time.Duration {
+		t.Helper()
+		select {
+		case d := <-waits:
+			return d
+		case <-time.After(30 * time.Second):
+			t.Fatal("the loop didn't wait")
+			return 0
+		}
+	}
+	want := []time.Duration{RetryFirst, 2 * RetryFirst, 4 * RetryFirst}
+	for d := 2 * want[len(want)-1]; d < RetryMax; d *= 2 {
+		want = append(want, d)
+	}
+	want = append(want, RetryMax, RetryMax)
+	for i, w := range want {
+		if d := next(); d != w {
+			t.Fatalf("retry %d: waited %v, want %v", i, d, w)
+		}
+		// The retry runs even within RefreshWithin of the last run.
+		tick <- e.now
+	}
+	if c, _ := r.Last("cert"); !strings.Contains(c.Detail, "refused") {
+		t.Fatalf("cert while down %+v", c)
+	}
+	bring()
+	e.f.Fail("x:QueuedMessage", 100) // reached, and a real failure
+	if d := next(); d != 6*time.Hour {
+		t.Fatalf("after Stalwart came up: waited %v", d)
+	}
+	if c, _ := r.Last("port25"); c.Severity == OK {
+		t.Fatalf("a real failure was cleared: %+v", c)
+	}
+	if n := runs.Load(); n != int32(len(want)+1) {
+		t.Fatalf("%d runs, want %d", n, len(want)+1)
 	}
 }

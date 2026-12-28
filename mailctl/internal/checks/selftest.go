@@ -71,7 +71,7 @@ func selftest(ctx context.Context, d Deps, keys dkim.State, domain string) Check
 		ID        string `json:"id"`
 		PublicKey string `json:"publicKey"`
 	}
-	if err := d.C.Get(ctx, "DkimSignature", ids, []string{"id", "publicKey"}, &got); err != nil {
+	if err := d.note(d.C.Get(ctx, "DkimSignature", ids, []string{"id", "publicKey"}, &got)); err != nil {
 		c.Severity, c.Detail = Warning, "Stalwart's DKIM keys couldn't be read"
 		return c
 	}
