@@ -587,6 +587,14 @@ class Units(unittest.TestCase):
         }
         for why, r in bad.items():
             self.assertIsNotNone(compare.pin_fits(pin, spec, go, r, raw), why)
+        # Round 4 (M2): where Go refused, only Go's own protocol-stage line
+        # lets Rust's differ there. An R5 pin with go_allows false:
+        deny_pin = dict(pin, doc=dict(pin["doc"], go_allows=False))
+        dspec = dict(spec, go_allows=False)
+        go_deny = dict(rust(), access=[line(decision="deny:population")], headers=rust()["headers"])
+        self.assertIn("access lines differ", compare.pin_fits(deny_pin, dspec, go_deny, rust(), raw))
+        go_proto = dict(rust(), access=[line(method="", decision="deny:protocol")])
+        self.assertIsNone(compare.pin_fits(deny_pin, dspec, go_proto, rust(), raw))
         # A non-R5 pin with the same content: the empty method is a mismatch.
         other = dict(pin, **{"class": "R8"})
         self.assertIn("access lines differ", compare.pin_fits(other, dict(spec, **{"class": "R8"}), go, rust(), raw))

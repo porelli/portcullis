@@ -656,7 +656,9 @@ def pin_fits(pin, spec, g, r, step_input=None):
         if not str(y.get("decision", "")).startswith("deny:"):
             return "Rust's line isn't a deny"
         free = ACCESS_FIELDS_DENY | named
-        if pin["class"] == "R5" and protocol_stage_line(y):
+        # Round 4 (M2): only where Go allowed, or Go's own line is that
+        # shape too (both refused at the protocol check).
+        if pin["class"] == "R5" and protocol_stage_line(y) and (ga or protocol_stage_line(x)):
             free = free | PROTOCOL_STAGE_EMPTY
         if {k: v for k, v in x.items() if k not in free} != {k: v for k, v in y.items() if k not in free}:
             return "access lines differ outside decision / upstream_status / duration"
