@@ -60,7 +60,7 @@ pub enum FsError {
     /// Not an absolute path of plain components (no `..`), or a name that
     /// isn't one plain component.
     BadPath,
-    /// A mode beyond `0o7777`.
+    /// A mode beyond `0o777` (no setuid, setgid or sticky bit).
     BadMode,
     /// A symlink, or not a directory, where a directory was walked.
     NotDir,
@@ -193,7 +193,8 @@ pub fn open_dir(sys: &dyn Sys, path: &Path) -> Result<Dir, FsError> {
 }
 
 /// Reads and decodes the input file `name` in `dir` (§21.1): opened with
-/// `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` (a fifo can't hang the run), then
+/// `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY` (a fifo can't hang the run, a
+/// terminal never becomes ours), then
 /// `fstat` on the descriptor: a regular file, owned by `writer_uid`, no
 /// group or other write bit, at most `T::CAP` bytes; at most `CAP + 1`
 /// bytes are read. `now` is the clock for the document's clock checks
@@ -205,7 +206,8 @@ pub fn read_input<T: Doc>(
     now: Timestamp,
 ) -> Result<T, InputError> {
     check_name(name).map_err(|_| InputError::Unreadable)?;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let fd = match openat(&dir.fd, name, flags, Mode::empty()) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Err(InputError::Missing),
@@ -250,7 +252,7 @@ pub fn write_atomic(
     gid: u32,
 ) -> Result<(), FsError> {
     check_name(name)?;
-    if mode > 0o7777 {
+    if mode > 0o777 {
         return Err(FsError::BadMode);
     }
     let tmp = format!(".{name}.tmp-{}", std::process::id());
@@ -515,7 +517,7 @@ mod tests {
             Err(FsError::BadPath)
         ));
         assert!(matches!(
-            write_atomic(&d, "x", b"", 0o17777, uid, gid),
+            write_atomic(&d, "x", b"", 0o4755, uid, gid),
             Err(FsError::BadMode)
         ));
 

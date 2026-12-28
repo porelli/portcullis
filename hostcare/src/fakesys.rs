@@ -3,7 +3,9 @@
 //! Commands are served from a map keyed by the executed argv
 //! ([`Cmd::argv`]: with `as_user` that is `/usr/sbin/runuser -u <user> --
 //! <prog> <args…>`); an unmapped command fails closed with
-//! [`ExecError::NotFound`] and is still recorded. Every call is recorded
+//! [`ExecError::NotFound`] and is still recorded; a command [`Cmd::check`]
+//! refuses (a relative prog, a fixed env name) is [`ExecError::Spawn`],
+//! recorded too. Every call is recorded
 //! in order; the clock is settable; `reboot()` calls are counted.
 
 use std::collections::HashMap;
@@ -169,6 +171,9 @@ impl Sys for FakeSys {
     fn run(&self, cmd: &Cmd) -> Result<Output, ExecError> {
         let mut s = self.st();
         s.calls.push(cmd.clone());
+        // The real runner's checks first: a relative prog or a fixed env
+        // name is Spawn, mapped or not.
+        cmd.check()?;
         s.commands
             .get(&key(cmd))
             .cloned()
@@ -246,6 +251,14 @@ mod tests {
             ]
         );
         assert_eq!(f.calls()[1].as_user.as_ref().map(User::as_str), Some("op"));
+        // A relative prog is Spawn even when mapped, and still recorded.
+        f.on("bin/x", &[], Ok(Output::ok("")));
+        assert_eq!(f.run(&Cmd::owned("bin/x")), Err(ExecError::Spawn));
+        assert_eq!(
+            f.run(&Cmd::new("/bin/x").env("PATH", "/")),
+            Err(ExecError::Spawn)
+        );
+        assert_eq!(f.calls().len(), 5);
     }
 
     #[test]

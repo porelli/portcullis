@@ -7,9 +7,19 @@
 //! child never blocks on a full pipe; `truncated` says so), and a timeout:
 //! SIGTERM to the child's process group, then SIGKILL after
 //! [`KILL_GRACE`]. Threads for the pipes, no async runtime. A command line
-//! is never built from a string an input file supplied: `prog` and the
-//! env names are `&'static str`, arguments come from config and enums.
+//! is never built from a string an input file supplied: `prog` is a static
+//! path or a config path (`<checkout>/portcullis`), the env names are
+//! `&'static str`, arguments come from config and enums.
+//!
+//! **Process groups and reaping.** The child leads its own process group.
+//! The group is only ever signalled while the leader is unreaped (alive or
+//! a zombie), so its pgid can't have been reused: the runner observes the
+//! exit with `waitid(WEXITED|WNOWAIT|WNOHANG)`, which leaves the zombie in
+//! place, SIGKILLs the group (whatever the command left behind: a package
+//! manager's helpers), and only then reaps. [`Leader`] holds that rule in
+//! the types: `signal` borrows it, `reap` consumes it.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -20,7 +30,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::process::{kill_process_group, Pid, Signal};
+use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 /// The environment every command gets, nothing else (plus `env_extra`).
 pub const FIXED_ENV: [(&str, &str); 3] = [
@@ -38,6 +48,10 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_OUT_CAP: usize = 64 * 1024;
 /// How often the runner polls the child.
 const POLL: Duration = Duration::from_millis(10);
+/// After the leader exits: how long the pipes may stay open before the
+/// group is killed, then how long after the kill.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+const PIPE_GRACE_AFTER_KILL: Duration = Duration::from_secs(1);
 
 /// A local user name for `runuser -u` (`^[a-z_][a-z0-9_-]{0,31}$`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,8 +75,10 @@ impl User {
 /// One command. Build with [`Cmd::new`] and the builder methods.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Cmd {
-    /// The program, an absolute path.
-    pub prog: &'static str,
+    /// The program, an absolute path: a static one ([`Cmd::new`]) or one
+    /// from config ([`Cmd::owned`]). Both runners refuse a relative one
+    /// ([`ExecError::Spawn`]).
+    pub prog: Cow<'static, str>,
     /// Its arguments.
     pub args: Vec<OsString>,
     /// Bytes for its stdin (`None`: `/dev/null`).
@@ -103,6 +119,16 @@ impl Cmd {
     /// `prog` with no arguments, stdin `/dev/null`, [`DEFAULT_TIMEOUT`],
     /// [`DEFAULT_OUT_CAP`].
     pub fn new(prog: &'static str) -> Cmd {
+        Cmd::with_prog(Cow::Borrowed(prog))
+    }
+
+    /// Like [`Cmd::new`] for a path from config (e.g.
+    /// `<checkout>/portcullis`, always run [`Cmd::as_user`]).
+    pub fn owned(prog: impl Into<String>) -> Cmd {
+        Cmd::with_prog(Cow::Owned(prog.into()))
+    }
+
+    fn with_prog(prog: Cow<'static, str>) -> Cmd {
         Cmd {
             prog,
             args: Vec::new(),
@@ -179,20 +205,41 @@ impl Cmd {
     /// The program and arguments actually executed: with `as_user`,
     /// `/usr/sbin/runuser -u <user> -- <prog> <args…>`. `FakeSys` keys its
     /// map on this.
-    pub fn argv(&self) -> (&'static str, Vec<OsString>) {
+    pub fn argv(&self) -> (&str, Vec<OsString>) {
         match &self.as_user {
-            None => (self.prog, self.args.clone()),
+            None => (&self.prog, self.args.clone()),
             Some(u) => {
                 let mut v: Vec<OsString> = vec![
                     "-u".into(),
                     u.as_str().into(),
                     "--".into(),
-                    self.prog.into(),
+                    self.prog.as_ref().into(),
                 ];
                 v.extend(self.args.iter().cloned());
                 (RUNUSER, v)
             }
         }
+    }
+
+    /// The checks both runners make before anything runs: `prog` absolute,
+    /// no `env_extra` name that [`FIXED_ENV`] already sets (it would
+    /// override `PATH` or the locale), no `env_extra` name twice.
+    pub fn check(&self) -> Result<(), ExecError> {
+        if !self.prog.starts_with('/') {
+            return Err(ExecError::Spawn);
+        }
+        for (i, (k, _)) in self.env_extra.iter().enumerate() {
+            let fixed = FIXED_ENV.iter().any(|(f, _)| f == k);
+            let twice = self
+                .env_extra
+                .iter()
+                .skip(i.saturating_add(1))
+                .any(|(o, _)| o == k);
+            if fixed || twice || k.is_empty() || k.contains(['=', '\0']) {
+                return Err(ExecError::Spawn);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -260,11 +307,10 @@ impl std::error::Error for ExecError {}
 
 /// Runs `cmd` (see the module docs).
 pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
-    if !cmd.prog.starts_with('/') {
-        return Err(ExecError::Spawn);
-    }
-    let start = Instant::now();
-    let deadline = start.checked_add(cmd.timeout).ok_or(ExecError::Spawn)?;
+    cmd.check()?;
+    let deadline = Instant::now()
+        .checked_add(cmd.timeout)
+        .ok_or(ExecError::Spawn)?;
     let (prog, args) = cmd.argv();
     let mut c = Command::new(prog);
     c.args(&args).env_clear();
@@ -307,39 +353,103 @@ pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
         spawn_drain(r, cmd.out_cap, false, tx);
         readers = readers.saturating_add(1);
     }
+    let leader = Leader::new(child);
 
-    let status = match wait_until(&mut child, deadline) {
-        Some(s) => s,
-        None => {
-            kill(&mut child);
-            return Err(ExecError::Timeout);
-        }
-    };
+    if !leader.exited_by(deadline) {
+        // Timed out: TERM, the grace, KILL, all while unreaped; the readers
+        // are left to finish on their own once the pipes close.
+        leader.signal(Signal::TERM);
+        let grace = Instant::now().checked_add(KILL_GRACE).unwrap_or(deadline);
+        let _ = leader.exited_by(grace);
+        leader.signal(Signal::KILL);
+        let _ = leader.reap();
+        return Err(ExecError::Timeout);
+    }
 
-    // The pipes close when every process holding them exits; a leftover
-    // grandchild past the deadline is a timeout too.
-    let mut out = Output {
-        status: exit_code(status),
-        ..Output::default()
-    };
-    for _ in 0..readers {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
-            Ok((is_out, buf, trunc)) => {
-                if is_out {
-                    out.stdout = buf;
-                } else {
-                    out.stderr = buf;
+    // The leader exited (a zombie, still holding the pgid). Collect the
+    // pipes; whatever it left in its group is killed before the reap.
+    let mut out = Output::default();
+    let mut got = 0u8;
+    let mut collect = |wait: Duration, out: &mut Output| {
+        let until = Instant::now().checked_add(wait);
+        while got < readers {
+            let left = until.map_or(Duration::ZERO, |u| {
+                u.saturating_duration_since(Instant::now())
+            });
+            match rx.recv_timeout(left) {
+                Ok((is_out, buf, trunc)) => {
+                    if is_out {
+                        out.stdout = buf;
+                    } else {
+                        out.stderr = buf;
+                    }
+                    out.truncated |= trunc;
+                    got = got.saturating_add(1);
                 }
-                out.truncated |= trunc;
+                Err(_) => return false,
             }
-            Err(_) => {
-                signal_group(&child, Signal::KILL);
-                return Err(ExecError::Timeout);
+        }
+        true
+    };
+    let done = collect(PIPE_GRACE, &mut out);
+    leader.signal(Signal::KILL);
+    let done = done || collect(PIPE_GRACE_AFTER_KILL, &mut out);
+    let status = leader.reap();
+    match (done, status) {
+        (true, Some(s)) => {
+            out.status = exit_code(s);
+            Ok(out)
+        }
+        // A pipe held open by a process outside the group (it called
+        // setsid), or the status lost: the output is incomplete.
+        _ => Err(ExecError::Timeout),
+    }
+}
+
+/// The child, unreaped. The group is signalled only through
+/// [`Leader::signal`], which needs the leader unreaped (alive or a
+/// zombie: either way its pid, and so the pgid, can't be reused);
+/// [`Leader::reap`] consumes it.
+struct Leader {
+    child: Child,
+    pid: Pid,
+}
+
+impl Leader {
+    fn new(child: Child) -> Leader {
+        let pid = Pid::from_child(&child);
+        Leader { child, pid }
+    }
+
+    /// Polls until the leader has exited (left as a zombie: `WNOWAIT`) or
+    /// `deadline`; true when it exited.
+    fn exited_by(&self, deadline: Instant) -> bool {
+        let opts = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        loop {
+            match waitid(WaitId::Pid(self.pid), opts) {
+                Ok(Some(_)) => return true,
+                Ok(None) | Err(rustix::io::Errno::INTR) => {}
+                // Can't observe it: treat as hung, the caller kills.
+                Err(_) => return false,
             }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            thread::sleep(POLL.min(deadline.saturating_duration_since(now)));
         }
     }
-    Ok(out)
+
+    /// Signals the leader's whole group. ESRCH (all gone) is fine.
+    fn signal(&self, sig: Signal) {
+        let _ = kill_process_group(self.pid, sig);
+    }
+
+    /// Reaps the leader (after a SIGKILL of the group, this returns
+    /// promptly).
+    fn reap(mut self) -> Option<ExitStatus> {
+        self.child.wait().ok()
+    }
 }
 
 fn spawn_drain<R: Read + Send + 'static>(
@@ -376,42 +486,6 @@ fn drain(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
         }
     }
     (buf, truncated)
-}
-
-/// Waits for the child until `deadline`; `None` on a timeout.
-fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return Some(s),
-            Ok(None) => {}
-            // Can't wait on it any more: treat as hung, the caller kills.
-            Err(_) => return None,
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        thread::sleep(POLL.min(deadline.saturating_duration_since(now)));
-    }
-}
-
-/// SIGTERM to the group, then SIGKILL after [`KILL_GRACE`]; reaps.
-fn kill(child: &mut Child) {
-    signal_group(child, Signal::TERM);
-    let grace = Instant::now().checked_add(KILL_GRACE);
-    let exited = grace.and_then(|g| wait_until(child, g)).is_some();
-    // The group may hold more than the child: SIGKILL it either way.
-    signal_group(child, Signal::KILL);
-    if !exited {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-fn signal_group(child: &Child, sig: Signal) {
-    // The group id is the child's pid (process_group(0)). ESRCH (all gone)
-    // is fine.
-    let _ = kill_process_group(Pid::from_child(child), sig);
 }
 
 fn exit_code(s: ExitStatus) -> i32 {
@@ -524,6 +598,92 @@ mod tests {
         assert_eq!(run(&Cmd::new("sh")), Err(ExecError::Spawn));
         let out = run(&Cmd::new("/bin/pwd").cwd("/")).unwrap();
         assert_eq!(out.stdout, b"/\n");
+    }
+
+    /// The process is gone (or, under a PID 1 that doesn't reap, a zombie).
+    fn gone(pid: i32) -> bool {
+        let Some(p) = Pid::from_raw(pid) else {
+            return false;
+        };
+        for _ in 0..200 {
+            if rustix::process::test_kill_process(p).is_err() {
+                return true;
+            }
+            #[cfg(target_os = "linux")]
+            if let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if st
+                    .rsplit(')')
+                    .next()
+                    .is_some_and(|r| r.trim_start().starts_with('Z'))
+                {
+                    return true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn exec_kills_what_the_leader_left_in_its_group() {
+        // The leader exits at once, leaving a grandchild (detached from the
+        // pipes) in its group: the group is SIGKILLed while the leader is
+        // still an unreaped zombie, then the leader is reaped.
+        let t0 = Instant::now();
+        let out =
+            run(&Cmd::new("/bin/sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])).unwrap();
+        assert_eq!(out.status, 0);
+        let pid: i32 = String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(gone(pid), "grandchild {pid} survived");
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn exec_pipe_holder_gets_a_fixed_grace_not_a_timeout() {
+        // The grandchild keeps stdout open: after the leader's exit the
+        // pipes get PIPE_GRACE (not the remaining 60 s budget), then the
+        // group is killed and the output is returned, not a Timeout.
+        let t0 = Instant::now();
+        let out = run(&Cmd::new("/bin/sh").args(["-c", "sleep 30 & echo $!"])).unwrap();
+        let took = t0.elapsed();
+        assert_eq!(out.status, 0);
+        let pid: i32 = String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(gone(pid), "grandchild {pid} survived");
+        assert!(
+            took >= PIPE_GRACE && took < Duration::from_secs(6),
+            "took {took:?}"
+        );
+    }
+
+    #[test]
+    fn exec_refuses_relative_prog_and_fixed_env_names() {
+        assert_eq!(run(&Cmd::owned("bin/sh")), Err(ExecError::Spawn));
+        assert_eq!(
+            run(&Cmd::new("/usr/bin/env").env("PATH", "/tmp")),
+            Err(ExecError::Spawn)
+        );
+        assert_eq!(
+            run(&Cmd::new("/usr/bin/env").env("LANG", "en")),
+            Err(ExecError::Spawn)
+        );
+        assert_eq!(
+            run(&Cmd::new("/usr/bin/env").env("X", "1").env("X", "2")),
+            Err(ExecError::Spawn)
+        );
+        assert_eq!(
+            run(&Cmd::new("/usr/bin/env").env("A=B", "1")),
+            Err(ExecError::Spawn)
+        );
+        let out = run(&Cmd::owned(String::from("/bin/echo")).arg("hi")).unwrap();
+        assert_eq!(out.stdout, b"hi\n");
     }
 
     #[test]
