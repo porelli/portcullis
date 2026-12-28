@@ -562,6 +562,12 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
     - On primary and worker, before the backup and reboot, it takes the CLI lock: `flock(LOCK_EX|LOCK_NB)` on `cfg.lock_file`, opened `O_RDWR|O_CREAT|O_NOFOLLOW`. A created file is `fchown`ed to the operator. It holds the lock until exit or reboot.
     - The backup is `Cmd { prog: "/usr/sbin/runuser", … }` per §21.12 step 4. Its output goes to the journal only (hostcare's stderr) and is never copied into the status.
   - `pub fn post_boot(sys, cfg, health: Option<Health>) -> Result<()>` (§21.13: a 15 min wait, polling the health command every 30 s).
+  - **Main's call (test-server finding 2026-12-27).** On 2026-12-27 an `apt dist-upgrade` upgraded docker-ce, which stopped the daemon mid-run. After the reboot the Hub and 3 app containers stayed `Exited (255)` despite `restart: unless-stopped`, and hub.<d> showed the VPN-only fallback page. So, per contract §21.8 / §21.12 / §21.13 (primary and worker; never kubernetes):
+    - The reboot marker records the operator engine's running containers whose restart policy is `unless-stopped` or `always`, listed as the operator. A failed listing postpones with `container_list_failed`.
+    - Post-boot health also needs every recorded container running (and healthy if it has a healthcheck). A recorded container that exists but isn't running is started once as the operator, then re-checked within the 15 min.
+    - Missing or still down means unhealthy: the hold is set and `why` names them. Started ones are named in `reboot.last.detail`.
+    - Never start a container that wasn't running before, or one with another restart policy.
+    - Tests: `marker_records_restart_policy_containers`, `container_list_failed_postpones`, `post_boot_starts_exited_recorded_container`, `post_boot_recorded_container_still_down_sets_hold`, `post_boot_never_starts_unrecorded_container`.
   - `pub fn request(sys, cfg, kind, actor) -> Result<()>`, `pub fn clear_hold(sys, cfg, actor) -> Result<()>`.
   - `pub fn render_metrics(s: &Status, with_server_label: bool) -> String` (§21.10's families). hostcare writes it only on a primary, to `textfile_dir/host.prom`, with `server="primary"`.
   - Planner's call: the worker agent (plan 04) and nodeadm (plan 05) render the same families from the status document themselves. Nothing root-written is served as metrics text. All three renderers must equal the shared golden `hostcare/testdata/contract/metrics_golden.prom` (plan 00), rendered from the full status vector.
