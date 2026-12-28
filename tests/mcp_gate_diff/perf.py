@@ -95,6 +95,49 @@ class Ctx:
         return None
 
 
+# CI 52336782773 (people_200x16): the published port is docker-proxy's,
+# which dials the container's :8080 from the host's ephemeral ports and
+# closes first when the client does, so every request leaves one host
+# TIME_WAIT (60 s) to <container>:8080. The next side's container gets the
+# same address back, so the previous side's 19,200 TIME_WAITs block those
+# four-tuples: Rust (always second) ran out of the 28,232 ports after
+# about 9,000 connections, and docker-proxy, failing its dial, dropped the
+# client unanswered (reset / closed, nothing in the gate's stderr). A
+# native run of the row answers every request on both gates. Each side
+# now starts only once the host's TIME_WAITs to :8080 are few.
+TW_PORT = 8080
+TW_QUIET = 1000
+TW_WAIT_S = 90
+
+
+def time_waits(port=TW_PORT):
+    """Host TCP sockets in TIME_WAIT to remote port `port` (Linux
+    /proc/net/tcp, tcp6); None where they can't be read."""
+    n, seen = 0, False
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(f).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        seen = True
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) > 3 and parts[3] == "06" and parts[2].rsplit(":", 1)[-1] == "%04X" % port:
+                n += 1
+    return n if seen else None
+
+
+def drain_time_waits(quiet=TW_QUIET, cap=TW_WAIT_S):
+    """Waits (up to `cap` s) until fewer than `quiet` TIME_WAITs to
+    TW_PORT are left: {"before", "after", "waited_s"}."""
+    t0 = time.monotonic()
+    before = n = time_waits()
+    while n is not None and n >= quiet and time.monotonic() - t0 < cap:
+        time.sleep(1.0)
+        n = time_waits()
+    return {"before": before, "after": n, "waited_s": round(time.monotonic() - t0, 1)}
+
+
 def read_cg(cg, name):
     p = cg / name
     try:
@@ -820,6 +863,7 @@ def main(argv=None):
             sc = ROW_SCENARIOS.get(name, default_sc)
             res = {}
             for side in run.SIDES:
+                tw = drain_time_waits()
                 s = Side(side, net, fakes, base / name, sc)
                 try:
                     res[side] = fn(s, fakes)
@@ -827,6 +871,10 @@ def main(argv=None):
                     res[side] = {"error": str(e)}
                 finally:
                     s.close()
+                # The side's own TIME_WAITs to :8080 at its end (the drain's
+                # record; never compared).
+                tw["left"] = time_waits()
+                res[side]["time_waits"] = tw
                 fakes.reset(sc, fixtures.Tree(base / name / ("reset-" + side)))
             report["rows"][name] = res
             report["misses"] += floors(name, res.get("go", {}), res.get("rust", {}))
