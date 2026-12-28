@@ -8,7 +8,9 @@
 compile_error!("test-hooks is only allowed in debug builds");
 
 pub mod decide;
+pub mod distro;
 pub mod docs;
+pub mod eol;
 pub mod exec;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod fakesys;
