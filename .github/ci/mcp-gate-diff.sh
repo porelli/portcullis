@@ -55,19 +55,24 @@ scanned() {
   return "$rc"
 }
 
+# tests/e2e/mcpclient's checks and the binary the SDK-flow scenarios drive
+# (its tests print what they send: scanned too). Chained with &&: under
+# scanned's `||` bash ignores set -e.
+mcpclient_build() (
+  cd tests/e2e/mcpclient &&
+    go mod verify &&
+    go vet ./... &&
+    go test ./... &&
+    CGO_ENABLED=0 go build -trimpath -o "$MCPCLIENT" .
+)
+
 case "${1:-}" in
   images)
     echo "::group::harness self-test (fake gates)"
     scanned python3 -I tests/mcp_gate_diff/test_harness.py
     echo "::endgroup::"
     echo "::group::tests/e2e/mcpclient (go-sdk pinned in go.mod / go.sum)"
-    (
-      cd tests/e2e/mcpclient
-      go mod verify
-      go vet ./...
-      go test ./...
-      CGO_ENABLED=0 go build -trimpath -o "$MCPCLIENT" .
-    )
+    scanned mcpclient_build
     echo "::endgroup::"
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Go.Dockerfile -t "$GO_IMG" mcp-gate
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Dockerfile.rust -t "$RUST_IMG" mcp-gate
@@ -98,7 +103,7 @@ case "${1:-}" in
     exports=()
     while IFS= read -r f; do exports+=(--export-file "$f"); done < <(find "$dir" -name 'export-*.json' | sort)
     mkdir -p "$OUT"
-    python3 -I tests/mcp_gate_diff/run.py --merge --report "$OUT/report.json" --perf "${perf:-$dir/perf.json}" \
+    scanned python3 -I tests/mcp_gate_diff/run.py --merge --report "$OUT/report.json" --perf "${perf:-$dir/perf.json}" \
       --export "$OUT/export.json" "${exports[@]}" "${reports[@]}"
     ;;
   *)

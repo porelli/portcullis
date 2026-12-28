@@ -1261,12 +1261,14 @@ jobs:
   # Go exists: .github/ci/mcp-gate-diff.sh. One images job (the harness's
   # self-test, both images built, no cache), then one leg per scenario group
   # and the perf job, then the merge's single verdict. No :80 / :443 published.
+  # GitHub-hosted only, also with runner=builder: the harness's container
+  # mode needs sudo (perf reads the gates' cgroup and /proc entries with it).
   mcp-gate-diff-images:
     needs: jobs-input
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-diff ')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1288,7 +1290,7 @@ jobs:
           retention-days: 1
   mcp-gate-diff:
     needs: [jobs-input, mcp-gate-diff-images]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # Constants: .github/ci/local/steps.py reads plain numbers.
     timeout-minutes: 20
     strategy:
@@ -1321,7 +1323,7 @@ jobs:
   # 20 x 1000 aggregate row need the longer limits.
   mcp-gate-diff-perf:
     needs: [jobs-input, mcp-gate-diff-images]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1345,7 +1347,7 @@ jobs:
   mcp-gate-diff-merge:
     needs: [jobs-input, mcp-gate-diff, mcp-gate-diff-perf]
     if: always() && (needs.mcp-gate-diff.result != 'skipped' || needs.mcp-gate-diff-perf.result != 'skipped')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
