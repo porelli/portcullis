@@ -329,7 +329,7 @@ class FakeGates(unittest.TestCase):
         # The budget row charges past both sides' limits, its companion slow
         # past BudgetWait, every sender in gitea's population.
         self.assertGreater(len(perf.BUDGET_PEOPLE) * 6 * 3 * perf.BLOB, 896 << 20)
-        self.assertGreaterEqual(perf.BUDGET_SLOW_S, 3.0)
+        self.assertGreaterEqual(perf.BUDGET_SLOW_S, 4.0)
         bg = perf.BUDGET_SCENARIO.gate_doc()
         self.assertTrue(set(perf.BUDGET_PEOPLE) <= set(fixtures.resource(bg, "gitea")["population"]))
         self.assertEqual(perf.BUDGET_SCENARIO.companions["gitea/gitea"]["behaviour"]["list_issues"],

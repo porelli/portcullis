@@ -17,7 +17,7 @@ Rows (each side, Go then Rust):
                   100 x 64 KiB SSE events: peak RSS, time to first event
   budget          6 x 8 MiB POSTs at once from each of 7 people in gitea's
                   population (alice, bob, p000..p004 of the perf set) to a
-                  companion that answers after 3 s: ~1008 MiB charged, past
+                  companion that answers after 4 s: ~1008 MiB charged, past
                   Go's 512 MiB budget and Rust's 896 MiB pool, so the
                   waiters' 503 is certain: peak RSS, the first 503's time
   aggregate_20x1000
@@ -212,8 +212,8 @@ def row_idle(s, _):
 
 def row_cheap(s, _):
     meta = get(G, "/.well-known/oauth-protected-resource/mcp")(Ctx())
-    return {"metadata": cpu_per_request(s, meta), "no_token": cpu_per_request(s, lst(None)),
-            "population": cpu_per_request(s, lst("dave_gitea"))}
+    return {"metadata": cpu_per_request(s, meta, n=CHEAP_N), "no_token": cpu_per_request(s, lst(None), n=CHEAP_N),
+            "population": cpu_per_request(s, lst("dave_gitea"), n=CHEAP_N)}
 
 
 def row_verify(token):
@@ -260,7 +260,7 @@ def row_large(s, fakes):
 # so nobody admitted gives bytes back while the others wait: the 503 is
 # certain, and so are the admitted ones' 200 (expected()).
 BUDGET_PEOPLE = ["alice", "bob"] + fixtures.PERF_PEOPLE[:5]
-BUDGET_SLOW_S = 3.0
+BUDGET_SLOW_S = 4.0  # round 4: 2 s of margin past BudgetWait
 
 
 def _budget_token(p):
@@ -537,7 +537,7 @@ ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("a
         ("verify_es256", row_verify("alice_gitea_es256")), ("large", row_large), ("budget", row_budget),
         ("aggregate_20x1000", row_aggregate), ("people_200x16", row_people)]
 ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO, "budget": BUDGET_SCENARIO}
-CHEAP_N = 200  # cpu_per_request's n
+CHEAP_N = 200  # requests per cheap row case (row_cheap passes it to cpu_per_request)
 DEFAULT_SCENARIO = Scenario("perf", "perf", [], gate=perf_limits, needs_companions=True)
 PEOPLE_N = len(fixtures.PERF_PEOPLE) * 2 * PEOPLE_SESSIONS  # 200 x 2 companions x 16 = 6400
 SSE_100_EVENTS = 101  # the 100 progress events and the result's
