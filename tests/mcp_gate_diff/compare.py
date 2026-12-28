@@ -607,6 +607,107 @@ def e10_view(r):
     return dict(r, stderr=out)
 
 
+# protocol::DECODER_TEXT_WITHHELD and the go-sdk / jsonrpc2 texts Rust
+# keeps byte for byte (PORTING class 11): a Go text starting with one of
+# those is never a withheld decoder text.
+DECODER_TEXT_WITHHELD = "mcp-gate: the upstream's JSON doesn't decode (the decoder's text is not logged)"
+JSONRPC_DECODE = "unmarshaling jsonrpc message: "
+SDK_KEPT_TEXTS = ("invalid message version tag", "parse error: invalid ID type", "invalid numeric ID",
+                  "invalid request", "empty batch")
+
+
+def e10_decoder_line(go, rust):
+    """Round 5 (CI 52241503506: companion_fault_not_json f_list,
+    companion_tool_malformed_sse t_call), PORTING class 11 (E10): where Go
+    logs a JSON decoder's own text after `unmarshaling jsonrpc message: `
+    in its `upstream error:` line, Rust logs DECODER_TEXT_WITHHELD. True
+    when Rust's line is Go's with exactly that one tail replaced: the same
+    prefix byte for byte (it holds `upstream error: `), Go's tail one
+    non-empty line that isn't a go-sdk text Rust keeps."""
+    if not rust.endswith(DECODER_TEXT_WITHHELD):
+        return False
+    p = rust[:-len(DECODER_TEXT_WITHHELD)]
+    if not p.endswith(JSONRPC_DECODE) or "upstream error: " not in p or not go.startswith(p):
+        return False
+    tail = go[len(p):]
+    return bool(tail) and "\n" not in tail and tail != DECODER_TEXT_WITHHELD and not tail.startswith(SDK_KEPT_TEXTS)
+
+
+def e10_decoder_view(g, r):
+    """Rust's stderr with each line that is e10_decoder_line of Go's line
+    at the same position replaced by Go's; everything else as it is."""
+    gs, rs = g.get("stderr") or [], r.get("stderr") or []
+    if not rs or len(gs) != len(rs):
+        return r
+    return dict(r, stderr=[gl if e10_decoder_line(gl, rl) else rl for gl, rl in zip(gs, rs)])
+
+
+def _shift_id(b, by):
+    """A companion request (_rpc_id) with its JSON-RPC id + by; as it is
+    otherwise."""
+    rid = _rpc_id(b)
+    if not rid or not by:
+        return b
+    return dict(b, body=rid[1].replace('"id":' + RPC_ID, '"id":%d' % (rid[0] + by), 1))
+
+
+def _sid_of(b):
+    sid = [v for k, v in b["headers"] if k.lower() == "mcp-session-id"]
+    return sid[0] if sid else ""
+
+
+class PinCascade:
+    """Round 5 (CI 52241503506: companion_pagination_r8 c_empty_cursor,
+    companion_r8_replayed <end>): an accepted pin where Go forwards what
+    Rust refuses (bridge_r8_cursor.json: Go sends the forged cursor on,
+    Rust answers -32602) leaves Go's upstream client ahead: its later
+    requests in that session carry ids N higher, and a session Go opened
+    only for that step is closed (DELETE) when the gate stops. Per
+    scenario: after each accepted step, `debt[session]` += the requests
+    with an id Go sent there minus Rust's (when positive), and the
+    sessions Go opened in it on a target where Rust opened none are
+    Go-only. Later steps: Rust's request ids in a session + its debt, and
+    Go's DELETE of a Go-only session dropped. Nothing else changes: a
+    request Rust sends with any other id, Go's other requests in a Go-only
+    session, and every body, header and count stay compared."""
+
+    def __init__(self):
+        self.debt = {}
+        self.go_only = set()
+        self.seen = {"go": set(), "rust": set()}
+
+    def view(self, g, r):
+        if self.debt:
+            r = dict(r, backend=[_shift_id(b, self.debt.get(_session_of(b), 0)) for b in r.get("backend", [])])
+        if self.go_only:
+            g = dict(g, backend=[b for b in g.get("backend", []) if not (
+                b["method"] == "DELETE" and "%s|%s" % (b["target"], _sid_of(b)) in self.go_only)])
+        return g, r
+
+    def record(self, outcome, g, r):
+        new = {}
+        for side, n in (("go", g), ("rust", r)):
+            new[side] = set()
+            for b in n.get("backend", []):
+                s = _sid_of(b)
+                if s and (b["target"], s) not in self.seen[side]:
+                    self.seen[side].add((b["target"], s))
+                    new[side].add((b["target"], s))
+        if not outcome.startswith("accepted:"):
+            return
+        count = {}
+        for side, n in (("go", g), ("rust", r)):
+            for b in n.get("backend", []):
+                if _rpc_id(b):
+                    k = _session_of(b)
+                    count[k] = count.get(k, 0) + (1 if side == "go" else -1)
+        for k, d in count.items():
+            if d > 0:
+                self.debt[k] = self.debt.get(k, 0) + d
+        rust_targets = {t for t, _ in new["rust"]}
+        self.go_only |= {"%s|%s" % (t, s) for t, s in new["go"] if t not in rust_targets}
+
+
 # --- outcomes -----------------------------------------------------------------------------
 
 def _rpc_errors(norm):
@@ -933,7 +1034,7 @@ def classify(step, g, r, pins):
     else:
         g, r = listen_view(g, r)
     # Round 5: the E10 warnDropped quoting (PORTING class 11), Rust's side.
-    r = e10_view(r)
+    r = e10_decoder_view(g, e10_view(r))
     # The backend requests as a flat multiset: what Rust sent more and the
     # pins' checks (round 2); the fan-out view only for the diff.
     flat = {"go": g.get("backend", []) + g.get("backend_listen", []),

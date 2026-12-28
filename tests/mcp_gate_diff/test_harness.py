@@ -544,6 +544,73 @@ class Units(unittest.TestCase):
         r2 = dict(rust, backend=rust["backend"] + [dict(resp, body=resp["body"] % 2)])
         self.assertEqual(compare.classify({"parallel": 8, "fanout": True}, g2, r2, {})[0], "allow-side")
 
+    def test_e10_decoder_texts(self):
+        """Round 5 (CI 52241503506: f_list, t_call; PORTING class 11): Rust
+        withholds a JSON decoder's text in the upstream error line; only
+        that tail, only after `unmarshaling jsonrpc message: `."""
+        pre = ('2026-12-28T07:00:00Z mcp-gate: tools/call "https://gitea.example.com/mcp" user="alice": upstream error: '
+               'calling "tools/call": sending "tools/call": failed to decode event: unmarshaling jsonrpc message: ')
+        W = compare.DECODER_TEXT_WITHHELD
+        deny = ("HTTP/1.1 200 OK", '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"x"}}',
+                ('{"decision":"deny:upstream"}',))
+        g = self.side(*deny, stderr=(pre + "unexpected EOF",))
+        self.assertEqual(compare.classify({}, g, self.side(*deny, stderr=(pre + W,)), {})[0], "equal")
+        bad = {
+            "another prefix": pre.replace("tools/call", "tools/list", 1) + W,
+            "Go's text kept by Rust": pre + "unexpected EOF",
+            "a different tail": pre + "unexpected EOF!",
+            "not after the JSON-RPC decode": pre.replace(compare.JSONRPC_DECODE, "") + W,
+        }
+        for why, rl in bad.items():
+            if rl == pre + "unexpected EOF":
+                continue  # equal by itself
+            self.assertNotEqual(compare.classify({}, g, self.side(*deny, stderr=(rl,)), {})[0], "equal", why)
+        # A go-sdk text Rust keeps is never withheld.
+        kept = self.side(*deny, stderr=(pre + "invalid message version tag \"1.0\"; expected \"2.0\"",))
+        self.assertNotEqual(compare.classify({}, kept, self.side(*deny, stderr=(pre + W,)), {})[0], "equal")
+        # Only at the same position.
+        g2 = self.side(*deny, stderr=(pre + "unexpected EOF", "other"))
+        self.assertNotEqual(compare.classify({}, g2, self.side(*deny, stderr=("other", pre + W)), {})[0], "equal")
+
+    def test_pin_cascade(self):
+        """Round 5 (CI 52241503506: c_empty_cursor, companion_r8_replayed
+        <end>): after an accepted pin where Go forwarded N requests Rust
+        refused, Rust's later ids in that session are N lower, and Go
+        closes the session it opened only there; nothing else is let by."""
+        def rq(mid, method="tools/list", target="gitea/gitea", sid=None, extra=""):
+            h = [["Mcp-Method", method]] + ([["Mcp-Session-Id", sid]] if sid else [])
+            return {"target": target, "method": "POST", "path": "/mcp", "headers": h,
+                    "body": '{"jsonrpc":"2.0","id":%d,"method":"%s","params":{%s}}' % (mid, method, extra)}
+
+        def dele(sid, target="grafana/grafana"):
+            return {"target": target, "method": "DELETE", "path": "/mcp", "headers": [["Mcp-Session-Id", sid]],
+                    "body": ""}
+        c = compare.PinCascade()
+        # The pinned step: Go forwarded three (one opening a grafana
+        # session), Rust none.
+        # (Each side() numbers its own sessions: the one here is <sid1>.)
+        c.record("accepted:bridge_r8_cursor.json",
+                 self.side(backend=[rq(6), rq(7), rq(8), rq(1, target="grafana/grafana", sid="S")]), self.side())
+        g, r = c.view(self.side(backend=[rq(9)]), self.side(backend=[rq(6)]))
+        self.assertEqual(compare.classify({}, g, r, {})[0], "equal")
+        g, r = c.view(self.side(backend=[dele("S")]), self.side(backend=[]))
+        self.assertEqual(compare.classify({}, g, r, {})[0], "equal")
+        bad = {
+            "another id": ([rq(9)], [rq(7)]),
+            "another body": ([rq(9)], [rq(6, extra='"x":1')]),
+            "an extra Rust request": ([rq(9)], [rq(6), rq(7)]),
+            "Go's other request in its own session": ([rq(2, target="grafana/grafana", sid="S")], []),
+            "a DELETE of another target's session": ([dele("S", target="gitea/gitea")], []),
+        }
+        for why, (gb, rb) in bad.items():
+            g, r = c.view(self.side(backend=gb), self.side(backend=rb))
+            self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal", why)
+        # Only accepted steps count.
+        c2 = compare.PinCascade()
+        c2.record("allow-side", self.side(backend=[rq(6)]), self.side())
+        g, r = c2.view(self.side(backend=[rq(7)]), self.side(backend=[rq(6)]))
+        self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
+
     def test_log_port_paging(self):
         """Round 5 (CI 52241503506, logport_paging): the served lines'
         time by position and duration_ms by class, the cursor's log-file

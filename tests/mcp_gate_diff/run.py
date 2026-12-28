@@ -432,6 +432,7 @@ def compare_scenario(sc, recs, pins):
         else:
             out.append({"step": st.name, "outcome": "harness-error", "detail": "a side ran fewer steps"})
     phases.append(("<end>", recs["go"]["end"], recs["rust"]["end"], None))
+    cascade = compare.PinCascade()
     for name, g, r, st in phases:
         gn, rn = norm("go", g), norm("rust", r)
         if st is not None and st.stream:
@@ -445,7 +446,10 @@ def compare_scenario(sc, recs, pins):
             # A start-up pin's input: the env value both gates were given.
             v = (sc.env or {}).get(sc.pin["input_env"])
             spec["input"] = v.encode() if isinstance(v, str) else None
-        outcome, detail = compare.classify(spec, gn, rn, pins)
+        # Round 5: what an earlier accepted pin left behind (PinCascade).
+        vg, vr = cascade.view(gn, rn)
+        outcome, detail = compare.classify(spec, vg, vr, pins)
+        cascade.record(outcome, vg, vr)
         e = {"step": name, "outcome": outcome, "detail": detail,
              "go": compare.digest(gn), "rust": compare.digest(rn)}
         if spec["expect"]:
