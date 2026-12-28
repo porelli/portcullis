@@ -2421,6 +2421,10 @@ jobs:
           if grep -iE 'unable to refresh|error (redeeming|refreshing)|refresh token.*(invalid|reuse)' /tmp/forward-auth.log; then
             echo "FAIL: a forward-auth session refresh failed"; exit 1
           fi
+          # parallel_starts: no callback lost its PKCE verifier to a later start.
+          if grep -i 'pkce_verification_failed' /tmp/forward-auth.log; then
+            echo "FAIL: a forward-auth callback failed PKCE verification"; exit 1
+          fi
           echo "PASS: forward-auth sessions refreshed with Keycloak, none failed"
 
       - name: Re-invite / lost-key recovery (second key, --replace-keys)

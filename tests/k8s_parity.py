@@ -921,10 +921,10 @@ def check_invite_assets(comp, docs):
             F.add(f"invite_assets_problems misses a mutated render ({label})")
 
 
-def auth_root_problems(routers, host, redirects, hub):
+def auth_root_problems(routers, host, redirects, portal):
     """routers: [(name, rule, priority, [middlewares], [entrypoints])] of one
     side; redirects: {middleware name: (regex, replacement)}. auth.<d>/
-    (exactly) goes to the Hub through keycloak-root's redirect, on every
+    (exactly) goes to the portal (https://<d>/) through keycloak-root's redirect, on every
     entrypoint Keycloak's own router has; the console paths stay on
     keycloak-admin; nothing else on auth.<d> reaches keycloak-root."""
     out = []
@@ -935,8 +935,8 @@ def auth_root_problems(routers, host, redirects, hub):
     if root[4] != kc[4]:
         out.append(f"keycloak-root entrypoints {root[4]} != keycloak's {kc[4]}")
     red = [m for m in root[3] if m.split("@")[0] == "auth-root-redirect"]
-    if len(red) != 1 or redirects.get(red[0].split("@")[0]) != ("^https?://[^/]+(/.*)?$", f"https://{hub}/"):
-        out.append(f"keycloak-root middlewares {root[3]}: want one auth-root-redirect to https://{hub}/ (got {redirects.get('auth-root-redirect')})")
+    if len(red) != 1 or redirects.get(red[0].split("@")[0]) != ("^https?://[^/]+(/.*)?$", f"https://{portal}/"):
+        out.append(f"keycloak-root middlewares {root[3]}: want one auth-root-redirect to https://{portal}/ (got {redirects.get('auth-root-redirect')})")
     for ep in sorted(set(kc[4])):
         def winner(path):
             best = None
@@ -956,7 +956,7 @@ def auth_root_problems(routers, host, redirects, hub):
 
 
 def check_auth_root(comp, docs):
-    """auth.<domain>/ → https://hub.<domain>/ (keycloak-root), never
+    """auth.<domain>/ → the portal https://<domain>/ (keycloak-root), never
     Keycloak's /admin/ (the master realm's console login), in compose and
     the chart."""
     cr = compose_routers(comp, {})
@@ -973,7 +973,7 @@ def check_auth_root(comp, docs):
     crs = [(n, interp(r.get("rule", "")), int(r["priority"]) if r.get("priority") else len(interp(r.get("rule", ""))),
             [x for x in r.get("middlewares", "").split(",") if x], interp(r.get("entrypoints", "websecure")).split(","))
            for n, r in cr.items() if r.get("rule")]
-    for p in auth_root_problems(crs, "auth.portcullis.local", {k: tuple(v) for k, v in reds.items()}, "hub.portcullis.local"):
+    for p in auth_root_problems(crs, "auth.portcullis.local", {k: tuple(v) for k, v in reds.items()}, "portcullis.local"):
         F.add(f"compose: {p}")
     d = K.domain()
 
@@ -984,7 +984,7 @@ def check_auth_root(comp, docs):
               for ir in K.by_kind(ds, "IngressRoute")]
         reds = {m["metadata"]["name"]: (m["spec"]["redirectRegex"].get("regex"), m["spec"]["redirectRegex"].get("replacement"))
                 for m in K.by_kind(ds, "Middleware") if "redirectRegex" in m.get("spec", {})}
-        return auth_root_problems(rs, f"auth.{d}", reds, f"hub.{d}")
+        return auth_root_problems(rs, f"auth.{d}", reds, d)
     for p in chart(docs):
         F.add(f"chart: {p}")
     # The check bites: a prefix rule, the priority under keycloak's, another target.

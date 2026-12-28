@@ -347,7 +347,7 @@ spec:
     replacement: https://people.{{ $d }}/
 ---
 # compose's auth-root-redirect: auth.<domain>/ (keycloak-root, exactly
-# Path(`/`)) goes to the Hub, never Keycloak's master-realm console login.
+# Path(`/`)) goes to the portal, never Keycloak's master-realm console login.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -359,4 +359,4 @@ metadata:
 spec:
   redirectRegex:
     regex: ^https?://[^/]+(/.*)?$
-    replacement: https://hub.{{ $d }}/
+    replacement: https://{{ $d }}/

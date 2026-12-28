@@ -188,11 +188,11 @@ echo "$CFG" | jq -e --arg d "${PORTCULLIS_DOMAIN:-ci.example.org}" '.services["g
     and $h["traefik.http.services.\($h["traefik.http.routers.people.service"]).loadbalancer.server.port"] == "8889"
     and $h["traefik.http.services.\($h["traefik.http.routers.hub.service"]).loadbalancer.server.port"] == "8888"
     and .services.lldap.labels["traefik.http.middlewares.directory-redirect.redirectregex.replacement"] == "https://people.\($d)/"
-    # auth.<domain>/ goes to the Hub, not to /admin/ of Keycloak (the
+    # auth.<domain>/ goes to the portal, not to /admin/ of Keycloak (the
     # console login of the master realm); the console keeps its router.
     and .services.keycloak.labels["traefik.http.routers.keycloak-root.rule"] == "Host(`auth.\($d)`) && Path(`/`)"
     and .services.keycloak.labels["traefik.http.routers.keycloak-root.middlewares"] == "rate-limit@file,security-headers@file,auth-root-redirect@docker"
-    and .services.keycloak.labels["traefik.http.middlewares.auth-root-redirect.redirectregex.replacement"] == "https://hub.\($d)/"
+    and .services.keycloak.labels["traefik.http.middlewares.auth-root-redirect.redirectregex.replacement"] == "https://\($d)/"
     and (.services.keycloak.labels["traefik.http.routers.keycloak-root.priority"] | tonumber)
         > (.services.keycloak.labels["traefik.http.routers.keycloak.priority"] | tonumber)
     and .services.keycloak.labels["traefik.http.routers.keycloak-admin.rule"] == "Host(`auth.\($d)`) && (PathPrefix(`/admin`) || PathPrefix(`/realms/master`))"

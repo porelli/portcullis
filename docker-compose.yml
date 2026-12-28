@@ -647,7 +647,7 @@ services:
       # /admin/ → the MASTER realm's username / password console login. A
       # sign-in that ends there (oauth2-proxy's error page links
       # /oauth2/sign_in?rd=%2F, so the callback lands on auth.<domain>/)
-      # left people on that form. Exactly Path(`/`) goes to the Hub instead
+      # left people on that form. Exactly Path(`/`) goes to the portal instead
       # (fixed target: no open redirect; the query is dropped); /admin and
       # /realms/master keep their own routers (keycloak-admin, lldap_admin).
       # No group-gate (it only redirects), so the enrol class like keycloak;
@@ -659,7 +659,7 @@ services:
       traefik.http.routers.keycloak-root.priority: "20"
       traefik.http.routers.keycloak-root.service: keycloak
       traefik.http.middlewares.auth-root-redirect.redirectregex.regex: ^https?://[^/]+(/.*)?$$
-      traefik.http.middlewares.auth-root-redirect.redirectregex.replacement: https://hub.${PORTCULLIS_DOMAIN:-portcullis.local}/
+      traefik.http.middlewares.auth-root-redirect.redirectregex.replacement: https://${PORTCULLIS_DOMAIN:-portcullis.local}/
       # Admin console + master realm — protected behind forward-auth + group-gate
       # (auth=lldap_admin). /realms/master is the admin realm's login/token
       # endpoint; it has no business being public. The CLI and the Hub reach

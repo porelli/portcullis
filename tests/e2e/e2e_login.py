@@ -441,7 +441,9 @@ def main() -> int:
             asserted = key.asserted
             page.goto(APP + "/", wait_until="domcontentloaded")
             for rnd in (1, 2):
-                assert any(c["name"].startswith("_oauth2_proxy") for c in ctx.cookies([APP + "/"])), \
+                # Exactly the session ticket: the per-request CSRF cookies
+                # (_oauth2_proxy_<8>_csrf) share the prefix and live 15 min.
+                assert any(c["name"] == "_oauth2_proxy" for c in ctx.cookies([APP + "/"])), \
                     "no forward-auth session cookie"
                 page.wait_for_timeout(65_000)
                 if rnd == 1:
@@ -471,6 +473,47 @@ def main() -> int:
             assert key.asserted == asserted, f"{key.asserted - asserted} new passkey sign-ins during the refreshes"
         check("forward-auth session survives two refreshes with concurrent requests (no new sign-in)",
               refresh_rotation)
+
+        def parallel_starts():
+            # Two sign-in starts in one browser before either finishes (the
+            # Hub UI's pollers each got a 302 to /oauth2/start at once). With
+            # one fixed `_oauth2_proxy_csrf` cookie the second start
+            # overwrote the first one's PKCE verifier and the first callback
+            # answered 500 (pkce_verification_failed). Per-request CSRF
+            # cookies (OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST) keep one per
+            # start, so the first flow completes. Keycloak's own session
+            # stays; only the forward-auth ticket is dropped.
+            keep = [c for c in ctx.cookies() if not c["name"].startswith("_oauth2_proxy")]
+            ctx.clear_cookies()
+            ctx.add_cookies(keep)
+            start = f"{AUTH}/oauth2/start?rd={urllib.parse.quote(APP + '/', safe='')}"
+            locs = []
+            for _ in (1, 2):
+                r = ctx.request.get(start, max_redirects=0)
+                assert r.status == 302, f"/oauth2/start: {r.status}"
+                locs.append(r.headers.get("location", ""))
+            states = [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("state", [""])[0] for u in locs]
+            assert states[0] and states[1] and states[0] != states[1], "two starts, one state"
+            csrf = sorted(c["name"] for c in ctx.cookies([AUTH + "/"])
+                          if c["name"].startswith("_oauth2_proxy_") and c["name"].endswith("_csrf"))
+            assert len(csrf) == 2, f"want one CSRF cookie per start, got {csrf}"
+            callbacks: list = []
+
+            def on_response(r):
+                if r.url.startswith(AUTH + "/oauth2/callback"):
+                    callbacks.append(r.status)
+            page.on("response", on_response)
+            try:
+                page.goto(locs[0], wait_until="domcontentloaded")  # the FIRST start's flow
+                passkey_flow(page, until=APP, label="parallel-starts", expect_stepups=0)
+            finally:
+                page.remove_listener("response", on_response)
+            shot(page, "parallel-starts")
+            assert callbacks and all(s < 400 for s in callbacks), f"callback statuses {callbacks} (500 = the old bug)"
+            assert "Hostname" in page.inner_text("body"), page.url
+            assert any(c["name"] == "_oauth2_proxy" for c in ctx.cookies([APP + "/"])), "no session after the callback"
+        check("two parallel /oauth2/start in one browser: the first callback still signs in (per-request CSRF, no 500)",
+              parallel_starts)
 
         if os.environ.get("E2E_METRICS"):
             def metrics_needs_admin():
