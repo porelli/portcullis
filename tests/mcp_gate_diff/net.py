@@ -3,9 +3,13 @@
 - container (CI): the stock images (mcp-gate/Go.Dockerfile and
   mcp-gate/Dockerfile.rust) in the production container shape (user
   10005:10005 + group 10001, read-only, tmpfs /tmp, 1 GiB, 256 pids, no
-  capability, no-new-privileges), one after the other. The production
-  names resolve to the fakes, which run in the driver on the Docker
-  bridge's gateway: `keycloak` and `hub` as the gate's own extra_hosts
+  capability, no-new-privileges), one after the other. Unlike
+  production the gate sits on the default bridge, not the internal
+  portcullis-mcp network: the fakes are the driver's own listeners on
+  the host, so an internal network would cut them off (moving them into
+  a container is left for later; the gate dials only the names below,
+  so the extra egress is unused). The production names resolve to the
+  fakes, which run in the driver on the Docker bridge's gateway: `keycloak` and `hub` as the gate's own extra_hosts
   pin them in compose, every `portcullis-mcp-<i>--<c>` likewise (one
   listener per port, routed by Host). /data is a directory owned by
   10005:10001 (sudo), read back with sudo.
@@ -279,8 +283,10 @@ class ContainerNet(Net):
         holder = self._holder(side, tree, opts["urls"]) if opts and opts.get("busy") else None
         self.n += 1
         name = "pc-mcpdiff-%d-%d" % (os.getpid(), self.n)
+        # docker-compose.yml's shape: tmpfs /tmp without a size, mem_limit
+        # 1g with Docker's default swap (no --memory-swap), 256 pids.
         cmd = ["docker", "run", "--rm", "--name", name, "--user", "10005:10005", "--group-add", "10001",
-               "--read-only", "--tmpfs", "/tmp:size=16m", "--memory", "1g", "--memory-swap", "1g",
+               "--read-only", "--tmpfs", "/tmp", "--memory", "1g",
                "--pids-limit", "256", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "-v", "%s:/hub-data:ro" % tree.hub_data, "-v", "%s:/data" % tree.data,
                "-v", "%s:/run/portcullis/mcp-gate:ro" % tree.secrets]
