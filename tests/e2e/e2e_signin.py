@@ -1614,6 +1614,10 @@ def main() -> int:
             goto(page, PEOPLE + "/signin")
             out = drive_kc(page, lambda: page.url.startswith(PEOPLE + "/signin"), label)
             assert out == "done", f"{label}: {out} at {page.url.split('?')[0]}"
+            # Settle on the page itself: /signin answers 308 → /signin/, and a
+            # navigation started before that lands is interrupted by it.
+            page.wait_for_url(re.compile("^" + re.escape(PEOPLE) + "/signin/"), timeout=TIMEOUT_MS)
+            page.wait_for_load_state("load")
 
         def people_req(page: Page, method: str, path: str, body=None, headers: dict | None = None):
             """A request through Traefik to people.<d> with the browser's
