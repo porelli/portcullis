@@ -11,7 +11,7 @@ import threading
 import time
 
 import fixtures
-from scenarios import Scenario, Step, allow, get, handshake, in_session, rpc
+from scenarios import V2025, Scenario, Step, allow, get, handshake, in_session, rpc
 
 A = "mcp.example.com"
 C = "gitea/gitea"
@@ -136,7 +136,10 @@ def list_changed():
                       fanout=True, before=lambda ctx: (_drop_grafana(ctx), time.sleep(2.5)))])
     inval = Scenario("aggregate_list_after_reload", "aggregate", st, needs_companions=True)
     st = _alice_list("n_")
-    st += allow([Step("n_stream", get(A, token="alice_mcp", accept="text/event-stream", session="n_initialize"),
+    # Round 5 (CI 52241503506: both gates answered -32022 without it): the
+    # session's protocol version on the GET, as a 2025-11-25 client sends.
+    st += allow([Step("n_stream", get(A, token="alice_mcp", accept="text/event-stream", session="n_initialize",
+                                      extra=(("Mcp-Protocol-Version", V2025),)),
                       timeout=5, before=lambda ctx: threading.Timer(1.0, _drop_grafana, (ctx,)).start(),
                       replay=False)])  # the rewrite lands mid-step: no tree_changes for diff_fixed
     note_ = Scenario("aggregate_list_changed_on_stream", "aggregate", st, needs_companions=True)
