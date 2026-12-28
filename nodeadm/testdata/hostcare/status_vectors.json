@@ -11648,6 +11648,249 @@
    },
    "valid": false,
    "why": "bad_updates"
+  },
+  {
+   "name": "postponed reason container_list_failed",
+   "doc": {
+    "v": 1,
+    "server": "primary",
+    "carrier": "primary",
+    "written_at": "2026-04-20T09:00:12Z",
+    "version": "0.1.0",
+    "tz": "Europe/Rome",
+    "boot_id": "6c1f0e9a2b3d4c5e8f7a6b5c4d3e2f10",
+    "uptime_seconds": 1929192,
+    "os": {
+     "id": "debian",
+     "version_id": "12",
+     "pretty_name": "Debian GNU/Linux 12 (bookworm)",
+     "family": "debian",
+     "eol_date": "2026-06-10",
+     "eol_state": "soon",
+     "next_step": "Upgrade to Debian 13 (not done by host care)"
+    },
+    "settings": {
+     "source": "hub",
+     "seq": 7,
+     "effective": {
+      "mode": "C",
+      "window": {
+       "days": [
+        "sun"
+       ],
+       "start": "03:00",
+       "minutes": 120
+      },
+      "grace_days": 14,
+      "updates": "security"
+     },
+     "refused": {
+      "seq": 5,
+      "why": "seq_not_newer"
+     }
+    },
+    "updates": {
+     "tool": "unattended-upgrades",
+     "security_pending": 2,
+     "other_pending": 11,
+     "held": [
+      {
+       "name": "docker-ce",
+       "candidate": "5:28.1.1-1~debian.12~bookworm"
+      },
+      {
+       "name": "containerd.io",
+       "candidate": "1.7.27-1"
+      }
+     ],
+     "checked_at": "2026-04-20T09:00:05Z",
+     "auto_last_run_at": "2026-04-20T06:25:41Z",
+     "auto_last_result": "ok"
+    },
+    "reboot": {
+     "required": true,
+     "since": "2026-04-03T07:15:00Z",
+     "reasons": [
+      "kernel",
+      "reboot_required_file",
+      "services",
+      "runtime_packages"
+     ],
+     "running_kernel": "6.1.0-32-amd64",
+     "newest_kernel": "6.1.0-33-amd64",
+     "services": [
+      "containerd.service",
+      "systemd-logind.service"
+     ],
+     "window_next": {
+      "start": "2026-04-26T01:00:00Z",
+      "end": "2026-04-26T03:00:00Z"
+     },
+     "scheduled": {
+      "at": "2026-04-26T01:00:00Z",
+      "kind": "auto",
+      "announced_at": "2026-04-03T07:15:00Z",
+      "sign_in_down": true
+     },
+     "postponed": {
+      "at": "2026-04-19T01:10:00Z",
+      "until": "2026-04-26T01:00:00Z",
+      "reason": "container_list_failed",
+      "text": "the running containers could not be listed: docker ps exited 1"
+     },
+     "hold": {
+      "since": "2026-03-29T01:21:40Z",
+      "why": "unhealthy after the host-care reboot: ./portcullis status --json exited 1"
+     },
+     "last": {
+      "at": "2026-03-29T01:06:12Z",
+      "by": "hostcare",
+      "result": "unhealthy",
+      "detail": "./portcullis status --json exited 1 for 15 minutes after the boot"
+     },
+     "request": {
+      "id": "3f9a0c1d2e4b5a69",
+      "kind": "reboot_now",
+      "state": "refused",
+      "text": "a boot-loop hold is set: sudo ./portcullis host clear-hold"
+     }
+    },
+    "checks": [
+     {
+      "id": "run",
+      "severity": "ok",
+      "text": "the run finished",
+      "value": 0
+     },
+     {
+      "id": "disk_root",
+      "severity": "ok",
+      "text": "42 % free",
+      "value": 0.42
+     },
+     {
+      "id": "disk_data",
+      "severity": "critical",
+      "text": "2 % free on /var/lib/docker",
+      "value": 0.02
+     },
+     {
+      "id": "boot_space",
+      "severity": "ok",
+      "text": "61 % free (590 MiB)",
+      "value": 0.61
+     },
+     {
+      "id": "time_sync",
+      "severity": "ok",
+      "text": "synchronised (NTP)",
+      "value": 0.003
+     },
+     {
+      "id": "failed_units",
+      "severity": "warning",
+      "text": "1 failed unit: smartd.service",
+      "value": 1
+     },
+     {
+      "id": "os_eol",
+      "severity": "note",
+      "text": "Debian 12 reaches its end of life on 2026-06-10 (51 days)",
+      "value": 51
+     },
+     {
+      "id": "reboot_pending",
+      "severity": "note",
+      "text": "a reboot is pending since 2026-04-03; scheduled for 2026-04-26 03:00",
+      "value": 1
+     },
+     {
+      "id": "updates_tool",
+      "severity": "ok",
+      "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+      "value": 0
+     }
+    ],
+    "kernel": {
+     "groups": [
+      {
+       "id": "e1e373b5f9b22328",
+       "category": "io_error",
+       "subject": "nvme0n1",
+       "container_id": null,
+       "severity": "warning",
+       "count": 12,
+       "first_at": "2026-04-18T22:41:07Z",
+       "last_at": "2026-04-20T08:12:55Z",
+       "sample": "blk_update_request: I/O error, dev nvme0n1, sector … op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0"
+      },
+      {
+       "id": "d5e58c109125030d",
+       "category": "io_error",
+       "subject": "sda",
+       "container_id": null,
+       "severity": "warning",
+       "count": 3,
+       "first_at": "2026-04-20T08:30:01Z",
+       "last_at": "2026-04-20T08:31:40Z",
+       "sample": "I/O error, dev sda, sector … op 0x1:(WRITE) flags 0x800 phys_seg 8 prio class 2"
+      },
+      {
+       "id": "19f221e0252821d2",
+       "category": "fs_readonly",
+       "subject": "sdb1",
+       "container_id": null,
+       "severity": "critical",
+       "count": 1,
+       "first_at": "2026-04-19T03:02:10Z",
+       "last_at": "2026-04-19T03:02:10Z",
+       "sample": "EXT4-fs (sdb1): Remounting filesystem read-only"
+      },
+      {
+       "id": "8119dd37facbddcb",
+       "category": "oom_kill",
+       "subject": "postgres",
+       "container_id": "4f2c8e1a9b7d6c5e3f1a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d1e",
+       "severity": "warning",
+       "count": 2,
+       "first_at": "2026-04-15T11:20:00Z",
+       "last_at": "2026-04-17T11:21:30Z",
+       "sample": "Memory cgroup out of memory: Killed process 48211 (postgres) total-vm:1048576kB, anon-rss:262144kB, file-rss:0kB, shmem-rss:0kB, UID:999 pgtables:1024kB oom_score_adj:0"
+      },
+      {
+       "id": "0892215970df3681",
+       "category": "segfault",
+       "subject": "python3",
+       "container_id": null,
+       "severity": "note",
+       "count": 1,
+       "first_at": "2026-04-16T14:05:33Z",
+       "last_at": "2026-04-16T14:05:33Z",
+       "sample": "python3[51234]: segfault at 0 ip … sp … error 4 in libc.so.6[…+…] likely on CPU 3 (core 3, socket 0)"
+      }
+     ],
+     "dropped": 0,
+     "since": "2026-03-21T09:00:12Z"
+    },
+    "fixes": [
+     {
+      "id": "old_kernels",
+      "at": "2026-04-19T09:00:10Z",
+      "result": "ok",
+      "detail": "removed 2 kernels",
+      "freed_bytes": 412090368
+     },
+     {
+      "id": "package_cache",
+      "at": "2026-04-19T09:00:11Z",
+      "result": "ok",
+      "detail": "apt-get clean",
+      "freed_bytes": 104857600
+     }
+    ],
+    "maintenance": null
+   },
+   "valid": true
   }
  ]
 }
