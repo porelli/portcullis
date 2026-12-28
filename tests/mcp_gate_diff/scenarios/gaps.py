@@ -173,7 +173,7 @@ def leaver():
         ctx.tree.write_gate(g)
         time.sleep(WAIT)
     st += allow([Step("l_call", s(_call("list_issues", {}, 2)))])
-    st += [Step("l_call_after_leaving", s(_call("list_issues", {}, 3)), before=drop),
+    st += [Step("l_call_after_leaving", s(_call("list_issues", {}, 3)), before=drop, expect="deny"),
            Step("l_list_after_leaving", s(rpc("tools/list", mid=4)))]
     return [Scenario("reloads_leaver_mid_session", "reloads", st, needs_companions=True)]
 

@@ -37,8 +37,9 @@ never to make the compared text. normalise() changes only:
 - each side's own listen addresses and tree in stderr.
 
 classify(): equal → "equal". Otherwise:
-- a step the scenario says Go allows (`expect="allow"`) that Go didn't →
-  "coverage" (FAIL: the environment proved nothing, I6);
+- a step the scenario says Go allows (`expect="allow"`) that Go didn't,
+  or refuses (`expect="deny"`) that Go allowed → "coverage" (FAIL: the
+  environment proved nothing, I6);
 - Rust allowed and anything differs → "allow-side" (FAIL);
 - Rust sent a backend request Go never sent → "allow-side" (FAIL);
 - else deny-side: accepted only through the step's pin, matched to the
@@ -386,17 +387,40 @@ def load_pins(directory=None):
     return pins
 
 
-def pin_case(pin, spec):
+def pin_case(pin, spec, step_input=None):
     """The pin's case the step names: spec["case"] = {key: value} over the
-    doc's `cases` (all must match), else the doc itself."""
+    doc's `cases` (all must match), else the doc itself. With the step's
+    request (round 2): a case naming a `method` fits only a step that sent
+    it, and one naming a `cursor` only a step whose params.cursor is it."""
     doc = pin["doc"]
     sel = spec.get("case")
     if not sel:
         return doc
     for c in doc.get("cases", []):
         if all(c.get(k) == v for k, v in sel.items()):
+            if step_input is not None and not _case_sent(c, step_input):
+                return None
             return c
     return None
+
+
+def step_cursors(raw):
+    """The params.cursor value(s) of a step's request bytes."""
+    body = raw.split(b"\r\n\r\n", 1)[1] if raw and b"\r\n\r\n" in raw else b""
+    try:
+        v = json.loads(body)
+    except ValueError:
+        return []
+    return [m["params"].get("cursor") for m in (v if isinstance(v, list) else [v])
+            if isinstance(m, dict) and isinstance(m.get("params"), dict)]
+
+
+def _case_sent(case, raw):
+    if "method" in case and case["method"] not in step_methods(raw):
+        return False
+    if "cursor" in case and case["cursor"] not in step_cursors(raw):
+        return False
+    return True
 
 
 def _get(doc, path):
@@ -427,9 +451,12 @@ def pin_fits(pin, spec, g, r, step_input=None):
     case = pin_case(pin, spec)
     if case is None:
         return "no case %s in the pin" % spec.get("case")
+    if not _case_sent(case, step_input or b""):
+        return "the pin's case %s names a method %r / cursor %r the step didn't send (sent %s)" % (
+            spec.get("case"), case.get("method"), case.get("cursor"), step_methods(step_input or b""))
     if spec.get("input_path"):
         want_in = _get(pin["doc"], spec["input_path"])
-        have = _text(step_input or b"") + "\n" + spec.get("input_text", "")
+        have = _text(step_input or b"")
         if not isinstance(want_in, str) or want_in not in have:
             return "the step's input isn't the pin's %s" % spec["input_path"]
     ga = case.get("go_allows", pin["doc"].get("go_allows") if isinstance(pin["doc"], dict) else None)
@@ -487,10 +514,19 @@ def pin_fits(pin, spec, g, r, step_input=None):
         free = ACCESS_FIELDS_DENY | named
         if {k: v for k, v in x.items() if k not in free} != {k: v for k, v in y.items() if k not in free}:
             return "access lines differ outside decision / upstream_status / duration"
+    # The answer may differ in its status, body and content headers only
+    # (round 2): a refusal's other headers (Mcp-Session-Id, Retry-After,
+    # WWW-Authenticate, ...) must be Go's.
+    if not_content(g.get("headers")) != not_content(r.get("headers")):
+        return "an answer header other than Content-* differs"
     for k in diff_fields(g, r):
         if k not in ANSWER_FIELDS | {"backend", "access"}:
             return "%s differs, which no pin may accept" % k
     return None
+
+
+def not_content(headers):
+    return [h for h in headers or [] if not h[0].lower().startswith("content-")]
 
 
 def split_write_timeout(g, r):
@@ -523,6 +559,12 @@ def classify(step, g, r, pins):
     if step.get("expect") == "allow" and not allowed(g):
         return "coverage", "the scenario says Go allows this step and Go refused (status %d, lines %s)" % (
             status_of(g), decisions(g))
+    if step.get("expect") == "deny" and allowed(g):
+        return "coverage", "the scenario says Go refuses this step and Go allowed it (status %d, lines %s)" % (
+            status_of(g), decisions(g))
+    # The backend requests as a flat multiset: what Rust sent more and the
+    # pins' checks (round 2); the fan-out view only for the diff.
+    flat = {"go": g.get("backend", []), "rust": r.get("backend", [])}
     if step.get("fanout"):
         g, r = fanout_view(g), fanout_view(r)
     notes = []
@@ -539,6 +581,7 @@ def classify(step, g, r, pins):
         if spec and allowed(r) and allowed(g) and pin_case(pins.get(spec["file"]) or {"doc": {}}, spec) is not None:
             return "pin-now-allows", "the pinned case %s no longer differs: Rust allows it" % spec["file"]
         return ("accepted:" + WT_PIN, "; ".join(notes)) if extra else ("equal", "")
+    g, r = dict(g, backend=flat["go"]), dict(r, backend=flat["rust"])
     more = rust_sent_more(g, r)
     if more:
         return "allow-side", "Rust sent %d backend request(s) Go never sent (%s); differs in %s" % (

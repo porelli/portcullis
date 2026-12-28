@@ -29,6 +29,7 @@
     },
     {
       "name": "bare gob",
+      "cursor": "Kf-BAwEBCnBhZ2VUb2tlbgH_ggABAQEDVUlEAQwAAAAI_4IBA3QxMAA=",
       "go_allows": true,
       "go": "a client-made gob cursor (pageToken{UID: \"t10\"}) pages from it (allow)",
       "rust": {"code": -32602, "decision": "deny:cursor", "via": "direct", "resource": "https://mcp.example.com/mcp"}

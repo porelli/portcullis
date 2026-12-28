@@ -451,6 +451,42 @@ class Units(unittest.TestCase):
         self.assertEqual(compare.classify({"fanout": True}, g, r, {})[0], "equal")
         self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
 
+    def test_expect_deny_go_allowed_fails(self):
+        """Round 2: a step marked expect="deny" that Go allowed (a reload
+        Go never applied) is coverage, never equal."""
+        ok = self.side()
+        self.assertEqual(compare.classify({"expect": "deny"}, ok, ok, {})[0], "coverage")
+        no = self.side(status="HTTP/1.1 403 Forbidden", body="", access=('{"decision":"deny:population"}',))
+        self.assertEqual(compare.classify({"expect": "deny"}, no, no, {})[0], "equal")
+        marked = {(s.name, st.name) for s in scenarios.load() for st in s.steps if st.expect == "deny"}
+        self.assertTrue({("reloads_leaver_mid_session", "l_call_after_leaving")} <= marked, marked)
+        self.assertEqual({n for _, n in marked} & {"gate_disabled", "gate_alice_removed"},
+                         {"gate_disabled", "gate_alice_removed"})
+
+    def test_pin_fits_headers_and_flat_backend(self):
+        """Round 2: a pinned deny may differ in its content headers only;
+        the pin's checks and Rust's extra requests use the flat backend
+        list, the fan-out view only the diff."""
+        pin = {"class": None, "doc": {"go_allows": False, "rust": {"status": 403}}}
+        b = lambda t, p: {"target": t, "method": "POST", "path": p, "headers": [], "body": ""}  # noqa: E731
+
+        def n(body, hs, backend=()):
+            return {"status_line": "HTTP/1.1 403 Forbidden", "headers": hs, "body": body, "end": "closed",
+                    "backend": list(backend), "access": ['{"decision":"deny:x"}'], "stderr": []}
+        g = n("a", [["Content-Type", "text/plain"], ["Retry-After", "1"]])
+        self.assertIsNone(compare.pin_fits(pin, {}, g, n("b", [["Content-Type", "application/json"],
+                                                            ["Retry-After", "1"]])))
+        self.assertIn("other than Content-*", compare.pin_fits(pin, {}, g, n("b", [["Content-Type", "text/plain"],
+                                                                                  ["Retry-After", "9"]])))
+        pins = {"p.json": pin}
+        fan = [b("gitea/gitea", "/1"), b("grafana/grafana", "/2")]
+        hs = [["Content-Type", "text/plain"]]
+        out = compare.classify({"fanout": True, "pin": {"file": "p.json"}}, n("a", hs, fan), n("b", hs, fan[::-1]), pins)
+        self.assertEqual(out[0], "accepted:p.json", out)
+        out = compare.classify({"fanout": True, "pin": {"file": "p.json"}}, n("a", hs, fan),
+                               n("b", hs, fan + [b("gitea/gitea", "/3")]), pins)
+        self.assertEqual(out[0], "allow-side", out)
+
     def test_pin_case_selected(self):
         """I2: the case the step names decides; a case the pin lacks fails."""
         pins = compare.load_pins()
@@ -459,16 +495,40 @@ class Units(unittest.TestCase):
         self.assertIsNone(compare.pin_case(doc, {"case": {"name": "no such case"}}))
         bridge = pins["bridge_r8_cursor.json"]
         self.assertEqual(compare.pin_case(bridge, {"case": {"method": "prompts/list"}})["method"], "prompts/list")
-        # Every pinned step in the scenarios names a case that exists and
-        # an input that is the pin's.
+
+        def req(method, params):
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+            return b"POST /mcp HTTP/1.1\r\nHost: x\r\n\r\n" + body
+        # Round 2: the case fits only the request that was sent: its method,
+        # and the bare gob case's own cursor.
+        sel = {"case": {"method": "prompts/list"}}
+        self.assertIsNotNone(compare.pin_case(bridge, sel, req("prompts/list", {"cursor": "c"})))
+        self.assertIsNone(compare.pin_case(bridge, sel, req("tools/list", {"cursor": "c"})))
+        gob = compare.pin_case(doc, {"case": {"name": "bare gob"}})["cursor"]
+        self.assertIsNotNone(compare.pin_case(doc, {"case": {"name": "bare gob"}}, req("tools/list", {"cursor": gob})))
+        self.assertIsNone(compare.pin_case(doc, {"case": {"name": "bare gob"}}, req("tools/list", {"cursor": "Dv-x"})))
+
+        class Stub:
+            answers = {}
+
+            def session_of(self, name):
+                return ""
+
+            def result(self, name):
+                return None
+        # Every pinned step in the scenarios names a case that exists, an
+        # input that is the pin's, and sends the case's method / cursor.
         for sc in scenarios.load():
             for st in [scenarios.Step("<startup>", pin=sc.pin)] + sc.steps:
                 if st.pin:
                     p = pins.get(st.pin["file"])
                     self.assertIsNotNone(p, st.pin["file"])
                     self.assertIsNotNone(compare.pin_case(p, st.pin), (sc.name, st.name))
-                    if st.pin.get("input_path") and st.pin.get("input_text"):
-                        self.assertIn(compare._get(p["doc"], st.pin["input_path"]), st.pin["input_text"])
+                    if st.pin.get("input_env"):
+                        self.assertEqual(compare._get(p["doc"], st.pin["input_path"]), sc.env[st.pin["input_env"]])
+                    if callable(st.request):
+                        raw = st.request(Stub())
+                        self.assertIsNotNone(compare.pin_case(p, st.pin, raw), (sc.name, st.name))
         from scenarios import protocol
         self.assertEqual(protocol.DECOY.decode(),
                          compare._get(pins["protocol_r5_initialize_protocolversion.json"]["doc"], "request.body"))

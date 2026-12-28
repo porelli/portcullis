@@ -42,12 +42,14 @@ def scenarios():
         Step("gate_fixed", ask(), before=write(gf, ok), expect="allow"),
         Step("gate_removed", ask(), before=write(gf, None)),
         Step("gate_back", ask(), before=write(gf, ok), expect="allow"),
-        Step("gate_disabled", ask(), before=gate_edit(lambda g: g.update(enabled=False))),
+        # expect="deny": a reload Go didn't apply (it still allows) proves
+        # nothing about the refusal (round 2).
+        Step("gate_disabled", ask(), before=gate_edit(lambda g: g.update(enabled=False)), expect="deny"),
         Step("gate_version_1", ask(), before=gate_edit(lambda g: g.update(version=1))),
         Step("gate_unknown_key", ask(), before=gate_edit(lambda g: g.update(extra=1))),
         Step("gate_limits_changed", ask(), before=gate_edit(lambda g: g["limits"].update(max_request_bytes=1))),
         Step("gate_alice_removed", ask(), before=gate_edit(
-            lambda g: fixtures.resource(g, "gitea").update(population=["bob"]))),
+            lambda g: fixtures.resource(g, "gitea").update(population=["bob"])), expect="deny"),
         Step("gate_back2", ask(), before=write(gf, ok), expect="allow"),
         Step("creds_garbage", ask(), before=write(cf, b"[]")),
         Step("creds_foreign_key", ask(), before=write(cf, fixtures.creds_bytes(fixtures.creds_doc(foreign=True)))),

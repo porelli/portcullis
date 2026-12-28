@@ -355,6 +355,10 @@ def compare_scenario(sc, recs, pins):
         spec = {"pin": st.pin if st is not None else None,
                 "expect": getattr(st, "expect", None), "fanout": getattr(st, "fanout", False),
                 "input": g.get("input") if isinstance(g.get("input"), bytes) else None}
+        if name == "<startup>" and sc.pin and sc.pin.get("input_env"):
+            # A start-up pin's input: the env value both gates were given.
+            v = (sc.env or {}).get(sc.pin["input_env"])
+            spec["input"] = v.encode() if isinstance(v, str) else None
         outcome, detail = compare.classify(spec, gn, rn, pins)
         e = {"step": name, "outcome": outcome, "detail": detail,
              "go": compare.digest(gn), "rust": compare.digest(rn)}

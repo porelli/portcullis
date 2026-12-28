@@ -53,8 +53,9 @@ def scenarios():
         Scenario("startup_hub_url_non_ascii", env={"MCP_GATE_HUB_URL": NON_ASCII_HUB},
                  # Go serves (container mode only: natively Go stops at the
                  # access log's group first). The pin's own input and its
-                 # rust rule (start_refused with its text) decide.
+                 # rust rule (start_refused with its text) decide; the input
+                 # is the env value the gates were given (run.py).
                  pin={"file": "hubapi_r1_host_non_ascii.json", "class": "R1", "go_allows": True,
-                      "input_path": "input", "input_text": NON_ASCII_HUB}, needs_companions=True, **ex),
+                      "input_path": "input", "input_env": "MCP_GATE_HUB_URL"}, needs_companions=True, **ex),
     ]
     return out

@@ -8,6 +8,10 @@ from scenarios import Scenario, Step, allow, handshake, in_session, rpc
 
 A = "mcp.example.com"
 C = "gitea/gitea"
+# The pin's "bare gob" case (aggregate_r8_cursor.json `cursor`): a gob
+# pageToken{UID: "t10"}, which go-sdk decodes (an unknown field) and pages
+# from the start.
+BARE_GOB = "Kf-BAwEBCnBhZ2VUb2tlbgH_ggABAQEDVUlEAQwAAAAI_4IBA3QxMAA="
 
 
 def scenarios():
@@ -40,8 +44,9 @@ def scenarios():
     st += [
         Step("x_tools_grafana_down", s(rpc("tools/list", mid=2)), fanout=True,
              before=lambda ctx: ctx.fakes.companions["grafana/grafana"].configure(fault="reset")),
-        Step("x_forged_cursor", s(rpc("tools/list", {"cursor": "Dv-BAwEBCXBhZ2VUb2tlbgH_ggABAQEHTGFzdFVJRAEMAAAA"}, mid=3)),
-             # A cursor the client made (a bare gob): the pin's "bare gob" case.
+        Step("x_forged_cursor", s(rpc("tools/list", {"cursor": BARE_GOB}, mid=3)),
+             # A cursor the client made (a bare gob): the pin's "bare gob"
+             # case, whose `cursor` must be the one sent (compare.pin_case).
              pin={"file": "aggregate_r8_cursor.json", "class": "R8", "case": {"name": "bare gob"},
                   "nothing_sent": True}),
         Step("x_recovered", s(rpc("tools/list", mid=4)), fanout=True, expect="allow",
