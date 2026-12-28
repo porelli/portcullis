@@ -35,10 +35,17 @@ pub struct Rec {
     pub methods: Mutex<Vec<String>>,
     /// The session ids the companion handed out.
     pub sessions: Mutex<Vec<String>>,
-    /// When set: every DELETE is answered only once the flag is true
-    /// (polled every 10 ms, at most 10 s). A gate's link close awaits its
-    /// DELETE, so a test can order what comes after it (`leaver_mid_stream_cut`).
-    pub hold_deletes: Mutex<Option<Arc<AtomicBool>>>,
+    /// Every DELETE's Mcp-Session-Id, in arrival order (recorded before
+    /// any hold).
+    pub delete_sids: Mutex<Vec<String>>,
+    /// When set to (session id, flag): the DELETE of that one session is
+    /// answered only once the flag is true (polled every 10 ms, at most
+    /// 10 s); every other DELETE goes through. A gate's link close awaits
+    /// its DELETE, so a test can order what comes after it
+    /// (`leaver_mid_stream_cut`).
+    pub hold_deletes: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    /// True while a held DELETE is parked.
+    pub delete_parked: AtomicBool,
 }
 
 impl Rec {
@@ -152,13 +159,19 @@ impl HttpHandler for Front {
                 String::from_utf8_lossy(&req.method).into_owned(),
                 req.header.clone(),
             ));
-            let hold = self.rec.hold_deletes.lock().unwrap().clone();
-            if let Some(flag) = hold.filter(|_| req.method == b"DELETE") {
-                for _ in 0..1000 {
-                    if flag.load(Ordering::SeqCst) {
-                        break;
+            if req.method == b"DELETE" {
+                let sid = String::from_utf8_lossy(req.header.get(b"Mcp-Session-Id")).into_owned();
+                self.rec.delete_sids.lock().unwrap().push(sid.clone());
+                let hold = self.rec.hold_deletes.lock().unwrap().clone();
+                if let Some((_, flag)) = hold.filter(|(held, _)| *held == sid) {
+                    self.rec.delete_parked.store(true, Ordering::SeqCst);
+                    for _ in 0..1000 {
+                        if flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    self.rec.delete_parked.store(false, Ordering::SeqCst);
                 }
             }
             let h = if req.header.get(b"Mcp-Protocol-Version") >= b"2026-07-28".as_slice() {

@@ -462,8 +462,11 @@ async fn sixteen_sessions_per_key_evicts_oldest() {
 /// `write` → `shuttingDown(ErrConnClosing)`; Rust `shutting_down_err`). So
 /// the order of the handler's answer write and the downstream close is a
 /// race in Go too, not a gate difference. The test makes it
-/// deterministic: the companion answers her links' DELETEs only after her
-/// client has the answer (`Rec::hold_deletes`), so the downstream close
+/// deterministic: the companion answers the DELETE of the session carrying
+/// `hold` only after her client has the answer (`Rec::hold_deletes`, keyed
+/// by Mcp-Session-Id; fix round 4: the idle link's DELETE goes through, and
+/// the test checks no DELETE of the in-flight session came before the
+/// answer and that it then arrives and is parked), so the downstream close
 /// can only come after the write. A gate that closed her downstream session
 /// before her links still fails (her answer refused: the call errs or never
 /// ends), and one whose Reconcile ends without waiting on her links'
@@ -472,9 +475,14 @@ async fn sixteen_sessions_per_key_evicts_oldest() {
 async fn leaver_mid_stream_cut() {
     let started = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
-    let (s2, r2) = (started.clone(), release.clone());
+    // Fix round 4: the companion session carrying `hold`, so only its
+    // DELETE is held (the idle link's goes through).
+    let hold_sid = Arc::new(std::sync::Mutex::new(String::new()));
+    let (s2, r2, h2) = (started.clone(), release.clone(), hold_sid.clone());
     let up = fake_companion::start(&["2025-11-25"], move |_, s| {
-        let hold: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+        let h2 = h2.clone();
+        let hold: ToolHandler = Arc::new(move |ctx, req| -> BoxFuture<_> {
+            *h2.lock().unwrap() = req.session.id();
             s2.fetch_add(1, Ordering::SeqCst);
             let r3 = r2.clone();
             Box::pin(async move {
@@ -509,12 +517,16 @@ async fn leaver_mid_stream_cut() {
 
     // Task 22 fix round 3 (CI 52221456333: "request terminated without
     // response"): the companion answers her links' DELETEs only after her
-    // client has the answer (see the doc above).
+    // client has the answer (see the doc above). Fix round 4: only the
+    // DELETE of the session carrying `hold`.
     let deletes_go = Arc::new(AtomicBool::new(false));
-    *up.rec.hold_deletes.lock().unwrap() = Some(deletes_go.clone());
     let cs2 = cs.clone();
     let inflight = tokio::spawn(async move { call(&cs2, "hold", None).await });
     assert!(eventually(5, || started.load(Ordering::SeqCst) == 1).await);
+    let held_sid = hold_sid.lock().unwrap().clone();
+    assert!(!held_sid.is_empty(), "the hold call carried no session id");
+    *up.rec.hold_deletes.lock().unwrap() = Some((held_sid.clone(), deletes_go.clone()));
+    let held_deleted = || up.rec.delete_sids.lock().unwrap().contains(&held_sid);
     let alice_at_cut = up.rec.methods_of(ALICE_TOKEN).len();
     h.store(snapshot(
         |f| {
@@ -533,6 +545,11 @@ async fn leaver_mid_stream_cut() {
         !rec.is_finished(),
         "Reconcile didn't wait for the call (Go's does)"
     );
+    assert!(
+        !held_deleted(),
+        "the in-flight session's DELETE came before its answer"
+    );
+    assert!(!rec.is_finished(), "Reconcile ended before the answer");
     release.notify_one();
     let r = tokio::time::timeout(Duration::from_secs(10), inflight)
         .await
@@ -543,8 +560,10 @@ async fn leaver_mid_stream_cut() {
     // Her answer came while Reconcile was still on her links' DELETEs, so
     // before any downstream close began: the gate reaches a held DELETE.
     assert!(
-        eventually(5, || up.rec.deletes() > 0).await,
-        "Reconcile never sent her links' DELETE"
+        eventually(5, || held_deleted()
+            && up.rec.delete_parked.load(Ordering::SeqCst))
+        .await,
+        "Reconcile never sent the in-flight session's DELETE, or it wasn't parked"
     );
     assert!(
         !rec.is_finished(),
