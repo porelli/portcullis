@@ -63,6 +63,12 @@ def scenarios():
     # Mints: carol has no credential (her entry is revoking), each Hub answer.
     for kind in ("ok", "no_account", "mint_failed", "status403", "status404", "reset", "oversize", "slow_write"):
         mint = {"kind": kind}
+        if kind == "ok":
+            # Task 22 fix round 3 (CI 52221456333): the call's duration is
+            # the mint plus the wait for the gate's 1 s file poll, whose
+            # phase is random on both sides (0.3-1.3 s: Go ">=1s", Rust
+            # "<1s" once). The Hub answering after 1 s puts both in ">=1s".
+            mint["delay"] = 1.0
         if kind.startswith("status"):
             mint = {"kind": "status", "status": int(kind[6:])}
         if kind == "slow_write":

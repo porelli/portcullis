@@ -1240,6 +1240,19 @@ async fn no_credential_never_anonymous() {
         "the call didn't wait"
     );
     assert_eq!(m.calls.load(Ordering::SeqCst), 1);
+    // Task 22 fix round 3 (CI 52221456333 mint_ok): the event's duration
+    // (the access line's duration_ms) starts where Go's `forward` starts,
+    // so it holds the mint and the 300 ms wait for the entry.
+    let ev = h
+        .event_list()
+        .into_iter()
+        .find(|e| e.method == "tools/call")
+        .expect("the call's event");
+    assert!(
+        ev.duration_ns >= 300_000_000,
+        "the call's duration {} ns doesn't hold the mint wait",
+        ev.duration_ns
+    );
     for (i, (_, hd)) in up.rec.headers.lock().unwrap().iter().enumerate() {
         assert_eq!(
             hd.get(b"Authorization"),
