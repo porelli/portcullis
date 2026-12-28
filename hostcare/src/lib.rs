@@ -7,8 +7,11 @@
 #[cfg(all(feature = "test-hooks", not(debug_assertions)))]
 compile_error!("test-hooks is only allowed in debug builds");
 
+pub mod adapter;
+pub mod apt;
 pub mod decide;
 pub mod distro;
+pub mod dnf;
 pub mod docs;
 pub mod eol;
 pub mod exec;

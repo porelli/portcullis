@@ -306,6 +306,43 @@ pub fn remove(dir: &Dir, name: &str) -> Result<(), FsError> {
     }
 }
 
+/// What [`probe`] found at a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// Nothing there.
+    Absent,
+    /// Something there: a regular file's modification time, `None` for
+    /// anything else (a symlink, never followed, a directory, …).
+    Present(Option<Timestamp>),
+}
+
+/// Whether `name` exists in `dir`, and a regular file's mtime. A symlink
+/// counts as present and is never followed; the open is
+/// `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY`, so a fifo can't hang it.
+pub fn probe(dir: &Dir, name: &str) -> Result<Probe, FsError> {
+    check_name(name)?;
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let fd = match openat(&dir.fd, name, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(Probe::Absent),
+        // ELOOP: O_NOFOLLOW met a symlink.
+        Err(Errno::LOOP) => return Ok(Probe::Present(None)),
+        Err(e) => return Err(FsError::Io("probe", io::Error::from(e))),
+    };
+    let meta = File::from(fd)
+        .metadata()
+        .map_err(|e| FsError::Io("probe stat", e))?;
+    if !meta.file_type().is_file() {
+        return Ok(Probe::Present(None));
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| Timestamp::try_from(t).ok());
+    Ok(Probe::Present(mtime))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
