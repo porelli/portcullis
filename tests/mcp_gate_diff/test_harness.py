@@ -643,9 +643,11 @@ class Units(unittest.TestCase):
         self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
 
     def test_sigterm_cancels(self):
-        """Round 5, ruling B1 (C2 / I-B (a)): at <end> Go's
-        notifications/cancelled for an unanswered forwarded tools/call of
-        the same upstream session is dropped; nothing else."""
+        """Round 5 (C2 / I-B (a); CI 52241503506 and 52260487127,
+        companion_tool_unknown_id): at <end> Go's notifications/cancelled
+        for a subscriptions/listen it forwarded in the same upstream
+        session, which the companion never answered (go-sdk's
+        ClientSession.Close, client.go:354), is dropped; nothing else."""
         def rq(mid, method="tools/call", target="gitea/gitea", sid=None):
             h = [["Mcp-Session-Id", sid]] if sid else []
             return {"target": target, "method": "POST", "path": "/mcp", "headers": h,
@@ -656,28 +658,52 @@ class Units(unittest.TestCase):
             return {"target": target, "method": "POST", "path": "/mcp", "headers": h,
                     "body": '{"jsonrpc":"2.0","method":"notifications/cancelled",'
                             '"params":{"reason":"context canceled","requestId":%d}}' % rid}
-        unanswered = self.side(body=": keepalive\n\n", backend=[rq(3), rq(4, "subscriptions/listen")])
-        answered = self.side(backend=[rq(5)])
+        keepalive = {"status": 200, "chunks": [b": keep-alive\n\n"] * 3, "end": "done"}
+
+        def reply(mid, sse=False):
+            m = json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}).encode()
+            return {"status": 200, "chunks": [b"event: message\ndata: " + m + b"\n\n"], "end": "done"} if sse \
+                else {"status": 200, "body": m, "end": "done"}
+        # The CI shape: discover 1, tools/list 2, the listen 3 (open,
+        # keep-alives only), the call 4 answered with another id.
+        steps = [
+            ([rq(1, "server/discover"), rq(2, "tools/list"), rq(3, "subscriptions/listen"), rq(4)],
+             [reply(1), reply(2), keepalive, {"status": 200, "body": b'{"jsonrpc":"2.0","id":"not-4","result":{}}'}]),
+            # Another session's listen 7, answered on its stream (an error).
+            ([rq(7, "subscriptions/listen", sid="s2")],
+             [{"status": 200, "chunks": [b'data: {"jsonrpc":"2.0","id":7,"error":{"code":-1,"message":"x"}}\n\n']}]),
+            # A third session's listen 5, answered as JSON.
+            ([rq(5, "subscriptions/listen", sid="s3")], [reply(5)]),
+        ]
+
+        def recorder():
+            s = compare.SigtermCancels()
+            for bs, answers in steps:
+                s.record(self.side(backend=bs), {"backend": [{"answer": a} for a in answers]})
+            return s
 
         def end(go_backend, rust_backend=()):
-            s = compare.SigtermCancels()
-            s.record(unanswered)
-            s.record(answered)
-            g = s.view(self.side(access=(), backend=go_backend))
+            g = recorder().view(self.side(access=(), backend=go_backend))
             return compare.classify({}, g, self.side(access=(), backend=list(rust_backend)), {})[0]
         self.assertEqual(end([cancel(3)]), "equal")
         for why, gb in {
-            "a cancel of an answered call": [cancel(5)],
-            "a cancel of the listen (not a tools/call)": [cancel(4)],
-            "a cancel in another session": [cancel(3, target="grafana/grafana")],
-            "another Go-only request": [cancel(3), rq(9)],
+            "a cancel naming the tools/call": [cancel(4)],
+            "a cancel of a listen answered on its stream": [cancel(7, sid="s2")],
+            "a cancel of a listen answered as JSON": [cancel(5, sid="s3")],
+            "the open listen's id in another session": [cancel(3, sid="s2")],
+            "the open listen's id on another target": [cancel(3, target="grafana/grafana")],
+            "a request nobody forwarded": [cancel(9)],
+            "another Go-only request beside it": [cancel(3), rq(9)],
         }.items():
             self.assertNotEqual(end(gb), "equal", why)
         # What Rust sends is never dropped.
         self.assertEqual(end([], [cancel(3)]), "allow-side")
-        # Outside <end> (no view): compared as it is.
+        # Before <end> (no view): compared as it is.
         g = self.side(access=(), backend=[cancel(3)])
         self.assertNotEqual(compare.classify({}, g, self.side(access=()), {})[0], "equal")
+        # A listen recorded only after the cancel's phase isn't known yet.
+        s = compare.SigtermCancels()
+        self.assertEqual(s.view(self.side(access=(), backend=[cancel(3)]))["backend"], [cancel(3)])
 
     def test_log_port_paging(self):
         """Round 5 (CI 52241503506, logport_paging): the served lines'

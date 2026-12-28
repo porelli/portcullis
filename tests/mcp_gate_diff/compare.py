@@ -695,46 +695,61 @@ def _sid_of(b):
     return sid[0] if sid else ""
 
 
-def _answered(n):
-    """The step's downstream answer carried a JSON-RPC response (a result
-    or an error for a request, not a request of its own)."""
-    texts = list(n.get("_events") or []) or [n.get("body") or ""]
-    for t in texts:
+def _upstream_responses(answer):
+    """The JSON-RPC response ids (a result or an error, not a request or a
+    notification) in what a fake companion answered: a JSON body or SSE
+    `data:` lines, as fakehttp records them (`body`, or `chunks` as they
+    went out)."""
+    a = answer or {}
+    raw = a.get("body")
+    if raw is None:
+        raw = b"".join(a.get("chunks") or [])
+    text = _text(raw)
+    lines = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")] or [text]
+    ids = []
+    for t in lines:
         try:
             v = json.loads(t)
         except (ValueError, TypeError):
             continue
         for m in v if isinstance(v, list) else [v]:
             if isinstance(m, dict) and "method" not in m and ("result" in m or "error" in m):
-                return True
-    return False
+                ids.append(m.get("id"))
+    return ids
 
 
 class SigtermCancels:
-    """Round 5 (CI 52241503506: companion_tool_unknown_id <end>), the
-    controller's ruling B1: at SIGTERM Go's deferred g.Close() closes the
-    downstream sessions, which cancels a call still in flight upstream,
-    and go-sdk tells the companion (`notifications/cancelled`). Rust sends
-    nothing upstream once SIGTERM arrived: PORTING Deny-side C2 / I-B (a)
-    ("a claimless request (… `notifications/cancelled` …) is refused"),
-    pinned by tests/shutdown.rs `sigterm_notification_never_sent`.
+    """Round 5 (CI 52241503506 and 52260487127: companion_tool_unknown_id
+    <end>), the controller's ruling on the listen shape: at SIGTERM Go's
+    deferred g.Close() closes the upstream sessions, and go-sdk's
+    ClientSession.Close cancels a 2026-07-28 session's subscriptions/listen
+    (mcp/client.go:354: "ClientSession.Close cancels the listenCtx context
+    to send notifications/cancelled"); the listen's call() then sends the
+    notification from a goroutine (transport.go:322-343), so whether it
+    leaves before the gate is killed is a race. Rust sends nothing upstream
+    once SIGTERM arrived: PORTING Deny-side C2 / I-B (a) ("a claimless
+    request (… `notifications/cancelled` …) is refused"), pinned by
+    tests/shutdown.rs `sigterm_notification_never_sent`.
     In the <end> phase only (view), Go's POSTs whose JSON-RPC method is
     notifications/cancelled, with no id, whose params.requestId names a
-    tools/call Go forwarded earlier (record) in the same upstream session
-    in a step whose answer never came, are dropped from Go's side.
-    Everything else in <end> stays exact: a cancel of an answered call or
-    of another session's, and anything Rust sends, still differ."""
+    subscriptions/listen Go forwarded earlier (record) in the same upstream
+    session and target, with no JSON-RPC response in what the companion
+    answered it, are dropped from Go's side. Everything else in <end>
+    stays exact: a cancel of a listen that was answered, of another
+    session's, of any other request (a tools/call included), and anything
+    Rust sends, still differ."""
 
     def __init__(self):
-        self.pending = set()  # (session, id) of unanswered forwarded calls
-        self.answered = set()
+        self.listens = {}  # (session, id) -> the raw records' answers
 
-    def record(self, g):
-        ok = _answered(g)
-        for b in g.get("backend", []):
+    def record(self, gn, raw):
+        """gn: Go's normalised step; raw: the same step as run.py
+        recorded it (normalise keeps the backend's order, and the answer
+        is read at <end>: a stream's chunks grow as they go out)."""
+        for b, rec in zip(gn.get("backend", []), (raw or {}).get("backend", [])):
             rid = _rpc_id(b)
-            if rid and _json_method(b) == "tools/call":
-                (self.answered if ok else self.pending).add((_session_of(b), rid[0]))
+            if rid and b["method"] == "POST" and _json_method(b) == "subscriptions/listen":
+                self.listens.setdefault((_session_of(b), rid[0]), []).append(rec)
 
     def _dropped(self, b):
         if b["method"] != "POST":
@@ -749,8 +764,8 @@ class SigtermCancels:
         rid = p.get("requestId") if isinstance(p, dict) else None
         if isinstance(rid, bool) or not isinstance(rid, int):
             return False
-        k = (_session_of(b), rid)
-        return k in self.pending and k not in self.answered
+        recs = self.listens.get((_session_of(b), rid))
+        return bool(recs) and not any(rid in _upstream_responses(r.get("answer")) for r in recs)
 
     def view(self, g):
         return dict(g, backend=[b for b in g.get("backend", []) if not self._dropped(b)])

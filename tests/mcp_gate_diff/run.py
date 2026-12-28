@@ -449,11 +449,11 @@ def compare_scenario(sc, recs, pins):
             spec["input"] = v.encode() if isinstance(v, str) else None
         # Round 5: what an earlier accepted pin left behind (PinCascade).
         vg, vr = cascade.view(gn, rn)
-        # Round 5, ruling B1: Go's SIGTERM cancels (SigtermCancels).
+        # Round 5: Go's SIGTERM cancels of its listens (SigtermCancels).
         if name == "<end>":
             vg = sigterm.view(vg)
         else:
-            sigterm.record(vg)
+            sigterm.record(gn, g)
         outcome, detail = compare.classify(spec, vg, vr, pins)
         cascade.record(outcome, vg, vr)
         e = {"step": name, "outcome": outcome, "detail": detail,
