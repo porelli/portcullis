@@ -444,6 +444,7 @@ keycloak_configure() {
 
   info "Syncing the authentication flows from realm-export.json..."
   for flow in $KC_EXPORT_FLOWS; do _kc_sync_flow "$flow" || true; done
+  _kc_pin_bindings
   _kc_invite_idp
   _kc_enroll_client
   # The extension's registration action (contract §8.1) overrides both
@@ -571,11 +572,6 @@ keycloak_configure() {
     warn "    client portcullis-forward-auth not found (run: ./portcullis oidc register)"
   fi
   _kc_invite_client_scope
-
-  info "Ensuring test user..."
-  code="$(jq -n '{username: "testuser", email: "testuser@portcullis.local", enabled: true,
-      firstName: "Test", lastName: "User"}' | kc_send POST "/$KC_REALM/users")"
-  _kc_report "testuser" "$code" 201 409 || true
 
   local name="${PORTAL_DISPLAY_NAME:-Portcullis}"
   info "Applying branding: $name"
@@ -736,7 +732,11 @@ _kc_email_unverified_scope() {
   fi
 }
 
-KC_EXPORT_FLOWS="portcullis-universal portcullis-invite-link portcullis-invite-session"
+KC_EXPORT_FLOWS="portcullis-universal portcullis-invite-link portcullis-invite-session portcullis-direct-grant portcullis-reset-credentials"
+# The realm bindings configure pins to export flows (contract §8.1
+# "Directory people only": each runs portcullis-directory-only), always —
+# a flow without the check would let a Keycloak-local account in.
+KC_PINNED_BINDINGS="directGrantFlow:portcullis-direct-grant resetCredentialsFlow:portcullis-reset-credentials"
 
 # _kc_export — realm-export.json (path) for jq.
 _kc_export() { echo "$PORTCULLIS_ROOT/keycloak/realm-export.json"; }
@@ -798,6 +798,23 @@ _kc_build_execs() {
   done < <(jq -c --arg a "$src" '[.flows[] | select(.alias == $a)][0].authenticationExecutions | sort_by(.priority)[]' <<<"$tree")
 }
 
+# _kc_pin_bindings — bind the realm's direct grant and reset-credentials
+# flows to the export's (KC_PINNED_BINDINGS), whatever they were; read back.
+_kc_pin_bindings() {
+  local b key alias cur code
+  for b in $KC_PINNED_BINDINGS; do
+    key="${b%%:*}" alias="${b#*:}"
+    cur="$(kc_get "/$KC_REALM" | jq -r --arg k "$key" '.[$k] // ""')"
+    [ "$cur" = "$alias" ] && continue
+    if [ -z "$(_kc_flow_id "$alias")" ]; then
+      warn "    $key: flow $alias is missing (its sync failed): the realm keeps $cur"
+      continue
+    fi
+    code="$(jq -nc --arg k "$key" --arg a "$alias" '{($k): $a}' | kc_send PUT "/$KC_REALM")"
+    _kc_report "$key = $alias (was ${cur:-unset})" "$code" 204 || true
+  done
+}
+
 # _kc_sync_flow <top-alias> — make the realm's flow tree equal to the
 # export's. Nested flow changes cannot be applied in place reliably, so a
 # changed tree is rebuilt next to the old one ("<alias>.<hash>"), bindings
@@ -833,6 +850,13 @@ _kc_sync_flow() {
     code="$(jq -nc --arg a "$top.$sfx" '{browserFlow: $a}' | kc_send PUT "/$KC_REALM")"
     _kc_report "$top: browser flow binding" "$code" 204 || return 1
   fi
+  local key
+  for key in directGrantFlow resetCredentialsFlow; do
+    if [ "$(kc_get "/$KC_REALM" | jq -r --arg k "$key" '.[$k] // ""')" = "$top" ]; then
+      code="$(jq -nc --arg k "$key" --arg a "$top.$sfx" '{($k): $a}' | kc_send PUT "/$KC_REALM")"
+      _kc_report "$top: $key binding" "$code" 204 || return 1
+    fi
+  done
   while read -r idp; do
     [ -n "$idp" ] || continue
     code="$(kc_get "/$KC_REALM/identity-provider/instances/$idp" | jq -c --arg o "$top" --arg n "$top.$sfx" '
@@ -1025,6 +1049,9 @@ API on 127.0.0.1:8080 (override with KEYCLOAK_URL):
     users and groups deleted in LLDAP are removed from Keycloak (hourly sync,
     removeInvalidUsersEnabled, group mapper drops missing groups)
   - sets sslRequired=external, browserFlow=portcullis-universal, no ACR→LoA
+  - binds directGrantFlow=portcullis-direct-grant and
+    resetCredentialsFlow=portcullis-reset-credentials, always (each refuses
+    an account that isn't in the directory)
     map, brute-force protection (10 failures, then 60 s more per failure up
     to 15 min, never permanent) and the passkey policy (direct attestation,
     any attachment, resident key + user verification required)
@@ -1058,7 +1085,8 @@ API on 127.0.0.1:8080 (override with KEYCLOAK_URL):
   - portcullis-forward-auth: acr/groups scopes, no default acr, requires PKCE S256, the
     auth.<domain> callback (keeps the Hub's extra-domain callbacks), and the
     portcullis-invite-client scope (setup links work only through it)
-  - creates a credential-less `testuser`, applies PORTAL_DISPLAY_NAME branding
+  - applies PORTAL_DISPLAY_NAME branding (it creates no user: every person
+    comes from LLDAP)
   - never touches the Hub's AI clients (portcullis.hub.template =
     portcullis-ai) or its mcp:* client scopes
 

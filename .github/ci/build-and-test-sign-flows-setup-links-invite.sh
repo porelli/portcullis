@@ -55,7 +55,8 @@ echo "$EX" | jq -e '[.[] | [.level, (if .authenticationFlow then .displayName el
         [3, "portcullis-passkey-security-key", "CONDITIONAL"], [4, "portcullis-condition-passkey-kind", "REQUIRED"], [4, "portcullis-method", "REQUIRED"],
         [3, "portcullis-passkey-device", "CONDITIONAL"], [4, "portcullis-condition-passkey-kind", "REQUIRED"], [4, "portcullis-method", "REQUIRED"],
         [3, "portcullis-passkey-synced", "CONDITIONAL"], [4, "portcullis-condition-passkey-kind", "REQUIRED"], [4, "portcullis-method", "REQUIRED"],
-        [2, "portcullis-password-form", "ALTERNATIVE"], [2, "portcullis-otp", "ALTERNATIVE"], [0, "portcullis-template", "REQUIRED"]]' >/dev/null \
+        [2, "portcullis-password-form", "ALTERNATIVE"], [2, "portcullis-otp", "ALTERNATIVE"], [0, "portcullis-directory-only", "REQUIRED"],
+        [0, "portcullis-template", "REQUIRED"]]' >/dev/null \
   || { echo "FAIL: browser flow: $(echo "$EX" | jq -c '[.[] | [.level, (if .authenticationFlow then .displayName else .providerId end), .requirement]]')"; exit 1; }
 # Every reference execution keeps its method 10 h in the amr.
 for c in $(echo "$EX" | jq -r '.[] | select(.providerId // "" | IN("portcullis-x509", "portcullis-password-form", "portcullis-method", "portcullis-otp")) | .authenticationConfig // "none"'); do
@@ -108,14 +109,27 @@ kc /identity-provider/instances/portcullis-invite | jq -e '.enabled and .hideOnL
     and .firstBrokerLoginFlowAlias == "portcullis-invite-link" and .postBrokerLoginFlowAlias == "portcullis-invite-session"
     and .config.tokenUrl == "http://enroll:8445/oidc/token" and .config.pkceEnabled == "true"' >/dev/null \
   || { echo "FAIL: invite identity provider: $(kc /identity-provider/instances/portcullis-invite | jq -c 'del(.config.clientSecret)')"; exit 1; }
-kc /authentication/flows/portcullis-invite-link/executions | jq -e '[.[].providerId] == ["idp-detect-existing-broker-user", "idp-auto-link"]' >/dev/null \
-  || { echo "FAIL: invite first-login flow must only link existing users"; exit 1; }
+kc /authentication/flows/portcullis-invite-link/executions | jq -e '[.[].providerId] == ["idp-detect-existing-broker-user", "idp-auto-link", "portcullis-directory-only"]' >/dev/null \
+  || { echo "FAIL: invite first-login flow must only link existing directory people"; exit 1; }
+# Directory people only (contract §8.1): the direct grant and reset
+# credentials are export flows with the check, bound by configure.
+kc "" | jq -e '.browserFlow == "portcullis-universal" and .directGrantFlow == "portcullis-direct-grant" and .resetCredentialsFlow == "portcullis-reset-credentials"' >/dev/null \
+  || { echo "FAIL: realm flow bindings: $(kc "" | jq -c '{browserFlow, directGrantFlow, resetCredentialsFlow}')"; exit 1; }
+for f in portcullis-direct-grant portcullis-reset-credentials; do
+  kc "/authentication/flows/$f/executions" | jq -e '[.[] | select(.level == 0 and .providerId == "portcullis-directory-only") | .requirement] == ["REQUIRED"]' >/dev/null \
+    || { echo "FAIL: $f has no REQUIRED portcullis-directory-only: $(kc "/authentication/flows/$f/executions" | jq -c '[.[] | [.level, .providerId, .requirement]]')"; exit 1; }
+done
+curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$KC_TOKEN") http://127.0.0.1:8080/admin/serverinfo \
+  | jq -e '.providers["refresh-token"].providers["portcullis-directory-only"].operationalInfo.portcullis == "directory-only"
+      and (.providers["portcullis-task"].providers | has("portcullis-directory-sweep"))' >/dev/null \
+  || { echo "FAIL: the extension's directory-only refresh provider / sweep aren't loaded (server info)"; exit 1; }
+echo "PASS: directory people only: the check in every person flow, the bindings, the refresh provider and the sweep"
 # Post-broker flow: only portcullis-forward-auth (marker scope), a
 # positive check then deny-unless-admitted, then amr inv and the
 # template check (contract §8 "Invite links").
 INV=$(kc /authentication/flows/portcullis-invite-session/executions)
 echo "$INV" | jq -e '[.[] | select(.level == 0) | [(if .authenticationFlow then .displayName else .providerId end), .requirement]]
-    == [["portcullis-invite-client", "CONDITIONAL"], ["portcullis-invite-deny", "CONDITIONAL"], ["allow-access-authenticator", "REQUIRED"], ["portcullis-template", "REQUIRED"]]
+    == [["portcullis-directory-only", "REQUIRED"], ["portcullis-invite-client", "CONDITIONAL"], ["portcullis-invite-deny", "CONDITIONAL"], ["allow-access-authenticator", "REQUIRED"], ["portcullis-template", "REQUIRED"]]
     and ([.[] | select(.level == 1) | .providerId] == ["conditional-client-scope", "allow-access-authenticator",
            "conditional-sub-flow-executed", "deny-access-authenticator"])' >/dev/null \
   || { echo "FAIL: invite post-broker flow: $(echo "$INV" | jq -c '[.[] | {displayName, providerId, requirement, level}]')"; exit 1; }

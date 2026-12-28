@@ -1335,8 +1335,28 @@ flow() { jq -c --arg a "$1" '[.authenticationFlows[] | select(.alias == $a) | .a
 # cfg <alias> <execution> — the config of an execution (authenticator or flowAlias) of a flow.
 cfg() { jq -c --arg a "$1" --arg e "$2" '.authenticatorConfig as $c | [.authenticationFlows[] | select(.alias == $a) | .authenticationExecutions[]
     | select((.authenticator // .flowAlias) == $e) | .authenticatorConfig as $n | $c[] | select(.alias == $n) | .config][0]' "$RX"; }
-expect_eq "realm export: portcullis-universal is REQUIRED portcullis-authenticate + REQUIRED portcullis-template" \
-  "$(flow portcullis-universal)" '["REQUIRED portcullis-authenticate","REQUIRED portcullis-template"]'
+expect_eq "realm export: portcullis-universal is REQUIRED portcullis-authenticate + REQUIRED portcullis-directory-only + REQUIRED portcullis-template" \
+  "$(flow portcullis-universal)" '["REQUIRED portcullis-authenticate","REQUIRED portcullis-directory-only","REQUIRED portcullis-template"]'
+# Directory people only (contract §8.1): every top-level flow that can give
+# a person a session runs the check REQUIRED right after the account is
+# known; the direct grant and reset-credentials bindings are export flows.
+expect_eq "realm export: the invite first login links an existing user, then directory people only" \
+  "$(flow portcullis-invite-link)" '["REQUIRED idp-detect-existing-broker-user","REQUIRED idp-auto-link","REQUIRED portcullis-directory-only"]'
+expect_eq "realm export: portcullis-direct-grant = Keycloak's steps with directory people only after the username" \
+  "$(flow portcullis-direct-grant) $(flow portcullis-direct-grant-otp)" \
+  '["REQUIRED direct-grant-validate-username","REQUIRED portcullis-directory-only","REQUIRED direct-grant-validate-password","CONDITIONAL portcullis-direct-grant-otp"] ["REQUIRED conditional-user-configured","REQUIRED direct-grant-validate-otp"]'
+expect_eq "realm export: portcullis-reset-credentials = choose user, directory people only, deny" \
+  "$(flow portcullis-reset-credentials)" '["REQUIRED reset-credentials-choose-user","REQUIRED portcullis-directory-only","REQUIRED deny-access-authenticator"]'
+expect_eq "realm export: the bindings (browser, direct grant, reset credentials) and reset off" \
+  "$(jq -c '[.browserFlow, .directGrantFlow, .resetCredentialsFlow, .resetPasswordAllowed, .registrationAllowed]' "$RX")" \
+  '["portcullis-universal","portcullis-direct-grant","portcullis-reset-credentials",false,false]'
+expect_eq "realm export: every top-level flow but registration runs portcullis-directory-only, REQUIRED, once" \
+  "$(jq -c '[.authenticationFlows[] | select(.topLevel and .alias != "portcullis-registration-flow")
+      | [.alias, ([.authenticationExecutions[] | select(.authenticator == "portcullis-directory-only") | .requirement])]]' "$RX")" \
+  '[["portcullis-universal",["REQUIRED"]],["portcullis-invite-link",["REQUIRED"]],["portcullis-invite-session",["REQUIRED"]],["portcullis-direct-grant",["REQUIRED"]],["portcullis-reset-credentials",["REQUIRED"]]]'
+expect_eq "keycloak configure syncs every top-level flow but registration and pins the direct grant / reset bindings" \
+  "$(PORTCULLIS_LIB="$HERE/../scripts/lib" bash -c 'source "$PORTCULLIS_LIB/keycloak.sh" 2>/dev/null; printf "%s|%s" "$KC_EXPORT_FLOWS" "$KC_PINNED_BINDINGS"')" \
+  "$(jq -r '[.authenticationFlows[] | select(.topLevel and .alias != "portcullis-registration-flow") | .alias] | join(" ")' "$RX")|directGrantFlow:portcullis-direct-grant resetCredentialsFlow:portcullis-reset-credentials"
 expect_eq "realm export: portcullis-universal is the browser flow" "$(jq -r .browserFlow "$RX")" portcullis-universal
 expect_eq "realm export: portcullis-authenticate = cookie | invite redirector | portcullis-signin" \
   "$(flow portcullis-authenticate)" '["ALTERNATIVE auth-cookie","ALTERNATIVE identity-provider-redirector","ALTERNATIVE portcullis-signin"]'
@@ -1389,8 +1409,8 @@ expect_eq "every reference config has maxAge 36000" \
   "$(jq -c '[.authenticatorConfig[].config | select(has("default.reference.value")) | .["default.reference.maxAge"]] | unique' "$RX")" '["36000"]'
 expect_eq "realm export: every amr of the browser and invite flows has a reference config" \
   "$(jq -c '[.authenticatorConfig[].config | .["default.reference.value"] // empty] | sort' "$RX")" '["dpk","file","hwk","inv","mtls","otp","pwd","spk"]'
-expect_eq "realm export: the invite post-broker flow keeps admit / deny, records inv, ends with portcullis-template" \
-  "$(flow portcullis-invite-session)" '["CONDITIONAL portcullis-invite-client","CONDITIONAL portcullis-invite-deny","REQUIRED allow-access-authenticator","REQUIRED portcullis-template"]'
+expect_eq "realm export: the invite post-broker flow: directory people only, admit / deny, records inv, ends with portcullis-template" \
+  "$(flow portcullis-invite-session)" '["REQUIRED portcullis-directory-only","CONDITIONAL portcullis-invite-client","CONDITIONAL portcullis-invite-deny","REQUIRED allow-access-authenticator","REQUIRED portcullis-template"]'
 expect_eq "invite amr configs say inv" \
   "$(jq -c '.authenticatorConfig as $c | [.authenticationFlows[] | select(.alias | startswith("portcullis-invite")) | .authenticationExecutions[]
       | .authenticatorConfig // empty | . as $n | $c[] | select(.alias == $n) | .config | .["default.reference.value"] // empty]' "$RX")" '["inv"]'

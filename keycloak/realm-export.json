@@ -58,7 +58,7 @@
   "authenticationFlows": [
     {
       "alias": "portcullis-universal",
-      "description": "Sign-in methods (contract §8.1): the SSO cookie, the invite identity provider (only with kc_idp_hint) or a sign-in method, then the app's sign-in template",
+      "description": "Sign-in methods (contract §8.1): the SSO cookie, the invite identity provider (only with kc_idp_hint) or a sign-in method, directory people only, then the app's sign-in template",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
@@ -68,6 +68,12 @@
           "requirement": "REQUIRED",
           "priority": 10,
           "flowAlias": "portcullis-authenticate"
+        },
+        {
+          "authenticator": "portcullis-directory-only",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 15
         },
         {
           "authenticator": "portcullis-template",
@@ -251,7 +257,7 @@
     },
     {
       "alias": "portcullis-invite-link",
-      "description": "First login through the invite identity provider: link to the existing (LLDAP) user with that username, never create one",
+      "description": "First login through the invite identity provider: link to the existing (LLDAP) user with that username, never create one; directory people only",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
@@ -267,16 +273,28 @@
           "authenticatorFlow": false,
           "requirement": "REQUIRED",
           "priority": 20
+        },
+        {
+          "authenticator": "portcullis-directory-only",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 30
         }
       ]
     },
     {
       "alias": "portcullis-invite-session",
-      "description": "After an invite login: only clients with the portcullis-invite-client scope (portcullis-forward-auth), any other is denied; then amr inv and the template check",
+      "description": "After an invite login: directory people only; only clients with the portcullis-invite-client scope (portcullis-forward-auth), any other is denied; then amr inv and the template check",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
       "authenticationExecutions": [
+        {
+          "authenticator": "portcullis-directory-only",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 5
+        },
         {
           "authenticatorFlow": true,
           "requirement": "CONDITIONAL",
@@ -346,6 +364,88 @@
           "requirement": "REQUIRED",
           "priority": 20,
           "authenticatorConfig": "invite-client-deny"
+        }
+      ]
+    },
+    {
+      "alias": "portcullis-direct-grant",
+      "description": "Direct grant (a client with direct access grants on): Keycloak's own steps with directory people only right after the username",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "direct-grant-validate-username",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10
+        },
+        {
+          "authenticator": "portcullis-directory-only",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 15
+        },
+        {
+          "authenticator": "direct-grant-validate-password",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20
+        },
+        {
+          "authenticatorFlow": true,
+          "requirement": "CONDITIONAL",
+          "priority": 30,
+          "flowAlias": "portcullis-direct-grant-otp"
+        }
+      ]
+    },
+    {
+      "alias": "portcullis-direct-grant-otp",
+      "description": "Keycloak's own: an authenticator code when the account has one",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10
+        },
+        {
+          "authenticator": "direct-grant-validate-otp",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20
+        }
+      ]
+    },
+    {
+      "alias": "portcullis-reset-credentials",
+      "description": "Reset credentials (reset is off; passwords live in LLDAP, which Keycloak only reads): directory people only, then always denied",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "reset-credentials-choose-user",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10
+        },
+        {
+          "authenticator": "portcullis-directory-only",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20
+        },
+        {
+          "authenticator": "deny-access-authenticator",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "authenticatorConfig": "reset-credentials-deny"
         }
       ]
     },
@@ -473,9 +573,17 @@
     {
       "alias": "amr-inv-invite",
       "config": { "default.reference.value": "inv", "default.reference.maxAge": "36000" }
+    },
+    {
+      "alias": "reset-credentials-deny",
+      "config": {
+        "denyErrorMessage": "Passwords are not reset here: set yours on the Sign-in page, or ask your administrator."
+      }
     }
   ],
   "browserFlow": "portcullis-universal",
+  "directGrantFlow": "portcullis-direct-grant",
+  "resetCredentialsFlow": "portcullis-reset-credentials",
   "requiredActions": [
     {
       "alias": "webauthn-register",

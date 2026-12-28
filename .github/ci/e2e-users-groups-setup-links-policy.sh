@@ -140,3 +140,38 @@ for i in $(seq 1 40); do
   [ "$i" -eq 40 ] && { echo "FAIL: app not routed ($code)"; docker compose logs --tail=40 traefik forward-auth; exit 1; }
   sleep 3
 done
+
+# Directory people only (contract §8.1, e2e_login.py section 5): a
+# Keycloak-local account testshadow made BEFORE the directory person
+# testshadow (the admin API refuses a username LDAP already has; Keycloak's
+# lookup by username then finds the local account first), with a password
+# for the direct grant check. The person is in users_e2e: the refusal must
+# be Keycloak's, never group-gate's.
+# A new admin token: the one above may have expired (60 s).
+KC_TOKEN=$(printf '%s' "$KEYCLOAK_ADMIN_PASSWORD" | curl -sf http://127.0.0.1:8080/realms/master/protocol/openid-connect/token \
+  --data-urlencode client_id=admin-cli --data-urlencode "username=$KEYCLOAK_ADMIN" \
+  --data-urlencode grant_type=password --data-urlencode password@- | jq -r .access_token)
+[ -z "$KC_TOKEN" ] || [ "$KC_TOKEN" = null ] || echo "::add-mask::$KC_TOKEN"
+SHADOW_PW="$(openssl rand -hex 24)"
+echo "::add-mask::$SHADOW_PW"
+install -m 600 /dev/null /tmp/shadow.pw
+printf '%s' "$SHADOW_PW" > /tmp/shadow.pw
+echo "E2E_SHADOW_PASSWORD_FILE=/tmp/shadow.pw" >> "$GITHUB_ENV"
+jq -n --rawfile p /tmp/shadow.pw '{username: "testshadow", enabled: true, email: "testshadow@portcullis.local",
+    emailVerified: true, credentials: [{type: "password", value: $p, temporary: false}]}' \
+  | kc -X POST --data-binary @- http://127.0.0.1:8080/admin/realms/portcullis/users >/dev/null \
+  || { echo "FAIL: creating the Keycloak-local testshadow"; exit 1; }
+kc "http://127.0.0.1:8080/admin/realms/portcullis/users?username=testshadow&exact=true" \
+  | jq -e 'length == 1 and .[0].federationLink == null' >/dev/null \
+  || { echo "FAIL: testshadow isn't one Keycloak-local account"; exit 1; }
+gql 'mutation { createUser(user: {id: "testshadow", email: "testshadow-ldap@portcullis.local"}) { id } }'
+gql "mutation { addUserToGroup(userId: \"testshadow\", groupId: $GID) { ok } }"
+url="$(./portcullis invite testshadow --to https://app.portcullis.local/ --json | jq -r .url)"
+[ -z "$url" ] || [ "$url" = null ] || echo "::add-mask::$url"
+[[ "$url" =~ ^https://enroll\.portcullis\.local/invite/[A-Za-z0-9_-]{43}$ ]] || { echo "FAIL: setup link for testshadow: $url"; exit 1; }
+echo "E2E_SHADOW_INVITE=$url" >> "$GITHUB_ENV"
+openssl ecparam -name prime256v1 -genkey -noout -out /tmp/shadow.key
+openssl req -new -key /tmp/shadow.key -subj "/CN=testshadow" -out /tmp/shadow.csr
+docker compose exec -T -e VAULT_TOKEN vault vault write -format=json pki_int/sign/client-cert \
+  csr="$(cat /tmp/shadow.csr)" common_name=testshadow ttl=2h | jq -r .data.certificate > /tmp/shadow.crt
+grep -q 'BEGIN CERTIFICATE' /tmp/shadow.crt || { echo "FAIL: no certificate for testshadow"; exit 1; }

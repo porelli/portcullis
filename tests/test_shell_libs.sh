@@ -1565,9 +1565,9 @@ expect_eq "keycloak configure: placeholder kept when it is the domain" \
 # check + deny-unless-admitted (a missing scope or sub-flow denies), before
 # the amr inv step; configure creates the scope (not a realm default).
 EXP="$HERE/../keycloak/realm-export.json"
-expect_eq "realm export: portcullis-invite-session = client check, deny, amr inv, template check" \
+expect_eq "realm export: portcullis-invite-session = directory people only, client check, deny, amr inv, template check" \
   "$(jq -c '[.authenticationFlows[] | select(.alias == "portcullis-invite-session") | .authenticationExecutions[] | [.priority, .requirement, (.flowAlias // .authenticator)]]' "$EXP")" \
-  '[[10,"CONDITIONAL","portcullis-invite-client"],[20,"CONDITIONAL","portcullis-invite-deny"],[30,"REQUIRED","allow-access-authenticator"],[40,"REQUIRED","portcullis-template"]]'
+  '[[5,"REQUIRED","portcullis-directory-only"],[10,"CONDITIONAL","portcullis-invite-client"],[20,"CONDITIONAL","portcullis-invite-deny"],[30,"REQUIRED","allow-access-authenticator"],[40,"REQUIRED","portcullis-template"]]'
 # The setup link's session gets amr inv (contract §8 "Invite links"): no
 # sign-in method, it meets no template; portcullis-template then writes
 # the fresh note none (no stale pc_fresh) and refuses listed clients.
