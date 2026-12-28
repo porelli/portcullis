@@ -50,7 +50,16 @@ docker inspect "$CID" | jq -e '.[0] as $c
 # (tests/test_cli.sh). Its process's real ids and groups come from
 # /proc/<pid>/status on the runner (what the kernel enforces, not only the
 # configuration): uid / gid 10005, groups 10001 and at most its own 10005.
+# The ids there are the host's view, so this assumes the engine runs the
+# gate in the host's user namespace (no userns-remap, no rootless engine:
+# true on GitHub-hosted runners, where the diff and build jobs run); the
+# identity uid_map / gid_map is checked first, else the ids would mean
+# something else.
 pid="$(docker inspect -f '{{.State.Pid}}' "$CID")"
+for m in uid_map gid_map; do
+  awk 'NR == 1 && $1 == 0 && $2 == 0 && $3 == 4294967295 {ok = 1} END {exit !(ok && NR == 1)}' "/proc/$pid/$m" \
+    || { echo "FAIL: the gate's /proc/$pid/$m isn't the identity map (userns-remap or a rootless engine?): its ids below can't be checked: $(tr '\n' ' ' < "/proc/$pid/$m")"; exit 1; }
+done
 grep -E '^(Uid|Gid|Groups):' "/proc/$pid/status" > /tmp/gate-ids
 ids="$(awk '$1 == "Uid:" || $1 == "Gid:" {for (i = 2; i <= NF; i++) if ($i != 10005) bad = 1}
             $1 == "Groups:" {for (i = 2; i <= NF; i++) if ($i != 10005) g = g " " $i}
