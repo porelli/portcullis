@@ -58,6 +58,13 @@ through server_write_timeout.json only.
 Fan-out (I7): a step marked `fanout` (the aggregate's concurrent upstream
 calls, unordered in Go) compares backend records per target (in order
 within a target) and its access / stderr lines as a multiset.
+Background listen (round 3, listen_view): go-sdk starts the upstream
+listen (POST subscriptions/listen, or a standalone SSE GET) concurrently,
+so its place among the step's requests and which racing JSON-RPC id it
+takes are Go's race. With a listen on both sides and the same ids per
+target (in send order apart from the listen, the listen never before its
+session's first request), the listens are a multiset and the ids on
+those targets RPC_ID; everything else, counts included, stays exact.
 """
 
 import base64
@@ -299,6 +306,89 @@ def fanout_view(n):
     m["access"] = sorted(n.get("access", []))
     m["stderr"] = sorted(n.get("stderr", []))
     return m
+
+
+RPC_ID = '"<rpc id>"'
+
+
+def _rpc_id(b):
+    """A companion request's top-level JSON-RPC id (an int) and its body
+    with that id as RPC_ID; None when it has none (GET, DELETE, a
+    notification) or the id isn't found where the encoders put it."""
+    try:
+        v = json.loads(b["body"])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(v, dict) or isinstance(v.get("id"), bool) or not isinstance(v.get("id"), int):
+        return None
+    lit = '"id":%d' % v["id"]
+    if b["body"].count(lit) < 1:
+        return None
+    body = b["body"].replace(lit, '"id":' + RPC_ID, 1)
+    try:
+        if json.loads(body).get("id") != RPC_ID.strip('"'):
+            return None
+    except ValueError:
+        return None
+    return v["id"], body
+
+
+def _is_listen(b):
+    """The gate's background listen on a companion: a POST of
+    subscriptions/listen, or a standalone SSE GET."""
+    if "/" not in b["target"]:
+        return False
+    if b["method"] == "GET":
+        return any(k.lower() == "accept" and "text/event-stream" in v for k, v in b["headers"])
+    try:
+        v = json.loads(b["body"])
+    except (ValueError, TypeError):
+        return False
+    return isinstance(v, dict) and v.get("method") == "subscriptions/listen"
+
+
+def _listen_split(n):
+    """One side's backend → (the others in order, the listens, the ids per
+    target) with the JSON-RPC id as RPC_ID on every target that has a
+    listen; None when the side has no listen or its ids aren't in send
+    order: the others' ids strictly increasing on each target, every
+    listen's id above its target's first id (a listen never comes before
+    its session's first request)."""
+    bs = n.get("backend", [])
+    listens = [b for b in bs if _is_listen(b)]
+    if not listens:
+        return None
+    lt = {b["target"] for b in listens}
+    others, ls, ids = [], [], {}
+    for b in bs:
+        rid = _rpc_id(b) if b["target"] in lt else None
+        c = dict(b, body=rid[1]) if rid else b
+        if rid:
+            ids.setdefault(b["target"], []).append((rid[0], _is_listen(b)))
+        (ls if _is_listen(b) else others).append(c)
+    for t, seq in ids.items():
+        own = [i for i, li in seq if not li]
+        if own != sorted(set(own)) or len({i for i, _ in seq}) != len(seq):
+            return None
+        if any(li and own and i < own[0] for i, li in seq):
+            return None
+    return others, sorted(ls, key=backend_key), {t: sorted(i for i, _ in seq) for t, seq in ids.items()}
+
+
+def listen_view(g, r):
+    """Round 3 (CI 52221456333): go-sdk starts the upstream background
+    listen concurrently, so where it lands among the step's other
+    requests, and which of the racing JSON-RPC ids it takes, are Go's
+    race. When both sides have listens and the same ids per target, each
+    side's backend becomes its other requests in order with their ids as
+    RPC_ID, and `backend_listen` the listens as a multiset (ids as
+    RPC_ID): method, headers, bodies and counts stay exact. Anything else
+    (another id set, ids out of send order, no listen on one side) is
+    compared as it was."""
+    sg, sr = _listen_split(g), _listen_split(r)
+    if sg is None or sr is None or sg[2] != sr[2]:
+        return g, r
+    return (dict(g, backend=sg[0], backend_listen=sg[1]), dict(r, backend=sr[0], backend_listen=sr[1]))
 
 
 # --- outcomes -----------------------------------------------------------------------------
@@ -597,9 +687,12 @@ def classify(step, g, r, pins):
     if step.get("expect") == "deny" and allowed(g):
         return "coverage", "the scenario says Go refuses this step and Go allowed it (status %d, lines %s)" % (
             status_of(g), decisions(g))
+    # Round 3: the background listen's race (listen_view) before both views.
+    g, r = listen_view(g, r)
     # The backend requests as a flat multiset: what Rust sent more and the
     # pins' checks (round 2); the fan-out view only for the diff.
-    flat = {"go": g.get("backend", []), "rust": r.get("backend", [])}
+    flat = {"go": g.get("backend", []) + g.get("backend_listen", []),
+            "rust": r.get("backend", []) + r.get("backend_listen", [])}
     if step.get("fanout"):
         g, r = fanout_view(g), fanout_view(r)
     notes = []
@@ -617,6 +710,8 @@ def classify(step, g, r, pins):
             return "pin-now-allows", "the pinned case %s no longer differs: Rust allows it" % spec["file"]
         return ("accepted:" + WT_PIN, "; ".join(notes)) if extra else ("equal", "")
     g, r = dict(g, backend=flat["go"]), dict(r, backend=flat["rust"])
+    g.pop("backend_listen", None)
+    r.pop("backend_listen", None)
     more = rust_sent_more(g, r)
     if more:
         return "allow-side", "Rust sent %d backend request(s) Go never sent (%s); differs in %s" % (

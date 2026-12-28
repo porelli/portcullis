@@ -539,6 +539,54 @@ class Units(unittest.TestCase):
         self.assertEqual({n for _, n in marked} & {"gate_disabled", "gate_alice_removed"},
                          {"gate_disabled", "gate_alice_removed"})
 
+    def test_background_listen_race(self):
+        """Round 3 (CI 52221456333): the upstream listen lands anywhere
+        among the step's requests and takes one of the racing ids (Go's
+        race); an extra listen, a changed listen body or an id outside the
+        set stays allow-side, and so does any other difference."""
+        def rq(method, mid, target="gitea/gitea", extra=""):
+            body = '{"jsonrpc":"2.0","id":%d,"method":"%s","params":{%s}}' % (mid, method, extra)
+            return {"target": target, "method": "POST", "path": "/mcp",
+                    "headers": [["Mcp-Method", method]], "body": body}
+        hub = {"target": "hub", "method": "POST", "path": "/internal/credentials", "headers": [],
+               "body": '{"user":"carol"}'}
+
+        def n(backend):
+            return {"status_line": "HTTP/1.1 200 OK", "headers": [], "body": '{"result":{}}', "end": "closed",
+                    "backend": list(backend), "access": ['{"decision":"allow"}'], "stderr": []}
+        L = "subscriptions/listen"
+        go = n([hub, rq("server/discover", 1), rq("tools/list", 2), rq(L, 3), rq("tools/call", 4)])
+        # mint_slow_write's Rust order: the listen first, the ids swapped.
+        rust = n([hub, rq("server/discover", 1), rq(L, 2), rq("tools/list", 3), rq("tools/call", 4)])
+        self.assertEqual(compare.classify({}, go, rust, {}), ("equal", ""))
+        # sdk_confirm's: the listen before or after the Hub's request.
+        g2 = n([rq("server/discover", 1), hub, rq(L, 2)])
+        r2 = n([rq("server/discover", 1), rq(L, 2), hub])
+        self.assertEqual(compare.classify({}, g2, r2, {})[0], "equal")
+        bad = {
+            "an extra listen": n([hub, rq("server/discover", 1), rq(L, 2), rq("tools/list", 3), rq("tools/call", 4),
+                                  rq(L, 5)]),
+            "a changed listen body": n([hub, rq("server/discover", 1), rq(L, 2, extra='"x":1'), rq("tools/list", 3),
+                                        rq("tools/call", 4)]),
+            "an id outside the set": n([hub, rq("server/discover", 1), rq(L, 7), rq("tools/list", 3),
+                                        rq("tools/call", 4)]),
+            "ids out of send order": n([hub, rq("server/discover", 1), rq(L, 2), rq("tools/list", 4),
+                                        rq("tools/call", 3)]),
+            "a listen before the session's first request": n([hub, rq(L, 1), rq("server/discover", 2),
+                                                              rq("tools/list", 3), rq("tools/call", 4)]),
+            "a missing request": n([hub, rq("server/discover", 1), rq(L, 2), rq("tools/call", 4)]),
+            "a changed other body": n([hub, rq("server/discover", 1), rq(L, 2), rq("tools/list", 3, extra='"y":1'),
+                                       rq("tools/call", 4)]),
+            "other requests reordered": n([rq("server/discover", 1), hub, rq(L, 2), rq("tools/list", 3),
+                                           rq("tools/call", 4)]),
+            "no listen": n([hub, rq("server/discover", 1), rq("tools/list", 2), rq("tools/call", 3)]),
+        }
+        for why, r in bad.items():
+            self.assertEqual(compare.classify({}, go, r, {})[0], "allow-side", why)
+        # A step without a listen is compared as it was.
+        plain = n([hub, rq("tools/list", 2)])
+        self.assertEqual(compare.listen_view(plain, plain), (plain, plain))
+
     def test_pin_fits_headers_and_flat_backend(self):
         """Round 2: a pinned deny may differ in its content headers only;
         the pin's checks and Rust's extra requests use the flat backend
