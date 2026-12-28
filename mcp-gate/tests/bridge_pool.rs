@@ -1740,16 +1740,55 @@ async fn upstream_after_person_leaves(ver: &str, close_socket: bool) -> Vec<Stri
 /// `propagate`), so the call keeps running upstream. The harness's
 /// <end> difference is neither: it is SIGTERM (C2, I-B (a), pinned by
 /// tests/shutdown.rs `sigterm_notification_never_sent`).
+///
+/// Task 22: the cancel she causes is racy in Go, as
+/// tests/vectors/accepted/bridge_i3_budget_cancel.json records ("POST
+/// notifications/cancelled is racy in Go (go-sdk's asynchronous notify
+/// racing the Close)"). go-sdk's `call` sends it on its own goroutine
+/// after retiring the call, and the gate's failure() drops the session at
+/// once (`l.broken`, `go cs.Close()`). When the Close is first, the notify
+/// is refused (connection is closing, nothing in flight). Rust has the same
+/// two tasks, and lost about 1 run in 10. So her side is held to Go's rule:
+/// in up to 5 attempts, at least one cancel. Every miss is Go's close-first
+/// outcome: after the hung call, only the session's DELETE on 2025-11-25,
+/// nothing on 2026-07-28 (no session to delete). Her socket closing must
+/// never cancel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upstream_cancelled_only_when_the_person_cancels() {
+    const CANCEL: &str = "POST notifications/cancelled";
+    let after_hang = |seen: &[String]| -> Vec<String> {
+        let at = seen
+            .iter()
+            .position(|s| s == "POST tools/call hang")
+            .expect("the call reached the companion");
+        seen[at + 1..].to_vec()
+    };
     let mut wrong = Vec::new();
     for ver in ["2026-07-28", "2025-11-25"] {
-        for close_socket in [false, true] {
-            let seen = upstream_after_person_leaves(ver, close_socket).await;
-            let sent = seen.iter().any(|s| s == "POST notifications/cancelled");
-            if sent == close_socket {
-                wrong.push(format!("{ver} close_socket={close_socket}: {seen:?}"));
+        let seen = upstream_after_person_leaves(ver, true).await;
+        if seen.iter().any(|s| s == CANCEL) {
+            wrong.push(format!("{ver} close_socket=true: {seen:?}"));
+        }
+        let close_first: Vec<String> = if ver == "2025-11-25" {
+            vec!["DELETE".to_string()]
+        } else {
+            Vec::new()
+        };
+        let mut sent = false;
+        for attempt in 0..5 {
+            let seen = upstream_after_person_leaves(ver, false).await;
+            if seen.iter().any(|s| s == CANCEL) {
+                sent = true;
+                break;
             }
+            if after_hang(&seen) != close_first {
+                wrong.push(format!(
+                    "{ver} close_socket=false attempt {attempt}: a miss that isn't Go's close-first outcome: {seen:?}"
+                ));
+            }
+        }
+        if !sent {
+            wrong.push(format!("{ver} close_socket=false: no cancel in 5 attempts"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
