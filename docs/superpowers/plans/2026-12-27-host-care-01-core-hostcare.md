@@ -205,7 +205,7 @@ git commit -m "feat(hostcare): contract §21 documents with strict decoding, the
   - `Scheduled { at, kind: Auto|Requested, announced_at, sign_in_down: bool }`. `sign_in_down` is true when `holds_core`, or on a `solo` maintenance.
   - The `PostponeReason` variants are exactly the contract's `reason` ids.
 
-The order of the checks is §21.12 steps 1–5, then 6–7. `decide` is called again after each acting step (backup done → `Reboot`). `Backup` is returned only when `holds_core` and `backup_age` is `None` or ≥ 2 h on kubernetes (on primary and worker, always before the reboot in the same run).
+The order of the checks is §21.12 steps 1–5, then 6–9 (contract after plan 00's final review: 6 list the containers, 7 runtime packages, 8 check §21.5 / maintenance again, 9 marker, status, reboot). `decide` is called again after each acting step (backup done → `Reboot`). `Backup` is returned only when `holds_core` and `backup_age` is `None` or ≥ 2 h on kubernetes (on primary and worker, always before the reboot in the same run).
 
 - [ ] **Step 1: Write the failing tests** (in `decide.rs`). Each test builds `Memory` / `Facts` / `Settings` with a helper, picks a fixed `now` and checks the `Plan`:
   - `mode_c_due_first_window_after_grace`: since Mon 2027-01-04 10:00 UTC, grace 14, window sun 03:00+120 UTC → `scheduled.at` = 2027-01-24T03:00Z. At 2027-01-24T03:10Z with nothing running → `Backup`.
@@ -563,8 +563,9 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
     - The backup is `Cmd { prog: "/usr/sbin/runuser", … }` per §21.12 step 4. Its output goes to the journal only (hostcare's stderr) and is never copied into the status.
   - `pub fn post_boot(sys, cfg, health: Option<Health>) -> Result<()>` (§21.13: a 15 min wait, polling the health command every 30 s).
   - **Main's call (test-server finding 2026-12-27).** On 2026-12-27 an `apt dist-upgrade` upgraded docker-ce, which stopped the daemon mid-run. After the reboot the Hub and 3 app containers stayed `Exited (255)` despite `restart: unless-stopped`, and hub.<d> showed the VPN-only fallback page. So, per contract §21.8 / §21.12 / §21.13 (primary and worker; never kubernetes):
-    - The reboot marker records the operator engine's running containers whose restart policy is `unless-stopped` or `always`. They are listed as the operator before step 6, so a runtime-package upgrade can't hide them, and written at step 8. A failed listing postpones with `container_list_failed`.
-    - The re-check polls every 30 s.
+    - The reboot marker records the operator engine's running containers whose restart policy is `unless-stopped` or `always`. They are listed as the operator at §21.12 step 6, before the runtime-package install (step 7), so an engine upgrade can't hide them. They are written into the marker at step 9. A failed listing, or more than 512 containers, postpones with `container_list_failed`.
+    - The re-check polls every 30 s. A container counts as up only when `State.Running` is true, `State.Restarting` is false, and its health is `healthy` when it has a healthcheck, so a crash-looping container never passes.
+    - When both the status command and recorded containers fail, the hold's `why` names the containers first.
     - Post-boot health also needs every recorded container running (and healthy if it has a healthcheck). A recorded container that exists but isn't running is started once as the operator, then re-checked within the 15 min.
     - Missing or still down means unhealthy: the hold is set and `why` names them. Started ones are named in `reboot.last.detail`.
     - Never start a container that wasn't running before, or one with another restart policy.
