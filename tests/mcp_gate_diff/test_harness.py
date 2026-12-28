@@ -693,18 +693,30 @@ class Units(unittest.TestCase):
         def get(s, target="gitea/gitea"):
             return {"target": target, "method": "GET", "path": "/mcp",
                     "headers": [["Accept", "text/event-stream"], ["Mcp-Session-Id", s]], "body": ""}
-        g5 = n([sid(rq("notifications/initialized", 0), "<sid1>"), sid(rq("tools/list", 2), "<sid1>"),
-                get("<sid1>"), hub])
-        r5 = n([sid(rq("notifications/initialized", 0), "<sid1>"), get("<sid1>"),
+        # The real order of a new stateful session: initialize (no session
+        # id), the GET, notifications/initialized, then the requests.
+        def nt(method, s):
+            return {"target": "gitea/gitea", "method": "POST", "path": "/mcp",
+                    "headers": [["Mcp-Method", method], ["Mcp-Session-Id", s]],
+                    "body": '{"jsonrpc":"2.0","method":"%s"}' % method}
+        init = rq("initialize", 1)
+        g5 = n([init, get("<sid1>"), nt("notifications/initialized", "<sid1>"),
                 sid(rq("tools/list", 2), "<sid1>"), hub])
-        self.assertEqual(compare.classify({}, g5, r5, {})[0], "equal")
-        # ... never before its session's first request of the step.
-        early = n([get("<sid1>"), sid(rq("notifications/initialized", 0), "<sid1>"),
+        self.assertIsNotNone(compare._listen_split(g5))
+        self.assertEqual(compare.classify({}, g5, g5, {})[0], "equal")
+        for r5 in (n([init, nt("notifications/initialized", "<sid1>"), get("<sid1>"),
+                      sid(rq("tools/list", 2), "<sid1>"), hub]),
+                   n([init, nt("notifications/initialized", "<sid1>"), sid(rq("tools/list", 2), "<sid1>"),
+                      get("<sid1>"), hub])):
+            self.assertEqual(compare.classify({}, g5, r5, {})[0], "equal")
+        # ... never before its target's first request (the initialize).
+        early = n([get("<sid1>"), init, nt("notifications/initialized", "<sid1>"),
                    sid(rq("tools/list", 2), "<sid1>"), hub])
+        self.assertIsNone(compare._listen_split(early))
         self.assertEqual(compare.classify({}, g5, early, {})[0], "allow-side")
         # ... and a GET of another session isn't this one's.
-        other_s = n([sid(rq("notifications/initialized", 0), "<sid1>"), sid(rq("tools/list", 2), "<sid1>"),
-                     get("<sid2>"), hub])
+        other_s = n([init, get("<sid2>"), nt("notifications/initialized", "<sid1>"),
+                     sid(rq("tools/list", 2), "<sid1>"), hub])
         self.assertEqual(compare.classify({}, g5, other_s, {})[0], "allow-side")
         # A listen on another target is that target's: moved there, it differs.
         g6 = n([rq("server/discover", 1), rq(L, 2), rq("server/discover", 1, target="grafana/grafana"),

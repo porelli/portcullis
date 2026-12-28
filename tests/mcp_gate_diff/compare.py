@@ -365,21 +365,32 @@ def _listen_split(n):
     every target that has a listen; None when the side has no listen or
     its order isn't one Go's race gives. Per session (target + session id,
     round 4): the others' request ids strictly increasing, no id twice,
-    and no listen — POST or GET — before its session's first other request
-    of the step, by position and by id."""
+    and no POST listen before its session's first other request of the
+    step, by position and by id. A GET listen (follow-up): go-sdk and the
+    port open the standalone GET right after initialize and before
+    notifications/initialized (go-sdk v1.9.1 streamable.go:2365,
+    client.go:404-407; streamable_client.rs:716-723, client.rs:841-844),
+    so it is the first request carrying its session id: it needs an
+    earlier other request on its target (the initialize, sent without a
+    session id) instead."""
     bs = n.get("backend", [])
     listens = [b for b in bs if _is_listen(b)]
     if not listens:
         return None
     lt = {b["target"] for b in listens}
     with_others = {_session_of(b) for b in bs if not _is_listen(b)}
-    others, ls, ids, seen = [], [], {}, set()
+    t_others = {b["target"] for b in bs if not _is_listen(b)}
+    others, ls, ids, seen, t_seen = [], [], {}, set(), set()
     for b in bs:
         s, li = _session_of(b), _is_listen(b)
-        if li and s in with_others and s not in seen:
-            return None  # a listen before its session's first request
+        if li and b["method"] == "GET":
+            if b["target"] in t_others and b["target"] not in t_seen:
+                return None  # a GET listen before its target's first request
+        elif li and s in with_others and s not in seen:
+            return None  # a POST listen before its session's first request
         if not li:
             seen.add(s)
+            t_seen.add(b["target"])
         rid = _rpc_id(b) if b["target"] in lt else None
         c = dict(b, body=rid[1]) if rid else b
         if rid:
