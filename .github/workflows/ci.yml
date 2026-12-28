@@ -1284,6 +1284,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         group: [startup, pipeline, protocol, companions, confirmations, aggregate, portcullis, g28, reloads, logport, perf]
     steps:
