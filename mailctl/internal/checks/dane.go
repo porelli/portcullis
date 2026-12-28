@@ -81,7 +81,7 @@ func dane(ctx context.Context, d Deps) Check {
 	switch v {
 	case "valid":
 		st = daneStreak{}
-		if err := d.note(setDANE(ctx, d, "optional")); err != nil {
+		if err := setDANE(ctx, d, "optional"); err != nil {
 			c.Severity, c.Detail = Warning, "mail-resolver validates DNSSEC, but switching DANE on failed: "+err.Error()
 		}
 	case "invalid":
@@ -91,7 +91,7 @@ func dane(ctx context.Context, d Deps) Check {
 		}
 		st.Count++
 		if st.Count >= DANEOffAfter && now.Sub(*st.First) >= DANEOffSpan {
-			if err := d.note(setDANE(ctx, d, "disable")); err != nil {
+			if err := setDANE(ctx, d, "disable"); err != nil {
 				c.Severity, c.Detail = Warning, "switching DANE off failed: "+err.Error()
 			}
 		}
@@ -105,7 +105,6 @@ func dane(ctx context.Context, d Deps) Check {
 		return c
 	}
 	off, err := daneOff(ctx, d)
-	d.note(err)
 	switch {
 	case err != nil:
 		c.Severity, c.Detail = Info, "the DANE setting couldn't be read"
