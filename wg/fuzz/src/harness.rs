@@ -501,19 +501,36 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
 }
 
 /// Every host the client's bytes could name: each line's `Host:` value
-/// (any case, SP / HT trimmed) and each request line's target host (the
-/// target parsed as Go's server does, and with `http://` before it, as
-/// for CONNECT). More than the server reads, never less.
+/// (any case, SP / HT trimmed), unfolded as Go's textproto does (obs-fold:
+/// each following line that starts with SP / HT adds one space and itself
+/// SP / HT trimmed; every prefix of the fold, as joined and trimmed), and
+/// each request line's target host (the target parsed as Go's server
+/// does, and with `http://` before it, as for CONNECT). More than the
+/// server reads, never less.
 fn sent_hosts(input: &[u8]) -> Vec<Vec<u8>> {
+    fn trim(v: &[u8]) -> &[u8] {
+        let ws = |c: &u8| *c == b' ' || *c == b'\t';
+        let a = v.iter().position(|c| !ws(c)).unwrap_or(v.len());
+        let b = v.iter().rposition(|c| !ws(c)).map_or(a, |b| b + 1);
+        &v[a..b.max(a)]
+    }
     let mut out = Vec::new();
-    for line in input.split(|&c| c == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let lines: Vec<&[u8]> = input
+        .split(|&c| c == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+        .collect();
+    for (i, &line) in lines.iter().enumerate() {
         if line.len() >= 5 && line[..5].eq_ignore_ascii_case(b"host:") {
-            let v = &line[5..];
-            let a = v.iter().position(|&c| c != b' ' && c != b'\t');
-            let b = v.iter().rposition(|&c| c != b' ' && c != b'\t');
-            if let (Some(a), Some(b)) = (a, b) {
-                out.push(v[a..=b].to_vec());
+            let mut v = trim(&line[5..]).to_vec();
+            out.push(v.clone());
+            for &cont in &lines[i + 1..] {
+                if !cont.starts_with(b" ") && !cont.starts_with(b"\t") {
+                    break;
+                }
+                v.push(b' ');
+                v.extend_from_slice(trim(cont));
+                out.push(v.clone());
+                out.push(trim(&v).to_vec());
             }
         }
         let parts: Vec<&[u8]> = line.split(|&c| c == b' ').collect();
