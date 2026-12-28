@@ -289,7 +289,8 @@ pub enum ExecError {
     /// It ran past its timeout and was killed.
     Timeout,
     /// It couldn't be started (not absolute, not executable, a pipe
-    /// failure, …).
+    /// failure, a refused env name, …), or its leader was lost: reaped
+    /// elsewhere (`ECHILD`) or not observable, so it was never signalled.
     Spawn,
 }
 
@@ -355,15 +356,24 @@ pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
     }
     let leader = Leader::new(child);
 
-    if !leader.exited_by(deadline) {
-        // Timed out: TERM, the grace, KILL, all while unreaped; the readers
-        // are left to finish on their own once the pipes close.
-        leader.signal(Signal::TERM);
-        let grace = Instant::now().checked_add(KILL_GRACE).unwrap_or(deadline);
-        let _ = leader.exited_by(grace);
-        leader.signal(Signal::KILL);
-        let _ = leader.reap();
-        return Err(ExecError::Timeout);
+    match leader.exited_by(deadline) {
+        Wait::Exited => {}
+        // Reaped behind our back (ECHILD) or unobservable: no signal, no
+        // reap, never a fake success.
+        Wait::Lost => return Err(ExecError::Spawn),
+        Wait::Running => {
+            // Timed out: TERM, the grace, KILL, all while unreaped; the
+            // readers are left to finish on their own once the pipes close.
+            if !leader.signal(Signal::TERM) {
+                return Err(ExecError::Spawn);
+            }
+            let grace = Instant::now().checked_add(KILL_GRACE).unwrap_or(deadline);
+            if leader.exited_by(grace) == Wait::Lost || !leader.signal(Signal::KILL) {
+                return Err(ExecError::Spawn);
+            }
+            let _ = leader.reap();
+            return Err(ExecError::Timeout);
+        }
     }
 
     // The leader exited (a zombie, still holding the pgid). Collect the
@@ -392,7 +402,9 @@ pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
         true
     };
     let done = collect(PIPE_GRACE, &mut out);
-    leader.signal(Signal::KILL);
+    if !leader.signal(Signal::KILL) {
+        return Err(ExecError::Spawn);
+    }
     let done = done || collect(PIPE_GRACE_AFTER_KILL, &mut out);
     let status = leader.reap();
     match (done, status) {
@@ -415,34 +427,64 @@ struct Leader {
     pid: Pid,
 }
 
+/// What `waitid(WNOWAIT)` says about the leader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// Still running.
+    Running,
+    /// Exited, unreaped (a zombie: it still holds its pid and pgid).
+    Exited,
+    /// Not our unreaped child any more (`ECHILD`: reaped elsewhere) or not
+    /// observable: never signalled, never reaped.
+    Lost,
+}
+
 impl Leader {
     fn new(child: Child) -> Leader {
         let pid = Pid::from_child(&child);
         Leader { child, pid }
     }
 
-    /// Polls until the leader has exited (left as a zombie: `WNOWAIT`) or
-    /// `deadline`; true when it exited.
-    fn exited_by(&self, deadline: Instant) -> bool {
+    /// The leader's state, without reaping it (`WNOWAIT`).
+    fn state(&self) -> Wait {
         let opts = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
         loop {
-            match waitid(WaitId::Pid(self.pid), opts) {
-                Ok(Some(_)) => return true,
-                Ok(None) | Err(rustix::io::Errno::INTR) => {}
-                // Can't observe it: treat as hung, the caller kills.
-                Err(_) => return false,
-            }
+            return match waitid(WaitId::Pid(self.pid), opts) {
+                Ok(Some(_)) => Wait::Exited,
+                Ok(None) => Wait::Running,
+                Err(rustix::io::Errno::INTR) => continue,
+                // ECHILD: reaped by someone else, the pid (and pgid) may be
+                // reused. Any other error: we can't prove it unreaped.
+                // Either way it must never be signalled.
+                Err(_) => Wait::Lost,
+            };
+        }
+    }
+
+    /// Polls until the leader has exited (left as a zombie) or is lost, or
+    /// `deadline` passes (`Running`).
+    fn exited_by(&self, deadline: Instant) -> Wait {
+        loop {
+            let w = self.state();
             let now = Instant::now();
-            if now >= deadline {
-                return false;
+            if w != Wait::Running || now >= deadline {
+                return w;
             }
             thread::sleep(POLL.min(deadline.saturating_duration_since(now)));
         }
     }
 
-    /// Signals the leader's whole group. ESRCH (all gone) is fine.
-    fn signal(&self, sig: Signal) {
+    /// Signals the leader's whole group, only after checking (`waitid
+    /// WNOWAIT`) that the leader is still unreaped, alive or a zombie: then
+    /// its pid, and so the pgid, can't have been reused. False (nothing
+    /// sent) when the leader is lost. ESRCH from the kill (all gone) is
+    /// fine.
+    fn signal(&self, sig: Signal) -> bool {
+        if self.state() == Wait::Lost {
+            return false;
+        }
         let _ = kill_process_group(self.pid, sig);
+        true
     }
 
     /// Reaps the leader (after a SIGKILL of the group, this returns
@@ -661,6 +703,39 @@ mod tests {
             took >= PIPE_GRACE && took < Duration::from_secs(6),
             "took {took:?}"
         );
+    }
+
+    #[test]
+    fn exec_leader_reaped_elsewhere_is_lost_and_never_signalled() {
+        // A leader reaped behind the Leader's back (a plain waitid without
+        // WNOWAIT, as another waiter would): ECHILD → Lost, and signal()
+        // sends nothing.
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let leader = Leader::new(child);
+        let st = waitid(WaitId::Pid(leader.pid), WaitIdOptions::EXITED).unwrap();
+        assert!(st.is_some());
+        let soon = Instant::now().checked_add(Duration::from_secs(1)).unwrap();
+        assert_eq!(leader.exited_by(soon), Wait::Lost);
+        assert_eq!(leader.state(), Wait::Lost);
+        assert!(!leader.signal(Signal::KILL));
+
+        // A live leader: Running, signalled; a zombie: Exited, signalled.
+        let child = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let leader = Leader::new(child);
+        assert_eq!(leader.state(), Wait::Running);
+        assert!(leader.signal(Signal::KILL));
+        let soon = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        assert_eq!(leader.exited_by(soon), Wait::Exited);
+        assert!(leader.signal(Signal::KILL));
+        assert!(leader.reap().is_some());
     }
 
     #[test]
