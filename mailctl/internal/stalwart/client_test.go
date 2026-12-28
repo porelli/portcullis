@@ -285,4 +285,27 @@ func TestErrNotConnected(t *testing.T) {
 			}
 		})
 	}
+	// A context already over before the call never tried Stalwart: not
+	// unreachable, even against a refusing address.
+	for name, ctx := range map[string]func() (context.Context, context.CancelFunc){
+		"cancelled": func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		},
+		"deadline passed": func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		},
+	} {
+		t.Run("already "+name, func(t *testing.T) {
+			hooked := false
+			c := New(refused, Bearer("k")).OnNotConnected(func(error) { hooked = true })
+			ctx, cancel := ctx()
+			defer cancel()
+			err := c.Call(ctx, "x:Domain/get", nil, nil)
+			if err == nil || errors.Is(err, ErrNotConnected) || hooked {
+				t.Fatalf("err %v, hook %v", err, hooked)
+			}
+		})
+	}
 }

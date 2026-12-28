@@ -2,9 +2,9 @@
 // GET /v1/checks): every 6 h and on refresh (one run at a time; a refresh
 // within 60 s answers the last result). A run that couldn't reach Stalwart
 // (the adapter starting before it after a host reboot) is retried sooner
-// (Runner.Loop). No check ever dials port 25 of anyone: port25 reads Stalwart's queue only, and
-// the certificate check dials mail's own listeners on portcullis-mail
-// (10025 / 10465 / 10587 / 10993).
+// (Runner.Loop). No check ever dials port 25 of anyone: port25 reads
+// Stalwart's queue only, and the certificate check dials mail's own
+// listeners on portcullis-mail (10025 / 10465 / 10587 / 10993).
 package checks
 
 import (
@@ -54,6 +54,7 @@ type Result struct {
 	// unreached: a call to Stalwart or a dial to mail's listeners failed
 	// to connect (the Loop retries soon).
 	unreached bool
+	probed    bool // the sender RCPT probe was asked
 }
 
 // Value is the metric value of a severity (1 ok / info, 0 otherwise).
@@ -95,8 +96,10 @@ type Deps struct {
 	// retry: a Loop retry of an unreached result. The sender RCPT probe
 	// (two refused RCPTs each; Stalwart bans an address after
 	// abuseBanRate, 35 a day) is asked only when the rest of the run
-	// reached Stalwart, else its last result, priorSender, is kept.
+	// reached Stalwart or probeDue (last asked SenderProbeEvery ago or
+	// more), else its last result, priorSender, is kept.
 	retry       bool
+	probeDue    bool
 	priorSender *Check
 }
 
@@ -162,6 +165,7 @@ func Run(ctx context.Context, d Deps) Result {
 		d.Cfg.Hostname, d.Cfg.ClientIP, want = p.Doc.MailHostname, p.Doc.ClientIP, p.Doc.TLS.SPKISHA256
 	}
 	var out []Check
+	probed := false
 	q, qerr := readQueue(ctx, d)
 	out = append(out, port25(d, q, qerr, p))
 	out = append(out, fcrdns(ctx, d, d.Cfg.PublicIPv4, false), fcrdns(ctx, d, d.Cfg.PublicIPv6, true))
@@ -173,8 +177,9 @@ func Run(ctx context.Context, d Deps) Result {
 	out = append(out, rateHeld(d, q, qerr, p.Doc)...)
 	out = append(out, dane(ctx, d), spamRulesCheck(p), lookupsCheck(p))
 	switch {
-	case !d.retry || !d.unreached.Load():
+	case !d.retry || !d.unreached.Load() || d.probeDue:
 		out = append(out, senderRcptCheck(ctx, d, p.Doc))
+		probed = true
 	case d.priorSender != nil:
 		out = append(out, *d.priorSender)
 	default:
@@ -187,7 +192,7 @@ func Run(ctx context.Context, d Deps) Result {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return Result{CheckedAt: d.now(), Checks: out, unreached: d.unreached.Load()}
+	return Result{CheckedAt: d.now(), Checks: out, unreached: d.unreached.Load(), probed: probed}
 }
 
 // Runner caches the last result.
@@ -199,7 +204,8 @@ type Runner struct {
 	running chan struct{} // closed when the run in flight ends (nil: none)
 	last    *Result
 	lastAt  time.Time
-	lastGen int64 // the document generation the last run saw
+	lastGen int64     // the document generation the last run saw
+	probeAt time.Time // when a run last asked the sender RCPT probe
 
 	certMu    sync.Mutex
 	certLast  string      // the last cert outcome
@@ -294,6 +300,7 @@ func (r *Runner) get(ctx context.Context, refresh, retry bool) Result {
 		d := r.D
 		if retry {
 			d.retry = true
+			d.probeDue = r.probeAt.IsZero() || r.D.now().Sub(r.probeAt) >= SenderProbeEvery
 			if r.last != nil {
 				for _, c := range r.last.Checks {
 					if c.ID == IDSenderRcpt {
@@ -308,6 +315,9 @@ func (r *Runner) get(ctx context.Context, refresh, retry bool) Result {
 			r.noteCert(res)
 			r.mu.Lock()
 			r.last, r.lastAt, r.lastGen = &res, r.D.now(), gen
+			if res.probed {
+				r.probeAt = res.CheckedAt
+			}
 			r.running = nil
 			r.mu.Unlock()
 			// Before the waiters wake (OnResult must not call Get).
@@ -360,6 +370,11 @@ const (
 	RetryCount = 5
 	RetrySlow  = 30 * time.Minute
 )
+
+// SenderProbeEvery: while retries stay unreached, the sender RCPT probe is
+// still asked this often (its last result, a boot-time "couldn't be asked"
+// or an old Problem, mustn't stand for ever).
+const SenderProbeEvery = 6 * time.Hour
 
 // retryWait is the wait after the n-th unreached result in a row (n = 0:
 // a result that reached Stalwart, the period).

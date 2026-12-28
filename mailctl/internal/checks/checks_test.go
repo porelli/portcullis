@@ -1065,3 +1065,37 @@ func TestDANEOffAtRetryPace(t *testing.T) {
 		e.now = e.now.Add(retryWait(n+1, 6*time.Hour))
 	}
 }
+
+// While retries stay unreached, the sender RCPT probe is still asked once
+// every SenderProbeEvery (its last result mustn't stand for ever), never
+// more often.
+func TestSenderProbeEveryWhileUnreached(t *testing.T) {
+	e := downEnv(t)
+	sendersDocFor(t, e.env)
+	e.dialsDown.Store(false) // JMAP refused, mail's listeners connect
+	const mx = "172.31.255.2:10025"
+	r := &Runner{D: e.d}
+	runs := 0
+	probes := func() int { return e.dialled(mx) - runs } // the cert check dials 10025 once a run
+	run := func(retry bool) {
+		t.Helper()
+		if !r.get(context.Background(), true, retry).unreached {
+			t.Fatal("reached")
+		}
+		runs++
+	}
+	run(false)
+	if probes() != 1 {
+		t.Fatalf("first run: %d probes", probes())
+	}
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{RetrySlow, 1}, {SenderProbeEvery - RetrySlow - time.Second, 1}, {time.Second, 2}, {RetrySlow, 2}, {SenderProbeEvery - RetrySlow, 3}} {
+		e.now = e.now.Add(step.after)
+		run(true)
+		if probes() != step.want {
+			t.Fatalf("%v after the first: %d probes, want %d", e.now.Sub(t0), probes(), step.want)
+		}
+	}
+}
