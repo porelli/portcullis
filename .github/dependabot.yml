@@ -93,8 +93,10 @@ updates:
   # gVisor netstack pseudo-versions that can break on a new Go release: its
   # unit tests, wg-rust's replay stage and e2e-vpn gate the merge.
   # /mcp-gate is left out on purpose: the Go gate is frozen while it is ported
-  # to Rust (docs/superpowers/plans/2026-12-25-mcp-gate-rust.md, Task 0) and is
-  # deleted at the cut-over; its Go dependencies get no updates until then.
+  # to Rust (docs/superpowers/plans/2026-12-25-mcp-gate-rust.md, Task 0); since
+  # the cut-over (Task 23) it is only the differential harness's oracle and is
+  # deleted in Task 26, the plan's last commit; its Go dependencies get no
+  # updates until then.
   - package-ecosystem: gomod
     directories:
       - /domains
