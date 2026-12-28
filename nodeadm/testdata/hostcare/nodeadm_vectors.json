@@ -351,6 +351,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -372,8 +376,10 @@
     },
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -773,6 +779,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -798,8 +808,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -1206,6 +1218,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -1231,8 +1247,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -1630,6 +1648,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -1655,8 +1677,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -1725,14 +1749,17 @@
     ],
     "settings": null,
     "reports": {},
+    "zones": {},
     "offs": {},
     "last_off": {},
     "running_ops": null,
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -2110,6 +2137,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -2136,8 +2167,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n3": "2026-04-24T23:55:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -2531,6 +2566,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -2551,8 +2590,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -2946,6 +2987,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -2959,8 +3004,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": true,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -3354,6 +3401,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -3380,8 +3431,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -3775,6 +3830,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -3788,8 +3847,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -4616,6 +4677,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -4629,8 +4694,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -5148,6 +5215,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -5173,8 +5244,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -5693,6 +5766,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -5718,8 +5795,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -6048,6 +6127,858 @@
        "written_at": "2026-04-25T00:05:12Z",
        "version": "0.1.0",
        "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n2": "Europe/Rome",
+     "n3": "Europe/Rome"
+    }
+   }
+  },
+  {
+   "name": "status: a later report in another tz doesn't move the pinned zone",
+   "route": "POST /node/v1/hostcare/status",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "v": 1,
+    "server": "n1",
+    "carrier": "kubernetes",
+    "written_at": "2026-04-25T00:05:12Z",
+    "version": "0.1.0",
+    "tz": "UTC",
+    "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+    "uptime_seconds": 604800,
+    "os": {
+     "id": "ubuntu",
+     "version_id": "24.04",
+     "pretty_name": "Ubuntu 24.04.4 LTS",
+     "family": "ubuntu",
+     "eol_date": "2029-05-31",
+     "eol_state": "supported",
+     "next_step": null
+    },
+    "settings": {
+     "source": "nodeadm",
+     "seq": 3,
+     "effective": {
+      "mode": "A",
+      "window": {
+       "days": [
+        "sat",
+        "sun"
+       ],
+       "start": "02:00",
+       "minutes": 180
+      },
+      "grace_days": 7,
+      "updates": "security"
+     },
+     "refused": null
+    },
+    "updates": {
+     "tool": "unattended-upgrades",
+     "security_pending": 1,
+     "other_pending": 4,
+     "held": [
+      {
+       "name": "k3s",
+       "candidate": "1.37.3+k3s1"
+      }
+     ],
+     "checked_at": "2026-04-25T00:05:05Z",
+     "auto_last_run_at": "2026-04-20T06:25:41Z",
+     "auto_last_result": "ok"
+    },
+    "reboot": {
+     "required": true,
+     "since": "2026-04-18T06:30:00Z",
+     "reasons": [
+      "kernel",
+      "reboot_required_file"
+     ],
+     "running_kernel": "6.8.0-106-generic",
+     "newest_kernel": "6.8.0-107-generic",
+     "services": [],
+     "window_next": {
+      "start": "2026-04-25T00:00:00Z",
+      "end": "2026-04-25T03:00:00Z"
+     },
+     "scheduled": {
+      "at": "2026-04-25T00:00:00Z",
+      "kind": "auto",
+      "announced_at": "2026-04-18T06:30:00Z",
+      "sign_in_down": false
+     },
+     "postponed": null,
+     "hold": null,
+     "last": null,
+     "request": null
+    },
+    "checks": [
+     {
+      "id": "run",
+      "severity": "ok",
+      "text": "the run finished",
+      "value": null
+     },
+     {
+      "id": "disk_root",
+      "severity": "ok",
+      "text": "55 % free",
+      "value": 0.55
+     },
+     {
+      "id": "disk_data",
+      "severity": "ok",
+      "text": "38 % free on /var/lib/rancher",
+      "value": 0.38
+     },
+     {
+      "id": "boot_space",
+      "severity": "ok",
+      "text": "same filesystem as /",
+      "value": 0.55
+     },
+     {
+      "id": "time_sync",
+      "severity": "ok",
+      "text": "synchronised (NTP)",
+      "value": null
+     },
+     {
+      "id": "failed_units",
+      "severity": "ok",
+      "text": "no failed unit",
+      "value": 0
+     },
+     {
+      "id": "os_eol",
+      "severity": "ok",
+      "text": "Ubuntu 24.04 is supported until 2029-05-31",
+      "value": null
+     },
+     {
+      "id": "reboot_pending",
+      "severity": "note",
+      "text": "a reboot is scheduled for 2026-04-25 02:00",
+      "value": null
+     },
+     {
+      "id": "updates_tool",
+      "severity": "ok",
+      "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+      "value": null
+     }
+    ],
+    "kernel": {
+     "groups": [],
+     "dropped": 0,
+     "since": "2026-04-18T06:28:00Z"
+    },
+    "fixes": [
+     {
+      "id": "package_cache",
+      "at": "2026-04-19T09:00:11Z",
+      "result": "skipped",
+      "detail": null,
+      "freed_bytes": null
+     }
+    ],
+    "maintenance": {
+     "state": "granted",
+     "until": "2026-04-25T02:04:40Z",
+     "why": null
+    }
+   },
+   "status": 204,
+   "answer": null,
+   "after": {
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:30Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "UTC",
        "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
        "uptime_seconds": 604800,
        "os": {
@@ -6700,6 +7631,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -6713,8 +7648,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -7085,6 +8022,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "UTC",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -7098,8 +8039,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -7454,6 +8397,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -7467,8 +8414,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -7839,6 +8788,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "UTC",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -7860,8 +8813,10 @@
     },
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -7895,7 +8850,10 @@
       "off_at": null,
       "why": "request"
      }
-    ]
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:30Z"
+    }
    }
   },
   {
@@ -8018,7 +8976,7 @@
          "id": "7a6b5c4d3e2f1a0b",
          "kind": "reboot_now",
          "state": "done",
-         "text": null
+         "text": "rebooted at 00:04"
         }
        },
        "checks": [
@@ -8253,6 +9211,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "UTC",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -8274,8 +9236,10 @@
     },
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -8646,6 +9610,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "UTC",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -8667,8 +9635,10 @@
     },
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -9039,6 +10009,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -9059,8 +10033,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n1": "2026-04-24T02:10:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -9431,6 +10409,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -9451,8 +10433,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n1": "2026-04-24T00:05:30Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -9492,7 +10478,10 @@
       "off_at": null,
       "why": "window"
      }
-    ]
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:30Z"
+    }
    }
   },
   {
@@ -9845,6 +10834,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -9858,8 +10851,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -10230,6 +11225,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -10250,8 +11249,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -10622,6 +11623,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -10641,8 +11646,10 @@
      }
     },
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -11013,6 +12020,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -11039,8 +12050,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n3": "2026-04-24T23:55:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -11411,6 +12426,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -11424,8 +12443,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -11459,7 +12480,10 @@
       "off_at": null,
       "why": "window"
      }
-    ]
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:30Z"
+    }
    }
   },
   {
@@ -11648,6 +12672,9 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -11661,8 +12688,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -11696,7 +12725,10 @@
       "off_at": null,
       "why": "window"
      }
-    ]
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:30Z"
+    }
    }
   },
   {
@@ -12049,6 +13081,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -12075,8 +13111,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -12447,6 +13487,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -12473,8 +13517,12 @@
       "why": "window"
      }
     ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -12852,6 +13900,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -12871,8 +13923,10 @@
      }
     },
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -12888,6 +13942,2466 @@
    },
    "status": 204,
    "answer": null,
+   "after": {}
+  },
+  {
+   "name": "maintenance on: in the window by the pinned zone, the last report in UTC",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "UTC",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 200,
+   "answer": {
+    "until": "2026-04-25T02:05:30Z",
+    "solo": false
+   },
+   "after": {
+    "windows": {
+     "n1": {
+      "since": "2026-04-25T00:05:30Z",
+      "until": "2026-04-25T02:05:30Z",
+      "by": "hostcare"
+     }
+    },
+    "window_log": [
+     {
+      "node": "n1",
+      "on_at": "2026-04-25T00:05:30Z",
+      "off_at": null,
+      "why": "window"
+     }
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:05:30Z"
+    }
+   }
+  },
+  {
+   "name": "maintenance on: host care off, its own host-care window still open",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n2",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {
+     "n2": {
+      "id": "5a5a5a5a5a5a5a5a",
+      "actor": "alice",
+      "at": "2026-04-25T00:05:10Z",
+      "read": true
+     }
+    },
+    "last_off": {
+     "n2": {
+      "actor": "alice",
+      "at": "2026-04-25T00:05:10Z"
+     }
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {
+     "n2": {
+      "since": "2026-04-25T00:05:00Z",
+      "until": "2026-04-25T02:05:00Z",
+      "by": "hostcare"
+     }
+    },
+    "window_log": [
+     {
+      "node": "n2",
+      "on_at": "2026-04-25T00:05:00Z",
+      "off_at": null,
+      "why": "window"
+     }
+    ],
+    "last_window_at": {
+     "n2": "2026-04-25T00:05:00Z"
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "host care is off for n2",
+    "kind": "hostcare_off"
+   },
+   "after": {}
+  },
+  {
+   "name": "maintenance off: host care off for the node, its window still open",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n2",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {
+     "n2": {
+      "id": "5a5a5a5a5a5a5a5a",
+      "actor": "alice",
+      "at": "2026-04-25T00:05:10Z",
+      "read": true
+     }
+    },
+    "last_off": {
+     "n2": {
+      "actor": "alice",
+      "at": "2026-04-25T00:05:10Z"
+     }
+    },
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {
+     "n2": {
+      "since": "2026-04-25T00:05:00Z",
+      "until": "2026-04-25T02:05:00Z",
+      "by": "hostcare"
+     }
+    },
+    "window_log": [
+     {
+      "node": "n2",
+      "on_at": "2026-04-25T00:05:00Z",
+      "off_at": null,
+      "why": "window"
+     }
+    ],
+    "last_window_at": {
+     "n2": "2026-04-25T00:05:00Z"
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": false
+   },
+   "status": 204,
+   "answer": null,
+   "after": {
+    "windows": {},
+    "window_log": [
+     {
+      "node": "n2",
+      "on_at": "2026-04-25T00:05:00Z",
+      "off_at": "2026-04-25T00:05:30Z",
+      "why": "window"
+     }
+    ]
+   }
+  },
+  {
+   "name": "maintenance on: again after an admin ended its window early",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [
+     {
+      "node": "n1",
+      "on_at": "2026-04-25T00:00:00Z",
+      "off_at": "2026-04-25T00:03:00Z",
+      "why": "window"
+     }
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:00:00Z"
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "n1 had a host-care window in the last 24 h",
+    "kind": "rate_limited"
+   },
+   "after": {}
+  },
+  {
+   "name": "maintenance on: again after an admin took its window over",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {
+     "n1": {
+      "since": "2026-04-25T00:00:00Z",
+      "until": "2026-04-25T02:00:00Z",
+      "by": "admin"
+     }
+    },
+    "window_log": [
+     {
+      "node": "n1",
+      "on_at": "2026-04-25T00:00:00Z",
+      "off_at": "2026-04-25T00:03:00Z",
+      "why": "window"
+     }
+    ],
+    "last_window_at": {
+     "n1": "2026-04-25T00:00:00Z"
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "n1 had a host-care window in the last 24 h",
+    "kind": "rate_limited"
+   },
+   "after": {}
+  },
+  {
+   "name": "maintenance on: last_window_at in the last 24 h, no log entry for the node",
+   "route": "POST /node/v1/hostcare/maintenance",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [
+     {
+      "node": "n3",
+      "on_at": "2026-04-24T03:00:00Z",
+      "off_at": "2026-04-24T03:20:00Z",
+      "why": "window"
+     }
+    ],
+    "last_window_at": {
+     "n1": "2026-04-24T02:10:00Z",
+     "n3": "2026-04-24T03:00:00Z"
+    },
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "on": true
+   },
+   "status": 409,
+   "answer": {
+    "error": "n1 had a host-care window in the last 24 h",
+    "kind": "rate_limited"
+   },
    "after": {}
   },
   {
@@ -13240,6 +16754,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -13278,8 +16796,13 @@
       "why": "request"
      }
     ],
+    "last_window_at": {
+     "n1": "2026-04-24T19:00:00Z",
+     "n3": "2026-04-24T01:00:00Z"
+    },
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -13467,6 +16990,7 @@
         "why": null
        }
       },
+      "zone": "Europe/Rome",
       "last_off": null
      },
      {
@@ -13474,6 +16998,7 @@
       "enabled": false,
       "reported_at": null,
       "status": null,
+      "zone": null,
       "last_off": {
        "actor": "alice",
        "at": "2026-04-24T23:00:00Z"
@@ -13634,6 +17159,7 @@
         "why": null
        }
       },
+      "zone": "Europe/Rome",
       "last_off": null
      }
     ],
@@ -14004,6 +17530,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -14017,8 +17547,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -14420,6 +17952,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -14433,8 +17969,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -14822,6 +18360,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -14835,8 +18377,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -14870,6 +18414,820 @@
    "answer": {
     "error": "settings: window.minutes must be 60-360",
     "kind": "bad_minutes"
+   },
+   "after": {}
+  },
+  {
+   "name": "PUT /v1/hostcare: the same seq is not newer",
+   "route": "PUT /v1/hostcare",
+   "node": null,
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "C",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-25T00:05:00Z",
+     "actor": "alice"
+    }
+   },
+   "status": 409,
+   "answer": {
+    "error": "settings: seq 3 is not newer than the stored seq 3",
+    "kind": "seq_not_newer"
+   },
+   "after": {}
+  },
+  {
+   "name": "PUT /v1/hostcare: an older seq",
+   "route": "PUT /v1/hostcare",
+   "node": null,
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "settings": {
+     "v": 1,
+     "seq": 2,
+     "mode": "C",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-25T00:05:00Z",
+     "actor": "alice"
+    }
+   },
+   "status": 409,
+   "answer": {
+    "error": "settings: seq 2 is not newer than the stored seq 3",
+    "kind": "seq_not_newer"
    },
    "after": {}
   },
@@ -15223,6 +19581,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -15244,8 +19606,10 @@
     },
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -15263,20 +19627,6 @@
    "status": 204,
    "answer": null,
    "after": {
-    "offs": {
-     "n1": {
-      "id": "c0ffee0000000001",
-      "actor": "alice",
-      "at": "2026-04-25T00:05:30Z",
-      "read": false
-     }
-    },
-    "last_off": {
-     "n1": {
-      "actor": "alice",
-      "at": "2026-04-25T00:05:30Z"
-     }
-    },
     "reports": {
      "n3": {
       "reported_at": "2026-04-25T00:05:12Z",
@@ -15431,6 +19781,23 @@
         "why": null
        }
       }
+     }
+    },
+    "zones": {
+     "n3": "Europe/Rome"
+    },
+    "offs": {
+     "n1": {
+      "id": "c0ffee0000000001",
+      "actor": "alice",
+      "at": "2026-04-25T00:05:30Z",
+      "read": false
+     }
+    },
+    "last_off": {
+     "n1": {
+      "actor": "alice",
+      "at": "2026-04-25T00:05:30Z"
      }
     },
     "requests": {}
@@ -15632,6 +19999,9 @@
       }
      }
     },
+    "zones": {
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n1": {
       "id": "c0ffee0000000001",
@@ -15657,8 +20027,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -15714,6 +20086,1290 @@
      }
     }
    }
+  },
+  {
+   "name": "GET: the DB-upgrade hold (busy)",
+   "route": "GET /node/v1/hostcare",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {
+     "n1": {
+      "v": 1,
+      "id": "5e6f7a8b9c0d1e2f",
+      "kind": "reboot_window",
+      "at": "2026-04-24T18:00:00Z",
+      "actor": "alice"
+     }
+    },
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": true,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": true,
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "request": {
+     "v": 1,
+     "id": "5e6f7a8b9c0d1e2f",
+     "kind": "reboot_window",
+     "at": "2026-04-24T18:00:00Z",
+     "actor": "alice"
+    },
+    "off": null,
+    "busy": true,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "after": {}
+  },
+  {
+   "name": "GET: a removal under way (busy)",
+   "route": "GET /node/v1/hostcare",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {
+     "n1": {
+      "v": 1,
+      "id": "5e6f7a8b9c0d1e2f",
+      "kind": "reboot_window",
+      "at": "2026-04-24T18:00:00Z",
+      "actor": "alice"
+     }
+    },
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": "n3",
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": true,
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "request": {
+     "v": 1,
+     "id": "5e6f7a8b9c0d1e2f",
+     "kind": "reboot_window",
+     "at": "2026-04-24T18:00:00Z",
+     "actor": "alice"
+    },
+    "off": null,
+    "busy": true,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "after": {}
+  },
+  {
+   "name": "GET: the Hub's ops 6 min ahead (busy)",
+   "route": "GET /node/v1/hostcare",
+   "node": "n1",
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:11:30Z",
+      "ops": []
+     }
+    },
+    "requests": {
+     "n1": {
+      "v": 1,
+      "id": "5e6f7a8b9c0d1e2f",
+      "kind": "reboot_window",
+      "at": "2026-04-24T18:00:00Z",
+      "actor": "alice"
+     }
+    },
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": null,
+   "status": 200,
+   "answer": {
+    "v": 1,
+    "enabled": true,
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "request": {
+     "v": 1,
+     "id": "5e6f7a8b9c0d1e2f",
+     "kind": "reboot_window",
+     "at": "2026-04-24T18:00:00Z",
+     "actor": "alice"
+    },
+    "off": null,
+    "busy": true,
+    "node_ready": true,
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "after": {}
   },
   {
    "name": "POST /v1/hostcare/off: every node (*)",
@@ -16065,6 +21721,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {
      "n2": {
       "id": "5a5a5a5a5a5a5a5a",
@@ -16090,8 +21750,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -16109,6 +21771,8 @@
    "status": 204,
    "answer": null,
    "after": {
+    "reports": {},
+    "zones": {},
     "offs": {
      "n1": {
       "id": "c0ffee0000000001",
@@ -16142,8 +21806,7 @@
       "actor": "cli:pc",
       "at": "2026-04-25T00:05:30Z"
      }
-    },
-    "reports": {}
+    }
    }
   },
   {
@@ -16496,6 +22159,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -16509,8 +22176,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -16882,6 +22551,10 @@
       }
      }
     },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
     "offs": {},
     "last_off": {},
     "running_ops": {
@@ -16895,8 +22568,10 @@
     "requests": {},
     "windows": {},
     "window_log": [],
+    "last_window_at": {},
     "op_lock_held": false,
     "db_hold": false,
+    "removing": null,
     "ids": [
      "c0ffee0000000001",
      "c0ffee0000000002",
@@ -16916,6 +22591,1605 @@
    "answer": {
     "error": "unknown key on",
     "kind": "unknown_key"
+   },
+   "after": {}
+  },
+  {
+   "name": "POST /v1/hostcare/requests: an enabled node",
+   "route": "POST /v1/hostcare/requests",
+   "node": null,
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "node": "n1",
+    "request": {
+     "v": 1,
+     "id": "1a2b3c4d5e6f7a8b",
+     "kind": "reboot_now",
+     "at": "2026-04-25T00:05:00Z",
+     "actor": "alice"
+    }
+   },
+   "status": 204,
+   "answer": null,
+   "after": {
+    "requests": {
+     "n1": {
+      "v": 1,
+      "id": "1a2b3c4d5e6f7a8b",
+      "kind": "reboot_now",
+      "at": "2026-04-25T00:05:00Z",
+      "actor": "alice"
+     }
+    }
+   }
+  },
+  {
+   "name": "POST /v1/hostcare/requests: host care off for the node",
+   "route": "POST /v1/hostcare/requests",
+   "node": null,
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "node": "n2",
+    "request": {
+     "v": 1,
+     "id": "1a2b3c4d5e6f7a8b",
+     "kind": "reboot_now",
+     "at": "2026-04-25T00:05:00Z",
+     "actor": "alice"
+    }
+   },
+   "status": 409,
+   "answer": {
+    "error": "host care is off for n2",
+    "kind": "hostcare_off"
+   },
+   "after": {}
+  },
+  {
+   "name": "POST /v1/hostcare/requests: an unknown node",
+   "route": "POST /v1/hostcare/requests",
+   "node": null,
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "node": "n9",
+    "request": {
+     "v": 1,
+     "id": "1a2b3c4d5e6f7a8b",
+     "kind": "reboot_now",
+     "at": "2026-04-25T00:05:00Z",
+     "actor": "alice"
+    }
+   },
+   "status": 404,
+   "answer": {
+    "error": "unknown node n9",
+    "kind": "unknown_node"
+   },
+   "after": {}
+  },
+  {
+   "name": "POST /v1/hostcare/requests: an invalid request",
+   "route": "POST /v1/hostcare/requests",
+   "node": null,
+   "state": {
+    "now": "2026-04-25T00:05:30Z",
+    "nodes": [
+     {
+      "name": "n1",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n2",
+      "role": "server",
+      "ready": true
+     },
+     {
+      "name": "n3",
+      "role": "server",
+      "ready": true
+     }
+    ],
+    "settings": {
+     "v": 1,
+     "seq": 3,
+     "mode": "A",
+     "window": {
+      "days": [
+       "sat",
+       "sun"
+      ],
+      "start": "02:00",
+      "minutes": 180
+     },
+     "grace_days": 7,
+     "updates": "security",
+     "written_at": "2026-04-17T08:00:00Z",
+     "actor": "alice"
+    },
+    "reports": {
+     "n1": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n1",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     },
+     "n3": {
+      "reported_at": "2026-04-25T00:05:12Z",
+      "status": {
+       "v": 1,
+       "server": "n3",
+       "carrier": "kubernetes",
+       "written_at": "2026-04-25T00:05:12Z",
+       "version": "0.1.0",
+       "tz": "Europe/Rome",
+       "boot_id": "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f50",
+       "uptime_seconds": 604800,
+       "os": {
+        "id": "ubuntu",
+        "version_id": "24.04",
+        "pretty_name": "Ubuntu 24.04.4 LTS",
+        "family": "ubuntu",
+        "eol_date": "2029-05-31",
+        "eol_state": "supported",
+        "next_step": null
+       },
+       "settings": {
+        "source": "nodeadm",
+        "seq": 3,
+        "effective": {
+         "mode": "A",
+         "window": {
+          "days": [
+           "sat",
+           "sun"
+          ],
+          "start": "02:00",
+          "minutes": 180
+         },
+         "grace_days": 7,
+         "updates": "security"
+        },
+        "refused": null
+       },
+       "updates": {
+        "tool": "unattended-upgrades",
+        "security_pending": 1,
+        "other_pending": 4,
+        "held": [
+         {
+          "name": "k3s",
+          "candidate": "1.37.3+k3s1"
+         }
+        ],
+        "checked_at": "2026-04-25T00:05:05Z",
+        "auto_last_run_at": "2026-04-20T06:25:41Z",
+        "auto_last_result": "ok"
+       },
+       "reboot": {
+        "required": true,
+        "since": "2026-04-18T06:30:00Z",
+        "reasons": [
+         "kernel",
+         "reboot_required_file"
+        ],
+        "running_kernel": "6.8.0-106-generic",
+        "newest_kernel": "6.8.0-107-generic",
+        "services": [],
+        "window_next": {
+         "start": "2026-04-25T00:00:00Z",
+         "end": "2026-04-25T03:00:00Z"
+        },
+        "scheduled": {
+         "at": "2026-04-25T00:00:00Z",
+         "kind": "auto",
+         "announced_at": "2026-04-18T06:30:00Z",
+         "sign_in_down": false
+        },
+        "postponed": null,
+        "hold": null,
+        "last": null,
+        "request": null
+       },
+       "checks": [
+        {
+         "id": "run",
+         "severity": "ok",
+         "text": "the run finished",
+         "value": null
+        },
+        {
+         "id": "disk_root",
+         "severity": "ok",
+         "text": "55 % free",
+         "value": 0.55
+        },
+        {
+         "id": "disk_data",
+         "severity": "ok",
+         "text": "38 % free on /var/lib/rancher",
+         "value": 0.38
+        },
+        {
+         "id": "boot_space",
+         "severity": "ok",
+         "text": "same filesystem as /",
+         "value": 0.55
+        },
+        {
+         "id": "time_sync",
+         "severity": "ok",
+         "text": "synchronised (NTP)",
+         "value": null
+        },
+        {
+         "id": "failed_units",
+         "severity": "ok",
+         "text": "no failed unit",
+         "value": 0
+        },
+        {
+         "id": "os_eol",
+         "severity": "ok",
+         "text": "Ubuntu 24.04 is supported until 2029-05-31",
+         "value": null
+        },
+        {
+         "id": "reboot_pending",
+         "severity": "note",
+         "text": "a reboot is scheduled for 2026-04-25 02:00",
+         "value": null
+        },
+        {
+         "id": "updates_tool",
+         "severity": "ok",
+         "text": "unattended-upgrades ran 2026-04-20 06:25 without failing",
+         "value": null
+        }
+       ],
+       "kernel": {
+        "groups": [],
+        "dropped": 0,
+        "since": "2026-04-18T06:28:00Z"
+       },
+       "fixes": [
+        {
+         "id": "package_cache",
+         "at": "2026-04-19T09:00:11Z",
+         "result": "skipped",
+         "detail": null,
+         "freed_bytes": null
+        }
+       ],
+       "maintenance": {
+        "state": "granted",
+        "until": "2026-04-25T02:04:40Z",
+        "why": null
+       }
+      }
+     }
+    },
+    "zones": {
+     "n1": "Europe/Rome",
+     "n3": "Europe/Rome"
+    },
+    "offs": {},
+    "last_off": {},
+    "running_ops": {
+     "received_at": "2026-04-25T00:05:12Z",
+     "doc": {
+      "v": 1,
+      "written_at": "2026-04-25T00:05:10Z",
+      "ops": []
+     }
+    },
+    "requests": {},
+    "windows": {},
+    "window_log": [],
+    "last_window_at": {},
+    "op_lock_held": false,
+    "db_hold": false,
+    "removing": null,
+    "ids": [
+     "c0ffee0000000001",
+     "c0ffee0000000002",
+     "c0ffee0000000003"
+    ],
+    "hostcare_sha256": {
+     "amd64": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "arm64": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   },
+   "body": {
+    "node": "n1",
+    "request": {
+     "v": 1,
+     "id": "1a2b3c4d5e6f7a8b",
+     "kind": "reboot_later",
+     "at": "2026-04-25T00:05:00Z",
+     "actor": "alice"
+    }
+   },
+   "status": 400,
+   "answer": {
+    "error": "request: kind must be reboot_now or reboot_window",
+    "kind": "bad_kind"
    },
    "after": {}
   }

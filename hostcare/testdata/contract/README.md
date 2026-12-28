@@ -1,6 +1,6 @@
 # Host-care contract vectors (§21)
 
-These files are fixed expectations for contract §21 (host care), never regenerated: a change to any of them is a reviewed contract change. `hostcare` (Rust), the Hub (`internal/hostcare/testdata/contract/`, all eight files but this README) and nodeadm (`nodeadm/testdata/hostcare/`, all but `window_vectors.json`) are tested against them, and CI's `.github/ci/hostcare-vectors-match.sh` holds the copies byte-equal. Each `*_vectors.json` is `{"v": 1, "cases": [...]}`. A document case's `doc` is the JSON value, or `{"raw_b64": ...}` for exact bytes. Its `why` is the reader's reason id.
+These files are fixed expectations for contract §21 (host care), never regenerated: a change to any of them is a reviewed contract change. `hostcare` (Rust), the Hub (`internal/hostcare/testdata/contract/`, all eight files but this README) and nodeadm (`nodeadm/testdata/hostcare/`, all eight files but this README: nodeadm computes the windows too) are tested against them, and CI's `.github/ci/hostcare-vectors-match.sh` holds the copies byte-equal. Each `*_vectors.json` is `{"v": 1, "cases": [...]}`. A document case's `doc` is the JSON value, or `{"raw_b64": ...}` for exact bytes. Its `why` is the reader's reason id.
 
 The check order. When a document has several faults, the first check in this order that fails gives the id, and each case's expected id follows it. Readers check in this order:
 
@@ -32,15 +32,18 @@ A `last_seq` case means the host's stored settings differ from `doc` in content 
 `metrics_golden.prom` is §21.10 rendered from the case `full: primary, every nullable field set but maintenance`, and `metrics_golden_none.prom` from the case `settings source none (never any valid settings)` (no `reboot_mode`, `reboot_grace_seconds`, `reboot_scheduled_timestamp_seconds` or `reboot_postponed` family: they have no samples there). A nodeadm case's `state` is the cluster as nodeadm sees it at `state.now`, and its `node` is the signing node (`null` for the Hub's internal routes). The state's keys:
 
 - `settings`: the cluster's settings, or `null`;
-- `reports`: each node's last report `{reported_at, status}` (a node is `enabled` while it has one);
+- `reports`: each node's last report `{reported_at, status}` (a node is `enabled` while it has one and no unread off order);
+- `zones`: the time zone nodeadm pinned for each node, the `tz` of its first report stored after it turned on (later reports don't move it; an off drops it); the windows are computed in it;
 - `offs`: each node's off order `{id, actor, at, read}` (`read` once an answer carried it);
 - `last_off`: each node's last off `{actor, at}`;
 - `running_ops`: the Hub's copy `{received_at, doc}`, or `null`;
 - `requests`: the reboot request held for each node;
 - `windows`: the open maintenance windows `{since, until, by: "admin"|"hostcare"}`;
 - `window_log`: host care's windows `{node, on_at, off_at, why}`, oldest first;
+- `last_window_at`: when nodeadm last granted each node a host-care window (the once-per-24 h cap reads it, not the log);
 - `op_lock_held`, `db_hold`;
+- `removing`: the node a removal is under way for, or `null`;
 - `ids`: the ids nodeadm's random source returns, in order (an off order takes the next one; `"*"` gives them to the nodes in name order);
 - `hostcare_sha256`.
 
-A case's `after` holds the new value of every state key the route changes (`ids` aside); a key it doesn't list is unchanged, and `{}` means nothing changes. A refusal's answer is `{"error", "kind"}`: the `kind` is the contract's, the `error` text is the expected one. The node's answer never carries the Hub's running ops: `busy` is `true` while that copy is missing, older than 10 min or more than 5 min ahead of `state.now`, or not empty, while `op_lock_held` or `db_hold`, or while another node holds a window.
+A case's `after` holds the new value of every state key the route changes (`ids` aside); a key it doesn't list is unchanged, and `{}` means nothing changes. A refusal's answer is `{"error", "kind"}`: the `kind` is the contract's, the `error` text is the expected one. The node's answer never carries the Hub's running ops: `busy` is `true` while that copy is missing, older than 10 min or more than 5 min ahead of `state.now`, or not empty, while `op_lock_held` or `db_hold`, while a removal is under way (`removing`), or while another node holds a window.
