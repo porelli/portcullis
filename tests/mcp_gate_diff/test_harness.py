@@ -537,6 +537,28 @@ class Units(unittest.TestCase):
         for why, b in bad.items():
             out = compare.classify({"parallel": 8, "fanout": True}, go, dict(rust, backend=b), {})[0]
             self.assertNotEqual(out, "equal", why)
+        # Review minor: the order the race can't give. A session's request
+        # before that target's initialize (or, but for the GET listen,
+        # before its notifications/initialized) is allow-side.
+        def sq(mid, method, sid=None, http="POST"):
+            h = [["Mcp-Session-Id", sid]] if sid else []
+            if http == "GET":
+                return {"target": "gitea/gitea", "method": "GET", "path": "/mcp",
+                        "headers": h + [["Accept", "text/event-stream"]], "body": ""}
+            body = ('{"jsonrpc":"2.0","method":"%s"}' % method if mid is None
+                    else '{"jsonrpc":"2.0","id":%d,"method":"%s","params":{}}' % (mid, method))
+            return {"target": "gitea/gitea", "method": "POST", "path": "/mcp", "headers": h, "body": body}
+        good = [sq(1, "initialize"), sq(None, "", "S", "GET"), sq(None, "notifications/initialized", "S"),
+                sq(2, "tools/call", "S"), sq(3, "tools/call", "S")]
+        swapped = [good[0], good[1], good[2], good[4], good[3]]
+        self.assertEqual(compare.classify({"parallel": 2}, self.side(backend=good), self.side(backend=swapped),
+                                          {})[0], "equal")
+        for why, b in {
+            "a call before its initialize": [sq(2, "tools/call", "S")] + [good[0], good[1], good[2], good[4]],
+            "a call before its initialized": [good[0], good[1], sq(2, "tools/call", "S"), good[2], good[4]],
+        }.items():
+            out = compare.classify({"parallel": 2}, self.side(backend=good), self.side(backend=b), {})[0]
+            self.assertEqual(out, "allow-side", why)
         # A companion's own request's answer keeps its id.
         resp = {"target": "gitea/gitea", "method": "POST", "path": "/mcp", "headers": [],
                 "body": '{"jsonrpc":"2.0","id":%d,"result":{}}'}

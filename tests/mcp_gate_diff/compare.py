@@ -460,6 +460,38 @@ def listen_view(g, r):
     return (dict(g, backend=sg[0], backend_listen=sg[1]), dict(r, backend=sr[0], backend_listen=sr[1]))
 
 
+def _json_method(b):
+    try:
+        v = json.loads(b["body"])
+    except (ValueError, TypeError):
+        return None
+    return v.get("method") if isinstance(v, dict) else None
+
+
+def _session_order_ok(bs):
+    """parallel_view's order rule: per target initialized in the step,
+    no request with a session id before its initialize, and none but the
+    GET listen (or the notifications/initialized itself) before its
+    notifications/initialized."""
+    inits = {b["target"] for b in bs if _json_method(b) == "initialize"}
+    seen_init, seen_done = set(), set()
+    for b in bs:
+        t, m = b["target"], _json_method(b)
+        if m == "initialize":
+            seen_init.add(t)
+            continue
+        if t not in inits or not _sid_of(b):
+            continue
+        if t not in seen_init:
+            return False
+        if m == "notifications/initialized":
+            seen_done.add(t)
+            continue
+        if t not in seen_done and not (b["method"] == "GET" and _is_listen(b)):
+            return False
+    return True
+
+
 def parallel_view(n):
     """Round 5 (CI 52241503506: busy_parallel, mint_parallel): a parallel
     step sends the same request N times at once, so on both sides which
@@ -468,7 +500,14 @@ def parallel_view(n):
     becomes RPC_ID, the backend a multiset, and `backend_ids` the ids sent
     per upstream session (sorted): bodies, headers, methods, counts and
     the id set stay exact. Responses (a companion's own request's answer)
-    keep their ids (_rpc_id)."""
+    keep their ids (_rpc_id). The order the race can't give stays a
+    difference (review minor, _listen_split's rule): when the step
+    initializes a target, a request carrying a session id on it before
+    that initialize, or (other than the standalone GET listen, which
+    go-sdk opens between the two) before its notifications/initialized,
+    leaves the side as it is, compared in order."""
+    if not _session_order_ok(n.get("backend", [])):
+        return n
     bs, ids = [], {}
     for b in n.get("backend", []):
         rid = _rpc_id(b)
