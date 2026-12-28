@@ -31,8 +31,14 @@
 //! [`safefs`]) rose past the recorded value ([`Ext4Seen`], kept in the
 //! state like [`JournalPos`]: Task 12 persists it), and a rise that no
 //! line explains is counted by itself: process or netfilter text can
-//! neither forge nor hide an ext4 error. An unreadable counter or sysfs
-//! classifies no EXT4 error, makes up nothing and leaves the record alone.
+//! neither forge nor hide an ext4 error. A rise is also a new
+//! `last_error_time` (after e2fsck reset the count, ruling C25 / m1). A
+//! device with no record and errors on it (the first run, a lost record)
+//! gets one first-reading warning that only sets the baseline; later
+//! rises are critical, in the same group. Kernel groups are status and
+//! alerts only: they never drive policy ([`crate::decide`] takes no kernel
+//! input). An unreadable counter or sysfs classifies no EXT4 error, makes
+//! up nothing and leaves the record alone.
 //!
 //! **Groups.** One per `(category, subject, container_id)`, id = the first
 //! 16 hex of sha256(category ‖ 0 ‖ subject ‖ 0 ‖ container id or ""),
@@ -94,7 +100,11 @@ pub const BLOCK_CLASS: &str = "/sys/class/block";
 /// The counter: ext4's superblock `s_error_count` (fs/ext4/sysfs.c
 /// `EXT4_RO_ATTR_ES_UI(errors_count, s_error_count)`, a `__le32`).
 pub const ERRORS_COUNT: &str = "errors_count";
-/// Bytes read from a counter file ("4294967295\n" is 11).
+/// The newest error's time (fs/ext4/sysfs.c `EXT4_ATTR(last_error_time)`,
+/// epoch seconds).
+pub const LAST_ERROR_TIME: &str = "last_error_time";
+/// Bytes read from a counter file ("4294967295\n" is 11, a 40-bit time
+/// 14).
 pub const COUNT_CAP: usize = 16;
 /// Devices in the recorded [`Ext4Seen`] map.
 pub const EXT4_SEEN_CAP: usize = 256;
@@ -134,23 +144,42 @@ pub struct JournalPos {
     pub last_realtime_us: Option<u64>,
 }
 
+/// One device's ext4 error facts this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ext4Reading {
+    /// `errors_count`.
+    pub count: u64,
+    /// `last_error_time` (Unix seconds, 0 = none recorded), `None` when
+    /// missing, unreadable or malformed (then only the count rule applies).
+    pub last_error_time: Option<u64>,
+}
+
 /// ext4's error counters this run ([`read_ext4`]): every safe-named block
-/// device in [`EXT4_SYSFS`], `None` where its counter is missing,
+/// device in [`EXT4_SYSFS`], `None` where its `errors_count` is missing,
 /// unreadable, malformed or over `u32` (ruling C22). Not `listed` (the
 /// default) when a directory couldn't be read: then no EXT4 error line is
 /// classified, no event is made up and the record isn't changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ext4Counters {
     listed: bool,
-    counts: BTreeMap<String, Option<u64>>,
+    counts: BTreeMap<String, Option<Ext4Reading>>,
+}
+
+/// One device's record: what the last run read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ext4Record {
+    /// `errors_count`.
+    pub errors_count: u64,
+    /// `last_error_time`, `None` when it wasn't readable.
+    pub last_error_time: Option<u64>,
 }
 
 /// The recorded counters (kept in the state, §21.8, like [`JournalPos`];
-/// Task 12 persists it): device → `errors_count` at the last run.
+/// Task 12 persists it): device → what the last run read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ext4Seen {
-    /// Device → its last read `errors_count`.
-    pub errors_count: BTreeMap<String, u64>,
+    /// Device → its record.
+    pub devices: BTreeMap<String, Ext4Record>,
 }
 
 /// What an EXT4 error line is corroborated against: this run's counters
@@ -163,16 +192,82 @@ pub struct Ext4<'a> {
     pub seen: &'a Ext4Seen,
 }
 
+/// What a device's counter did since the record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Nothing recorded (the first run, or the record lost): a baseline.
+    First(Ext4Reading),
+    /// New errors since the record (rulings C22, C25).
+    Rise(Ext4Record, Ext4Reading),
+    /// Nothing new.
+    Same,
+}
+
 impl Ext4<'_> {
-    /// `(recorded, now)` when `dev`'s counter is known and rose past its
-    /// record (nothing recorded: 0, so a first reading needs ≥ 1).
-    fn rose(&self, dev: &str) -> Option<(u64, u64)> {
+    /// `dev`'s change, `None` when its counter is unknown or sysfs wasn't
+    /// listed. A rise: a higher count; or, with a readable non-zero
+    /// last_error_time, a lower count (e2fsck reset the counter, then new
+    /// errors came) or a last_error_time other than the recorded one. A
+    /// time of 0 (e2fsck's reset) or an unreadable one: the count alone.
+    fn change(&self, dev: &str) -> Option<Change> {
         if !self.counters.listed {
             return None;
         }
         let now = (*self.counters.counts.get(dev)?)?;
-        let before = self.seen.errors_count.get(dev).copied().unwrap_or(0);
-        (now > before).then_some((before, now))
+        let Some(before) = self.seen.devices.get(dev).copied() else {
+            return Some(Change::First(now));
+        };
+        let new_time = now.last_error_time.filter(|t| *t != 0).is_some_and(|t| {
+            now.count < before.errors_count || before.last_error_time.is_some_and(|b| b != t)
+        });
+        Some(if now.count > before.errors_count || new_time {
+            Change::Rise(before, now)
+        } else {
+            Change::Same
+        })
+    }
+
+    /// An EXT4 error line on `dev` is corroborated: a rise, or a first
+    /// reading of at least 1.
+    fn corroborates(&self, dev: &str) -> bool {
+        match self.change(dev) {
+            Some(Change::Rise(..)) => true,
+            Some(Change::First(r)) => r.count >= 1,
+            Some(Change::Same) | None => false,
+        }
+    }
+}
+
+/// ` (last error <RFC 3339>)` for a readable, non-zero time.
+fn last_error(t: Option<u64>) -> String {
+    t.filter(|t| *t != 0)
+        .and_then(|t| i64::try_from(t).ok())
+        .and_then(|t| Timestamp::from_second(t).ok())
+        .map(|t| format!(" (last error {t})"))
+        .unwrap_or_default()
+}
+
+/// The fixed text of a counter event (no line text in it).
+fn change_sample(dev: &str, c: Change) -> Option<String> {
+    match c {
+        Change::First(r) if r.count > 0 => Some(format!(
+            "first reading: the filesystem has recorded {} errors since its last check{}; run e2fsck",
+            r.count,
+            last_error(r.last_error_time)
+        )),
+        Change::Rise(b, r) if r.count > b.errors_count => Some(format!(
+            "ext4 errors_count on {dev} rose from {} to {}{}",
+            b.errors_count,
+            r.count,
+            last_error(r.last_error_time)
+        )),
+        Change::Rise(b, r) => Some(format!(
+            "ext4 errors on {dev} after a reset: errors_count {} to {}{}",
+            b.errors_count,
+            r.count,
+            last_error(r.last_error_time)
+        )),
+        Change::First(_) | Change::Same => None,
     }
 }
 
@@ -186,15 +281,26 @@ fn safe_dev(d: &[u8]) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
-/// A counter file: decimal digits (at most 10), an optional newline, at
-/// most `u32::MAX`.
-fn parse_count(b: &[u8]) -> Option<u64> {
+/// A sysfs number: decimal digits (at most `digits`), an optional
+/// newline, at most `max`.
+fn parse_decimal(b: &[u8], digits: usize, max: u64) -> Option<u64> {
     let d = b.strip_suffix(b"\n").unwrap_or(b);
-    if d.is_empty() || d.len() > 10 || !d.iter().all(u8::is_ascii_digit) {
+    if d.is_empty() || d.len() > digits || !d.iter().all(u8::is_ascii_digit) {
         return None;
     }
     let n: u64 = std::str::from_utf8(d).ok()?.parse().ok()?;
-    (n <= u64::from(u32::MAX)).then_some(n)
+    (n <= max).then_some(n)
+}
+
+/// `errors_count`: ext4's `__le32` `s_error_count`.
+fn parse_count(b: &[u8]) -> Option<u64> {
+    parse_decimal(b, 10, u64::from(u32::MAX))
+}
+
+/// `last_error_time`: fs/ext4/sysfs.c print_tstamp() "%lld\n" of the
+/// 40-bit `s_last_error_time` (+ `_hi`).
+fn parse_time(b: &[u8]) -> Option<u64> {
+    parse_decimal(b, 13, (1u64 << 40).saturating_sub(1))
 }
 
 /// Reads ext4's error counters ([`Ext4Counters`]) through [`safefs`]
@@ -221,11 +327,15 @@ pub fn read_ext4(sys: &dyn Sys) -> Ext4Counters {
         }
         let n = match safefs::probe(&block, &name) {
             Ok(Probe::Absent) => continue,
-            Ok(Probe::Present(_)) => ext4
-                .subdir(&name)
-                .ok()
-                .and_then(|d| safefs::read_small(&d, ERRORS_COUNT, COUNT_CAP).ok())
-                .and_then(|b| parse_count(&b)),
+            Ok(Probe::Present(_)) => ext4.subdir(&name).ok().and_then(|d| {
+                let read = |f| safefs::read_small(&d, f, COUNT_CAP).ok();
+                let count = read(ERRORS_COUNT).and_then(|b| parse_count(&b))?;
+                let last_error_time = read(LAST_ERROR_TIME).and_then(|b| parse_time(&b));
+                Some(Ext4Reading {
+                    count,
+                    last_error_time,
+                })
+            }),
             Err(_) => None,
         };
         counts.insert(name, n);
@@ -326,6 +436,11 @@ pub struct Group {
     /// [`SEGFAULT_WARNING`]).
     #[serde(default)]
     pub peak: u64,
+    /// fs_readonly only: the group holds only ext4 first-reading events
+    /// (ruling C25), a warning; any other line or rise makes it critical
+    /// for good.
+    #[serde(default)]
+    pub first_reading: bool,
 }
 
 impl Group {
@@ -380,6 +495,9 @@ pub fn group_id(category: KernelCategory, subject: &str, container_id: Option<&s
 #[must_use]
 pub fn severity(g: &Group) -> Severity {
     match g.category {
+        // A first reading only sets ext4's baseline (ruling C25): a warning
+        // until a real line or a rise joins the group.
+        KernelCategory::FsReadonly if g.first_reading => Severity::Warning,
         KernelCategory::FsReadonly | KernelCategory::MachineCheck => Severity::Critical,
         KernelCategory::IoError | KernelCategory::OomKill => Severity::Warning,
         KernelCategory::Segfault => {
@@ -571,9 +689,10 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
 // 7. the raw MESSAGE bytes are classified (`(?s-u)`: `.` takes any byte, a
 //    newline too); lossy decoding is for the sample only;
 // 8. an EXT4 error line, exact to its comm field, counts only when its
-//    device's `errors_count` rose past the record ([`Ext4`], ruling C22),
-//    and a rise no line explains counts by itself ([`merge`]): text can
-//    neither forge nor hide an ext4 error;
+//    device's `errors_count` rose past the record or `last_error_time`
+//    moved ([`Ext4`], rulings C22, C25), or on a first reading of at
+//    least 1; a rise no line explains counts by itself ([`merge`]): text
+//    can neither forge nor hide an ext4 error;
 // 9. an empty comm is the subject `(no name)` ([`NO_NAME`]), never a
 //    dropped line.
 //
@@ -1153,7 +1272,7 @@ fn classify_hit(ev: &Event, engine: Engine, ext4: Ext4<'_>) -> Option<Hit> {
             Name::Ext4Dev => {
                 let dev = one()?;
                 let dev = std::str::from_utf8(dev).ok()?;
-                if !safe_dev(dev.as_bytes()) || ext4.rose(dev).is_none() {
+                if !safe_dev(dev.as_bytes()) || !ext4.corroborates(dev) {
                     return None;
                 }
                 (Subject::from_bytes(dev.as_bytes()), None, None)
@@ -1199,12 +1318,19 @@ fn seconds(us: u64) -> i64 {
 }
 
 fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &[u8]) {
+    add_as(groups, hit, at, message, false);
+}
+
+/// [`add`]; `first_reading`: an ext4 first-reading event (it never lowers a
+/// group that has another line).
+fn add_as(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &[u8], first_reading: bool) {
     let container = hit.container.as_ref().map(|c| c.as_str().to_owned());
     let id = group_id(hit.category, hit.subject.as_str(), container.as_deref());
     let sample = docs::redact_sample(&String::from_utf8_lossy(message));
     let g = match groups.iter_mut().find(|g| g.id == id) {
         Some(g) => {
             g.count = g.count.saturating_add(1);
+            g.first_reading = g.first_reading && first_reading;
             g.first_at = g.first_at.min(at);
             if at >= g.last_at {
                 g.last_at = at;
@@ -1224,6 +1350,7 @@ fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &[u8]) {
                 sample,
                 recent: Vec::new(),
                 peak: 0,
+                first_reading,
             });
             match groups.last_mut() {
                 Some(g) => g,
@@ -1252,14 +1379,24 @@ fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &[u8]) {
 /// first. A group that breaks the bounds (a damaged state) is dropped.
 /// Container ids only from `engine`'s own cgroup shape ([`Engine`]).
 ///
-/// ext4 (ruling C22): an EXT4 error line counts only with its device's
-/// counter in `counters` risen past `seen`; a device whose counter rose
-/// with no such line this run gets one `fs_readonly` event at `now`
-/// (subject the device, no container, sample `ext4 errors_count on <dev>
-/// rose from <a> to <b>`). Then `seen` takes every known counter (an
-/// unknown one, or all when `counters` isn't listed, keeps its record;
-/// unsafe names are dropped, at most [`EXT4_SEEN_CAP`]). The caller keeps
-/// `seen` in the state (§21.8) with the [`JournalPos`].
+/// ext4 (rulings C22, C25): an EXT4 error line counts only with its
+/// device's counter in `counters` risen past `seen` (`Ext4::change`), or
+/// at least 1 on a first reading. A device with no such line this run gets
+/// one `fs_readonly` event at `now` (subject the device, no container, a
+/// fixed sample) when:
+/// - it rose: `ext4 errors_count on <dev> rose from <a> to <b>`, or after
+///   a reset `ext4 errors on <dev> after a reset: errors_count <a> to <b>`,
+///   then ` (last error <time>)` when readable; critical;
+/// - it has no record and a non-zero count: `first reading: the filesystem
+///   has recorded <n> errors since its last check (last error <time>); run
+///   e2fsck` (the parenthesis only with a readable, non-zero time); a
+///   warning (`Group::first_reading`) until another line or rise joins its
+///   group, which makes it critical for good; never added as a downgrade.
+///
+/// Then `seen` takes every known reading (an unknown one, or all when
+/// `counters` isn't listed, keeps its record; unsafe names are dropped, at
+/// most [`EXT4_SEEN_CAP`]). The caller keeps `seen` in the state (§21.8)
+/// with the [`JournalPos`].
 pub fn merge(
     groups: &mut Vec<Group>,
     events: &[Event],
@@ -1269,7 +1406,7 @@ pub fn merge(
     seen: &mut Ext4Seen,
 ) {
     let cutoff = now.as_second().saturating_sub(KEEP_SECONDS);
-    seen.errors_count.retain(|d, _| safe_dev(d.as_bytes()));
+    seen.devices.retain(|d, _| safe_dev(d.as_bytes()));
     let ext4 = Ext4 {
         counters,
         seen: &*seen,
@@ -1314,15 +1451,20 @@ pub fn merge(
     }
     // A counter rise no classified line explains (refused, ratelimited,
     // not yet read): one event, from the kernel's own count.
+    // A first reading with errors on record: one warning (ruling C25).
     let mut made_up = Vec::new();
     for dev in counters.counts.keys() {
-        if let Some((before, n)) = ext4.rose(dev) {
-            if !lined.contains(dev) {
-                made_up.push((dev.clone(), before, n));
-            }
+        let Some(change) = ext4.change(dev) else {
+            continue;
+        };
+        if lined.contains(dev) {
+            continue;
+        }
+        if let Some(sample) = change_sample(dev, change) {
+            made_up.push((dev.clone(), sample, matches!(change, Change::First(_))));
         }
     }
-    for (dev, before, n) in made_up {
+    for (dev, sample, first) in made_up {
         let hit = Hit {
             category: KernelCategory::FsReadonly,
             subject: Subject::from_bytes(dev.as_bytes()),
@@ -1330,8 +1472,7 @@ pub fn merge(
             oom: None,
             ext4: false,
         };
-        let sample = format!("ext4 errors_count on {dev} rose from {before} to {n}");
-        add(groups, hit, now.as_second(), sample.as_bytes());
+        add_as(groups, hit, now.as_second(), sample.as_bytes(), first);
     }
     record_counters(counters, seen);
     groups.retain(|g| g.last_at >= cutoff);
@@ -1346,17 +1487,20 @@ fn record_counters(counters: &Ext4Counters, seen: &mut Ext4Seen) {
     if !counters.listed {
         return;
     }
-    for (dev, n) in &counters.counts {
-        if let Some(n) = n {
-            seen.errors_count.insert(dev.clone(), *n);
+    for (dev, r) in &counters.counts {
+        if let Some(r) = r {
+            let rec = Ext4Record {
+                errors_count: r.count,
+                last_error_time: r.last_error_time,
+            };
+            seen.devices.insert(dev.clone(), rec);
         }
     }
-    if seen.errors_count.len() > EXT4_SEEN_CAP {
-        seen.errors_count
-            .retain(|d, _| counters.counts.contains_key(d));
+    if seen.devices.len() > EXT4_SEEN_CAP {
+        seen.devices.retain(|d, _| counters.counts.contains_key(d));
     }
-    while seen.errors_count.len() > EXT4_SEEN_CAP {
-        seen.errors_count.pop_last();
+    while seen.devices.len() > EXT4_SEEN_CAP {
+        seen.devices.pop_last();
     }
 }
 
@@ -1457,16 +1601,51 @@ mod tests {
     }
 
     /// sysfs listed, with these counters.
+    /// sysfs listed, with these counts (no last_error_time).
     fn counters(c: &[(&str, Option<u64>)]) -> Ext4Counters {
+        let t: Vec<(&str, Option<Pair>)> =
+            c.iter().map(|(d, n)| (*d, n.map(|n| (n, None)))).collect();
+        counters_t(&t)
+    }
+
+    /// sysfs listed, with these `(errors_count, last_error_time)`.
+    /// `(errors_count, last_error_time)`.
+    type Pair = (u64, Option<u64>);
+
+    fn counters_t(c: &[(&str, Option<Pair>)]) -> Ext4Counters {
         Ext4Counters {
             listed: true,
-            counts: c.iter().map(|(d, n)| ((*d).to_owned(), *n)).collect(),
+            counts: c
+                .iter()
+                .map(|(d, r)| {
+                    let r = r.map(|(count, last_error_time)| Ext4Reading {
+                        count,
+                        last_error_time,
+                    });
+                    ((*d).to_owned(), r)
+                })
+                .collect(),
         }
     }
 
+    /// Records without a last_error_time.
     fn seen(c: &[(&str, u64)]) -> Ext4Seen {
+        let t: Vec<(&str, u64, Option<u64>)> = c.iter().map(|(d, n)| (*d, *n, None)).collect();
+        seen_t(&t)
+    }
+
+    fn seen_t(c: &[(&str, u64, Option<u64>)]) -> Ext4Seen {
         Ext4Seen {
-            errors_count: c.iter().map(|(d, n)| ((*d).to_owned(), *n)).collect(),
+            devices: c
+                .iter()
+                .map(|(d, n, t)| {
+                    let r = Ext4Record {
+                        errors_count: *n,
+                        last_error_time: *t,
+                    };
+                    ((*d).to_owned(), r)
+                })
+                .collect(),
         }
     }
 
@@ -1478,7 +1657,11 @@ mod tests {
         for e in events {
             if let Some(m) = re.captures(&e.message).and_then(|c| c.get(1)) {
                 let dev = String::from_utf8_lossy(m.as_bytes()).into_owned();
-                out.counts.insert(dev, Some(1));
+                let one = Ext4Reading {
+                    count: 1,
+                    last_error_time: None,
+                };
+                out.counts.insert(dev, Some(one));
             }
         }
         out
@@ -2036,6 +2219,7 @@ mod tests {
             (FsReadonly, "sda1", 1)
         );
         assert_eq!(g[0].sample, real);
+        assert_eq!(severity(&g[0]), Severity::Critical);
         assert_eq!(s, seen(&[("sda1", 1)]));
         // The same line again, the counter unchanged: not counted.
         ext4(&mut g, &[event_p(at, 2, real)], &one, &mut s);
@@ -2055,7 +2239,7 @@ mod tests {
         assert_eq!(g[0].container_id, None);
         assert_eq!(s, seen(&[("sda1", 3)]));
         // No line at all (ratelimited, or the line came before the counter):
-        // the rise is reported, on the first reading too.
+        // the rise is reported; a first reading is a warning (C25).
         let mut g = Vec::new();
         let mut s = Ext4Seen::default();
         ext4(
@@ -2066,7 +2250,11 @@ mod tests {
         );
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].subject, "sdb1");
-        assert_eq!(g[0].sample, "ext4 errors_count on sdb1 rose from 0 to 2");
+        assert_eq!(
+            g[0].sample,
+            "first reading: the filesystem has recorded 2 errors since its last check; run e2fsck"
+        );
+        assert_eq!(severity(&g[0]), Severity::Warning);
         assert_eq!(s, seen(&[("sdb1", 2), ("sdc1", 0)]));
         // Fail closed: an unknown counter or an unlisted sysfs makes
         // nothing and changes no record.
@@ -2091,7 +2279,11 @@ mod tests {
         ext4(&mut Vec::new(), &[], &counters(&[]), &mut big);
         assert_eq!(big, seen(&[("sdb1", 0)]));
         for i in 0..300 {
-            big.errors_count.insert(format!("sd{i}"), 0);
+            let r = Ext4Record {
+                errors_count: 0,
+                last_error_time: None,
+            };
+            big.devices.insert(format!("sd{i}"), r);
         }
         ext4(
             &mut Vec::new(),
@@ -2100,6 +2292,185 @@ mod tests {
             &mut big,
         );
         assert_eq!(big, seen(&[("sd7", 0)]));
+    }
+
+    #[test]
+    fn ext4_first_reading_then_rises_and_last_error_time() {
+        // Ruling C25 (with m1).
+        let now = t("2026-04-30T00:00:00Z");
+        let at = t("2026-04-29T00:00:00Z");
+        let t1 = t("2026-04-24T00:00:00Z").as_second().unsigned_abs();
+        let t2 = t("2026-04-29T12:00:00Z").as_second().unsigned_abs();
+        let t3 = t("2026-04-29T18:30:00Z").as_second().unsigned_abs();
+        let ext4 = |g: &mut Vec<Group>, e: &[Event], c: &Ext4Counters, s: &mut Ext4Seen| {
+            super::merge(g, e, now, Engine::Docker, c, s);
+        };
+        let one = |dev: &str, n: u64, time: Option<u64>| counters_t(&[(dev, Some((n, time)))]);
+        // First reading, a non-zero count: one warning with the fixed text.
+        let mut g = Vec::new();
+        let mut s = Ext4Seen::default();
+        ext4(&mut g, &[], &one("sda1", 7, Some(t1)), &mut s);
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            (
+                g[0].category,
+                g[0].subject.as_str(),
+                g[0].container_id.as_deref()
+            ),
+            (FsReadonly, "sda1", None)
+        );
+        assert_eq!(
+            g[0].sample,
+            "first reading: the filesystem has recorded 7 errors since its last check (last error 2026-04-24T00:00:00Z); run e2fsck"
+        );
+        assert_eq!(severity(&g[0]), Severity::Warning);
+        assert!(g[0].valid());
+        assert_eq!(s, seen_t(&[("sda1", 7, Some(t1))]));
+        // It only set the baseline: the same reading again is nothing.
+        ext4(&mut g, &[], &one("sda1", 7, Some(t1)), &mut s);
+        assert_eq!(g[0].count, 1);
+        // A later rise: the same group, now critical.
+        ext4(&mut g, &[], &one("sda1", 8, Some(t2)), &mut s);
+        assert_eq!((g.len(), g[0].count), (1, 2));
+        assert_eq!(
+            g[0].sample,
+            "ext4 errors_count on sda1 rose from 7 to 8 (last error 2026-04-29T12:00:00Z)"
+        );
+        assert_eq!(severity(&g[0]), Severity::Critical);
+        // Critical stays: a later first reading (the record lost) adds a
+        // line, not a downgrade.
+        ext4(
+            &mut g,
+            &[],
+            &one("sda1", 8, Some(t2)),
+            &mut Ext4Seen::default(),
+        );
+        assert_eq!((g[0].count, severity(&g[0])), (3, Severity::Critical));
+        // The variant without a time: unreadable, or 0 (never recorded).
+        for time in [None, Some(0)] {
+            let mut g = Vec::new();
+            ext4(&mut g, &[], &one("sdb1", 3, time), &mut Ext4Seen::default());
+            assert_eq!(
+                g[0].sample,
+                "first reading: the filesystem has recorded 3 errors since its last check; run e2fsck"
+            );
+            assert_eq!(severity(&g[0]), Severity::Warning);
+        }
+        // A first reading of 0 is a baseline only.
+        let mut g = Vec::new();
+        let mut s = Ext4Seen::default();
+        ext4(&mut g, &[], &one("sdb1", 0, Some(0)), &mut s);
+        assert!(g.is_empty());
+        assert_eq!(s, seen_t(&[("sdb1", 0, Some(0))]));
+        // A real line on a device whose group is a first-reading warning
+        // turns it critical.
+        let mut g = Vec::new();
+        let mut s = Ext4Seen::default();
+        ext4(&mut g, &[], &one("sdc1", 2, Some(t1)), &mut s);
+        assert_eq!(severity(&g[0]), Severity::Warning);
+        let line_c = [event_p(
+            at,
+            2,
+            "EXT4-fs error (device sdc1): f:1: comm x: y",
+        )];
+        ext4(&mut g, &line_c, &one("sdc1", 3, Some(t2)), &mut s);
+        assert_eq!((g.len(), g[0].count), (1, 2));
+        assert_eq!(severity(&g[0]), Severity::Critical);
+        // A first reading onto a group a Remount line made: stays critical.
+        let mut g = Vec::new();
+        let remount = [event_p(
+            at,
+            2,
+            "EXT4-fs (sdd1): Remounting filesystem read-only",
+        )];
+        ext4(
+            &mut g,
+            &remount,
+            &Ext4Counters::default(),
+            &mut Ext4Seen::default(),
+        );
+        ext4(
+            &mut g,
+            &[],
+            &one("sdd1", 4, Some(t1)),
+            &mut Ext4Seen::default(),
+        );
+        assert_eq!((g.len(), g[0].count), (1, 2));
+        assert_eq!(severity(&g[0]), Severity::Critical);
+
+        // last_error_time (m1). e2fsck's reset (count 0, time 0): a
+        // baseline, no event.
+        let mut g = Vec::new();
+        let mut s = seen_t(&[("sde1", 5, Some(t1))]);
+        ext4(&mut g, &[], &one("sde1", 0, Some(0)), &mut s);
+        assert!(g.is_empty());
+        assert_eq!(s, seen_t(&[("sde1", 0, Some(0))]));
+        // Then new errors: critical.
+        ext4(&mut g, &[], &one("sde1", 1, Some(t2)), &mut s);
+        assert_eq!(severity(&g[0]), Severity::Critical);
+        assert_eq!(
+            g[0].sample,
+            "ext4 errors_count on sde1 rose from 0 to 1 (last error 2026-04-29T12:00:00Z)"
+        );
+        // Reset and new errors before the next run: a lower count with a
+        // last_error_time, or the same count with a new one: critical.
+        for (n, time) in [(2, t3), (5, t3)] {
+            let mut g = Vec::new();
+            let mut s = seen_t(&[("sdf1", 5, Some(t1))]);
+            ext4(&mut g, &[], &one("sdf1", n, Some(time)), &mut s);
+            assert_eq!(g.len(), 1, "{n}");
+            assert_eq!(severity(&g[0]), Severity::Critical);
+            assert_eq!(
+                g[0].sample,
+                format!("ext4 errors on sdf1 after a reset: errors_count 5 to {n} (last error 2026-04-29T18:30:00Z)")
+            );
+            assert_eq!(s, seen_t(&[("sdf1", n, Some(time))]));
+            // The line that comes with it is corroborated.
+            let corr = super::classify(
+                &event_p(at, 2, "EXT4-fs error (device sdf1): f:1: comm x: y"),
+                Engine::Docker,
+                Ext4 {
+                    counters: &one("sdf1", n, Some(time)),
+                    seen: &seen_t(&[("sdf1", 5, Some(t1))]),
+                },
+            );
+            assert!(corr.is_some());
+        }
+        // A lower count with last_error_time 0: a baseline, no event.
+        let mut g = Vec::new();
+        let mut s = seen_t(&[("sdg1", 5, Some(t1))]);
+        ext4(&mut g, &[], &one("sdg1", 2, Some(0)), &mut s);
+        assert!(g.is_empty());
+        assert_eq!(s, seen_t(&[("sdg1", 2, Some(0))]));
+        // last_error_time unreadable (now or before): the count rule alone.
+        let mut g = Vec::new();
+        let mut s = seen_t(&[("sdh1", 5, Some(t1))]);
+        ext4(&mut g, &[], &one("sdh1", 2, None), &mut s);
+        assert!(g.is_empty());
+        assert_eq!(s, seen_t(&[("sdh1", 2, None)]));
+        ext4(&mut g, &[], &one("sdh1", 2, Some(t3)), &mut s);
+        assert!(g.is_empty(), "no record time to compare: count rule only");
+        ext4(&mut g, &[], &one("sdh1", 3, None), &mut s);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].sample, "ext4 errors_count on sdh1 rose from 2 to 3");
+        assert_eq!(severity(&g[0]), Severity::Critical);
+    }
+
+    #[test]
+    fn kernel_groups_never_reach_policy() {
+        // Ruling C25: kernel groups (a first-reading warning included) are
+        // status and alerts only. decide() takes no kernel input: its
+        // Facts / Memory have no field for one.
+        let decide = include_str!("decide.rs");
+        for word in [
+            "kernel::",
+            "KernelGroup",
+            "status_kernel",
+            "Ext4",
+            "KernelCategory",
+        ] {
+            assert!(!decide.contains(word), "{word}");
+        }
     }
 
     #[test]
@@ -2125,7 +2496,9 @@ mod tests {
             symlink("../../devices/b", block.join(name)).unwrap();
         };
         dev("sda1", Some("3\n"));
+        fs::write(ext4.join("sda1/last_error_time"), "1777000000\n").unwrap();
         dev("dm-0", Some("0\n"));
+        fs::write(ext4.join("dm-0/last_error_time"), "x\n").unwrap();
         dev("sdb1", Some("x\n"));
         dev("sdc1", None);
         dev("sdd1", Some("99999999999\n"));
@@ -2158,6 +2531,21 @@ mod tests {
         }
         let c = read_ext4(&sys);
         assert!(c.listed);
+        assert_eq!(
+            c.counts.get("sda1"),
+            Some(&Some(Ext4Reading {
+                count: 3,
+                last_error_time: Some(1_777_000_000),
+            }))
+        );
+        let mut c = c;
+        c.counts.insert(
+            "sda1".into(),
+            Some(Ext4Reading {
+                count: 3,
+                last_error_time: None,
+            }),
+        );
         assert_eq!(
             c,
             counters(&[
