@@ -25,7 +25,7 @@
 - **P6:** the window uses the time zone nodeadm pins for the node from its first stored report after the node turned on. Later reports with another `tz` don't move it, and the Hub shows the pinned zone. The once-per-24 h cap is the hard bound. (Flagged to main.)
 - **P7:** the 24 h cap reads a per-node `last_window_at`, kept apart from the 100-entry log.
 - **P8:** `POST /v1/hostcare/requests` refuses an off node with `409 hostcare_off`.
-- **P9:** nodeadm vector case 17's status body is fixed (`reboot.request.text` is a string). The vectors README's busy sentence names a removal under way. New GET `busy` cases cover the DB-upgrade hold, a removal and Hub ops > 5 min ahead. A new maintenance case covers an off node with its own open window → `409 hostcare_off`.
+- **P9:** nodeadm vector case 17's status body is fixed (`reboot.request.text` is a string). The vectors README's busy sentence names a removal under way. New GET `busy` cases cover the DB-upgrade hold, a removal and Hub ops > 5 min ahead. A new maintenance case covers an off node with its own open window → `409 hostcare_off`. These fixes, and nodeadm's byte copy of `window_vectors.json` (P4), are made in plan 00 (core PR #236) and are on main before this plan starts. This plan takes them as given and makes its tests pass on them. It makes no contract change of its own for them.
 - **Superseded (rules.md "Superseded note"):** FR8's "nodeadm answers `running_ops: null` …" and FR9's "the Hub writes at most 255 ops … `nodeadm_lock`" are superseded by U4 (the `busy` flag, the `cluster_busy` op). This plan has no `running_ops` / `op_lock` in the node answer and no 255 cap.
 
 **Architecture:**
@@ -154,12 +154,12 @@
   - Planner's call: a node never confirms a below-3-servers window (`confirm_needed` stays a refusal for host care). Only an admin's `./portcullis ha maintenance … --confirm` may accept that risk.
   - P4 (was a planner's call for a deferred minor of plan 00): an admin `on` over a host-care window on the same node takes the window over: its `Opener` becomes `admin`, its log entry gets `off_at`, and host care's later `off` leaves it alone. The node's next `on` is then a new entry: `admin_window` while the admin's window is open, `rate_limited` after it within 24 h. The admin route's API is unchanged.
   - **Rate limits** (R10, FR9): the signed `GET` and both `POST`s take nodeadm's per-source and global limits before any work (`429` without `kind`).
-  - **The window maths** in nodeadm (Go, `time.LoadLocation` with `time/tzdata` embedded, so the image needs no zoneinfo) follow §21.11; `window_vectors.json` joins nodeadm's copied vector files as a byte copy (P4): nodeadm's copies become 8 files, and `hostcare-vectors-match.sh`'s nodeadm list grows by it.
+  - **The window maths** in nodeadm (Go, `time.LoadLocation` with `time/tzdata` embedded, so the image needs no zoneinfo) follow §21.11; they are tested on `nodeadm/testdata/hostcare/window_vectors.json`, the byte copy plan 00 (core PR #236) already added to nodeadm's 8 files and to `hostcare-vectors-match.sh`'s nodeadm list (P4). This plan only reads it.
 
 - [ ] **Step 1: Write the failing tests** (signed requests by the harness's node identities):
   - `node_get_own_settings`;
   - `node_get_has_no_other_node_data` (U4: the answer's keys are exactly the eight; no op key, instance id or other node's name in the bytes);
-  - `node_get_busy_cases` (one case per `busy` source, and `false` when none; P9 adds vectors for the DB-upgrade hold, a removal under way and Hub ops > 5 min ahead);
+  - `node_get_busy_cases` (one case per `busy` source, and `false` when none; runs plan 00's P9 vectors for the DB-upgrade hold, a removal under way and Hub ops > 5 min ahead);
   - `busy_ignores_own_window` (ledger ruling, solo included);
   - `node_get_off_order_marks_delivered`;
   - `status_with_undelivered_off_409` and `status_after_delivered_off_turns_node_on`;
@@ -169,7 +169,7 @@
   - `maintenance_refusal_order` (a state with every fault, removed one by one: `hostcare_off`, `outside_window`, `rate_limited`, `op_running`, `admin_window`, `another_window`, then the existing kinds);
   - `maintenance_outside_window_409` (DST: a Europe/Berlin node, the R6 example);
   - `maintenance_window_uses_pinned_tz` (P6: the first report pins Europe/Berlin; a later report with Pacific/Kiritimati doesn't move the window);
-  - `maintenance_off_node_with_open_window_409` (P2 / P9: an off order arrives while the node holds its window; the repeat `on` → `409 hostcare_off`, not `200`);
+  - `maintenance_off_node_with_open_window_409` (P2: an off order arrives while the node holds its window; the repeat `on` → `409 hostcare_off`, not `200`; plan 00's P9 maintenance vector);
   - `maintenance_on_after_admin_end_rate_limited` (P2: an admin ends the node's window; the next `on` → `rate_limited`);
   - `maintenance_rate_limit_reads_last_window_at` (P7: the 100-entry log rotated past the grant; still `rate_limited`);
   - `host_care_off_does_not_end_window` (P2: `POST /v1/hostcare/off` leaves `st.Windows` alone; nodeagent's `off` ends it);
@@ -188,9 +188,9 @@
   - `restart_mid_window`;
   - `node_hostcare_routes_rate_limited` (R10 / FR9);
   - `download_hostcare_arch` (and `404` for `hostcare-riscv`);
-  - `TestWindowVectors` (`window_vectors.json`, nodeadm's byte copy, P4).
-  - P9 vector fixes in `nodeadm/testdata/hostcare/nodeadm_vectors.json` (a reviewed contract change, byte-copied back to `hostcare/testdata/contract/`): case 17's status body gets `reboot.request.text` as a string; the README's `busy` sentence names a removal under way; new `busy` cases (DB-upgrade hold, removal, Hub ops > 5 min ahead); a new maintenance case (an off node with its own open window → `409 hostcare_off`).
-  - Add the cases to `nodeadm_api_vectors.json`, the existing contract file, if §20.2 requires every kind there; plan 00's `nodeadm_vectors.json` holds the host-care ones. This plan adds the vectors plan 00 left to it (ledger): the window opener (FR5), dropped reports (FR8), the status POST from an off node (`409 hostcare_off`), and the new kinds `outside_window` / `rate_limited` where plan 00's U wave didn't.
+  - `TestWindowVectors` (`window_vectors.json`, nodeadm's byte copy from plan 00, P4).
+  - The P9 vectors come from plan 00 (core PR #236, on main before this plan starts): case 17's fixed status body (`reboot.request.text` a string), the README's `busy` sentence naming a removal, the `busy` cases (DB-upgrade hold, removal, Hub ops > 5 min ahead) and the maintenance case (an off node with its own open window → `409 hostcare_off`). `TestHostCareVectors` and the tests above run them as given. This plan never edits those files; a disagreement goes back to plan 00.
+  - Add the cases to `nodeadm_api_vectors.json`, the existing contract file, if §20.2 requires every kind there; plan 00's `nodeadm_vectors.json` holds the host-care ones. This plan adds only the vectors plan 00 left to it (ledger) and that plan 00's U wave and PR #236 don't already have: the window opener (FR5), dropped reports (FR8), the status POST from an off node (`409 hostcare_off`), and the new kinds `outside_window` / `rate_limited`. It checks main first and adds none twice.
 - [ ] **Step 2: Fail, implement, pass** — `cd nodeadm && go test -race ./...`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(nodeadm): node-identity host-care routes; maintenance in the window, once per 24 h, one node at a time; solo clusters; window log"`
 
@@ -400,7 +400,7 @@ Expected: green, and the put-back reports identical on all four VMs.
 
 ### Task 8: Contract §20 vectors, CLAUDE.md, CHANGELOG, PRs
 
-- [ ] **Step 1: Re-run the vector match.** If `nodeadm_api_vectors.json` gained cases, it is byte-copied to the Hub's `internal/nodeadm/testdata/` in the same PR pair. `window_vectors.json` now joins nodeadm's list (Task 2). Run `bash .github/ci/hostcare-vectors-match.sh`.
+- [ ] **Step 1: Re-run the vector match.** If `nodeadm_api_vectors.json` gained cases, it is byte-copied to the Hub's `internal/nodeadm/testdata/` in the same PR pair. `window_vectors.json` is already on nodeadm's list (plan 00, PR #236). Run `bash .github/ci/hostcare-vectors-match.sh`.
 - [ ] **Step 2: Update core `CLAUDE.md`.** In the Kubernetes / HA bullets, add: the router's fourteen paths; `hostcare` in the nodeadm image, on a node only while on (`join.sh --hostcare`, `nodeagent hostcare enable`'s checked download, removed on off; `kube_first_nodeagent` never installs it, P5); "a node speaks only for itself" and its answer's `busy`; on only on the node, off from the Hub (one-shot orders); the maintenance route's new refusals (`hostcare_off`, `outside_window`, `rate_limited`, `op_running`, `admin_window`, `another_window`), the window owner, the window log, `last_window_at`, the pinned zone and `solo`. Add the CHANGELOG entry.
 - [ ] **Step 3: Run the full checks in both repos, and open the PRs.** Merge the Hub first (nodeagent), then core.
 
@@ -430,7 +430,7 @@ Expected: green, and the put-back reports identical on all four VMs.
   - `./portcullis node add` names `--hostcare` under the join command;
   - `last_window_at` survives an off (turning off and on again doesn't reset the 24 h cap), and the pinned zone doesn't (the next ON pins afresh);
   - `hostcare disable` on the kubernetes carrier removes its own binary as its last step (plan 01), and nodeagent removes a leftover one.
-- **Rulings recorded (2026-12-28, P1–P9, after the U-wave re-review):** a node is on with a stored report and no unread off order (P1); repeat `on` every poll, `hostcare_off` first, the off route doesn't end a window, nodeagent's `off` after its disable (P2, which closes the earlier open question about an admin ending a window early); a CLI reboot on Kubernetes still needs nodeadm's grant (P3); `seq_not_newer` 409 and the reader-id 400, nodeadm's `window_vectors.json` copy (8 files), admin takeover, hostcare-only upgrade without restart (P4, formerly planner's calls); the binary only while on (P5); the pinned zone (P6); `last_window_at` (P7); requests refused for off nodes (P8); the vector fixes (P9). FR8's `running_ops: null` and FR9's 255 cap are superseded by U4.
+- **Rulings recorded (2026-12-28, P1–P9, after the U-wave re-review):** a node is on with a stored report and no unread off order (P1); repeat `on` every poll, `hostcare_off` first, the off route doesn't end a window, nodeagent's `off` after its disable (P2, which closes the earlier open question about an admin ending a window early); a CLI reboot on Kubernetes still needs nodeadm's grant (P3); `seq_not_newer` 409 and the reader-id 400, nodeadm's `window_vectors.json` copy (8 files, made by plan 00), admin takeover, hostcare-only upgrade without restart (P4, formerly planner's calls); the binary only while on (P5); the pinned zone (P6); `last_window_at` (P7); requests refused for off nodes (P8); the vector fixes (P9), taken from plan 00 (core PR #236) as already on main, not a contract change of this plan. FR8's `running_ops: null` and FR9's 255 cap are superseded by U4.
 - **Rulings recorded (2026-12-28):** user rulings U1–U4 (top of this plan); controller rulings: `host disable` = this host, `--node ID`, `--all-nodes`; the off order is read once a GET carries it, status posts `409 hostcare_off` while it is unread; the off drops the pending request; a repeat maintenance `on` during the node's own open host-care window answers `200` with that window; FR1–FR9 and the ledger rulings (own window not busy, `maintenance.json` refresh, the `hostcare_off` status refusal).
 - **Rulings recorded (2026-12-27):**
   - the router's 14 paths: user ruling, accepted;
