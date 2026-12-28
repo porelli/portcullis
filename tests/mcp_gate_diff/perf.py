@@ -37,7 +37,8 @@ budget row; CPU per request <= 2x Go's (p99 too); first SSE event <= Go's
 + 5 ms. Every answer's status (and the events) must be Go's, and a row
 that failed on either side is a miss too. Each row also has its expected
 outcome on both sides (expected(): idle a positive RSS, cheap 200 / 401 /
-403 on every request, verify all 200, large 200 with 101 events, budget
+403 on every request, verify all 200, large 200 and sse_100x64k's one
+event the companion's result (no gate relays upstream progress), budget
 exactly the statuses {200, 503}, the aggregate 200 with every clone
 tool, people every init and GET 200), so a row measuring the wrong
 outcome can't pass; the rows run with the
@@ -216,11 +217,9 @@ def lst(token):
 def call(token, args=None, mid=1, progress=None):
     params = meta2026({"name": "list_issues", "arguments": args or {}})
     if progress is not None:
-        # Round 5 (CI 52260487127: sse_100x64k got 1 event of 101 on both
-        # sides): a progress notification reaches the person only for a
-        # request that asked for it (its _meta.progressToken); without
-        # one both gates drop the 100 events, and each gate of the
-        # companion then waits its 3 s, past the 120 s timeout.
+        # The request's _meta.progressToken (the companion echoes it in
+        # its notifications). Neither gate relays those downstream
+        # (row_large's sse_100x64k), with or without it.
         params["_meta"]["progressToken"] = progress
     return post(G, rpc("tools/call", params, mid=mid), token=token, version=V2026)(Ctx())
 
@@ -272,16 +271,21 @@ def row_large(s, fakes):
     a = s.req(call("alice_gitea", mid=3), timeout=120)
     out["sse_16mib"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
                         "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
-    # 100 progress events of 64 KiB, each released as soon as the one
-    # before reached the client (the companion's gates).
-    comp.script["behaviour"] = {"list_issues": {"kind": "events", "n": 100, "pad": 64 << 10}}
-    comp.release(0)
-
-    def on_event(k, ev):
-        comp.release(k + 1)
-    a = clients.request(s.gate.addr, call("alice_gitea", mid=4, progress="perf"), timeout=120, on_event=on_event,
-                        idle_after=run.answered)
+    # 100 progress events of 64 KiB on the upstream stream, then the
+    # result. Round 5 (CI 52293381609: 1 event at 120 s on both sides):
+    # neither gate relays an upstream progress notification (Go's bridge
+    # sets no ProgressNotificationHandler, go-sdk v1.9.1 client.go:1578
+    # drops it; Rust's port the same), so gating each event on the one
+    # before reaching the client stalled the companion 3 s per event until
+    # the gates' 120 s upstream timeout answered. The events now go at
+    # once: the row measures the gate reading 6.4 MiB of SSE before its
+    # answer, which must be the companion's result alone.
+    comp.script["behaviour"] = {"list_issues": {"kind": "events", "n": 100, "pad": 64 << 10, "gated": False}}
+    a = s.req(call("alice_gitea", mid=4, progress="perf"), timeout=120)
+    ans = rpc_answer(a)
     out["sse_100x64k"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
+                          "answer_ok": ans is not None and ans.get("result") == {
+                              "content": [{"type": "text", "text": "ok list_issues"}]},
                           "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
     return out
 
@@ -387,14 +391,55 @@ AGG_SCENARIO = _AggCreds("perf_aggregate", "perf", [], gate=lambda g: agg_gate(p
     for n in agg_names()})
 
 
-def agg_list():
-    return post(A, rpc("tools/list", meta2026()), token="alice_mcp", version=V2026)(Ctx())
+def agg_list(cursor=None):
+    params = meta2026({"cursor": cursor} if cursor is not None else None)
+    return post(A, rpc("tools/list", params), token="alice_mcp", version=V2026)(Ctx())
+
+
+AGG_MAX_PAGES = 100  # 20000+ tools at go-sdk's DefaultPageSize 1000: ~21
+
+
+def agg_rest(s, first):
+    """The tool names of every page after the first answer's (round 5, CI
+    52293381609: the aggregate's list is go-sdk's server's, paged at its
+    DefaultPageSize 1000, server.go:57, so one answer never holds 20000
+    tools): (names, pages), names None once a page has no tool list."""
+    names, pages, a = [], 1, first
+    while True:
+        cursor = ((rpc_answer(a) or {}).get("result") or {}).get("nextCursor")
+        if not cursor or pages >= AGG_MAX_PAGES:
+            return names, pages
+        a = s.req(agg_list(cursor), timeout=120)
+        page = tool_names(a)
+        if page is None:
+            return None, pages
+        names += page
+        pages += 1
+
+
+def rpc_answer(a):
+    """The JSON-RPC response of an answer, whether a JSON body or an SSE
+    stream (round 5, CI 52293381609: the aggregate's 2026-07-28 list is
+    answered as SSE on both sides, so json.loads(a.body) found nothing).
+    None without one."""
+    if a.sse:
+        datas = [e.get("data") or "" for e in a.events]
+    else:
+        datas = [a.body.decode("utf-8", "replace")]
+    for d in datas:
+        try:
+            v = json.loads(d)
+        except ValueError:
+            continue
+        if isinstance(v, dict) and "method" not in v and ("result" in v or "error" in v):
+            return v
+    return None
 
 
 def tool_names(a):
     try:
-        return [t["name"] for t in json.loads(a.body)["result"]["tools"]]
-    except (ValueError, KeyError, TypeError):
+        return [t["name"] for t in rpc_answer(a)["result"]["tools"]]
+    except (KeyError, TypeError):
         return None
 
 
@@ -411,13 +456,19 @@ def row_aggregate(s, _):
     t0 = time.monotonic()
     a = s.req(raw, timeout=120)
     cpu, ms = cpu_usec(s.cg) - c0, round((time.monotonic() - t0) * 1000, 1)
+    peak = mem(s.cg, "memory.peak")
     names = tool_names(a)
-    # Every clone's 1000 tools exactly once, and the fixture companions'
-    # on top (expected(): 200 tools=20000 + those).
+    pages = 1
+    if names is not None:
+        rest, pages = agg_rest(s, a)
+        names = None if rest is None else names + rest
+    # Every clone's 1000 tools exactly once over the pages, and the
+    # fixture companions' on top (expected(): 200 tools=20000 + those).
     first = {"status": "%s tools=%s" % (status_key(a), None if names is None else len(names)), "cpu_us": cpu,
-             "ms": ms, "peak": mem(s.cg, "memory.peak"),
+             "ms": ms, "peak": peak, "pages": pages,
              "clone_tools": None if names is None else len(CLONE_TOOLS & set(names)),
-             "fixture_tools": None if names is None else len([n for n in names if n not in CLONE_TOOLS])}
+             "fixture_tools": None if names is None else len([n for n in names if n not in CLONE_TOOLS]),
+             "distinct": None if names is None else len(names) == len(set(names))}
     out = {"first": first, "cached": cpu_per_request(s, raw, n=50)}
     out["peak"] = mem(s.cg, "memory.peak")
     return out
@@ -595,7 +646,7 @@ ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCEN
 CHEAP_N = 200  # requests per cheap row case (row_cheap passes it to cpu_per_request)
 DEFAULT_SCENARIO = Scenario("perf", "perf", [], gate=perf_limits, needs_companions=True)
 PEOPLE_N = len(fixtures.PERF_PEOPLE) * 2 * PEOPLE_SESSIONS  # 200 x 2 companions x 16 = 6400
-SSE_100_EVENTS = 101  # the 100 progress events and the result's
+SSE_100_EVENTS = 1  # the result's alone: no gate relays upstream progress
 
 
 def _code(status_line):
@@ -642,11 +693,13 @@ def expected(name, v):
         for k in ("body_8mib", "result_16mib", "sse_16mib", "sse_100x64k"):
             want(k + ".status", _code((v.get(k) or {}).get("status")), "200")
         want("sse_100x64k.events", (v.get("sse_100x64k") or {}).get("events"), SSE_100_EVENTS)
+        want("sse_100x64k.answer_ok", (v.get("sse_100x64k") or {}).get("answer_ok"), True)
     elif name == "aggregate_20x1000":
         first = v.get("first") or {}
         st = first.get("status") or ""
         want("first.status", st.split(" ")[0], "200")
         want("first.clone_tools", first.get("clone_tools"), AGG_N * AGG_TOOLS)
+        want("first.distinct", first.get("distinct"), True)  # no tool on two pages
         total, fx = _total_tools(st), first.get("fixture_tools")
         if not isinstance(fx, int) or fx <= 0 or total != AGG_N * AGG_TOOLS + fx:
             miss.append("%s: expected 200 tools=%d + the fixture companions' (%s), got %s"

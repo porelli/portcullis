@@ -268,8 +268,11 @@ class Companion(Fake):
         if kind == "malformed_sse":
             return [b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\n\n"]
         if kind == "events":  # n progress notifications then the result, each gated
+            # (b["gated"] False: all at once, for a gate that relays none of
+            # them downstream: perf's sse_100x64k)
             n = b.get("n", 3)
             eid = self.script["event_ids"]
+            gated = b.get("gated", True)
             with self.lock:
                 self.gates = []  # one gated stream at a time
             out = []
@@ -279,8 +282,10 @@ class Companion(Fake):
                                    "progress": k + 1, "total": n + 1}}
                 if b.get("pad"):  # perf: an event of about that many bytes
                     note["params"]["message"] = "x" * b["pad"]
-                out.append(self._gated(key, k, sse_event(note, "e%d" % k if eid else None)))
-            out.append(self._gated(key, n, sse_event(ok, "e%d" % n if eid else None)))
+                ev = sse_event(note, "e%d" % k if eid else None)
+                out.append(self._gated(key, k, ev) if gated else ev)
+            ev = sse_event(ok, "e%d" % n if eid else None)
+            out.append(self._gated(key, n, ev) if gated else ev)
             return out
         if kind == "elicit":  # a server request on the call's stream (elicitation/create,
             # or b["method"]: sampling/createMessage, roots/list), then the result
