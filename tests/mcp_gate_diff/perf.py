@@ -284,11 +284,23 @@ def row_large(s, fakes):
     comp.script["behaviour"] = {"list_issues": {"kind": "events", "n": 100, "pad": 64 << 10, "gated": False}}
     a = s.req(call("alice_gitea", mid=4, progress="perf"), timeout=120)
     ans = rpc_answer(a)
+    res = ans.get("result") if isinstance(ans, dict) else None
+    ok = isinstance(res, dict) and all(res.get(k) == v for k, v in SSE_100_RESULT.items())
     out["sse_100x64k"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
-                          "answer_ok": ans is not None and ans.get("result") == {
-                              "content": [{"type": "text", "text": "ok list_issues"}]},
+                          "answer_ok": ok,
                           "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
+    if not ok:
+        # What the gate answered instead (CI 52312343594: false on both
+        # sides with nothing to show why), cut short.
+        out["sse_100x64k"]["answer"] = json.dumps(ans)[:512] if ans is not None else None
     return out
+
+
+# sse_100x64k's answer on 2026-07-28 (CI 52312343594: false on both
+# sides): the companion's content, and the resultType go-sdk's
+# annotateResultType adds on that version. annotateServerInfo's _meta
+# (the gate's own serverInfo) is not checked.
+SSE_100_RESULT = {"content": [{"type": "text", "text": "ok list_issues"}], "resultType": "complete"}
 
 
 # The budget row (round 3): BUDGET_PEOPLE x 6 (PerPersonInFlight) allowed
@@ -533,6 +545,30 @@ def _proc_counts(gate):
     return {"fds": len(fds.stdout.split()) if fds.returncode == 0 else None, "threads": threads}
 
 
+def _stderr_summary(gate, keep=12):
+    """The gate's stderr during a row, for a row that went wrong (CI
+    52312343594: Rust reset or closed most of people_200x16's
+    connections with nothing in the report to say why): the line count
+    and the first lines of each shape (digits folded, so one repeated
+    error is one entry), each cut short. The gate's lines carry no
+    secret (tests/secrets.rs); a line holding a fixture secret is still
+    dropped here (counted), since rows reach the job log before the
+    report's secret scan."""
+    lits = [lit for _, lit in fixtures.perf_secret_literals() if lit]
+    lines = [ln for _, ln in list(gate.lines)]
+    dropped = sum(1 for ln in lines if any(lit in ln for lit in lits))
+    lines = [ln for ln in lines if not any(lit in ln for lit in lits)]
+    shapes = {}
+    for ln in lines:
+        k = "".join("0" if ch.isdigit() else ch for ch in ln)[:160]
+        if k not in shapes:
+            shapes[k] = [ln[:300], 0]
+        shapes[k][1] += 1
+    first = list(shapes.values())[:keep]
+    return {"lines": len(lines), "dropped": dropped, "shapes": len(shapes),
+            "first": [{"line": a, "n": n} for a, n in first]}
+
+
 def _pool(jobs, fn, n=16):
     lock = threading.Lock()
     codes = {}
@@ -629,6 +665,7 @@ def row_people(s, _):
                                      session=lambda ctx: v, version=V2025)(Ctx())))
     out["list"] = {"codes": _pool(list(keys), lst)}
     out["peak_after"] = mem(s.cg, "memory.peak")
+    out["stderr"] = _stderr_summary(s.gate)
     for c in streams:
         try:
             c.close()
