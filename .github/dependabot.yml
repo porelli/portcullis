@@ -55,6 +55,7 @@ updates:
       - /mcp-gate
       - /wg
       - /forwarder
+      - /hostcare
       - /mailctl
       - /nodeadm
       - /group-gate
@@ -140,7 +141,7 @@ updates:
         versions: [">= 1.66.1"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
-  # group-gate, forwarder, enroll, wg. Not rust-shared/gocompat:
+  # group-gate, forwarder, enroll, wg, hostcare. Not rust-shared/gocompat:
   # it has runtime dependencies too (regex, zeroize, tokio, socket2, the
   # x509 feature's RustCrypto set), but every crate holds a byte copy
   # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh) whose
@@ -163,6 +164,7 @@ updates:
       - /group-gate/fuzz
       - /forwarder
       - /enroll
+      - /hostcare
       - /wg
       - /wg/fuzz
     allow:

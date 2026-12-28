@@ -13,6 +13,14 @@ file owned by root that the runtime <uid:gid> can't write; it is a static
 (a PT_GNU_RELRO segment and BIND_NOW, so the GOT is read-only before
 main). Stdlib only; tests/test_rust_image_files.py proves every rule fails
 on a bad archive.
+
+rust-image-files.py <save.tar> <binary> none [--also <binary>]...
+
+Runtime `none` is for an image that is never run, only `docker create`d
+and copied from (hostcare): it holds exactly the binaries given (and their
+parent directories), no /data or other extra path and no USER to hold them
+against; each binary is a regular file 0:0 of mode 0555 and passes the same
+ELF checks.
 """
 
 import io
@@ -103,10 +111,57 @@ def check_elf(binary, elf):
         fail(f"{binary} has partial RELRO only (no BIND_NOW)")
 
 
+USAGE = """usage: rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>[=<mode>]...]
+       rust-image-files.py <save.tar> <binary> none [--also <binary>]..."""
+
+
+def parents(paths):
+    """The paths and every directory above them."""
+    allowed = set()
+    for p in paths:
+        parts = p.split("/")
+        for i in range(1, len(parts) + 1):
+            allowed.add("/".join(parts[:i]))
+    return allowed
+
+
+def only(files, paths):
+    """files holds every one of paths, and nothing but them and their parents."""
+    unexpected = sorted(set(files) - parents(paths))
+    if unexpected:
+        fail(f"unexpected files in the image: {unexpected[:20]}")
+    missing = sorted(p for p in paths if p not in files)
+    if missing:
+        fail(f"missing from the image: {missing}")
+
+
+def never_run(save, binaries):
+    files = merged(save)
+    only(files, binaries)
+    for binary in binaries:
+        m, elf = files[binary]
+        if not m.isfile():
+            fail(f"{binary} is not a regular file")
+        if (m.uid, m.gid, m.mode & 0o7777) != (0, 0, 0o555):
+            fail(f"{binary} is {m.uid}:{m.gid} {m.mode & 0o7777:o}, want 0:0 555")
+        check_elf(binary, elf)
+    print(
+        f"{', '.join(binaries)}: root-owned 555, static ELF, non-executable stack, full RELRO; "
+        f"image files: {sorted(files)}"
+    )
+
+
 def main(argv):
     if len(argv) < 4:
-        sys.exit("usage: rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>[=<mode>]...]")
+        sys.exit(USAGE)
     save, binary, runtime = argv[1], argv[2].lstrip("/"), argv[3]
+    if runtime == "none":
+        rest = argv[4:]
+        flags, paths = rest[0::2], rest[1::2]
+        if len(rest) % 2 or any(f != "--also" for f in flags) or any("=" in p for p in paths):
+            sys.exit(USAGE)
+        never_run(save, [binary] + [p.lstrip("/") for p in paths])
+        return
     uid, gid = (int(x) for x in runtime.split(":"))
     extra, modes = [], {}
     for arg in argv[4:]:
@@ -117,18 +172,8 @@ def main(argv):
             if mode != "2750":
                 sys.exit(f"rust-image-files.py: {arg}: the only expected mode is 2750 (a setgid data dir)")
             modes[path] = 0o2750
-    allowed = set()
-    for p in [binary] + extra:
-        parts = p.split("/")
-        for i in range(1, len(parts) + 1):
-            allowed.add("/".join(parts[:i]))
     files = merged(save, frozenset(modes))
-    unexpected = sorted(set(files) - allowed)
-    if unexpected:
-        fail(f"unexpected files in the image: {unexpected[:20]}")
-    missing = sorted(p for p in [binary] + extra if p not in files)
-    if missing:
-        fail(f"missing from the image: {missing}")
+    only(files, [binary] + extra)
     for path, want in modes.items():
         m = files[path][0]
         if not m.isdir() or m.mode & 0o7777 != want:
