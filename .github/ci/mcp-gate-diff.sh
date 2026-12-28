@@ -30,10 +30,32 @@ export PYTHONDONTWRITEBYTECODE=1
 export TMPDIR="$RUNNER_TEMP/mcp-gate-diff-tmp"
 mkdir -p "$TMPDIR"
 
+CONSOLE="$RUNNER_TEMP/mcp-gate-diff-console.log"
+
+# The CI output (as the mcp-gate-rust job): no fixture secret, bearer
+# token, age identity or sign-in cookie in what a command printed. Only
+# line numbers are shown, never a matching line.
+no_markers() {
+  if grep -qE 'RDSECRET|eyJ|AGE-SECRET-KEY|_oauth2_proxy' "$CONSOLE"; then
+    echo "::error::secret markers in the mcp-gate-diff output, at lines:"
+    grep -nE 'RDSECRET|eyJ|AGE-SECRET-KEY|_oauth2_proxy' "$CONSOLE" | cut -d: -f1 | head -50
+    return 1
+  fi
+}
+
+# Runs "$@" with its output on the console and in $CONSOLE, then the scan;
+# the command's own failure wins.
+scanned() {
+  local rc=0
+  "$@" 2>&1 | tee "$CONSOLE" || rc=$?
+  no_markers || rc=1
+  return "$rc"
+}
+
 case "${1:-}" in
   images)
     echo "::group::harness self-test (fake gates)"
-    python3 -I tests/mcp_gate_diff/test_harness.py
+    scanned python3 -I tests/mcp_gate_diff/test_harness.py
     echo "::endgroup::"
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Go.Dockerfile -t "$GO_IMG" mcp-gate
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Dockerfile.rust -t "$RUST_IMG" mcp-gate
@@ -45,9 +67,9 @@ case "${1:-}" in
     docker load -i "$TAR"
     mkdir -p "$OUT"
     if [ "$group" = perf ]; then
-      python3 -I tests/mcp_gate_diff/perf.py --go "$GO_IMG" --rust "$RUST_IMG" --report "$OUT/perf.json"
+      scanned python3 -I tests/mcp_gate_diff/perf.py --go "$GO_IMG" --rust "$RUST_IMG" --report "$OUT/perf.json"
     else
-      python3 -I tests/mcp_gate_diff/run.py --mode container --go "$GO_IMG" --rust "$RUST_IMG" \
+      scanned python3 -I tests/mcp_gate_diff/run.py --mode container --go "$GO_IMG" --rust "$RUST_IMG" \
         --group "$group" --seed "$MCP_GATE_DIFF_SEED" \
         --report "$OUT/report-$group.json" --export "$OUT/export-$group.json"
     fi
@@ -56,8 +78,14 @@ case "${1:-}" in
     dir="${2:?usage: mcp-gate-diff.sh merge <dir>}"
     mapfile -t reports < <(find "$dir" -name 'report-*.json' | sort)
     [ "${#reports[@]}" -gt 0 ] || { echo "::error::no mcp-gate-diff report found under $dir"; exit 1; }
+    # The perf leg's report is required: a missing one fails the merge.
+    perf="$(find "$dir" -name perf.json | sort | head -n 1)"
+    # Every group's export merged into one (written only on a pass).
+    exports=()
+    while IFS= read -r f; do exports+=(--export-file "$f"); done < <(find "$dir" -name 'export-*.json' | sort)
     mkdir -p "$OUT"
-    python3 -I tests/mcp_gate_diff/run.py --merge --report "$OUT/report.json" "${reports[@]}"
+    python3 -I tests/mcp_gate_diff/run.py --merge --report "$OUT/report.json" --perf "${perf:-$dir/perf.json}" \
+      --export "$OUT/export.json" "${exports[@]}" "${reports[@]}"
     ;;
   *)
     echo "usage: mcp-gate-diff.sh images | run <group> | merge <dir>" >&2
