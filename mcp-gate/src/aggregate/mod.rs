@@ -50,6 +50,7 @@ use gocompat::json::Value;
 use crate::authz::Admitted;
 use crate::bridge::identity::{lookup_url, Clock, SnapshotSource};
 use crate::bridge::{sub_ns, Bridge, Event};
+use crate::canon;
 use crate::config::{self, Res, Snapshot, FIXED_MAX_REQUEST_BYTES, KIND_AGGREGATE};
 use crate::limits::Limits;
 use crate::mcpsdk::auth::{self, TokenInfo, VerifyError};
@@ -382,7 +383,17 @@ impl Aggregate {
         (self.0.cfg.snapshot)()
     }
 
-    pub(crate) fn emit(&self, e: Event) {
+    /// `emit`. Every aggregate event Go emits has `Args` nil or the call's
+    /// canonical arguments (aggregate.go: `refused`, the `deny:unknown`
+    /// line, admit's / the rate limit's / people's `deny:bad_arguments`
+    /// pass nil), never raw bytes that fail to canonicalise. gate.go's
+    /// `digestFor` hashes a nil `Args` as `canon.Arguments(nil)` = `{}`,
+    /// so an aggregate event without arguments carries `{}` here (Task 22
+    /// round 5, CI 52241503506: `args_sha256` of a refused tools/call).
+    pub(crate) fn emit(&self, mut e: Event) {
+        if e.args.is_none() {
+            e.args = canon::arguments(b"").ok();
+        }
         if let Some(f) = &self.0.cfg.on_event {
             f(e);
         }

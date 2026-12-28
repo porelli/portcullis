@@ -72,6 +72,8 @@ use support::fake_companion::{any, text_result};
 use support::{eventually, res_mut, vector_file, Routes, GITEA_UP, GRAFANA_UP};
 
 const AGG_URL: &str = "https://mcp.example.com/mcp";
+/// sha256(`{}`): gate.go's digestFor of a tools/call event with nil Args.
+const NIL_ARGS_SHA256: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 const PEOPLE_URL: &str = "https://people.example.com/mcp";
 const GITEA_URL: &str = "https://gitea.example.com/mcp";
 const GRAFANA_URL: &str = "https://grafana.example.com/mcp";
@@ -1596,7 +1598,13 @@ async fn call_routing() {
             (e.decision.as_str(), e.resource.as_str(), e.tool.as_str()),
             ("deny:unknown", AGG_URL, name)
         );
+        // Task 22 round 5 (CI 52241503506): Go's event carries no Args, and
+        // gate.go's digestFor hashes nil as `{}`, never "".
+        assert_eq!(e.args_sha256(), NIL_ARGS_SHA256, "{name}");
     }
+    // The same with arguments: Go's line still hashes nil, not the call's.
+    assert!(refused(&call(&cs, "gitea__nope", Some(r#"{"x":1}"#)).await));
+    assert_eq!(h.last().args_sha256(), NIL_ARGS_SHA256);
     assert_eq!(gitea.requests(), n, "an unknown name reached gitea");
 }
 
