@@ -90,12 +90,29 @@ done
 # The root filesystem is read-only (ReadonlyRootfs, checked above), and
 # through the gate's own mounts (--volumes-from: the same read-only flags),
 # as its uid and groups, only /data takes a write: hub_data and the two
-# secrets refuse one (nothing is changed: an empty append, a probe file).
+# secrets refuse one (nothing is changed: an empty append, a probe file)
+# with "Read-only file system" (EROFS: the mount is :ro), not a permission
+# denial. The kernel checks permissions before the mount's read-only flag
+# on an existing file, so each secret is probed as its owner (who may
+# write it: 0640); a new file in hub_data's root gets EROFS first, as the
+# gate's uid. Only the probe's verdict and the path are printed, never sh's
+# message or a file's content.
+ro_probe() {  # <uid:gid> <path in the gate>
+  local out
+  if out="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+      --user "$1" --group-add 10001 --volumes-from "$CID" "$ALPINE" sh -c '(: >> "$1") 2>&1' sh "$2")"; then
+    echo "FAIL: $2 takes a write in the gate's mounts"; return 1
+  fi
+  case "$out" in
+    *"Read-only file system"*) echo "ok: $2 is mounted read-only" ;;
+    *) echo "FAIL: $2 refused a write, but not as a read-only mount"; return 1 ;;
+  esac
+}
+ro_probe 10005:10005 /hub-data/.rw-probe
+ro_probe "$(stat -c '%u:%g' secrets/mcp-gate/age.key)" /run/portcullis/mcp-gate/age.key
+ro_probe "$(stat -c '%u:%g' secrets/mcp-gate/hub-secret)" /run/portcullis/mcp-gate/hub-secret
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --user 10005:10005 --group-add 10001 --volumes-from "$CID" "$ALPINE" sh -c '
-  for p in /hub-data/.rw-probe /run/portcullis/mcp-gate/age.key /run/portcullis/mcp-gate/hub-secret; do
-    if (: >> "$p") 2>/dev/null; then echo "writable: $p"; fi
-  done
   { : > /data/.rw-probe && rm -f /data/.rw-probe; } 2>/dev/null || echo "not writable: /data"' > /tmp/gate-rw
 [ ! -s /tmp/gate-rw ] || { echo "FAIL: the gate's mounts: $(tr '\n' ' ' < /tmp/gate-rw)"; exit 1; }
 docker exec "$CID" mcp-gate healthcheck || { echo "FAIL: mcp-gate healthcheck in the container"; exit 1; }
