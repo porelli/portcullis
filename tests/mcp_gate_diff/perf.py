@@ -7,7 +7,7 @@ cgroup (memory.peak / memory.current, cpu.stat usage_usec). Stdlib only.
 
 Rows (each side, Go then Rust):
   idle            RSS 30 s after start
-  cheap           CPU per request (batches of 10, p50 / p99) for a
+  cheap           CPU per single request (p50 / p99) for a
                   metadata GET, a 401 without a token, a 403 by population
   verify_rs256 / verify_es256
                   an allowed tools/list (2026-07-28, stateless) through the
@@ -25,13 +25,16 @@ people; the fixtures are never regenerated).
 
 Floor (spec): Rust's peak RSS <= Go's in every row and < 800 MiB in the
 budget row; CPU per request <= 2x Go's (p99 too); first SSE event <= Go's
-+ 5 ms. A miss is reported (exit 1), never tuned around.
++ 5 ms. Every answer's status (and the events) must be Go's, and a row
+that failed on either side is a miss too. Both sides get compose's env
+(GOMEMLIMIT=900MiB). A miss is reported (exit 1), never tuned around.
 
   perf.py --go IMG --rust IMG --report FILE
 """
 
 import argparse
 import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -90,6 +93,13 @@ def pct(xs, q):
     return s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
 
 
+# docker-compose.yml's mcp-gate environment (I8), the two URLs aside (the
+# fakes'): both sides get it, so Go runs with its production GOMEMLIMIT.
+COMPOSE_ENV = {"MCP_GATE_LISTEN": ":8080", "MCP_GATE_HUB_DATA": "/hub-data", "MCP_GATE_DATA": "/data",
+               "MCP_GATE_AGE_KEY_FILE": "/run/portcullis/mcp-gate/age.key",
+               "MCP_GATE_HUB_SECRET_FILE": "/run/portcullis/mcp-gate/hub-secret", "GOMEMLIMIT": "900MiB"}
+
+
 class Side:
     def __init__(self, side, net, fakes, root, sc):
         self.tree = fixtures.Tree(root / side)
@@ -99,7 +109,8 @@ class Side:
         fakes.reset(sc, self.tree)
         jwks_url, hub_url = net.urls(fakes.jwks_port, fakes.hub_port)
         self.net = net
-        self.gate = net.start(side, self.tree, net.env(self.tree, jwks_url, hub_url, sc.env), ())
+        env = dict(COMPOSE_ENV, **(sc.env or {}))
+        self.gate = net.start(side, self.tree, net.env(self.tree, jwks_url, hub_url, env), ())
         if not self.gate.wait_line("listening on", 30):
             raise RuntimeError("%s: no listener" % side)
         self.cg = net.cgroup(self.gate)
@@ -115,14 +126,22 @@ class Side:
         self.net.cleanup(self.tree)
 
 
-def cpu_per_request(s, raw, n=200, batch=10):
+def status_key(a):
+    return a.status_line.split(" ")[1] if a.status_line else a.end
+
+
+def cpu_per_request(s, raw, n=200):
+    """CPU per single request (I8: the p99 is over requests, not batches),
+    and the answers' statuses, which must match Go's."""
     per = []
-    for _ in range(n // batch):
+    codes = {}
+    for _ in range(n):
         c0 = cpu_usec(s.cg)
-        for _ in range(batch):
-            s.req(raw)
-        per.append((cpu_usec(s.cg) - c0) / batch)
-    return {"p50_us": pct(per, 0.5), "p99_us": pct(per, 0.99)}
+        a = s.req(raw)
+        per.append(cpu_usec(s.cg) - c0)
+        k = status_key(a)
+        codes[k] = codes.get(k, 0) + 1
+    return {"p50_us": pct(per, 0.5), "p99_us": pct(per, 0.99), "codes": codes}
 
 
 def throughput(s, raw, conc, total=640):
@@ -137,7 +156,7 @@ def throughput(s, raw, conc, total=640):
                     return
                 left[0] -= 1
             a = s.req(raw)
-            k = a.status_line.split(" ")[1] if a.status_line else a.end
+            k = status_key(a)
             with lock:
                 codes[k] = codes.get(k, 0) + 1
     t0 = time.monotonic()
@@ -215,14 +234,23 @@ def row_budget(s, _):
         if a.status_line and " 503 " in a.status_line + " ":
             first_503.append(time.monotonic() - t0)
         return a
-    ts = [threading.Thread(target=one, args=("alice_gitea", i)) for i in range(6)]
+    seen = set()
+    lock = threading.Lock()
+
+    def worker(token, mid):
+        a = one(token, mid)
+        with lock:
+            seen.add(status_key(a))
+    ts = [threading.Thread(target=worker, args=("alice_gitea", i)) for i in range(6)]
     for user in ("bob", "carol", "dave", "root"):
-        ts += [threading.Thread(target=one, args=("%s_gitea" % user, 100 + i)) for i in range(6)]
+        ts += [threading.Thread(target=worker, args=("%s_gitea" % user, 100 + i)) for i in range(6)]
     for t in ts:
         t.start()
     for t in ts:
         t.join()
-    return {"peak": mem(s.cg, "memory.peak"),
+    # Which request meets the full budget is a race: the statuses that
+    # occur (not their counts) must be Go's.
+    return {"peak": mem(s.cg, "memory.peak"), "status_set": sorted(seen),
             "first_503_s": round(min(first_503), 3) if first_503 else None}
 
 
@@ -233,17 +261,30 @@ ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("a
 def floors(name, g, r):
     """The spec's floor on one row: a list of misses (text)."""
     miss = []
+    # I8: a row that failed to run on either side is a miss, never a pass.
+    for side, v in (("go", g), ("rust", r)):
+        if not v or "error" in v:
+            miss.append("%s: the %s side didn't run (%s)" % (name, side, (v or {}).get("error", "no result")))
+    if miss:
+        return miss
 
     def walk(gv, rv, path):
+        key = path[-1] if path else ""
+        where = "%s.%s" % (name, ".".join(path))
+        # The answers must be Go's: statuses, their counts, the events.
+        if key in ("codes", "status", "status_set", "events"):
+            if gv != rv:
+                miss.append("%s: Rust %s, Go %s" % (where, json.dumps(rv), json.dumps(gv)))
+            return
         if isinstance(gv, dict) and isinstance(rv, dict):
+            for k in sorted(set(gv) - set(rv)):
+                miss.append("%s.%s: Rust has no value" % (where, k))
             for k in gv:
                 if k in rv:
                     walk(gv[k], rv[k], path + [k])
             return
-        key = path[-1] if path else ""
         if not isinstance(gv, (int, float)) or not isinstance(rv, (int, float)) or isinstance(gv, bool):
             return
-        where = "%s.%s" % (name, ".".join(path))
         if key in ("rss", "peak") and rv > gv:
             miss.append("%s: Rust %d > Go %d bytes" % (where, rv, gv))
         if key in ("p50_us", "p99_us") and rv > 2 * gv:
@@ -290,6 +331,7 @@ def main(argv=None):
                   flush=True)
     finally:
         net.close()
+        shutil.rmtree(base, ignore_errors=True)  # each side's tree went through net.cleanup
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     for m in report["misses"]:
