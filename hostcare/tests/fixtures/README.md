@@ -48,7 +48,8 @@ Worth knowing when writing tests:
 - `rpm -q kernel-core` prints in install order, not version order.
 - `almalinux-9`'s `dnf-needs-restarting-r` exits 0 although newer packages are
   installed: its dnf4 doesn't count `kernel-core`. The other three dnf
-  directories exit 1.
+  directories exit 1, so test the exit-1 case with one of those (`fedora-44`,
+  `fedora-45`, `almalinux-10`).
 - Docker's `docker-ce-rootless-extras` is pending everywhere and is not a runtime
   package (contract §21.12), so it counts as an ordinary update.
 
@@ -90,6 +91,7 @@ written by `capture.sh` in the tool's documented output format:
 | `needrestart-b`, `needrestart-b-clean` (apt) | `needrestart -b` with a newer kernel and services to restart, and with nothing to do | needrestart's `README.batch.md` |
 | `systemctl-show-auto`, `-failed`, `-never` | `systemctl show -p Result,ExecMainExitTimestamp <automatic service>` | `systemctl(1)`, `systemd.service(5)` |
 | `systemctl-failed` | `systemctl --failed --plain --no-legend` | `systemctl(1)` |
+| `dnf-check-update-extra` (exit 100, `almalinux-9` only) | `dnf -q check-update` on a booted host: the obsoletes section and the running-kernel `Security:` lines, none of them one more pending update | dnf4's `check-update` output |
 | `timedatectl-show-synced`, `-unsynced` | `timedatectl show -p NTPSynchronized` | `timedatectl(1)` |
 | `chronyc-tracking`, `-unsynced`, `-no-daemon` (exit 1) | `chronyc -n tracking` | `chronyc(1)` |
 | `journalctl-k-p-err` | `journalctl -k -p err -o json` (one JSON object a line) | `journalctl(1)`, `systemd.journal-fields(7)` |

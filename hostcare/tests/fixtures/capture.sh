@@ -64,10 +64,10 @@ EOF
 Result=success
 ExecMainExitTimestamp=
 EOF
-  synth systemctl-failed <<EOF
-logrotate.service loaded failed failed Rotate log files
-$unit loaded failed failed Automatic package updates
-EOF
+  # The UNIT column is padded to the longest name, as systemctl prints it.
+  printf '%-*s loaded failed failed %s\n' \
+    "${#unit}" logrotate.service 'Rotate log files' \
+    "${#unit}" "$unit" 'Automatic package updates' | synth systemctl-failed
   synth timedatectl-show-synced <<'EOF'
 NTPSynchronized=yes
 EOF
@@ -353,7 +353,12 @@ dnf_capture() {
   dnf_install "${extra[@]}" --setopt=installonly_limit=0 --setopt=tsflags=noscripts install "${want[@]}"
 
   # 5. The captures, with the repositories a host has (the archive was for kernels).
-  rm -f /etc/yum.repos.d/fedora-updates-archive.repo
+  # (Fedora 45 keeps its repository files under /usr/share/dnf5/repos.d.)
+  rm -f /etc/yum.repos.d/fedora-updates-archive.repo /usr/share/dnf5/repos.d/fedora-updates-archive.repo
+  if grep -q '^updates-archive ' <<< "$(dnf -q repolist --enabled)"; then
+    echo "updates-archive is still enabled" >&2
+    exit 1
+  fi
   dnf -q makecache
   run dnf-check-update dnf -q check-update
   if [ "$ID" = fedora ]; then
@@ -367,6 +372,28 @@ dnf_capture() {
   # The running kernel is synthetic: the second newest installed one.
   rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -n 2 | head -n 1 | synth uname-r
   synthetic_common "$unit" "$timer"
+  if [ "$ID" != fedora ] && [ "$major" = 9 ]; then
+    dnf4_check_update_extra
+  fi
+}
+
+# dnf4_check_update_extra: what a booted host's `dnf -q check-update` adds after
+# the pending packages, neither of which is one more pending update: the
+# obsoletes section and the running-kernel notice.
+dnf4_check_update_extra() {
+  local newest running
+  newest="$(rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -n 1)"
+  running="$(cat /out/uname-r.txt)"
+  synth dnf-check-update-extra 100 <<EOF
+
+curl-minimal.aarch64                  7.76.1-44.el9_9.1         baseos
+expat.aarch64                         2.5.0-9.el9_9.11          baseos
+Obsoleting Packages
+grub2-tools.aarch64                   1:2.06-118.el9_9          baseos
+    grub2-tools.aarch64               1:2.06-92.el9             @baseos
+Security: kernel-core-$newest is an installed security update
+Security: kernel-core-$running is the currently running version
+EOF
 }
 
 # --- on the host -------------------------------------------------------------
@@ -389,7 +416,7 @@ main() {
     if ! {
       echo 'set -euo pipefail'
       declare -f run synth synthetic_common needrestart_synthetic \
-        apt_install kernel_versions apt_capture dnf_install kernel_evrs dnf_capture
+        apt_install kernel_versions apt_capture dnf_install kernel_evrs dnf4_check_update_extra dnf_capture
       echo "$entry < /dev/null"
     } | docker run --rm -i -v "$out/$d:/out" "$image" bash -s > "$out/$d.log" 2>&1; then
       echo "$d: FAILED, see $out/$d.log" >&2
