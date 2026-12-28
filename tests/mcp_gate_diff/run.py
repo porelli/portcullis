@@ -433,6 +433,7 @@ def compare_scenario(sc, recs, pins):
             out.append({"step": st.name, "outcome": "harness-error", "detail": "a side ran fewer steps"})
     phases.append(("<end>", recs["go"]["end"], recs["rust"]["end"], None))
     cascade = compare.PinCascade()
+    sigterm = compare.SigtermCancels()
     for name, g, r, st in phases:
         gn, rn = norm("go", g), norm("rust", r)
         if st is not None and st.stream:
@@ -448,6 +449,11 @@ def compare_scenario(sc, recs, pins):
             spec["input"] = v.encode() if isinstance(v, str) else None
         # Round 5: what an earlier accepted pin left behind (PinCascade).
         vg, vr = cascade.view(gn, rn)
+        # Round 5, ruling B1: Go's SIGTERM cancels (SigtermCancels).
+        if name == "<end>":
+            vg = sigterm.view(vg)
+        else:
+            sigterm.record(vg)
         outcome, detail = compare.classify(spec, vg, vr, pins)
         cascade.record(outcome, vg, vr)
         e = {"step": name, "outcome": outcome, "detail": detail,

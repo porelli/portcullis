@@ -695,6 +695,67 @@ def _sid_of(b):
     return sid[0] if sid else ""
 
 
+def _answered(n):
+    """The step's downstream answer carried a JSON-RPC response (a result
+    or an error for a request, not a request of its own)."""
+    texts = list(n.get("_events") or []) or [n.get("body") or ""]
+    for t in texts:
+        try:
+            v = json.loads(t)
+        except (ValueError, TypeError):
+            continue
+        for m in v if isinstance(v, list) else [v]:
+            if isinstance(m, dict) and "method" not in m and ("result" in m or "error" in m):
+                return True
+    return False
+
+
+class SigtermCancels:
+    """Round 5 (CI 52241503506: companion_tool_unknown_id <end>), the
+    controller's ruling B1: at SIGTERM Go's deferred g.Close() closes the
+    downstream sessions, which cancels a call still in flight upstream,
+    and go-sdk tells the companion (`notifications/cancelled`). Rust sends
+    nothing upstream once SIGTERM arrived: PORTING Deny-side C2 / I-B (a)
+    ("a claimless request (… `notifications/cancelled` …) is refused"),
+    pinned by tests/shutdown.rs `sigterm_notification_never_sent`.
+    In the <end> phase only (view), Go's POSTs whose JSON-RPC method is
+    notifications/cancelled, with no id, whose params.requestId names a
+    tools/call Go forwarded earlier (record) in the same upstream session
+    in a step whose answer never came, are dropped from Go's side.
+    Everything else in <end> stays exact: a cancel of an answered call or
+    of another session's, and anything Rust sends, still differ."""
+
+    def __init__(self):
+        self.pending = set()  # (session, id) of unanswered forwarded calls
+        self.answered = set()
+
+    def record(self, g):
+        ok = _answered(g)
+        for b in g.get("backend", []):
+            rid = _rpc_id(b)
+            if rid and _json_method(b) == "tools/call":
+                (self.answered if ok else self.pending).add((_session_of(b), rid[0]))
+
+    def _dropped(self, b):
+        if b["method"] != "POST":
+            return False
+        try:
+            v = json.loads(b["body"])
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(v, dict) or v.get("method") != "notifications/cancelled" or "id" in v:
+            return False
+        p = v.get("params")
+        rid = p.get("requestId") if isinstance(p, dict) else None
+        if isinstance(rid, bool) or not isinstance(rid, int):
+            return False
+        k = (_session_of(b), rid)
+        return k in self.pending and k not in self.answered
+
+    def view(self, g):
+        return dict(g, backend=[b for b in g.get("backend", []) if not self._dropped(b)])
+
+
 class PinCascade:
     """Round 5 (CI 52241503506: companion_pagination_r8 c_empty_cursor,
     companion_r8_replayed <end>): an accepted pin where Go forwards what

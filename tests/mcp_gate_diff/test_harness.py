@@ -642,6 +642,43 @@ class Units(unittest.TestCase):
         g, r = c2.view(self.side(backend=[rq(7)]), self.side(backend=[rq(6)]))
         self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
 
+    def test_sigterm_cancels(self):
+        """Round 5, ruling B1 (C2 / I-B (a)): at <end> Go's
+        notifications/cancelled for an unanswered forwarded tools/call of
+        the same upstream session is dropped; nothing else."""
+        def rq(mid, method="tools/call", target="gitea/gitea", sid=None):
+            h = [["Mcp-Session-Id", sid]] if sid else []
+            return {"target": target, "method": "POST", "path": "/mcp", "headers": h,
+                    "body": '{"jsonrpc":"2.0","id":%d,"method":"%s","params":{}}' % (mid, method)}
+
+        def cancel(rid, target="gitea/gitea", sid=None):
+            h = [["Mcp-Session-Id", sid]] if sid else []
+            return {"target": target, "method": "POST", "path": "/mcp", "headers": h,
+                    "body": '{"jsonrpc":"2.0","method":"notifications/cancelled",'
+                            '"params":{"reason":"context canceled","requestId":%d}}' % rid}
+        unanswered = self.side(body=": keepalive\n\n", backend=[rq(3), rq(4, "subscriptions/listen")])
+        answered = self.side(backend=[rq(5)])
+
+        def end(go_backend, rust_backend=()):
+            s = compare.SigtermCancels()
+            s.record(unanswered)
+            s.record(answered)
+            g = s.view(self.side(access=(), backend=go_backend))
+            return compare.classify({}, g, self.side(access=(), backend=list(rust_backend)), {})[0]
+        self.assertEqual(end([cancel(3)]), "equal")
+        for why, gb in {
+            "a cancel of an answered call": [cancel(5)],
+            "a cancel of the listen (not a tools/call)": [cancel(4)],
+            "a cancel in another session": [cancel(3, target="grafana/grafana")],
+            "another Go-only request": [cancel(3), rq(9)],
+        }.items():
+            self.assertNotEqual(end(gb), "equal", why)
+        # What Rust sends is never dropped.
+        self.assertEqual(end([], [cancel(3)]), "allow-side")
+        # Outside <end> (no view): compared as it is.
+        g = self.side(access=(), backend=[cancel(3)])
+        self.assertNotEqual(compare.classify({}, g, self.side(access=()), {})[0], "equal")
+
     def test_log_port_paging(self):
         """Round 5 (CI 52241503506, logport_paging): the served lines'
         time by position and duration_ms by class, the cursor's log-file
