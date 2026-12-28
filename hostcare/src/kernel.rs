@@ -19,8 +19,9 @@
 //! ruling C1), at least two kernel variants each (fixtures in
 //! `tests/fixtures/kernel/`), each bound to the priority the kernel logs
 //! it at, kernel facility only, and hardened against the text a process
-//! controls (its comm, a file name, a cgroup name; see the classifying
-//! section). A line no pattern knows is ignored, whatever
+//! controls (its comm, a file name, a cgroup name, a netfilter log
+//! prefix; see the classifying section, with its residuals). OOM container
+//! ids come only from this host's engine's own cgroup shape ([`Engine`]). A line no pattern knows is ignored, whatever
 //! its priority. The OOM summary (`oom-kill:…task_memcg=…`) gives the
 //! container id; its "Killed process" line follows it and they count as
 //! one kill ([`merge`]).
@@ -93,8 +94,10 @@ pub struct Event {
     pub subsystem: Option<String>,
     /// `_KERNEL_DEVICE` (dev_printk lines only), when present.
     pub device: Option<String>,
-    /// `MESSAGE` (a byte array decoded lossily).
-    pub message: String,
+    /// `MESSAGE`'s bytes (a string's, or a byte array's as journald
+    /// writes a non-UTF-8 one). Classified as bytes; decoded (lossily)
+    /// only for the sample.
+    pub message: Vec<u8>,
 }
 
 /// Where the last read stopped (kept in the state, §21.8).
@@ -284,8 +287,8 @@ fn journal(sys: &dyn Sys, position: &str) -> Result<(Vec<u8>, bool), KernelError
     let out = sys.run(&cmd).map_err(KernelError::Exec)?;
     // Stopped at the cap (journalctl then dies of the signal or of EPIPE):
     // a partial success, read up to its last whole line.
-    if out.success() || out.truncated {
-        Ok((out.stdout, out.truncated))
+    if out.success() || out.stdout_truncated {
+        Ok((out.stdout, out.stdout_truncated))
     } else {
         Err(KernelError::Failed(out.status))
     }
@@ -371,7 +374,7 @@ fn parse_output(
 
 /// A parsed line: cursor, time, message, and the other fields in an
 /// [`Event`] whose cursor, time and message are empty.
-type Entry = (String, u64, Option<String>, Event);
+type Entry = (String, u64, Option<Vec<u8>>, Event);
 
 /// One line: a journal object with a cursor of ours and a time, else
 /// `None`. `MESSAGE` is a string or a byte array (anything else: none).
@@ -399,15 +402,14 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
         facility: small("SYSLOG_FACILITY", 23),
         subsystem: text("_KERNEL_SUBSYSTEM"),
         device: text("_KERNEL_DEVICE"),
-        message: String::new(),
+        message: Vec::new(),
     };
     let message = match o.get("MESSAGE") {
-        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::String(s)) => Some(s.clone().into_bytes()),
         Some(Value::Array(a)) => a
             .iter()
             .map(|x| x.as_u64().and_then(|n| u8::try_from(n).ok()))
-            .collect::<Option<Vec<u8>>>()
-            .map(|b| String::from_utf8_lossy(&b).into_owned()),
+            .collect::<Option<Vec<u8>>>(),
         _ => None,
     };
     Some((cursor.to_owned(), us, message, ev))
@@ -430,7 +432,22 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
 //    `nvme`; the others are plain printk and carry none;
 // 4. no `.*` before a fixed prefix of more than 16 bytes, so a comm can't
 //    reach any later text; the OOM summary's markers must each be there
-//    once and its memcg must be one of the engines' exact paths.
+//    once;
+// 5. a netfilter log line (`IN=… OUT=` anywhere: its rule's prefix is free
+//    text at any level, facility 0) is never classified;
+// 6. a container id only from this host's configured engine's exact memcg
+//    path, the rootless one bound to the operator's uid ([`Engine`], ruling
+//    C20);
+// 7. the raw MESSAGE bytes are classified (`(?s-u)`: `.` takes any byte, a
+//    newline too); lossy decoding is for the sample only.
+//
+// Residuals: a holder of CAP_NET_ADMIN in the host network namespace (or
+// any, with `net.netfilter.nf_log_all_netns=1`) writes kernel lines with a
+// chosen prefix; they always carry `IN=… OUT=` (rule 5), so the remaining
+// cost is noise, not a forged category. Another kernel source that prints
+// user text at a line's start would need its own rule. The rootless
+// operator's own processes can name any id in their own tree (they are the
+// operator); the Hub maps ids to its instances.
 
 /// How a pattern names its subject.
 #[derive(Clone, Copy)]
@@ -515,11 +532,12 @@ const PATTERNS: &[Spec] = {
         ),
         // drivers/nvme/host/pci.c nvme_timeout(): dev_warn(dev->ctrl.device,
         // "I/O %d QID %d timeout, aborting") (6.1), later "I/O tag %d (%04x)
-        // opcode %#x (%s) QID %d timeout, …". dev_printk: _KERNEL_SUBSYSTEM
+        // opcode %#x (%s) QID %d timeout, …" (`%#x` of 0 is "0": Flush).
+        // dev_printk: _KERNEL_SUBSYSTEM
         // = the nvme class.
         (
             IoError,
-            r"^nvme (nvme[0-9]+): I/O (?:tag [0-9]+ \([0-9a-f]{4}\) opcode 0x[0-9a-f]+ \([A-Za-z ]+\) |[0-9]+ )QID [0-9]+ timeout, ",
+            r"^nvme (nvme[0-9]+): I/O (?:tag [0-9]+ \([0-9a-f]{4}\) opcode (?:0|0x[0-9a-f]+) \([A-Za-z ]+\) |[0-9]+ )QID [0-9]+ timeout, ",
             Name::Group,
             4,
             Some("nvme"),
@@ -573,10 +591,12 @@ const PATTERNS: &[Spec] = {
             None,
         ),
         // fs/xfs/xfs_fsops.c xfs_do_force_shutdown(): xfs_alert_tag(mp, tag,
-        // "%s (0x%x) detected at %pS (%s:%d).  Shutting down filesystem.").
+        // "%s (0x%x) detected at %pS (%s:%d).  Shutting down filesystem."),
+        // `why` from its fixed list; "Error" / "error" both accepted (the
+        // strings' case has changed between releases).
         (
             FsReadonly,
-            r"^XFS \(([^ )]+)\): (?:Log I/O Error|Metadata I/O Error|I/O Error|Corruption of in-memory data|Corruption of on-disk metadata|Metadata corruption detected) \(0x[0-9a-f]+\) detected at [!-~]+(?: \[[a-z0-9_]+\])? \([!-~]+:[0-9]+\)\.  Shutting down filesystem\.$",
+            r"^XFS \(([^ )]+)\): (?:Log I/O [Ee]rror|Metadata I/O [Ee]rror|I/O [Ee]rror|Corruption of in-memory data|Corruption of on-disk metadata|Metadata corruption detected|Block device removal) \(0x[0-9a-f]+\) detected at [!-~]+(?: \[[a-z0-9_]+\])? \([!-~]+:[0-9]+\)\.  Shutting down filesystem\.$",
             Name::Group,
             1,
             None,
@@ -649,10 +669,12 @@ const PATTERNS: &[Spec] = {
         ),
         // drivers/edac/edac_mc.c edac_raw_mc_handle_error(): edac_mc_printk(
         // mci, KERN_WARNING, "%d CE %s%son %s (…)") and KERN_EMERG for UE;
-        // edac_mc_printk is printk(level "EDAC MC%d: " …) (edac_mc.h).
+        // edac_mc_printk is printk(level "EDAC MC%d: " …) (edac_mc.h). The
+        // message may be empty ("1 CE on …"), the label may hold spaces
+        // ("DIMM A1").
         (
             MachineCheck,
-            r"^EDAC (MC[0-9]+): [0-9]+ (?:CE|UE) [A-Za-z][^\[]* on [!-~]+ \(.*\)$",
+            r"^EDAC (MC[0-9]+): [0-9]+ (?:CE|UE) (?:[A-Za-z][^\[\n]* )?on [^\n(\[]+ \([^\n]*\)$",
             Name::Lower,
             4,
             None,
@@ -674,28 +696,73 @@ const PATTERNS: &[Spec] = {
 /// the process's own text.
 const COMM_LED: &str = r"^(?:traps: )?.{1,16}\[[0-9]+\]:? ";
 
+/// netfilter's log targets (net/netfilter/nf_log_syslog.c for ip / ip6 /
+/// arp / netdev / bridge, net/bridge/netfilter/ebt_log.c) print the
+/// rule's prefix (≤ 127 bytes, any level, facility 0) then always
+/// `IN=%s OUT=%s `: such a line is never one of ours.
+const NF_LOG: &str = r"IN=[^ ]* OUT=";
+
 struct Compiled {
     patterns: Vec<Pattern>,
     comm_led: Regex,
-    memcg: Vec<Regex>,
+    nf_log: Regex,
+    docker: Regex,
+    podman: Regex,
+    kubernetes: Regex,
+}
+
+/// Whose container ids this host's OOM lines may name (ruling C20): only
+/// the configured engine's own `task_memcg` shape, so an id never comes
+/// from a cgroup tree another user controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// No container ids (no engine, or rootless Podman without an
+    /// operator).
+    None,
+    /// Docker (systemd cgroup driver): `/system.slice/docker-<id>.scope`.
+    Docker,
+    /// Rootless Podman as the operator `uid`:
+    /// `/user.slice/user-<uid>.slice/user@<uid>.service/user.slice/libpod-<id>.scope[/container]`.
+    Podman {
+        /// `config.operator.uid`.
+        uid: u32,
+    },
+    /// Kubernetes (systemd driver): the kubepods `cri-containerd-` /
+    /// `crio-` scopes.
+    Kubernetes,
+}
+
+impl Engine {
+    /// The engine of a §21.2 config: its `runtime`, Podman bound to the
+    /// operator's uid (none without an operator).
+    #[must_use]
+    pub fn from_config(c: &docs::Config) -> Engine {
+        match c.runtime {
+            docs::Runtime::Docker => Engine::Docker,
+            docs::Runtime::Podman => c
+                .operator
+                .as_ref()
+                .map_or(Engine::None, |o| Engine::Podman { uid: o.uid }),
+            docs::Runtime::Kubernetes => Engine::Kubernetes,
+        }
+    }
 }
 
 /// The engines' exact `task_memcg` paths (systemd cgroup driver), capture
-/// 1 the id (the rootless one: 1 and 2 the user, 3 the id). Nothing nested,
+/// 1 the id (rootless Podman: 1 and 2 the user, 3 the id). Nothing nested,
 /// no other parent.
-const MEMCG: &[&str] = &[
-    r"^/system\.slice/docker-([0-9a-f]{64})\.scope$",
-    r"^/machine\.slice/libpod-([0-9a-f]{64})\.scope(?:/container)?$",
-    r"^/kubepods\.slice/(?:kubepods-(?:burstable|besteffort)\.slice/)?kubepods-(?:(?:burstable|besteffort)-)?pod[0-9a-f_]{36}\.slice/(?:cri-containerd|crio)-([0-9a-f]{64})\.scope$",
-    r"^/user\.slice/user-([0-9]+)\.slice/user@([0-9]+)\.service/user\.slice/libpod-([0-9a-f]{64})\.scope(?:/container)?$",
-];
+const MEMCG_DOCKER: &str = r"^/system\.slice/docker-([0-9a-f]{64})\.scope$";
+const MEMCG_PODMAN: &str = r"^/user\.slice/user-([0-9]+)\.slice/user@([0-9]+)\.service/user\.slice/libpod-([0-9a-f]{64})\.scope(?:/container)?$";
+const MEMCG_KUBERNETES: &str = r"^/kubepods\.slice/(?:kubepods-(?:burstable|besteffort)\.slice/)?kubepods-(?:(?:burstable|besteffort)-)?pod[0-9a-f_]{36}\.slice/(?:cri-containerd|crio)-([0-9a-f]{64})\.scope$";
 
 /// The compiled patterns; `None` if one doesn't compile (a test holds
 /// that they do), which classifies nothing.
 fn compiled() -> Option<&'static Compiled> {
     static P: OnceLock<Option<Compiled>> = OnceLock::new();
     P.get_or_init(|| {
-        let re = |s: &str| Regex::new(&format!("(?-u){s}")).ok();
+        // Bytes, no Unicode classes (C1), `.` matches a newline too (a
+        // comm may hold one).
+        let re = |s: &str| Regex::new(&format!("(?s-u){s}")).ok();
         let patterns = PATTERNS
             .iter()
             .map(|(category, s, name, max_priority, subsystem)| {
@@ -708,11 +775,13 @@ fn compiled() -> Option<&'static Compiled> {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let memcg = MEMCG.iter().map(|s| re(s)).collect::<Option<Vec<_>>>()?;
         Some(Compiled {
             patterns,
             comm_led: re(COMM_LED)?,
-            memcg,
+            nf_log: re(NF_LOG)?,
+            docker: re(MEMCG_DOCKER)?,
+            podman: re(MEMCG_PODMAN)?,
+            kubernetes: re(MEMCG_KUBERNETES)?,
         })
     })
     .as_ref()
@@ -757,26 +826,25 @@ fn text(m: Option<regex::bytes::Match<'_>>) -> Option<&str> {
     std::str::from_utf8(m?.as_bytes()).ok()
 }
 
-/// The container id of a `task_memcg`: one of [`MEMCG`]'s exact paths.
-/// hostcare never asks an engine.
-fn container_of(c: &Compiled, memcg: &[u8]) -> Option<ContainerId> {
-    for re in &c.memcg {
-        let Some(caps) = re.captures(memcg) else {
-            continue;
-        };
-        let id = if caps.len() == 4 {
-            // The rootless path: user-<uid>.slice and user@<uid>.service
-            // name the same user.
-            if text(caps.get(1))? != text(caps.get(2))? {
+/// The container id of a `task_memcg`: the configured engine's exact path
+/// only (ruling C20). hostcare never asks an engine.
+fn container_of(c: &Compiled, engine: Engine, memcg: &[u8]) -> Option<ContainerId> {
+    let id = match engine {
+        Engine::None => return None,
+        Engine::Docker => text(c.docker.captures(memcg)?.get(1))?,
+        Engine::Kubernetes => text(c.kubernetes.captures(memcg)?.get(1))?,
+        Engine::Podman { uid } => {
+            let caps = c.podman.captures(memcg)?;
+            // Both the slice and the user manager are the operator's (as
+            // written: no leading zeros).
+            let uid = uid.to_string();
+            if text(caps.get(1))? != uid || text(caps.get(2))? != uid {
                 return None;
             }
             text(caps.get(3))?
-        } else {
-            text(caps.get(1))?
-        };
-        return ContainerId::new(id);
-    }
-    None
+        }
+    };
+    ContainerId::new(id)
 }
 
 /// The OOM lines' pid: a summary's or a "Killed process" line's.
@@ -797,14 +865,18 @@ fn pid(b: Option<regex::bytes::Match<'_>>) -> Option<u64> {
     std::str::from_utf8(b?.as_bytes()).ok()?.parse().ok()
 }
 
-fn classify_hit(ev: &Event) -> Option<Hit> {
+fn classify_hit(ev: &Event, engine: Engine) -> Option<Hit> {
     let c = compiled()?;
     // Kernel entries only (facility 0), with a priority.
     if ev.facility != Some(0) {
         return None;
     }
     let priority = ev.priority?;
-    let bytes = ev.message.as_bytes();
+    let bytes = ev.message.as_slice();
+    // A netfilter log line, whatever its prefix says.
+    if c.nf_log.is_match(bytes) {
+        return None;
+    }
     let comm_led = c.comm_led.is_match(bytes);
     for p in &c.patterns {
         if comm_led && p.category != KernelCategory::Segfault {
@@ -839,7 +911,7 @@ fn classify_hit(ev: &Event) -> Option<Hit> {
             Name::Fixed(s) => (Subject::from_bytes(s.as_bytes()), None, None),
             Name::OomSummary => (
                 Subject::from_bytes(one()?),
-                oom_memcg(bytes).and_then(|m| container_of(c, m)),
+                oom_memcg(bytes).and_then(|m| container_of(c, engine, m)),
                 Some(OomLine::Summary(pid(caps.get(2))?)),
             ),
             Name::OomKilled => (
@@ -864,10 +936,15 @@ fn classify_hit(ev: &Event) -> Option<Hit> {
 /// A kernel entry's category, subject and (OOM kills) container id, or
 /// `None` for an entry no pattern knows: the message's shape, the
 /// priority the kernel logs that line with, `SYSLOG_FACILITY` 0 and, for
-/// the nvme controller lines, `_KERNEL_SUBSYSTEM` `nvme`.
+/// the nvme controller lines, `_KERNEL_SUBSYSTEM` `nvme`; never a
+/// netfilter log line. The container id only from `engine`'s own cgroup
+/// shape.
 #[must_use]
-pub fn classify(ev: &Event) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
-    classify_hit(ev).map(|h| (h.category, h.subject, h.container))
+pub fn classify(
+    ev: &Event,
+    engine: Engine,
+) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
+    classify_hit(ev, engine).map(|h| (h.category, h.subject, h.container))
 }
 
 // ---- merging ---------------------------------------------------------------------
@@ -876,10 +953,10 @@ fn seconds(us: u64) -> i64 {
     i64::try_from(us.checked_div(1_000_000).unwrap_or(0)).unwrap_or(i64::MAX)
 }
 
-fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &str) {
+fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &[u8]) {
     let container = hit.container.as_ref().map(|c| c.as_str().to_owned());
     let id = group_id(hit.category, hit.subject.as_str(), container.as_deref());
-    let sample = docs::redact_sample(message);
+    let sample = docs::redact_sample(&String::from_utf8_lossy(message));
     let g = match groups.iter_mut().find(|g| g.id == id) {
         Some(g) => {
             g.count = g.count.saturating_add(1);
@@ -928,7 +1005,8 @@ fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &str) {
 /// summary's container id, then the 30-day expiry, then the state cap
 /// ([`STATE_CAP`], newest `last_at` kept). `groups` ends sorted newest
 /// first. A group that breaks the bounds (a damaged state) is dropped.
-pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
+/// Container ids only from `engine`'s own cgroup shape ([`Engine`]).
+pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp, engine: Engine) {
     let cutoff = now.as_second().saturating_sub(KEEP_SECONDS);
     // A time past `now` (a clock that went back) counts as `now`.
     let at = |e: &Event| seconds(e.realtime_us).min(now.as_second());
@@ -937,7 +1015,7 @@ pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
     sorted.sort_by_key(|e| e.realtime_us);
     let mut pending: Option<(u64, Hit, &Event)> = None;
     for e in sorted {
-        let Some(mut hit) = classify_hit(e) else {
+        let Some(mut hit) = classify_hit(e, engine) else {
             continue;
         };
         match hit.oom {
@@ -1039,6 +1117,22 @@ mod tests {
         parse_time(s).unwrap()
     }
 
+    /// The fixtures' rootless operator.
+    const PODMAN: Engine = Engine::Podman { uid: 1000 };
+
+    // The tests that don't care about the engine: a Docker host.
+    fn classify(ev: &Event) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
+        super::classify(ev, Engine::Docker)
+    }
+
+    fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
+        super::merge(groups, events, now, Engine::Docker);
+    }
+
+    fn text_of(e: &Event) -> String {
+        String::from_utf8_lossy(&e.message).into_owned()
+    }
+
     fn events(jsonl: &str) -> Vec<Event> {
         let (ev, _) = parse_output(jsonl.as_bytes(), false, None);
         ev
@@ -1058,7 +1152,7 @@ mod tests {
             facility: Some(0),
             subsystem: None,
             device: None,
-            message: msg.to_owned(),
+            message: msg.as_bytes().to_vec(),
         }
     }
 
@@ -1069,15 +1163,15 @@ mod tests {
 
     type Want = Option<(KernelCategory, &'static str, Option<&'static str>)>;
 
-    fn check(file: &str, jsonl: &str, want: &[Want]) {
+    fn check(file: &str, jsonl: &str, engine: Engine, want: &[Want]) {
         let ev = events(jsonl);
         assert_eq!(ev.len(), want.len(), "{file}: line count");
         for (e, w) in ev.iter().zip(want) {
-            let got = classify(e);
+            let got = super::classify(e, engine);
             let got = got
                 .as_ref()
                 .map(|(c, s, id)| (*c, s.as_str(), id.as_ref().map(ContainerId::as_str)));
-            assert_eq!(got, *w, "{file}: {}", e.message);
+            assert_eq!(got, *w, "{file}: {}", text_of(e));
         }
     }
 
@@ -1086,6 +1180,7 @@ mod tests {
         check(
             "debian-12",
             DEBIAN_12,
+            Engine::Docker,
             &[
                 Some((IoError, "sda", None)),
                 Some((IoError, "nvme0", None)),
@@ -1100,6 +1195,7 @@ mod tests {
         check(
             "debian-13",
             DEBIAN_13,
+            Engine::Docker,
             &[
                 Some((IoError, "ata3.00", None)),
                 Some((IoError, "ata3.00", None)),
@@ -1112,6 +1208,7 @@ mod tests {
         check(
             "ubuntu-24.04",
             UBUNTU_2404,
+            Engine::Kubernetes,
             &[
                 Some((IoError, "nvme0n1", None)),
                 Some((FsReadonly, "nvme0n1p2", None)),
@@ -1124,6 +1221,7 @@ mod tests {
         check(
             "fedora-44",
             FEDORA_44,
+            PODMAN,
             &[
                 Some((IoError, "dm-0", None)),
                 Some((IoError, "sdc", None)),
@@ -1137,6 +1235,9 @@ mod tests {
                 Some((Segfault, "php-fpm", None)),
                 Some((MachineCheck, "apei", None)),
                 Some((MachineCheck, "mc1", None)),
+                Some((IoError, "nvme1", None)),
+                Some((MachineCheck, "mc0", None)),
+                Some((FsReadonly, "dm-3", None)),
             ],
         );
         // The brief's older forms (5.x kernels) still match.
@@ -1168,10 +1269,9 @@ mod tests {
     fn oom_container_id_docker_and_podman() {
         let now = t("2026-04-30T00:00:00Z");
         let mut groups = Vec::new();
-        let mut ev = events(DEBIAN_12);
-        ev.extend(events(FEDORA_44));
-        ev.extend(events(DEBIAN_13));
-        merge(&mut groups, &ev, now);
+        super::merge(&mut groups, &events(DEBIAN_12), now, Engine::Docker);
+        super::merge(&mut groups, &events(FEDORA_44), now, PODMAN);
+        super::merge(&mut groups, &events(DEBIAN_13), now, Engine::Docker);
         let ooms: Vec<&Group> = groups.iter().filter(|g| g.category == OomKill).collect();
         // The summary and its "Killed process" line are one kill.
         assert_eq!(ooms.len(), 3, "{ooms:#?}");
@@ -1191,58 +1291,8 @@ mod tests {
             group_id(OomKill, "postgres", Some(vec_id)),
             "8119dd37facbddcb"
         );
-
-        // Each engine's scope shape, and nothing else.
-        let memcg = |m: &str| {
-            classify(&line(6, &format!(
-                "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg={m},task_memcg={m},task=app,pid=7,uid=0"
-            )))
-            .and_then(|c| c.2)
-            .map(|c| c.as_str().to_owned())
-        };
-        let id = "ab".repeat(32);
-        let pod = "kubepods-burstable-pod0e1f2a3b_4c5d_6e7f_8091_a2b3c4d5e6f7.slice";
-        for m in [
-            format!("/system.slice/docker-{id}.scope"),
-            format!("/machine.slice/libpod-{id}.scope"),
-            format!("/machine.slice/libpod-{id}.scope/container"),
-            format!("/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-{id}.scope"),
-            format!("/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-{id}.scope/container"),
-            format!("/kubepods.slice/kubepods-burstable.slice/{pod}/cri-containerd-{id}.scope"),
-            format!("/kubepods.slice/kubepods-burstable.slice/{pod}/crio-{id}.scope"),
-            format!("/kubepods.slice/kubepods-pod0e1f2a3b_4c5d_6e7f_8091_a2b3c4d5e6f7.slice/crio-{id}.scope"),
-        ] {
-            assert_eq!(memcg(&m).as_deref(), Some(id.as_str()), "{m}");
-        }
-        // Only those exact paths: no other parent, nothing nested, the
-        // rootless path's two uids equal, a leading slash.
-        for m in [
-            format!("/system.slice/libpod-{id}.scope"),
-            format!("system.slice/docker-{id}.scope"),
-            format!("docker-{id}.scope"),
-            format!("/user.slice/user-1000.slice/user@1000.service/app.slice/docker-{id}.scope"),
-            format!(
-                "/system.slice/docker-{}.scope/docker-{id}.scope",
-                "cd".repeat(32)
-            ),
-            format!("/user.slice/user-1000.slice/user@1001.service/user.slice/libpod-{id}.scope"),
-            format!("/machine.slice/libpod-{id}.scope/container/x"),
-            format!("/machine.slice/libpod-conmon-{id}.scope"),
-        ] {
-            assert_eq!(memcg(&m), None, "{m}");
-        }
-        assert_eq!(memcg("/system.slice/tomcat10.service"), None);
-        assert_eq!(
-            memcg(&format!("/system.slice/docker-{}.scope", &id[..62])),
-            None
-        );
-        assert_eq!(
-            memcg(&format!("/system.slice/docker-{}.scope", id.to_uppercase())),
-            None
-        );
-        assert_eq!(memcg(&format!("/system.slice/lxc-{id}.scope")), None);
-        assert_eq!(memcg(&format!("/system.slice/docker-{id}.scopex")), None);
         // A Killed line whose pid doesn't match the summary isn't paired.
+        let id = "ab".repeat(32);
         let mut g = Vec::new();
         let a = t("2026-04-29T00:00:00Z");
         merge(
@@ -1256,12 +1306,211 @@ mod tests {
         assert_eq!(g.len(), 2);
     }
 
+    /// The container id an OOM summary with this `task_memcg` gets on a
+    /// host running `engine`.
+    fn memcg_id(engine: Engine, m: &str) -> Option<String> {
+        let ev = line(6, &format!(
+            "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg={m},task_memcg={m},task=app,pid=7,uid=0"
+        ));
+        // (A memcg without its leading '/' isn't a summary at all.)
+        let (cat, _, id) = super::classify(&ev, engine)?;
+        assert_eq!(cat, OomKill, "{m}");
+        id.map(|c| c.as_str().to_owned())
+    }
+
+    #[test]
+    fn container_id_only_from_this_hosts_engine() {
+        let id = "ab".repeat(32);
+        let pod = "kubepods-burstable-pod0e1f2a3b_4c5d_6e7f_8091_a2b3c4d5e6f7.slice";
+        let docker = format!("/system.slice/docker-{id}.scope");
+        let rootless = |u1: u32, u2: u32, tail: &str| {
+            format!(
+                "/user.slice/user-{u1}.slice/user@{u2}.service/user.slice/libpod-{id}.scope{tail}"
+            )
+        };
+        let rootful = format!("/machine.slice/libpod-{id}.scope");
+        let cri =
+            format!("/kubepods.slice/kubepods-burstable.slice/{pod}/cri-containerd-{id}.scope");
+        let crio = format!("/kubepods.slice/kubepods-burstable.slice/{pod}/crio-{id}.scope");
+        let crio_guaranteed = format!(
+            "/kubepods.slice/kubepods-pod0e1f2a3b_4c5d_6e7f_8091_a2b3c4d5e6f7.slice/crio-{id}.scope"
+        );
+        let want = Some(id.clone());
+        // Each engine's own shape.
+        assert_eq!(memcg_id(Engine::Docker, &docker), want);
+        assert_eq!(memcg_id(PODMAN, &rootless(1000, 1000, "")), want);
+        assert_eq!(memcg_id(PODMAN, &rootless(1000, 1000, "/container")), want);
+        for m in [&cri, &crio, &crio_guaranteed] {
+            assert_eq!(memcg_id(Engine::Kubernetes, m), want, "{m}");
+        }
+        // Another user's slice, the uids unequal, the operator's uid in
+        // one position only, leading zeros: no id.
+        for m in [
+            rootless(1001, 1001, ""),
+            rootless(1000, 1001, ""),
+            rootless(1001, 1000, ""),
+            format!("/user.slice/user-01000.slice/user@01000.service/user.slice/libpod-{id}.scope"),
+        ] {
+            assert_eq!(memcg_id(PODMAN, &m), None, "{m}");
+        }
+        // Another engine's shape on this host: no id.
+        for m in [&rootless(1000, 1000, ""), &rootful, &cri, &crio] {
+            assert_eq!(memcg_id(Engine::Docker, m), None, "docker host {m}");
+        }
+        for m in [&docker, &rootful, &cri, &crio] {
+            assert_eq!(memcg_id(PODMAN, m), None, "podman host {m}");
+        }
+        for m in [&docker, &rootless(1000, 1000, ""), &rootful] {
+            assert_eq!(memcg_id(Engine::Kubernetes, m), None, "kubernetes host {m}");
+        }
+        for m in [&docker, &rootless(1000, 1000, ""), &cri] {
+            assert_eq!(memcg_id(Engine::None, m), None, "no engine {m}");
+        }
+        // Nothing nested, no other parent, a leading slash, the exact name.
+        for m in [
+            format!("system.slice/docker-{id}.scope"),
+            format!("docker-{id}.scope"),
+            format!("/user.slice/user-1000.slice/user@1000.service/app.slice/docker-{id}.scope"),
+            format!(
+                "/system.slice/docker-{}.scope/docker-{id}.scope",
+                "cd".repeat(32)
+            ),
+            format!("/system.slice/docker-{}.scope", &id[..62]),
+            format!("/system.slice/docker-{}.scope", id.to_uppercase()),
+            format!("/system.slice/docker-{id}.scopex"),
+            "/system.slice/tomcat10.service".to_owned(),
+        ] {
+            assert_eq!(memcg_id(Engine::Docker, &m), None, "{m}");
+        }
+        for m in [
+            rootless(1000, 1000, "/container/x"),
+            format!(
+                "/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-conmon-{id}.scope"
+            ),
+        ] {
+            assert_eq!(memcg_id(PODMAN, &m), None, "{m}");
+        }
+        // Merged on the wrong engine: the kill still counts, without an id.
+        let mut g = Vec::new();
+        super::merge(
+            &mut g,
+            &events(FEDORA_44),
+            t("2026-04-30T00:00:00Z"),
+            Engine::Docker,
+        );
+        let node = g.iter().find(|g| g.subject == "node").unwrap();
+        assert_eq!((node.count, node.container_id.as_deref()), (1, None));
+    }
+
+    #[test]
+    fn engine_from_config() {
+        let mut c = docs::Config {
+            v: docs::V1,
+            carrier: docs::Carrier::Primary,
+            server: "primary".to_owned(),
+            holds_core: true,
+            in_dir: "/in".to_owned(),
+            out_dir: "/out".to_owned(),
+            textfile_dir: None,
+            writer_uid: 10001,
+            operator: Some(docs::Operator {
+                user: "op".to_owned(),
+                uid: 1234,
+                gid: 1234,
+                home: "/home/op".to_owned(),
+                runtime_dir: None,
+            }),
+            checkout: None,
+            lock_file: None,
+            runtime: docs::Runtime::Podman,
+        };
+        assert_eq!(Engine::from_config(&c), Engine::Podman { uid: 1234 });
+        c.runtime = docs::Runtime::Docker;
+        assert_eq!(Engine::from_config(&c), Engine::Docker);
+        c.runtime = docs::Runtime::Kubernetes;
+        assert_eq!(Engine::from_config(&c), Engine::Kubernetes);
+        c.runtime = docs::Runtime::Podman;
+        c.operator = None;
+        assert_eq!(Engine::from_config(&c), Engine::None);
+    }
+
+    #[test]
+    fn netfilter_log_lines_never_classify() {
+        // nftables `log prefix "<p>" level <any>`: the prefix, then
+        // always `IN=… OUT=…`, at the chosen priority, facility 0.
+        let nf = |prefix: &str| {
+            format!("{prefix}IN=eth0 OUT= MAC=52:54:00:12:34:56:52:54:00:65:43:21:08:00 SRC=192.0.2.1 DST=192.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 DF PROTO=TCP SPT=1 DPT=2 WINDOW=1 RES=0x00 SYN URGP=0")
+        };
+        for prefix in [
+            "I/O error, dev sda, sector 1 op 0x0:",
+            "EXT4-fs error (device sda): a:1: ",
+            "ata1: failed command: R",
+            "Out of memory: Killed process 1 (x) total-vm:",
+            "EDAC MC0: 1 CE x on y (z) ",
+            "mce: [Hardware Error]: Machine check events logged ",
+            "XFS (sda): Corruption detected. Unmount and run xfs_repair ",
+            "python3[1]: segfault at 0 ip ",
+        ] {
+            for p in 0..=7 {
+                assert!(classify(&line(p, &nf(prefix))).is_none(), "{p} {prefix}");
+            }
+            // ebt_log / arp / bridge forms too: `IN=… OUT=` anywhere.
+            let ebt = format!("{prefix} IN=br0 OUT=br0 MAC source = 52:54:00:12:34:56");
+            assert!(classify(&line(0, &ebt)).is_none(), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn raw_bytes_and_newlines_in_a_comm() {
+        // journald unescapes "\x0a": a comm can hold a newline. `.` matches
+        // it (?s), so the line is still comm-led: a segfault or nothing.
+        let nl = line(
+            6,
+            "EDAC MC0:\n1 CE[42]: segfault at 0 ip 0 sp 0 error 4 in x on y (z)",
+        );
+        let (cat, subject, _) = classify(&nl).unwrap();
+        assert_eq!((cat, subject.as_str()), (Segfault, "EDAC MC0:?1 CE"));
+        let nl = line(
+            0,
+            "XFS (sda): x\n[42]: Corruption detected. Unmount and run xfs_repair",
+        );
+        assert!(classify(&nl).is_none());
+        // A non-UTF-8 comm is classified on its bytes: 16 bytes at most,
+        // never grown by the lossy decoding.
+        let mut raw = vec![0xffu8; 16];
+        raw.extend_from_slice(b"[42]: segfault at 0 ip 0 sp 0 error 4");
+        let ev = Event {
+            message: raw.clone(),
+            ..line(6, "")
+        };
+        let (cat, subject, _) = classify(&ev).unwrap();
+        assert_eq!(cat, Segfault);
+        assert_eq!(subject.as_str(), "?".repeat(16));
+        let mut long = vec![0xffu8; 17];
+        long.extend_from_slice(b"[42]: segfault at 0 ip 0 sp 0 error 4");
+        assert!(classify(&Event {
+            message: long,
+            ..line(6, "")
+        })
+        .is_none());
+        // A non-UTF-8 byte before a real pattern's structure: bytes match.
+        let mut dev = b"Buffer I/O error on dev sd".to_vec();
+        dev.push(0xfe);
+        dev.extend_from_slice(b", logical block 1, async page read");
+        let (cat, subject, _) = classify(&Event {
+            message: dev,
+            ..line(3, "")
+        })
+        .unwrap();
+        assert_eq!((cat, subject.as_str()), (IoError, "sd?"));
+    }
+
     #[test]
     fn unknown_err_line_ignored() {
         let ev = events(NOISE);
         assert_eq!(ev.len(), 8);
         for e in &ev {
-            assert_eq!(classify(e), None, "{}", e.message);
+            assert_eq!(classify(e), None, "{}", text_of(e));
         }
         let mut groups = Vec::new();
         merge(&mut groups, &ev, t("2026-04-30T00:00:00Z"));
@@ -1626,11 +1875,11 @@ mod tests {
                         ..ev.clone()
                     };
                     if let Some((cat, _, id)) = classify(&ev) {
-                        assert_eq!((cat, id), (Segfault, None), "{p} {}", ev.message);
+                        assert_eq!((cat, id), (Segfault, None), "{p} {}", text_of(&ev));
                     }
                 }
                 let (cat, subject, id) = classify(&ev).unwrap();
-                assert_eq!((cat, id), (Segfault, None), "{}", ev.message);
+                assert_eq!((cat, id), (Segfault, None), "{}", text_of(&ev));
                 assert_eq!(subject.as_str(), *comm);
             }
         }
@@ -1844,6 +2093,7 @@ mod tests {
         let s = sys();
         let mut out = Output::ok(format!("{}{}", DEBIAN_12, &DEBIAN_13[..100]));
         out.truncated = true;
+        out.stdout_truncated = true;
         s.on(JOURNALCTL, &argv("--since=-24h"), Ok(out));
         let (ev, pos) = read_events(&s, &JournalPos::default()).unwrap();
         // The cut line is dropped; the next run starts after the last whole one.
@@ -1859,6 +2109,7 @@ mod tests {
                 stdout: format!("{}{}", DEBIAN_12, &DEBIAN_13[..100]).into_bytes(),
                 stderr: Vec::new(),
                 truncated: true,
+                stdout_truncated: true,
             };
             s.on(JOURNALCTL, &argv(&after), Ok(out));
             let pos = JournalPos {
@@ -1881,6 +2132,22 @@ mod tests {
             read_events(&s, &JournalPos::default()),
             Err(KernelError::Failed(143))
         );
+        // A failure with a long stderr alone isn't a partial success: the
+        // refused cursor gets its retry.
+        let s = sys();
+        let after = format!("--after-cursor={}", ev[0].cursor);
+        let mut failed = Output::failed(1, vec![b'e'; 100]);
+        failed.truncated = true;
+        s.on(JOURNALCTL, &argv(&after), Ok(failed));
+        let since = format!("--since=@{}", ev[0].realtime_us / 1_000_000);
+        s.on(JOURNALCTL, &argv(&since), Ok(Output::ok(DEBIAN_12)));
+        let pos = JournalPos {
+            cursor: Some(ev[0].cursor.clone()),
+            last_realtime_us: Some(ev[0].realtime_us),
+        };
+        let (got, _) = read_events(&s, &pos).unwrap();
+        assert_eq!(got.len(), 7);
+        assert_eq!(s.call_lines().len(), 2);
 
         // MESSAGE as a byte array (journald does that for non-UTF-8).
         let mut bytes: Vec<String> = b"app\xff[9]: segfault at 0 ip 0 sp 0 error 4"

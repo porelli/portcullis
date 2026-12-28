@@ -9,8 +9,8 @@
 //! [`KILL_GRACE`]. With [`Cmd::stop_at_cap`], a stdout past `out_cap`
 //! instead ends the run: reading stops, the group gets SIGTERM, the grace,
 //! SIGKILL (the same signalling rules as below), and the output so far is
-//! returned truncated, with the signal's status. Threads for the pipes, no async runtime. A command line
-//! is never built from a string an input file supplied: `prog` is a static
+//! returned truncated, with the signal's status. Threads for the pipes,
+//! no async runtime. A command line is never built from a string an input file supplied: `prog` is a static
 //! path or a config path (`<checkout>/portcullis`), the env names are
 //! `&'static str`, arguments come from config and enums.
 //!
@@ -269,9 +269,11 @@ pub struct Output {
     pub stdout: Vec<u8>,
     /// stderr, at most `out_cap` bytes.
     pub stderr: Vec<u8>,
-    /// Either stream was longer than `out_cap` (stderr too: a caller that
-    /// cares about stdout alone may see it set by a long stderr).
+    /// Either stream was longer than `out_cap`.
     pub truncated: bool,
+    /// stdout alone was longer than `out_cap` (what [`Cmd::stop_at_cap`]
+    /// stops on; a long stderr never sets it).
+    pub stdout_truncated: bool,
 }
 
 impl Output {
@@ -428,6 +430,7 @@ pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
                         out.stderr = buf;
                     }
                     out.truncated |= trunc;
+                    out.stdout_truncated |= is_out && trunc;
                     got = got.saturating_add(1);
                 }
                 Err(_) => return false,
@@ -666,6 +669,17 @@ mod tests {
         assert_eq!(out.stdout.len(), 1000);
         assert_eq!(out.stderr, b"err\n");
         assert!(out.truncated);
+        assert!(out.stdout_truncated);
+        // A long stderr alone: truncated, stdout whole.
+        let out = run(&Cmd::new("/bin/sh")
+            .args(["-c", "echo out; head -c 1048576 /dev/zero >&2"])
+            .out_cap(1000)
+            .stop_at_cap()
+            .timeout(Duration::from_secs(20)))
+        .unwrap();
+        assert_eq!((out.status, out.stdout.as_slice()), (0, &b"out\n"[..]));
+        assert!(out.truncated);
+        assert!(!out.stdout_truncated);
     }
 
     #[test]
