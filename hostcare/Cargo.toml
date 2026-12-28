@@ -1,0 +1,65 @@
+[package]
+name = "hostcare"
+version = "0.1.0"
+edition = "2021"
+# Ours, never published (deny.toml: [licenses.private] ignores its license).
+publish = false
+
+[[bin]]
+name = "hostcare"
+path = "src/main.rs"
+
+[dependencies]
+# The contract §21 documents (docs.rs), strict decoding with
+# deny_unknown_fields; group-gate's versions.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# The server's time zone from the system tzdb and its DST rules (window.rs,
+# contract §21.11). No bundled tzdb: the host's /usr/share/zoneinfo.
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# Kernel group ids, prior.json content digests: enroll's version.
+sha2 = "0.11.3"
+# prior.json file contents.
+base64 = "0.23.1"
+# Kernel patterns and apt / dnf output parsing. Unicode classes off: the
+# patterns are ASCII (use `regex::bytes` or `(?-u)` where a class must not
+# need Unicode tables).
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf"] }
+# openat with O_NOFOLLOW, flock, fstat, uname, geteuid. No unsafe in this crate.
+rustix = { version = "1.1.7", features = ["fs", "process", "system"] }
+# argv.
+lexopt = "0.3"
+
+[features]
+# Test-only hooks (a temp root, a clock offset, a reboot file, a fake euid);
+# refused in release builds (lib.rs).
+test-hooks = []
+
+[dev-dependencies]
+# The integration tests get the test-only hooks; `cargo build` never does
+# (dev-dependency features aren't unified into normal builds).
+hostcare = { path = ".", features = ["test-hooks"] }
+tempfile = "3"
+
+[profile.release]
+overflow-checks = true
+panic = "unwind"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+unchecked_time_subtraction = "deny"
+mem_forget = "deny"
+dbg_macro = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"
