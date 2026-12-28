@@ -5123,6 +5123,7 @@ case "$*" in
   "wait --for=condition=Ready pod/keygen-"*) printf 'wait %s\n' "$3" >> "$STUB_DIR/order"; exit "${STUB_WAIT_RC:-0}" ;;
   "logs pod/keygen-"*) printf 'logs\n' >> "$STUB_DIR/order"; printf '# public key: age1kube\nAGE-SECRET-KEY-1KUBEQQQQ\n' ;;
   "exec keygen-"*" -c keygen -- sh -c "*"cat /k/key") printf 'exec cat\n' >> "$STUB_DIR/order"; printf '# public key: age1kube\nAGE-SECRET-KEY-1KUBEQQQQ\n' ;;
+  "exec keygen-"*" -c reader -- cat /k/key") printf 'exec reader cat\n' >> "$STUB_DIR/order"; printf '# public key: age1kube\nAGE-SECRET-KEY-1KUBEQQQQ\n' ;;
   "get pod keygen-"*" -o json") echo '{"status":{"phase":"Pending","containerStatuses":[{"name":"keygen","state":{"waiting":{"reason":"ErrImagePull","message":"failed to pull localhost/portcullis-domains@sha256:abc"}}}],"conditions":[{"type":"Ready","status":"False","reason":"ContainersNotReady"}]}}' ;;
   "scale "*|"patch "*|"annotate "*|"rollout "*|"wait "*) printf 'kubectl %s %s\n' "$ns" "$*" >> "$STUB_DIR/order" ;;
   "run "*) printf 'kubectl run\n' >> "$STUB_DIR/order"; cat >/dev/null; exit "${STUB_RUN_RC:-0}" ;;
@@ -6522,6 +6523,30 @@ OUT="$(kt "export STUB_WAIT_RC=1; KUBE_POD_WAIT=1 _K_IMAGES='{\"domains\":\"loca
 case "$OUT" in *"did not complete: phase Pending; keygen: ErrImagePull failed to pull localhost/portcullis-domains@sha256:abc"*"BackOff"*"rc=1") t_pass "_kube_keygen kubernetes: a pod that never runs → its phase, waiting reason and events, rc 1" ;; *) t_fail "keygen diag: $OUT" ;; esac
 expect_eq "_kube_keygen kubernetes: a failed pod is never read" "$(grep -c '^logs\|^exec' "$KS/order" || true)" 0
 expect_eq "_kube_keygen never reads a keygen pod's logs" "$(sed -n '/^_kube_keygen() {/,/^}/p' "$HERE/../scripts/lib/kube.sh" | grep -c 'kube_ctl.* logs' || true)" 0
+# mcp-gate (mcp-gate-rust plan Task 23, Q5): its image is scratch (no sh,
+# mv, sleep, cat), so an init container of the gate's image runs
+# `mcp-gate keygen --out /k/key` (atomic, 0600) into the memory emptyDir and
+# the pinned pyhelper image idles in the pod's one container and serves
+# `exec cat /k/key`; never logs, never a shell in the gate's image.
+k_fixtures; rm -f "$KS/order" "$KS/kubectl-stdin"
+MG_IMGS="{\"mcp-gate\":\"localhost/portcullis-mcp-gate@sha256:$(printf '%064d' 6)\",\"pyhelper\":\"localhost/portcullis-pyhelper@sha256:$(printf '%064d' 7)\"}"
+OUT="$(kt "_K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005" 2>/dev/null)"
+expect_eq "_kube_keygen mcp-gate: the key read by exec cat in the pyhelper reader, never logs; create → wait → exec" \
+  "$(printf '%s\n' "$OUT" | grep -c '^AGE-SECRET-KEY-1KUBE'):$(grep -E '^(create pod|wait|logs|exec)' "$KS/order" | awk '{print ($1 == "exec") ? $1 " " $2 : $1}' | tr '\n' ',')" "1:create,wait,exec reader,"
+expect_eq "_kube_keygen mcp-gate: init container = the gate's image running mcp-gate keygen --out /k/key; the one container = pyhelper idling (sleep)" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(.kind == "Pod") | [(.spec.initContainers | length), .spec.initContainers[0].image, .spec.initContainers[0].command, (.spec.containers | length), .spec.containers[0].name, .spec.containers[0].image, .spec.containers[0].command]' 2>/dev/null)" \
+  "[1,\"localhost/portcullis-mcp-gate@sha256:$(printf '%064d' 6)\",[\"mcp-gate\",\"keygen\",\"--out\",\"/k/key\"],1,\"reader\",\"localhost/portcullis-pyhelper@sha256:$(printf '%064d' 7)\",[\"sleep\",\"600\"]]"
+expect_eq "_kube_keygen mcp-gate: restricted (non-root 10005, no token, RuntimeDefault), both containers drop ALL, read-only root, the emptyDir in memory; no sh anywhere in the pod" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(.kind == "Pod") | [.spec.securityContext.runAsUser, .spec.automountServiceAccountToken, .spec.securityContext.seccompProfile.type, ([.spec.initContainers[0], .spec.containers[0]] | map([.securityContext.capabilities.drop, .securityContext.readOnlyRootFilesystem, .securityContext.allowPrivilegeEscalation, .volumeMounts[0].mountPath])), .spec.volumes[0].emptyDir.medium, ([.. | strings | select(. == "sh")] | length)]' 2>/dev/null)" \
+  '[10005,false,"RuntimeDefault",[[["ALL"],true,false,"/k"],[["ALL"],true,false,"/k"]],"Memory",0]'
+: > "$KS/order"
+OUT="$(kt "_K_IMAGES='{\"mcp-gate\":\"localhost/portcullis-mcp-gate@sha256:$(printf '%064d' 6)\"}'; _kube_keygen mcp-gate 10005" 2>&1)"
+case "$OUT" in *"no image for pyhelper"*) t_pass "_kube_keygen mcp-gate: no pyhelper image → refused before any pod" ;; *) t_fail "keygen no pyhelper: $OUT" ;; esac
+expect_eq "_kube_keygen mcp-gate: no pod without the pyhelper image" "$(grep -c '^create pod' "$KS/order" 2>/dev/null || true)" 0
+rm -f "$KS/order"
+OUT="$(kt "export STUB_WAIT_RC=1; KUBE_POD_WAIT=1 _K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005")"
+case "$OUT" in *"did not complete"*"rc=1") t_pass "_kube_keygen mcp-gate: a pod that never gets Ready (keygen failed) → diagnosed, rc 1" ;; *) t_fail "keygen mcp-gate diag: $OUT" ;; esac
+expect_eq "_kube_keygen mcp-gate: a failed pod is never read" "$(grep -c '^logs\|^exec' "$KS/order" || true)" 0
 
 # down never uninstalls
 k_fixtures; rm -f "$KS/order" "$KS/helm-calls"

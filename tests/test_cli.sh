@@ -1838,6 +1838,10 @@ CFG = {
     "group-gate": ({"/usr/local/bin/group-gate"}, r'-map|-data|-policy', r'group-gate-portcullis-admission-probe/'),
     "enroll": ({"enroll", "/usr/local/bin/enroll"}, r'-go\b', None),
     "wg": ({"/wg"}, r'-(?!\d)(?![a-z0-9]{5,10}-[a-z0-9]{5}(?![\w.-]))', None),
+    # mcp-gate: mcp-gate-<n> (a replica, an HA StatefulSet pod) and a
+    # Deployment's pod are the gate; mcp-gate-data, mcp-gate-diff,
+    # mcp-gate-rust, mcp-gate-image… aren't.
+    "mcp-gate": ({"mcp-gate", "/usr/local/bin/mcp-gate"}, r'-(?!\d)(?![a-z0-9]{5,10}-[a-z0-9]{5}(?![\w.-]))', None),
 }
 ALLOWED, NOTAFTER, APISKIP = CFG[svc]
 S = re.escape(svc)
@@ -1998,13 +2002,16 @@ expect_eq "the gate-exec guard catches kubectl <kind>/group-gate targets (deploy
 # or shell probe for group-gate in any compose file or the chart template.
 # enroll likewise (svc_health <root> enroll, D11): its scratch image has no
 # wget, so compose and the chart run `/usr/local/bin/enroll healthcheck`.
+# svc_health <root> <svc> [<binary>]: the probe's binary, default
+# /usr/local/bin/<svc> (mcp-gate keeps the Go image's `mcp-gate healthcheck`,
+# found on the image's PATH).
 gg_health() { svc_health "$1" group-gate; }
 svc_health() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "${3:-/usr/local/bin/$2}" <<'PY'
 import glob, os, re, sys
-root, svc = sys.argv[1], sys.argv[2]
+root, svc, binary = sys.argv[1], sys.argv[2], sys.argv[3]
 out = []
-want = f'test: ["CMD", "/usr/local/bin/{svc}", "healthcheck"]'
+want = f'test: ["CMD", "{binary}", "healthcheck"]'
 for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
     text = open(f, encoding="utf-8").read()
     m = re.search(r'^  ' + re.escape(svc) + r':\n(.*?)(?=^  \S|\Z)', text, re.S | re.M)
@@ -2026,7 +2033,7 @@ for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
             out.append(f"{name}: {l.strip()}")
 chart = os.path.join(root, f"charts/portcullis/templates/{svc}.yaml")
 text = open(chart, encoding="utf-8").read() if os.path.isfile(chart) else ""
-if f'"health" (dict "test" (list "/usr/local/bin/{svc}" "healthcheck")' not in text:
+if f'"health" (dict "test" (list "{binary}" "healthcheck")' not in text:
     out.append(f"{svc}.yaml: no binary health probe")
 for l in text.split("\n"):
     if re.search(r'python3|\bwget\b', l) and not l.lstrip().startswith("#"):
@@ -2067,6 +2074,35 @@ printf '  enroll:\n    healthcheck:\n      test: ["CMD", "wget", "-q", "-O", "/d
 printf '{{- "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:8443/healthz")) }}\n' > "$ENH/charts/portcullis/templates/enroll.yaml"
 expect_eq "the enroll healthcheck check bites: a wget probe in compose and the chart" \
   "$(svc_health "$ENH" enroll | cut -d: -f1 | paste -sd' ' -)" "docker-compose.yml docker-compose.yml enroll.yaml enroll.yaml"
+# mcp-gate (mcp-gate-rust plan Task 23): the Rust binary alone in scratch
+# (no shell, id, cat, wget, nslookup, touch): only `mcp-gate <subcommand>`
+# (ENTRYPOINT / PATH) or /usr/local/bin/mcp-gate is ever exec'd into it.
+# build-and-test-mcp-gate.sh names the container "$CID", which the guard
+# can't see: every exec there on "$CID" runs mcp-gate too. File, group,
+# hosts and DNS checks go through docker inspect, /proc on the runner or a
+# pinned helper in the gate's network namespace.
+expect_eq "only mcp-gate / /usr/local/bin/mcp-gate is ever exec'd into mcp-gate (scratch image: no shell, id, cat, wget, nslookup)" \
+  "$(svc_exec_cmds "$ROOT_DIR" mcp-gate)" ""
+expect_eq "build-and-test-mcp-gate.sh execs nothing but mcp-gate <subcommand> into the gate's container (\"\$CID\")" \
+  "$(grep -nE '\bexec\b[^|;&]*"\$CID"' "$ROOT_DIR/.github/ci/build-and-test-mcp-gate.sh" | grep -vE '"\$CID"[[:space:]]+mcp-gate[[:space:]]' | cut -d: -f1 | paste -sd' ' -)" ""
+MGE="$WORK/mgexec"; mkdir -p "$MGE/scripts" "$MGE/.github/ci" "$MGE/tests/e2e"
+{
+  printf '%s\n' 'docker compose exec -T mcp-gate cat /etc/hosts' 'docker exec portcullis-mcp-gate-1 id -G' 'rt_exec mcp-gate -- mcp-gate healthcheck'
+  printf '%s\n' "dc exec -T mcp-gate sh -c 'touch /x'" 'kube_ctl -n "$ns" exec deploy/mcp-gate -c mcp-gate -- wget -q x' 'kubectl exec mcp-gate-0 -- /usr/local/bin/mcp-gate healthcheck'
+  printf '%s\n' 'docker compose exec -T hub cat /mcp-gate-data/access.jsonl' "docker compose exec -T hub sh -c 'test -r /run/portcullis/mcp-gate/hub-secret'" 'kubectl exec mcp-gate-7d9f8b6c5-abcde -- nslookup lldap'
+  printf '%s\n' 'docker compose exec -T mcp-gate-diff sh' 'bash .github/ci/mcp-gate-diff.sh images'
+} > "$MGE/.github/ci/a.sh"
+# (An argv list naming the binary by name after the container,
+# "mcp-gate", "mcp-gate", is flagged too — the docker-style pattern reads
+# the first as -T's value —: a false alarm on the safe side; argv lists
+# give the binary's path.)
+printf 'sh("docker", "compose", "exec", "-T", "mcp-gate", "cat", "/data/access.jsonl")\nsh("docker", "compose", "exec", "-T", "mcp-gate", "/usr/local/bin/mcp-gate", "healthcheck")\n' > "$MGE/tests/e2e/b.py"
+expect_eq "the mcp-gate-exec guard catches cat / id / sh / wget / nslookup in compose, docker, kubectl and argv lists (not mcp-gate …, the Hub's /mcp-gate-data, mcp-gate-diff)" \
+  "$(svc_exec_cmds "$MGE" mcp-gate | paste -sd' ' -)" ".github/ci/a.sh:1: cat .github/ci/a.sh:2: id .github/ci/a.sh:4: sh .github/ci/a.sh:5: wget .github/ci/a.sh:9: nslookup tests/e2e/b.py:1: cat"
+expect_eq "mcp-gate's healthcheck is exactly [CMD, mcp-gate, healthcheck] in compose and the chart, no wget / shell probe" \
+  "$(svc_health "$ROOT_DIR" mcp-gate mcp-gate)" ""
+expect_eq "no GOMEMLIMIT for the Rust mcp-gate in compose or the chart (mem_limit 1g stays)" \
+  "$(cat "$ROOT_DIR/docker-compose.yml" "$ROOT_DIR/charts/portcullis/templates/mcp-gate.yaml" | grep -c GOMEMLIMIT || true)" 0
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
   "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \

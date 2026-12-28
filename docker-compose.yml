@@ -1607,12 +1607,6 @@ services:
       MCP_GATE_HUB_SECRET_FILE: /run/portcullis/mcp-gate/hub-secret
       MCP_GATE_JWKS_URL: http://keycloak:8080/realms/portcullis/protocol/openid-connect/certs
       MCP_GATE_HUB_URL: http://hub:8890
-      # Final review I3: the request bodies (every request with one,
-      # whatever its method) and the decoded upstream results in flight
-      # share one 896 MiB pool gate-wide, at most 6 requests with a body
-      # in flight per person. The request headers (up to 64 KiB per connection, as Go)
-      # are not charged to it.
-      GOMEMLIMIT: 900MiB
     volumes:
       - hub_data:/hub-data:ro
       # The access log (contract §15.8): access.jsonl 0640 group 10001, the
@@ -1635,6 +1629,12 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+    # Final review I3: the request bodies (every request with one,
+    # whatever its method) and the decoded upstream results in flight
+    # share one 896 MiB pool gate-wide, at most 6 requests with a body
+    # in flight per person. The request headers (up to 64 KiB per
+    # connection, as Go) are not charged to it. The Rust gate has no
+    # garbage collector to tune: no Go memory-limit variable here.
     mem_limit: 1g
     pids_limit: 256
     labels:
