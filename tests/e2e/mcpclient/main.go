@@ -15,7 +15,12 @@
 //
 //	mcpclient call --url <url> --token-file <f> --method tools/list|tools/call \
 //	    [--tool <name> --args <json>] [--protocol <version>] \
-//	    [--elicitation url [--elicit-answer accept|decline|cancel]] [--ca-file <pem>]
+//	    [--elicitation url [--elicit-answer accept|decline|cancel]] [--ca-file <pem>] \
+//	    [--dial <host:port>]
+//
+// --dial sends every connection to that address, the URL's host staying
+// the Host header and TLS server name (tests/mcp_gate_diff: a gate on a
+// loopback port under the production names).
 //
 // prints one JSON document on stdout: {"result": …, "protocol": "<negotiated
 // version>", "elicitations": [<elicitation/create params>…]} or {"error":
@@ -90,6 +95,47 @@ func usage() {
 // httpClient trusts caFile (plus the system roots) and dials the address
 // it is given itself.
 func httpClient(caFile string) (*http.Client, error) {
+	return httpClientDial(caFile, "")
+}
+
+// checkDial accepts "" or host:port with a numeric port in 1–65535.
+func checkDial(dial string) error {
+	if dial == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(dial)
+	if err != nil {
+		return fmt.Errorf("--dial: %v", err)
+	}
+	n, err := strconv.Atoi(port)
+	if host == "" || err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("--dial: want host:port, got %q", dial)
+	}
+	return nil
+}
+
+// httpClientDial is httpClient, but with dial set every connection goes to
+// that address whatever the URL's host (which stays the Host header and
+// the TLS server name): tests/mcp_gate_diff reaches a gate on a loopback
+// port under the production host names.
+func httpClientDial(caFile, dial string) (*http.Client, error) {
+	if err := checkDial(dial); err != nil {
+		return nil, err
+	}
+	hc, err := baseClient(caFile)
+	if err != nil {
+		return nil, err
+	}
+	if dial != "" {
+		d := &net.Dialer{Timeout: 15 * time.Second}
+		hc.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, network, dial)
+		}
+	}
+	return hc, nil
+}
+
+func baseClient(caFile string) (*http.Client, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
@@ -281,6 +327,7 @@ func call(args []string) (int, error) {
 	proto := fs.String("protocol", "", "protocol version to ask for (default: the SDK's latest)")
 	elicit := fs.String("elicitation", "", `"url": declare URL-mode elicitation, no automatic retry`)
 	answerAction := fs.String("elicit-answer", "accept", "the answer to an elicitation/create request")
+	dial := fs.String("dial", "", "host:port every connection goes to (the URL's host stays the Host header)")
 	_ = fs.Parse(args)
 	if *elicit != "" && *elicit != "url" {
 		return 1, fmt.Errorf("--elicitation: only url")
@@ -304,7 +351,7 @@ func call(args []string) (int, error) {
 	if err := json.Unmarshal(raw, &tf); err != nil || tf.AccessToken == "" {
 		return 1, errors.New("token file: no access_token")
 	}
-	hc, err := httpClient(*caFile)
+	hc, err := httpClientDial(*caFile, *dial)
 	if err != nil {
 		return 1, err
 	}
