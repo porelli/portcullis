@@ -272,10 +272,11 @@ def row_large(s, fakes):
     out["sse_16mib"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
                         "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
     # 100 progress events of 64 KiB on the upstream stream, then the
-    # result. Round 5 (CI 52293381609: 1 event at 120 s on both sides):
-    # neither gate relays an upstream progress notification (Go's bridge
-    # sets no ProgressNotificationHandler, go-sdk v1.9.1 client.go:1578
-    # drops it; Rust's port the same), so gating each event on the one
+    # result. Round 5 (CI 52293381609: 1 event at 120 s on both sides;
+    # main's ruling, which corrects the plan's 101-event expectation):
+    # upstream progress is not relayed (Go upstream.go:92 sets no
+    # ProgressNotificationHandler, go-sdk client.go:1578 drops it; Rust's
+    # port the same, as it must), so gating each event on the one
     # before reaching the client stalled the companion 3 s per event until
     # the gates' 120 s upstream timeout answered. The events now go at
     # once: the row measures the gate reading 6.4 MiB of SSE before its
