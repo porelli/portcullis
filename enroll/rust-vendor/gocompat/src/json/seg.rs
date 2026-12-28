@@ -22,7 +22,7 @@
 
 use super::decode::{DecodeError, GoDecode, NO_OFFSET};
 use super::value::{GoMap, Number, Slice, Value};
-use super::wire::{add, plain_run, Quote, SegString};
+use super::wire::{add, plain_run, Quote, SegString, Stops};
 use std::collections::BTreeMap;
 
 /// go-sdk's `defaultMaxDepth` (internal/json/json.go:20).
@@ -52,6 +52,46 @@ fn skip_spaces(b: &[u8], i: usize) -> usize {
 /// Go's conversion of a byte string to valid UTF-8 as `encoding/json`
 /// writes it (each byte of an invalid sequence one U+FFFD).
 pub(crate) fn go_lossy(b: &[u8]) -> String {
+    let mut out = Vec::with_capacity(b.len());
+    lossy_into(&mut out, b);
+    // Valid by construction (valid runs and encoded runes only).
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// [`go_lossy`]'s bytes appended to `out`. A run std's `from_utf8` takes
+/// as valid is copied whole: Go's `utf8.DecodeRune` and std accept the
+/// same encodings (no surrogates, overlongs or runes past U+10FFFF), so
+/// Go decodes that run to the same runes. At the first byte std refuses,
+/// Go's rule decides (`decode_rune`: U+FFFD and one byte for any invalid
+/// or cut-short sequence), and the scan goes on after it.
+fn lossy_into(out: &mut Vec<u8>, b: &[u8]) {
+    let mut rest = b;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(_) => {
+                out.extend_from_slice(rest);
+                return;
+            }
+            Err(e) => {
+                let (ok, bad) = rest
+                    .split_at_checked(e.valid_up_to())
+                    .unwrap_or((rest, &[]));
+                out.extend_from_slice(ok);
+                if bad.is_empty() {
+                    return;
+                }
+                let (r, w) = crate::utf8::decode_rune(bad);
+                let mut tmp = [0u8; 4];
+                out.extend_from_slice(r.encode_utf8(&mut tmp).as_bytes());
+                rest = bad.get(w.max(1)..).unwrap_or_default();
+            }
+        }
+    }
+}
+
+/// The original [`go_lossy`], one `decode_rune` per rune: the test oracle.
+#[cfg(test)]
+pub(crate) fn go_lossy_bytewise(b: &[u8]) -> String {
     let mut out = String::with_capacity(b.len());
     let mut rest = b;
     while !rest.is_empty() {
@@ -60,6 +100,30 @@ pub(crate) fn go_lossy(b: &[u8]) -> String {
         rest = rest.get(w.max(1)..).unwrap_or_default();
     }
     out
+}
+
+/// [`exceeds_depth`]'s runs outside a string end at a quote or a bracket.
+struct DepthOutside;
+impl Stops for DepthOutside {
+    const EQ: &'static [u8] = b"\"{[]}";
+    const CONTROLS: bool = false;
+    const HIGH: bool = false;
+}
+
+/// ... and inside one at a quote or a backslash.
+struct DepthInside;
+impl Stops for DepthInside {
+    const EQ: &'static [u8] = b"\"\\";
+    const CONTROLS: bool = false;
+    const HIGH: bool = false;
+}
+
+/// [`go_unquote`]'s plain runs end at a backslash.
+struct Backslash;
+impl Stops for Backslash {
+    const EQ: &'static [u8] = b"\\";
+    const CONTROLS: bool = false;
+    const HIGH: bool = false;
 }
 
 /// fmt's `%c` of a byte: the rune U+00XX.
@@ -579,17 +643,40 @@ fn hex4(s: &[u8]) -> Option<u32> {
 /// a surrogate pair joined, a lone surrogate U+FFFD (the next escape then
 /// read on its own).
 pub(crate) fn go_unquote(quoted: &[u8]) -> String {
+    unquote_with(quoted, |r| plain_run::<Backslash>(r, 0), lossy_into)
+}
+
+/// The original [`go_unquote`] (a byte-by-byte search for the backslash,
+/// the per-rune [`go_lossy_bytewise`]): the test oracle.
+#[cfg(test)]
+pub(crate) fn go_unquote_bytewise(quoted: &[u8]) -> String {
+    unquote_with(
+        quoted,
+        |r| r.iter().position(|&c| c == b'\\').unwrap_or(r.len()),
+        |out, b| out.extend_from_slice(go_lossy_bytewise(b).as_bytes()),
+    )
+}
+
+/// [`go_unquote`]'s escapes, with the backslash search (`find`: the
+/// first backslash's index, the length when there is none) and the
+/// lossy copy of the plain runs (`lossy`) given.
+fn unquote_with(
+    quoted: &[u8],
+    find: impl Fn(&[u8]) -> usize,
+    lossy: impl Fn(&mut Vec<u8>, &[u8]),
+) -> String {
     let s = quoted
         .get(1..quoted.len().saturating_sub(1))
         .unwrap_or_default();
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let mut rest = s;
     loop {
-        let Some(i) = rest.iter().position(|&c| c == b'\\') else {
-            out.extend_from_slice(go_lossy(rest).as_bytes());
+        let i = find(rest);
+        if i >= rest.len() {
+            lossy(&mut out, rest);
             break;
-        };
-        out.extend_from_slice(go_lossy(rest.get(..i).unwrap_or_default()).as_bytes());
+        }
+        lossy(&mut out, rest.get(..i).unwrap_or_default());
         rest = rest.get(add(i, 1)..).unwrap_or_default();
         let Some(&c) = rest.first() else {
             break;
@@ -630,8 +717,47 @@ pub(crate) fn go_unquote(quoted: &[u8]) -> String {
 }
 
 /// go-sdk's `checkMaxDepth` (json.go:94): the nesting over the whole
-/// input exceeds `max`.
+/// input exceeds `max`. The same state machine as the byte-by-byte
+/// original ([`exceeds_depth_bytewise`]), each run between the bytes it
+/// acts on skipped a word at a time: outside a string a quote or a
+/// bracket ends it, inside one a quote or a backslash (which takes the
+/// byte after it, whatever it is).
 pub(crate) fn exceeds_depth(data: &[u8], max: usize) -> bool {
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    loop {
+        i = plain_run::<DepthOutside>(data, i);
+        let Some(c) = at(data, i) else {
+            return false;
+        };
+        i = add(i, 1);
+        match c {
+            b'"' => loop {
+                i = plain_run::<DepthInside>(data, i);
+                match at(data, i) {
+                    None => return false,
+                    Some(b'"') => {
+                        i = add(i, 1);
+                        break;
+                    }
+                    // A backslash and the byte it escapes.
+                    Some(_) => i = add(i, 2),
+                }
+            },
+            b'{' | b'[' => {
+                depth = add(depth, 1);
+                if depth > max {
+                    return true;
+                }
+            }
+            _ => depth = depth.saturating_sub(1),
+        }
+    }
+}
+
+/// The original [`exceeds_depth`], one byte at a time: the test oracle.
+#[cfg(test)]
+pub(crate) fn exceeds_depth_bytewise(data: &[u8], max: usize) -> bool {
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
@@ -1327,6 +1453,11 @@ pub(crate) fn unsupported() -> DecodeError {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
 
@@ -1359,5 +1490,219 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// UTF-8 sequences at the decoders' edges, each also tried cut short:
+    /// encoded surrogates, overlongs, the last valid rune and past it,
+    /// bytes that never start one, lone continuations, valid neighbours.
+    const UTF8_SEQS: &[&[u8]] = &[
+        &[0xed, 0xa0, 0x80],
+        &[0xed, 0xbf, 0xbf],
+        &[0xed, 0x9f, 0xbf],
+        &[0xc0, 0x80],
+        &[0xc1, 0xbf],
+        &[0xc2, 0x80],
+        &[0xe0, 0x80, 0x80],
+        &[0xe0, 0x9f, 0xbf],
+        &[0xe0, 0xa0, 0x80],
+        &[0xf0, 0x80, 0x80, 0x80],
+        &[0xf0, 0x8f, 0xbf, 0xbf],
+        &[0xf0, 0x90, 0x80, 0x80],
+        &[0xf4, 0x8f, 0xbf, 0xbf],
+        &[0xf4, 0x90, 0x80, 0x80],
+        &[0xf5, 0x80, 0x80, 0x80],
+        &[0xf8, 0x88, 0x80, 0x80, 0x80],
+        &[0xfe],
+        &[0xff],
+        &[0x80],
+        &[0xbf],
+        &[0xe2, 0x80, 0xa8],
+        &[0xc3, 0xa9],
+        &[0xf0, 0x9f, 0x98, 0x80],
+    ];
+
+    /// The bytes `exceeds_depth` and `go_unquote` act on.
+    const DEPTH_SPECIALS: &[u8] = b"\"\\{}[]u";
+
+    /// Every input of these tests: wire's equivalence inputs, then every
+    /// UTF-8 edge sequence (whole and cut) and depth special at every
+    /// offset of plain inputs of lengths 0..=64 (every run boundary mod 8
+    /// and the chunk ends; a sequence placed near the end is cut there
+    /// too), every string over two small alphabets, and long random
+    /// strings of brackets, strings, escapes and edge sequences.
+    fn seg_inputs(mut f: impl FnMut(&[u8])) {
+        super::super::wire::equiv::inputs(&mut f);
+        for len in 0..=64usize {
+            let base = vec![b'a'; len];
+            for p in 0..len {
+                for seq in UTF8_SEQS {
+                    for cut in 1..=seq.len() {
+                        let mut v = base.clone();
+                        for (k, &c) in seq.iter().take(cut).enumerate() {
+                            if let Some(b) = v.get_mut(p + k) {
+                                *b = c;
+                            }
+                        }
+                        f(&v);
+                    }
+                }
+                for &s in DEPTH_SPECIALS {
+                    let mut v = base.clone();
+                    v[p] = s;
+                    f(&v);
+                }
+            }
+        }
+        for (alpha, max) in [
+            (&b"{[]}\"\\a"[..], 7usize),
+            (&[0xed, 0xa0, 0x80, 0xc0, 0xf4, 0x90, b'a', b'\\'][..], 6),
+        ] {
+            for len in 0..=max {
+                let mut idx = vec![0usize; len];
+                loop {
+                    let v: Vec<u8> = idx.iter().map(|&k| alpha[k]).collect();
+                    f(&v);
+                    let mut k = 0;
+                    while k < len {
+                        idx[k] += 1;
+                        if idx[k] < alpha.len() {
+                            break;
+                        }
+                        idx[k] = 0;
+                        k += 1;
+                    }
+                    if k == len {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut rng = super::super::wire::equiv::Rng::new();
+        for n in 0..2000usize {
+            let len = rng.below(if n % 10 == 0 { 20_000 } else { 600 });
+            let dense = n % 2 == 0;
+            let mut v = Vec::with_capacity(len);
+            while v.len() < len {
+                match rng.below(if dense { 3 } else { 50 }) {
+                    0 => v.push(DEPTH_SPECIALS[rng.below(DEPTH_SPECIALS.len())]),
+                    1 => v.extend_from_slice(UTF8_SEQS[rng.below(UTF8_SEQS.len())]),
+                    _ => v.push(b'a' + (rng.below(26) as u8)),
+                }
+            }
+            f(&v);
+        }
+    }
+
+    /// The deepest nesting the original state machine reaches.
+    fn peak_depth(data: &[u8]) -> usize {
+        let (mut d, mut peak, mut in_s, mut esc) = (0usize, 0usize, false, false);
+        for &b in data {
+            if in_s {
+                if esc {
+                    esc = false;
+                } else if b == b'\\' {
+                    esc = true;
+                } else if b == b'"' {
+                    in_s = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_s = true,
+                b'{' | b'[' => {
+                    d += 1;
+                    peak = peak.max(d);
+                }
+                b'}' | b']' => d = d.saturating_sub(1),
+                _ => {}
+            }
+        }
+        peak
+    }
+
+    fn depth_case(data: &[u8]) {
+        let peak = peak_depth(data);
+        for max in [0, 1, 2, peak.saturating_sub(1), peak, peak + 1, 1000] {
+            assert_eq!(
+                exceeds_depth(data, max),
+                exceeds_depth_bytewise(data, max),
+                "{data:?} max {max}"
+            );
+        }
+    }
+
+    /// `exceeds_depth` = its byte-by-byte original on every input, at the
+    /// limits 0..=2, the input's own peak and one either side, and 1000.
+    #[test]
+    fn exceeds_depth_matches_bytewise() {
+        let mut n = 0usize;
+        seg_inputs(|v| {
+            depth_case(v);
+            n += 1;
+        });
+        assert!(n > 1_000_000, "{n} inputs");
+    }
+
+    /// Nesting around the limit with brackets inside strings, escaped
+    /// quotes and backslashes, an unclosed string and a trailing
+    /// backslash, behind prefixes of 0..=16 bytes (every word offset), and
+    /// go-sdk's own limit (1000) crossed by one.
+    #[test]
+    fn exceeds_depth_boundaries() {
+        let strs: [&[u8]; 6] = [
+            b"\"[{\"",
+            b"\"\\\"[[\"",
+            b"\"\\\\\"[",
+            b"\"a\\\\\\\"]]\"",
+            b"\"[[[",
+            b"\"\\",
+        ];
+        for k in 0..=12usize {
+            for s in strs {
+                for pre in 0..=16usize {
+                    for open in *b"[{" {
+                        let mut v = vec![b' '; pre];
+                        v.extend(std::iter::repeat_n(open, k));
+                        v.extend_from_slice(s);
+                        v.extend(std::iter::repeat_n(open, 2));
+                        v.extend(std::iter::repeat_n(b']', k + 2));
+                        depth_case(&v);
+                    }
+                }
+            }
+        }
+        for k in [999usize, 1000, 1001] {
+            for s in strs {
+                let mut v = b"\"{{\\\"[\"".to_vec();
+                v.extend(std::iter::repeat_n(b'[', k));
+                v.extend_from_slice(s);
+                depth_case(&v);
+                let mut w = std::iter::repeat_n(b'{', k).collect::<Vec<u8>>();
+                w.extend(std::iter::repeat_n(b'}', k));
+                w.extend_from_slice(s);
+                w.extend(std::iter::repeat_n(b'[', 3));
+                depth_case(&w);
+            }
+        }
+    }
+
+    /// `go_lossy` and `go_unquote` = their originals on every input (the
+    /// latter on the input quoted, and with a prefix of escapes, so runs
+    /// start at every offset after an escape too).
+    #[test]
+    fn lossy_and_unquote_match_bytewise() {
+        let mut n = 0usize;
+        seg_inputs(|v| {
+            assert_eq!(go_lossy(v), go_lossy_bytewise(v), "{v:?}");
+            for pre in [&b""[..], b"\\n", b"\\u00e9x", b"\\ud83d\\ude00\\"] {
+                let mut q = b"\"".to_vec();
+                q.extend_from_slice(pre);
+                q.extend_from_slice(v);
+                q.push(b'"');
+                assert_eq!(go_unquote(&q), go_unquote_bytewise(&q), "{q:?}");
+            }
+            n += 1;
+        });
+        assert!(n > 1_000_000, "{n} inputs");
     }
 }
