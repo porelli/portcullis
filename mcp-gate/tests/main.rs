@@ -582,8 +582,14 @@ async fn graceful_shutdown_drains() {
 /// Task 22 round 5 `nofile_raised_like_go` (the forwarder's
 /// startup.rs precedent): Go's syscall init raises the soft
 /// RLIMIT_NOFILE to the hard limit minus one (rlimit.go:30-47); the
-/// binary started under a soft 1024 serves at Go's limit, its hard limit
-/// unchanged. The hard limit is this host's, so the expectation is
+/// binary started under a soft 1024 runs at Go's limit, its hard limit
+/// unchanged. Go's init runs before every subcommand, as `nofile::raise`
+/// does first in `main`, so the binary runs `healthcheck` against a
+/// listener that accepts and never answers: the process is past `main`'s
+/// start once it connects, and stays up (3 s timeout) while its
+/// /proc/<pid>/limits is read. (`serve` would need the access log's
+/// group 10001, which a CI runner doesn't have; the binary has no
+/// override.) The hard limit is this host's, so the expectation is
 /// computed from it (none left above 1024: skipped). Linux only (the
 /// image; /proc).
 #[cfg(target_os = "linux")]
@@ -618,27 +624,35 @@ fn nofile_raised_like_go() {
         println!("nofile_raised_like_go: skipped, hard RLIMIT_NOFILE {hard}");
         return;
     }
-    let s = Setup::new("main-nofile");
+    // Accepts the healthcheck's connection and holds it unanswered until
+    // the limits are read.
+    let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = ln.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        if let Ok((c, _)) = ln.accept() {
+            let _ = tx.send(());
+            let _ = done_rx.recv_timeout(Duration::from_secs(30));
+            drop(c);
+        }
+    });
     let mut child = Command::new("/bin/sh")
         .arg("-c")
-        .arg(format!("ulimit -S -n {SOFT} && exec \"$0\" serve"))
+        .arg(format!("ulimit -S -n {SOFT} && exec \"$0\" healthcheck"))
         .arg(BIN)
         .env_clear()
-        .envs(s.env().iter().map(|(k, v)| (k, v)))
+        .env("MCP_GATE_LISTEN", format!(":{port}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut seen = String::new();
         let mut line = String::new();
         while stderr.read_line(&mut line).unwrap_or(0) > 0 {
-            if line.contains("mcp-gate: listening on ") {
-                let _ = tx.send(());
-            }
             seen.push_str(&line);
             line.clear();
         }
@@ -646,15 +660,21 @@ fn nofile_raised_like_go() {
     });
     let up = rx.recv_timeout(Duration::from_secs(20)).is_ok();
     let got = up.then(|| nofile_of(&child.id().to_string()));
+    let _ = done_tx.send(());
     let _ = child.kill();
     let _ = child.wait();
     let log = reader.join().unwrap();
-    assert!(up, "no listening line within 20 s: {log}");
+    // The binary's process never connected: unblock the holder's accept.
+    if !up {
+        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+    }
+    holder.join().unwrap();
+    assert!(up, "the healthcheck didn't connect within 20 s: {log}");
     let got = got.unwrap();
     assert_eq!(
         Some(got),
         want,
-        "RLIMIT_NOFILE (soft, hard) of mcp-gate serve"
+        "RLIMIT_NOFILE (soft, hard) of mcp-gate healthcheck"
     );
     println!("nofile_raised_like_go: started at soft {SOFT}, hard {hard}: now {got:?}");
 }
