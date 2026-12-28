@@ -454,6 +454,20 @@ async fn sixteen_sessions_per_key_evicts_oldest() {
 /// always. A second cause Go shares: an answer the gate is still writing
 /// when go-sdk's Close has begun is refused on the server side (the
 /// session is closing), so her client never gets it in either port.
+/// Task 22 fix round 3 (CI 52221456333, "request terminated without
+/// response"): that second cause, seen once. Both ports close her links
+/// first, each awaiting its DELETE (go-sdk's `Close`; Rust's
+/// `drop_matching` → `ClientSession::close`), then her downstream session,
+/// and both refuse a response once that close has begun (jsonrpc2
+/// `write` → `shuttingDown(ErrConnClosing)`; Rust `shutting_down_err`). So
+/// the order of the handler's answer write and the downstream close is a
+/// race in Go too, not a gate difference. The test makes it
+/// deterministic: the companion answers her links' DELETEs only after her
+/// client has the answer (`Rec::hold_deletes`), so the downstream close
+/// can only come after the write. A gate that closed her downstream session
+/// before her links still fails (her answer refused: the call errs or never
+/// ends), and one whose Reconcile ends without waiting on her links'
+/// DELETEs fails the `rec.is_finished()` check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaver_mid_stream_cut() {
     let started = Arc::new(AtomicUsize::new(0));
@@ -493,6 +507,11 @@ async fn leaver_mid_stream_cut() {
     let (csb, _) = h.connect("bob", v("2025-11-25")).await;
     call(&csb, "list_issues", None).await.unwrap();
 
+    // Task 22 fix round 3 (CI 52221456333: "request terminated without
+    // response"): the companion answers her links' DELETEs only after her
+    // client has the answer (see the doc above).
+    let deletes_go = Arc::new(AtomicBool::new(false));
+    *up.rec.hold_deletes.lock().unwrap() = Some(deletes_go.clone());
     let cs2 = cs.clone();
     let inflight = tokio::spawn(async move { call(&cs2, "hold", None).await });
     assert!(eventually(5, || started.load(Ordering::SeqCst) == 1).await);
@@ -515,17 +534,28 @@ async fn leaver_mid_stream_cut() {
         "Reconcile didn't wait for the call (Go's does)"
     );
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), rec)
-        .await
-        .expect("reconcile never ended")
-        .unwrap();
-    assert!(h.bridge.live_pooled("bob") > 0, "bob lost his session");
     let r = tokio::time::timeout(Duration::from_secs(10), inflight)
         .await
         .expect("the in-flight call never ended")
         .unwrap()
         .unwrap_or_else(|e| panic!("{}", e.text()));
     assert_eq!(result_text(&r), "HELD");
+    // Her answer came while Reconcile was still on her links' DELETEs, so
+    // before any downstream close began: the gate reaches a held DELETE.
+    assert!(
+        eventually(5, || up.rec.deletes() > 0).await,
+        "Reconcile never sent her links' DELETE"
+    );
+    assert!(
+        !rec.is_finished(),
+        "Reconcile ended before her links' DELETEs were answered"
+    );
+    deletes_go.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), rec)
+        .await
+        .expect("reconcile never ended")
+        .unwrap();
+    assert!(h.bridge.live_pooled("bob") > 0, "bob lost his session");
     // Only now may her client see the gate end her standalone stream.
     get_end.store(true, Ordering::SeqCst);
     // m16: the gate did end her standalone GET.

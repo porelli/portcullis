@@ -4,6 +4,7 @@
 //! header, method, tool call and the session ids it handed out, and
 //! trying to set a cookie through the gate.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +35,10 @@ pub struct Rec {
     pub methods: Mutex<Vec<String>>,
     /// The session ids the companion handed out.
     pub sessions: Mutex<Vec<String>>,
+    /// When set: every DELETE is answered only once the flag is true
+    /// (polled every 10 ms, at most 10 s). A gate's link close awaits its
+    /// DELETE, so a test can order what comes after it (`leaver_mid_stream_cut`).
+    pub hold_deletes: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl Rec {
@@ -147,6 +152,15 @@ impl HttpHandler for Front {
                 String::from_utf8_lossy(&req.method).into_owned(),
                 req.header.clone(),
             ));
+            let hold = self.rec.hold_deletes.lock().unwrap().clone();
+            if let Some(flag) = hold.filter(|_| req.method == b"DELETE") {
+                for _ in 0..1000 {
+                    if flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
             let h = if req.header.get(b"Mcp-Protocol-Version") >= b"2026-07-28".as_slice() {
                 &self.stateless
             } else {
