@@ -1223,9 +1223,11 @@ def main() -> int:
             ctx = new_context()
             page = ctx.new_page()
             synced = Key(page, synced=True, credentials=state["sam_synced"])
-            want = f"https://hub.{DOMAIN}/?from=stepup"
+            # A page of its own: the Hub's root redirects to /apps/ (dropping
+            # the query), so it can't show that the requested page comes back.
+            want = f"https://hub.{DOMAIN}/usage/?from=stepup"
             try:
-                goto(page, HUB + "/?from=stepup#x")
+                goto(page, HUB + "/usage/?from=stepup#x")
                 deadline = time.time() + 60
                 while time.time() < deadline and not page.locator("#stepup-continue").count():
                     page.wait_for_load_state("domcontentloaded")
@@ -1249,8 +1251,9 @@ def main() -> int:
                 assert page.url.startswith(want), page.url
             finally:
                 ctx.close()
-        check("stepup_returns_to_page: sam's synced session on hub.<d>/?from=stepup#x steps up with rd = "
-              "https://hub.<d>/?from=stepup and lands back there after the security-key touch", stepup_returns_to_page)
+        check("stepup_returns_to_page: sam's synced session on hub.<d>/usage/?from=stepup#x steps up with rd = "
+              "https://hub.<d>/usage/?from=stepup and lands back there after the security-key touch",
+              stepup_returns_to_page)
 
         def passkey_rename():
             # Renaming your own passkey (Keycloak userLabel) on the people
@@ -2182,7 +2185,7 @@ def main() -> int:
                 page.click("#kc-login")
                 page.wait_for_url(re.compile("^" + re.escape(PEOPLE) + "/signin"), timeout=TIMEOUT_MS)
                 assert "pwd" in (token_claims(page).get("amr") or []), token_claims(page).get("amr")
-                for path in ("/signin", "/api/me/signin"):
+                for path in ("/signin/", "/api/me/signin"):
                     r = people_req(page, "GET", path)
                     assert r.status == 200, f"{path}: HTTP {r.status}"
                 assert people_req(page, "GET", "/api/me/signin").json()["user"] == "pat"
