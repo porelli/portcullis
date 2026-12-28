@@ -479,7 +479,7 @@ def main() -> int:
             # Hub UI's pollers each got a 302 to /oauth2/start at once). With
             # one fixed `_oauth2_proxy_csrf` cookie the second start
             # overwrote the first one's PKCE verifier and the first callback
-            # answered 500 (pkce_verification_failed). Per-request CSRF
+            # answered 500 ("PKCE verification failed"). Per-request CSRF
             # cookies (OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST) keep one per
             # start, so the first flow completes. Keycloak's own session
             # stays; only the forward-auth ticket is dropped.

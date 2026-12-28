@@ -756,7 +756,7 @@ services:
       # (the UI's pollers hitting an expired session next to the page
       # load) each overwrote the fixed cookie, so the callback of the
       # sign-in the person finished found another start's PKCE verifier,
-      # Keycloak refused the code exchange (pkce_verification_failed) and
+      # Keycloak refused the code exchange ("PKCE verification failed") and
       # the callback answered 500. The callback finds its own cookie by
       # the state. The limit keeps at most 8 + the new one (~380 bytes
       # each, Max-Age 15 min, sent to every <domain> host): the default 0
