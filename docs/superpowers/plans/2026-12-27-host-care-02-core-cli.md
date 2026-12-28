@@ -147,7 +147,7 @@ User ruling 2026-12-28 (U3): off means off. Nothing here exists, and the Hub has
 - Produces:
   - **`docker-compose.hostcare.yml`:** the Hub's `volumes` gains `{type: bind, source: ./hostcare-data/hub, target: /project/hostcare-data/hub, read_only: false, bind: {create_host_path: false}}`. `create_host_path: false` makes a missing source fail `up` instead of Docker creating a root-owned directory.
   - **`docker-compose.hostcare.podman-selinux.yml`** (added after it when `_rt_selinux_enforcing`): the same bind with `selinux: Z`, plus `./hostcare-data/host` → `/project/hostcare-data/host` read-only, `z` (the Hub's `/project` is a tmpfs there). On Docker and non-SELinux Podman the Hub sees `hostcare-data/host` through the base's `.:/project:ro`.
-  - **`_runtime_hostcare_overlay`** (controller ruling): on a primary (not `PORTCULLIS_ROLE=worker`, not Kubernetes), when `$PORTCULLIS_ROOT/hostcare-data/hub` exists as a directory (not a symlink), append the overlay(s) to `COMPOSE_FILE` (absolute paths, no duplicates, the existing dedupe loop). Only `host enable` makes that directory and `disable` removes it, so its presence is the "on" test; without it nothing is added and no bind can be created by the engine. A config without the directory is reported by `host status` (Task 5).
+  - **`_runtime_hostcare_overlay`** (controller ruling): on a primary (not `PORTCULLIS_ROLE=worker`, not Kubernetes), when `$PORTCULLIS_ROOT/hostcare-data/hub` exists as a directory (not a symlink), append the overlay(s) to `COMPOSE_FILE` (absolute paths, no duplicates, the existing dedupe loop). Only `host enable` makes that directory and `disable` removes it, so its presence is the "on" test; without it nothing is added and no bind can be created by the engine. A config without the directory is reported by `host status` (Task 5). `PORTCULLIS_HOSTCARE_OVERLAY=off`, set only by `host_disable` for its own `runtime_export` (Task 4, I1(a)), adds no overlay even while the directory exists. Test `runtime_export_overlay_off_skips_overlay`.
   - `stack_prepare` never creates `hostcare-data/` or anything in it.
 - The overlay files live in the checkout (`$PORTCULLIS_HOME`), like the Podman overlays.
 
@@ -155,6 +155,7 @@ User ruling 2026-12-28 (U3): off means off. Nothing here exists, and the Hub has
   - `tests/test_shell_libs.sh`:
     - `stack_prepare_never_makes_hostcare_data` (a temp root, `stack_prepare` with stubs → no `hostcare-data/`);
     - `runtime_export_adds_hostcare_overlay_only_when_dir_exists` (no dir → absent; dir → present, before the db pin; a symlink → absent; worker role → absent);
+    - `runtime_export_overlay_off_skips_overlay` (dir present, `PORTCULLIS_HOSTCARE_OVERLAY=off` → absent);
     - `runtime_export_config_without_dir_no_overlay`;
     - `hostcare_overlay_never_auto_creates` (static: every bind in both overlay files has `create_host_path: false`, the base `docker-compose.yml` names no `hostcare-data` path).
   - CI unit-tests: `docker compose config -q` with the base alone and with the overlay (and the SELinux pair on a stubbed Enforcing).
@@ -194,7 +195,7 @@ Expected: PASS and both `config -q` exit 0.
     8. `hostcare enable --settings-stdin` with the settings document on stdin (seq = the current `status.json` `settings.seq` + 1, else 1; actor `cli:<user>`). Its first run may postpone with `ops_file_stale` until the Hub writes `running-ops.json` (fail closed);
     9. `systemctl enable --now portcullis-host.timer portcullis-host-request.path`, `systemctl enable portcullis-host-boot.service`;
     10. print `ok "Host care is on: mode <m>, window <w>, grace <g> days, <updates> updates"` and the first status block.
-  - With print mode (sudo failed), every step-6–9 root command is printed, in order (with `./portcullis up` after the installs, for the Hub), with the temp files copied to `$PORTCULLIS_ROOT/tmp/hostcare-install/` (operator `0700`, removed on the next successful enable and by `disable`). Print mode makes no tree and keeps none (U3: while off, and with no `/etc/portcullis-hostcare/config.json` host care is off, nothing is created). The step-5 tree this run made is removed again before printing. The printed root commands create it themselves, first and as root: `install -d` of `<root>/hostcare-data/` (`0755`, the operator), `hostcare-data/hub/` (`$CT_UID_HUB:$CT_UID_HUB` `0750`) and `hostcare-data/host/` (`0:0` `0755`). So the tree exists only once the operator runs them and the config is installed. Any other failure before step 6 also removes the tree this run created (`host_enable_failure_leaves_no_tree`).
+  - With print mode (sudo failed), every step-6–9 root command is printed, in order (with `./portcullis up` after the installs, for the Hub), with the temp files copied to `$PORTCULLIS_ROOT/tmp/hostcare-install/` (operator `0700`, removed on the next successful enable and by `disable`). Print mode makes no tree and keeps none (U3: while off, and with no `/etc/portcullis-hostcare/config.json` host care is off, nothing is created). The step-5 tree this run made is removed again before printing. The printed root commands install the config first (`install -d -m 0755 /etc/portcullis-hostcare`, `install -m 0644` of the config), and only then make the tree: `install -d` of `<root>/hostcare-data/` (`0755`, the operator), `hostcare-data/hub/` (`0750`) and `hostcare-data/host/` (`0:0` `0755`). The owner printed for `hub/` is the **mapped host id** of the Hub's container uid/gid, the same numbers `ct_own` would set: `ct_host_id "$CT_UID_HUB"` / `ct_host_gid "$CT_UID_HUB"`, i.e. the subuid on rootless Podman, never the raw `$CT_UID_HUB`. An unreadable map refuses the enable rather than printing a guess. So the tree exists only once the operator runs them, after the config is installed. Any other failure before step 6 also removes the tree this run created (`host_enable_failure_leaves_no_tree`).
 
 **The units** (generated text; `<bin>` = `/usr/local/lib/portcullis/hostcare`):
 
@@ -248,7 +249,8 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
   - `host_enable_as_operator_uses_sudo`: the stub `sudo` records `-n install …`, and the order is the tree, binary, config, units, chown, `daemon-reload`, the Hub recreated, `hostcare enable --settings-stdin`, `systemctl enable --now …`;
   - `host_enable_makes_hostcare_data_and_recreates_hub` (U3: `hostcare-data/hub` via `ct_own 10001:10001` `0750`, `rt_up_service hub` called with the overlay in `COMPOSE_FILE`);
   - `host_enable_failure_leaves_no_tree` (U3: `check-host` exits 3 → no `hostcare-data/`);
-  - `host_enable_print_mode_leaves_no_tree` (U3: sudo fails → no `hostcare-data/` afterwards, and the printed commands begin with the three `install -d` lines);
+  - `host_enable_print_mode_leaves_no_tree` (U3: sudo fails → no `hostcare-data/` afterwards; the printed commands install the config before the three `install -d` lines of the tree);
+  - `host_enable_print_mode_mapped_owner` (rootless Podman stub map: `hub/`'s printed owner is the stubbed subuid:subgid, never `10001:10001`);
   - `host_config_worker_json` (FR1: `operator` with `home`, `checkout` set, `holds_core` false);
   - `host_enable_sudo_noninteractive`: `sudo -n` fails, stdin is not a tty → exit 1, the printed lines contain `install -o 0 -g 0 -m 0755`, no root step ran;
   - `host_enable_unsupported_installs_nothing`: the fake `check-host` exits 3 → exit 1, the reason printed, no `sudo` call;
@@ -267,25 +269,28 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
 
 **Interfaces:**
 - Produces:
-  - `host_disable`. As root, in order:
-    1. `systemctl disable --now portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service`, and `systemctl stop portcullis-host.service`;
-    2. `hostcare disable` (exit 1 → stop here, print its stderr, exit 1, units stay disabled);
-    3. remove the four unit files, `daemon-reload`;
-    4. remove `/etc/portcullis-hostcare/config.json`, `/etc/portcullis-hostcare`, `/usr/local/lib/portcullis/hostcare`;
-    5. `/usr/local/lib/portcullis` only when empty (nodeagent may live there on Kubernetes);
-    6. **the whole `<root>/hostcare-data/` tree is gone**: `hostcare disable` (step 2) removed it, `<in>` and `<out>` with everything in them and the Hub's `running-ops.json` included (§21.14). The CLI only checks that it is gone, and exits 1 naming it if not. It never removes the tree itself: `hostcare` does that through directory descriptors and follows no symlink. It also removes `$PORTCULLIS_ROOT/tmp/hostcare-install/` if present. The Hub's writes into the bound directory fail from here on (its `ErrOff`, plan 03);
-    7. **recreate the Hub without the overlay** (U3): `runtime_export` again (the directory is gone, so no overlay), `rt_up_service hub`.
+  - `host_disable` (controller ruling I1, Q-round: never half-off). It works from whatever is left. A missing `config.json` is not a refusal: each step does what its leftover needs, and a re-run after any failure finishes the job. With nothing left at all (no units, config, binary, tree or overlay) it prints "host care is already off" and exits 0. As root, in order:
+    1. stop the units, without removing them yet: `systemctl disable --now portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service`, `systemctl stop portcullis-host.service` (each only when its unit file exists), so no run starts mid-disable;
+    2. **(a) stop the Hub writing first.** `runtime_export` with `PORTCULLIS_HOSTCARE_OVERLAY=off` (set only by `host_disable`, for this call; `_runtime_hostcare_overlay` then adds no overlay although `hostcare-data/hub` still exists), then `rt_up_service hub`, so the Hub's bind into `hostcare-data/hub` is gone before anything there is removed. A failed recreate stops here, exit 1, nothing else changed;
+    3. **(b)** `hostcare disable`, when the config, the binary and `/var/lib/portcullis-hostcare/prior.json` all exist. Exit 1 → stop here, print its stderr, exit 1. The tree and the rest are left for a re-run, and the units stay stopped. It restores the package-manager configuration and removes `<in>`, `<out>` and `<root>/hostcare-data/` (§21.14);
+    4. **(c) the leftover tree.** When step 3 couldn't run (no `prior.json`, no config or no binary), or `<root>/hostcare-data/` is still there after it, the CLI removes the tree itself: refuse when `$PORTCULLIS_ROOT/hostcare-data` is a symlink (it is unlinked, never followed); otherwise `rm -r --one-file-system -- "$PORTCULLIS_ROOT/hostcare-data"` (GNU `rm -r` unlinks symlinks inside the tree and never follows them). This is plan 01's "the carrier removes a leftover" path. Without `prior.json` the package-manager configuration can't be restored: the command says so ("no prior.json: the package-manager configuration was not restored; check it by hand") and exits 1 at the end;
+    5. **(d)** check that `<root>/hostcare-data/` is gone; if not, exit 1 naming it, before anything below is removed;
+    6. **(e)** only then remove the four unit files (`daemon-reload`), `/etc/portcullis-hostcare/config.json`, `/etc/portcullis-hostcare`, `/usr/local/lib/portcullis/hostcare`, `/usr/local/lib/portcullis` only when empty (nodeagent may live there on Kubernetes), and `$PORTCULLIS_ROOT/tmp/hostcare-install/` if present;
+    7. a plain `runtime_export`: the directory is gone, so there is no overlay. The Hub was already recreated without it in step 2.
 
-    Every removal is a literal path built from constants and `$PORTCULLIS_ROOT`, never from `config.json`. Then `ok "Host care is off; the package-manager configuration is as it was before enable"`.
+    Every removal is a literal path built from constants and `$PORTCULLIS_ROOT`, never from `config.json`. Then `ok "Host care is off; the package-manager configuration is as it was before enable"` (or the step 4 warning).
   - `host_run`: `_host_root /usr/local/lib/portcullis/hostcare run`, passing its exit code through. 6 prints "a host care run is already going".
   - `host_reboot [--at window|now]` (default `window`): `_host_root <bin> request --kind reboot_window|reboot_now --actor "cli:$(id -un)"`, then `systemctl start --no-block portcullis-host.service`. User ruling 2026-12-28 (U1): a reboot asked here is never held by the 24 h limit (every other safety step still applies), and it counts as the last reboot, so a later automatic or Hub-requested one waits 24 h after it. Controller ruling P3 (2026-12-28): on a Kubernetes install host the reboot still needs nodeadm's maintenance grant, so nodeadm's host-care window and its once-per-24 h cap apply there (plan 05 Task 6); only hostcare's own 24 h limit is lifted. `help_host_reboot` says all three.
   - `host_clear_hold`: `_host_root <bin> clear-hold --actor "cli:$(id -un)"`.
-  - All four refuse, exit 1 and print "host care is off (./portcullis host enable)" when `/etc/portcullis-hostcare/config.json` is missing.
+  - `host_run`, `host_reboot` and `host_clear_hold` (not `host_disable`, which works from leftovers) refuse, exit 1 and print "host care is off (./portcullis host enable)" when `/etc/portcullis-hostcare/config.json` is missing.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `host_disable_order_and_literal_paths` (`hostcare disable` removes the tree, then the CLI checks it is gone, then the Hub is recreated without the overlay);
-  - `host_disable_removes_hostcare_data_tree` (U3, §21.14: the stubbed `hostcare disable` removes it; no `hostcare-data/` afterwards, `running-ops.json` included; the next `runtime_export` adds no overlay; no `rm` of the tree in the CLI);
-  - `host_disable_tree_left_fails` (the stub leaves `hostcare-data/` → exit 1 naming it);
+  - `host_disable_order_and_literal_paths` (I1: units stopped, the Hub recreated without the overlay, `hostcare disable`, the tree check, then the unit files / config / binary removed, in that order);
+  - `host_disable_overlay_gone_before_tree` (I1(a): the stubbed `rt_up_service hub` runs with a `COMPOSE_FILE` lacking `docker-compose.hostcare*.yml` while `hostcare-data/hub` still exists, before the stubbed `hostcare disable`);
+  - `host_disable_removes_hostcare_data_tree` (U3, §21.14: the stubbed `hostcare disable` removes it; no `hostcare-data/` afterwards, `running-ops.json` included; the next `runtime_export` adds no overlay);
+  - `host_disable_no_prior_json_removes_leftover` (I1(c): no `prior.json` → `hostcare disable` not run, the CLI removes the tree, a symlink inside it unlinked and its target untouched, the warning printed, exit 1, the config, binary and units gone);
+  - `host_disable_tree_left_fails_before_removals` (I1(d): the tree can't be removed → exit 1 naming it; the config, binary and unit files still there);
+  - `host_disable_rerun_after_failure` (I1: a first run whose `hostcare disable` exits 1 leaves everything; after fixing the stub, a second run with the same leftovers finishes; a third run with no config and only a leftover unit file removes it; a run with nothing left → "already off", exit 0);
   - `host_reboot_help_names_rate_limit_rule` (U1; P3: the help also says a Kubernetes install host waits for nodeadm's window and 24 h cap);
   - `host_disable_stops_on_hostcare_failure`;
   - `host_run_passes_exit_6`;
@@ -486,7 +491,7 @@ Expected: all exit 0.
   - the root steps go via `sudo -n` / tty `sudo`, else printed (the `kube_check_timer_install` pattern, matching the spec's "install directly … otherwise print");
   - `hostcare-data/` exists only while host care is on, and the Hub's bind is an overlay added only then (user ruling 2026-12-28, U3, replacing the earlier call that kept it while off; Tasks 2–4);
   - the install staging for print mode lives in `$PORTCULLIS_ROOT/tmp/hostcare-install/`, not under `hostcare-data/` (U3);
-  - the overlay's "on" test is the directory itself (controller ruling), so `host disable` has `hostcare disable` remove the tree first (§21.14) and then recreates the Hub; print mode never leaves a tree without a config (U3); the Hub never creates the directory, so its writes in between just fail;
+  - the overlay's "on" test is the directory itself (controller ruling), so `host disable` first recreates the Hub with the overlay forced off (`PORTCULLIS_HOSTCARE_OVERLAY=off`), then has `hostcare disable` remove the tree (§21.14), removes a leftover itself, and only then removes the config, binary and units (controller ruling I1); print mode never leaves a tree without a config (U3); the Hub never creates the directory, so its writes after the recreate just fail;
   - the request `.path` unit;
   - host-care findings never change `./portcullis status`'s exit code;
   - the HA test VMs are put back by an exact compare plus the existing reset, with the golden restore as the fallback, else a dirty marker (user ruling: reuse the HA VMs, never leave them changed);

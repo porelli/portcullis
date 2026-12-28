@@ -20,7 +20,6 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - the primary's `fileSource` over `/project/hostcare-data`;
   - the running-ops publisher loop;
   - the settings seq rule;
-  - the OOM container-id mapping;
   - the audit.
 - **`internal/httpapi/hostcare.go`** serves the four routes.
 - **The UI** adds `lib/host-care/` and `components/doctor/host-care/`, rendered on `app/doctor`.
@@ -65,8 +64,8 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 | `internal/hostcare/types_test.go` | the shared vectors (`testdata/contract/`, plan 00) |
 | `internal/hostcare/source.go` | `type Source interface`, `View`, `State` enum |
 | `internal/hostcare/file.go` | `FileSource` (primary): read status, write settings / request / running-ops |
-| `internal/hub/hostcare.go` | `(*Hub) HostCare(ctx, server)`, `SetHostCareSettings`, `RequestHostReboot`, `RunHostCareOps(ctx)`, `RunningOps()`, the container-id mapping, sources per server |
-| `internal/hub/hostcare_test.go` | seq rule, concurrency, ops publishing, mapping |
+| `internal/hub/hostcare.go` | `(*Hub) HostCare(ctx, server)`, `SetHostCareSettings`, `RequestHostReboot`, `RunHostCareOps(ctx)`, `RunningOps()`, sources per server |
+| `internal/hub/hostcare_test.go` | seq rule, concurrency, ops publishing, the answer's keys |
 | `internal/httpapi/hostcare.go` (+ `_test.go`) | the routes |
 | `cmd/hub/main.go` | env `HUB_HOSTCARE_DIR`, `HUB_HOSTCARE_STATUS_FILE`; start `RunHostCareOps` |
 | `api/openapi.yaml` | the routes and schemas → `ui/packages/api/src/schema.d.ts` (`npm run gen:api`) |
@@ -144,7 +143,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hostcare/ ./internal/hub/ -run 'FileSource|RunningOps|RunHostCare'`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care status reader and running-operations file (primary)"`
 
-### Task 3: Settings and requests in the Hub (seq, concurrency, the OOM container mapping)
+### Task 3: Settings and requests in the Hub (seq, concurrency)
 
 **Files:**
 - Modify: `internal/hub/hostcare.go`
@@ -172,9 +171,9 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - `settings_invalid_window_400_reason`;
   - `reboot_request_ids_unique_and_audited`;
   - `hostcare_get_keys_exact` (§21.16: exactly the ten keys; no `containers`; `last_off` / `zone` `null` and `windows` `[]` on the primary);
-  - `oom_unknown_container_left_out`.
+  - `kernel_group_container_id_passed_raw` (the view carries a group's `container_id` unchanged; nothing is looked up on the runtime).
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hub/ -run HostCare`.
-- [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care settings and reboot requests (seq rule, audit, container mapping)"`
+- [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care settings and reboot requests (seq rule, audit)"`
 
 ### Task 4: The HTTP routes and openapi
 
@@ -188,7 +187,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - **`GET /api/servers/{id}/hostcare`:** `noStore`, `adminOnly`, the id through `serverIDOf` (`primary` accepted). It answers exactly §21.16's keys: `{"server", "state", "status", "read_at", "pending_settings", "pending_request", "last_off", "zone", "windows", "fresh_auth"}`, where `fresh_auth` = `s.Hub.AdminFreshAuthInfo()`. `last_off`, `zone` and `windows` are Kubernetes only (plan 05), else `null`, `null` and `[]`. There is no `containers` key: §21.16 has none.
   - **`PUT /api/servers/{id}/hostcare/settings`:** `adminOnly`, `RefuseWhileImpersonated`, `decodeStrict(w, r, &SettingsInput, hostcareSettingsUsage)` → `200 {"seq"}`.
   - **`POST /api/servers/{id}/hostcare/reboot`:** body `{when, freshBody}`. `when` ∈ `now`/`window` (else `400`). Then `s.fresh(w, r, "host.reboot_request", id, b.freshBody)` → `202 {"request_id"}`.
-  - `PUT /api/servers/{id}/hostcare/node` is registered by plan 05, not here. User ruling 2026-12-28 (U2): it accepts only `{"enabled": false}` (audited `host.node_disabled`); `{"enabled": true}` is a `400` naming the on-node commands. Plan 05 also adds the Hub control socket's `hub hostcare …` verbs (`cluster off`, `node <id> off`, `settings`, `status`; no `on`), and the Kubernetes node card's "turned off by <actor> at <time>" line and the host-care window log (U4). `View` (Task 2) leaves room for them: `LastOff *OffRecord` and `WindowLog []WindowEntry`, nil on the primary and workers, and the GET answer carries them per §21.16 as amended for U2 / U4.
+  - `PUT /api/servers/{id}/hostcare/node` is registered by plan 05, not here. User ruling 2026-12-28 (U2): it accepts only `{"enabled": false}` (audited `host.node_disabled`); `{"enabled": true}` is a `400` naming the on-node commands. Plan 05 also adds the Hub control socket's `hub hostcare …` verbs (`cluster off`, `node <id> off`, `settings`, `status`; no `on`), and the Kubernetes node card's "turned off by <actor> at <time>" line, the pinned zone and the node's host-care windows (U4). `View` (Task 2) leaves room for them: `LastOff *OffRecord`, `Zone *string` and `Windows []WindowEntry`, `nil`, `nil` and empty on the primary and workers, and the GET answer carries them as `last_off`, `zone` and `windows` (§21.16).
   - The openapi schemas are `HostCareView` (§21.16's keys exactly), `HostCareSettingsInput`, `HostCareRebootBody` and `HostCareStatus` (full §21.6).
 
 - [ ] **Step 1: Write the failing tests:**
@@ -232,7 +231,7 @@ Expected: typecheck passes. `packages/api/src/schema.d.ts` has changed, and it i
   - `rate limited request says it waits for the 24 h limit` (U1);
   - `hold names clear-hold command`;
   - `mode B never says scheduled`;
-  - `kernel groups order and mapping`;
+  - `kernel groups order and raw container id`;
   - `stale after 2h by the Hub clock`.
 - [ ] **Step 2: Fail, implement, pass** — `cd ui && npm test -- host-care`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(ui): host care view model and queries"`

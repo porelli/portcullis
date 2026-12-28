@@ -113,14 +113,22 @@ Core CI builds the agent from the same-named Hub branch (`AGENT_IMAGE`, `.github
   - `host enable` makes `worker-data/hostcare/` with `ct_own 10008:10001` and `0750`, then proceeds as plan 02 with `carrier: worker`.
   - The boot unit orders `After=` the engine (docker / `user@<uid>`).
   - The post-boot health is `<checkout>/portcullis worker status --json` (hostcare's §21.13 worker rule), run by hostcare as the operator through `runuser` with `HOME=<operator.home>`, never as root (FR1). So the worker's `config.json` has `operator` (with `home`) and `checkout` set, like a primary's.
-  - `hostcare disable` removes `worker-data/hostcare/` itself (§21.14, plan 01 Task 11 step 6, through directory descriptors). `host disable` then only checks it is gone and exits 1 naming it if not. Nothing host-care related is left on the worker (U3).
+  - `host disable` on a worker follows plan 02 Task 4's order (controller ruling I1), with the worker's tree `worker-data/hostcare/`:
+    - (a) doesn't apply: a worker has no Hub and no overlay. The agent never creates the directory, so once it is gone its writes answer `409` off;
+    - (b) `hostcare disable` removes the tree itself (§21.14, plan 01 Task 11 step 6, through directory descriptors);
+    - (c) when that couldn't run (no `prior.json`, config or binary) or the tree is still there, the CLI removes it as root without following symlinks. It refuses a symlinked `worker-data/hostcare`, otherwise runs `rm -r --one-file-system -- "$PORTCULLIS_ROOT/worker-data/hostcare"`; `worker-data/` itself is kept;
+    - (d) checks it is gone, else exits 1 naming it;
+    - (e) only then removes the config, binary and units.
+    A re-run works from any leftover, with or without a config. Nothing host-care related is left on the worker (U3).
   - A worker has no Hub, so no compose overlay: plan 02's `_runtime_hostcare_overlay` never runs there.
 
 - [ ] **Step 1: Write the failing tests:**
   - `host_enable_worker_makes_dir_and_config` (`writer_uid` = the stubbed mapped 10008, `holds_core` false, `checkout` and `operator` (with `home`) set (FR1), `server` = the stubbed agent `server_id`);
   - `worker_off_has_no_hostcare_dir` (U3: `worker join` and `worker upgrade` make no `worker-data/hostcare/`);
   - `host_enable_worker_agent_not_ready_refuses`;
-  - `host_disable_worker_removes_dir` (the stubbed `hostcare disable` removes it; the CLI has no `rm` of it and fails if it is left);
+  - `host_disable_worker_removes_dir` (the stubbed `hostcare disable` removes it; `worker-data/` kept);
+  - `host_disable_worker_no_prior_removes_leftover` (I1(c): no `prior.json` → the CLI removes `worker-data/hostcare/`, a symlink inside unlinked and its target untouched, then the config, binary and units);
+  - `host_disable_worker_rerun_after_failure` (I1: the stubbed `hostcare disable` exits 1 → everything kept, exit 1; a re-run with it fixed finishes; a re-run with no config and only the leftover tree removes it);
   - in prometheus: a unit-tests assertion (the existing "link keeps only its families" check, extended) that `portcullis_host_info` with a `server` label is kept by `link` and dropped by `wg`.
 - [ ] **Step 2: Fail, implement, pass** — `bash tests/test_cli.sh && bash tests/test_shell_libs.sh && promtool check config --syntax-only monitoring/prometheus/prometheus.yml`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(cli): host care on workers; Prometheus link job keeps portcullis_host_*"`
