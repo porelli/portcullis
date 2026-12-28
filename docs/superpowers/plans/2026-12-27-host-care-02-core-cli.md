@@ -98,7 +98,7 @@
 **Interfaces:**
 - Produces:
   - `cmd_host <sub> [args]`, which dispatches to `host_enable`, `host_disable`, `host_status`, `host_run`, `host_reboot` and `host_clear_hold`. No sub prints `help_host` and exits 2.
-  - `help_host`, and `help_host_enable` … `help_host_clear_hold`, with exactly §21.15's synopsis lines as amended for U2: `host enable` has no `--node`; `host disable [--node ID | --all-nodes]`. `host disable --hub-only` (the operator step of a printed disable, Task 4) is listed under it in `help_host_disable` and needs §21.15 to name it too (S-round; flagged to the contract agent). It is refused on a worker and on Kubernetes (exit 2), and together with `--node` / `--all-nodes` (exit 2).
+  - `help_host`, and `help_host_enable` … `help_host_clear_hold`, with exactly §21.15's synopsis lines as amended for U2: `host enable` has no `--node`; `host disable [--node ID | --all-nodes]`. `host disable --hub-only` (§21.15, docs 803fd60: the operator's step 2 of a printed disable, Task 4) is its own synopsis line, `./portcullis host disable --hub-only`. It exits 2 with `--node` / `--all-nodes`, on a worker and on Kubernetes.
   - `host_window_parse <spec>` prints `{"days": [...], "start": "HH:MM", "minutes": N}` (compact JSON, days in `mon…sun` order). It exits 2 via `usage_error host "--window: <why>"` for each bad form.
   - `host_settings_json <mode> <window-json> <grace> <updates> <seq> <actor>` prints the §21.3 document (jq `-n` with `--arg` / `--argjson` for non-secret values).
   - `help_main` lines:
@@ -288,9 +288,11 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
 
     Every removal is a literal path built from constants and `$PORTCULLIS_ROOT`, never from `config.json`. Then `ok "Host care is off; the package-manager configuration is as it was before enable"` (or the step 3 warning).
 
+  - `host_disable_hub_only` (`./portcullis host disable --hub-only`, §21.15): step 2 on its own. It runs on a primary only, as the operator, with no root and no `sudo`. It does `runtime_export --hostcare-overlay off` and `rt_up_service hub`, and touches nothing else; it never adds the overlay. It is allowed only while host care is being turned off or is already off: no `portcullis-host.*` unit enabled or running (`systemctl is-enabled` / `is-active` on the four units, all readable as the operator; a missing unit file counts as not enabled). Otherwise it exits 1 with "host care is still on: run ./portcullis host disable (step 1 first)". With `--node` / `--all-nodes`, on a worker or on Kubernetes it exits 2.
+
     **Print mode** (sudo fails). The CLI changes nothing itself (S-round ruling) and never tests a root-only path as the operator (the state dir is `0700` root). It prints the steps in order, each marked with who runs it:
     - `# step 1 (root)`: the `systemctl disable --now` of the four units;
-    - `# step 2 (operator)`: `./portcullis host disable --hub-only`. This is the only operator-side entry of `host_disable`: it does `runtime_export --hostcare-overlay off` and `rt_up_service hub` and nothing else;
+    - `# step 2 (operator)`: `./portcullis host disable --hub-only`;
     - `# steps 3–6 (root)`: one root shell script (`sudo sh -eu <<'EOF' … EOF`, printed in full).
 
     The script decides the branch itself, in shell conditionals over `S` and `P`:
@@ -325,7 +327,9 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
   - `host_disable_symlinked_top_unlinks_link_only` (`hostcare-data` → a directory elsewhere: the link gone, the target and its files untouched, the message says so);
   - `host_disable_gone_check_sees_dangling_symlink` (a dangling `hostcare-data` symlink that a stub leaves behind → exit 1 before the final removals);
   - `host_disable_print_mode_order` (sudo fails → nothing changed by the CLI; printed: step 1 (root), step 2 (operator), steps 3–6 (root) with the guards and the gone-check before the removals, exit 1);
-  - `host_disable_hub_only_entry` (`host disable --hub-only` as the operator → only `runtime_export --hostcare-overlay off` and `rt_up_service hub`, nothing removed);
+  - `host_disable_hub_only_entry` (`host disable --hub-only` as the operator, every unit disabled and inactive → only `runtime_export --hostcare-overlay off` and `rt_up_service hub`, no `sudo`, nothing removed; already off → the same, exit 0);
+  - `host_disable_hub_only_refused_while_on` (the timer enabled, or the service active → exit 1 with the "still on" text, no Hub recreate);
+  - `host_disable_hub_only_usage` (with `--node` / `--all-nodes` → exit 2; on a worker → exit 2; on Kubernetes → exit 2);
   - `host_disable_tree_left_fails_before_removals` (I1(d): the tree can't be removed → exit 1 naming it; the config, binary and unit files still there);
   - `host_disable_rerun_after_failure` (I1: a first run whose `hostcare disable` exits 1 leaves everything; after fixing the stub, a second run with the same leftovers finishes; a third run with no config and only a leftover unit file removes it; a run with nothing left → "already off", exit 0);
   - `host_reboot_help_names_rate_limit_rule` (U1; P3: the help also says a Kubernetes install host waits for nodeadm's window and 24 h cap);
