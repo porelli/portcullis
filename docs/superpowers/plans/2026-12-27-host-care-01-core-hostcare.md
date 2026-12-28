@@ -233,6 +233,7 @@ The order of the checks is §21.12 steps 1–5, then 6–9 (contract after plan 
   - `request_now_expires_after_6h` and `request_window_expires_after_window`.
   - `no_settings_never_reboots`: `s = None` → `Nothing { scheduled: None }`, even with a request.
   - `kubernetes_needs_grant`: due on kubernetes, no maintenance file → `WantMaintenance`; refused → `Postpone(maintenance_refused)`; granted, `until` passed → `WantMaintenance` again.
+  - `kubernetes_cli_request_still_needs_grant` (controller ruling P3, 2026-12-28): a `Cli` `reboot_now` on kubernetes, last reboot 1 h ago → not `Postpone(rate_limited)` (hostcare's 24 h limit never applies to it), but `WantMaintenance`; with nodeadm's `outside_window` / `rate_limited` refusal in `maintenance.json` → `Postpone(maintenance_refused)`.
   - `kubernetes_backup_before_window`: `holds_core`, backup age 3 h → `Backup` before `WantMaintenance`.
   - `runtime_packages_count_as_pending`: reasons `[RuntimePackages]` only → scheduled like a reboot; the `Reboot` has `install_runtime: true`.
   - `clock_backwards_keeps_schedule`: `now` = `announced_at` − 2 h → `scheduled.at` unchanged; no arithmetic overflow (the lints enforce checked maths).
@@ -549,7 +550,8 @@ On any failure in steps 4–6, it restores from the record it just wrote, remove
 3. restore files (bytes, mode, owner; `existed: false` → unlink);
 4. units (`systemctl enable|disable|mask|unmask` and `start|stop` to the recorded state);
 5. remove `packages_installed`;
-6. remove `status.json`, `host.prom`, `<in>/settings.json`, `<in>/request.json`, `state.json`, `prior.json` and the state dir.
+6. remove `status.json`, `host.prom`, `<in>/settings.json`, `<in>/request.json`, `state.json`, `prior.json` and the state dir;
+7. on the kubernetes carrier only (controller ruling P5, 2026-12-28: the binary is on a node only while host care is on there), unlink its own binary `/usr/local/lib/portcullis/hostcare` as the very last step (the running process keeps its inode; `std::env::current_exe` is never trusted for the path: the fixed path, `lstat`, a regular root-owned file, else left alone and named on stderr). Primary and worker keep the binary: it belongs to the checkout's install (plan 02).
 
 The input and output directories themselves are the carrier's (user ruling 2026-12-28, U3: off means nothing host-care related is left): `./portcullis host disable` removes `<root>/hostcare-data/` (plan 02) or `worker-data/hostcare/` (plan 04), and nodeagent removes its host-care directory after `hostcare disable` (plan 05). `hostcare` never creates `<in>` or `<out>`: a missing one fails the run (exit 1, stderr names it, no reboot), and nothing is created in its place. Test `run_missing_in_dir_creates_nothing` (Task 12).
 
@@ -558,7 +560,9 @@ The input and output directories themselves are the carrier's (user ruling 2026-
   - `enable_twice_keeps_first_record`;
   - `enable_failure_rolls_back`;
   - `disable_without_prior_refuses_and_changes_nothing`;
-  - `dnf4_conf_restored_exactly`.
+  - `dnf4_conf_restored_exactly`;
+  - `disable_kubernetes_removes_binary` (P5: the temp root's `/usr/local/lib/portcullis/hostcare` gone after a kubernetes disable; a symlink there is left alone and named);
+  - `disable_primary_keeps_binary`.
 - [ ] **Step 2–4:** fail, implement, pass (`cargo test --locked prior enable disable`).
 - [ ] **Step 5: Commit** — `git commit -m "feat(hostcare): prior-state record and exact restore (enable / disable)"`
 
@@ -663,4 +667,4 @@ Expected: all exit 0.
   - drop-ins over edits, with the whole dnf4 `automatic.conf` rewritten;
   - each carrier renders its metrics itself from the status, against one shared golden file;
   - the test-hooks env names.
-- **Rulings carried (after plan 00's reviews):** FR1 (worker checkout and operator; the worker health as the operator), FR2 (`bad_time` vs `future` / `stale`), FR3 (mode C announcement), FR4 (step 8 re-check), FR6 (reader value rules, `bad_utf8`), FR7 (`metrics_golden_none.prom`), FR9 (`operator.home`, same-content settings, the lock file, `sign_in_down`), the lock-file `EEXIST` ruling, MC1 / MC2 (Task 12); user rulings 2026-12-28 U1 (Hub-relayed requests rate-limited, CLI requests not but recorded), U3 (`hostcare` never creates its directories), U4 (`cluster_busy` → `nodeadm_busy`).
+- **Rulings carried (after plan 00's reviews):** FR1 (worker checkout and operator; the worker health as the operator), FR2 (`bad_time` vs `future` / `stale`), FR3 (mode C announcement), FR4 (step 8 re-check), FR6 (reader value rules, `bad_utf8`), FR7 (`metrics_golden_none.prom`), FR9 (`operator.home`, same-content settings, the lock file, `sign_in_down`), the lock-file `EEXIST` ruling, MC1 / MC2 (Task 12); user rulings 2026-12-28 U1 (Hub-relayed requests rate-limited, CLI requests not but recorded), U3 (`hostcare` never creates its directories), U4 (`cluster_busy` → `nodeadm_busy`); controller rulings P3 (a CLI reboot on kubernetes still waits for nodeadm's grant; hostcare's own 24 h limit never applies) and P5 (`disable` on kubernetes removes the binary). FR8's `running_ops: null` and FR9's 255-op cap with `nodeadm_lock` are superseded by U4: hostcare sees only the `cluster_busy` op.

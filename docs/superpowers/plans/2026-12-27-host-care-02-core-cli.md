@@ -277,14 +277,14 @@ Planner's call: the request path unit starts a run within seconds of a Hub "Rebo
 
     Every removal is a literal path built from constants and `$PORTCULLIS_ROOT`, never from `config.json`. Then `ok "Host care is off; the package-manager configuration is as it was before enable"`.
   - `host_run`: `_host_root /usr/local/lib/portcullis/hostcare run`, passing its exit code through. 6 prints "a host care run is already going".
-  - `host_reboot [--at window|now]` (default `window`): `_host_root <bin> request --kind reboot_window|reboot_now --actor "cli:$(id -un)"`, then `systemctl start --no-block portcullis-host.service`. User ruling 2026-12-28 (U1): a reboot asked here is never held by the 24 h limit (every other safety step still applies), and it counts as the last reboot, so a later automatic or Hub-requested one waits 24 h after it. `help_host_reboot` says both.
+  - `host_reboot [--at window|now]` (default `window`): `_host_root <bin> request --kind reboot_window|reboot_now --actor "cli:$(id -un)"`, then `systemctl start --no-block portcullis-host.service`. User ruling 2026-12-28 (U1): a reboot asked here is never held by the 24 h limit (every other safety step still applies), and it counts as the last reboot, so a later automatic or Hub-requested one waits 24 h after it. Controller ruling P3 (2026-12-28): on a Kubernetes install host the reboot still needs nodeadm's maintenance grant, so nodeadm's host-care window and its once-per-24 h cap apply there (plan 05 Task 6); only hostcare's own 24 h limit is lifted. `help_host_reboot` says all three.
   - `host_clear_hold`: `_host_root <bin> clear-hold --actor "cli:$(id -un)"`.
   - All four refuse, exit 1 and print "host care is off (./portcullis host enable)" when `/etc/portcullis-hostcare/config.json` is missing.
 
 - [ ] **Step 1: Write the failing tests:**
   - `host_disable_order_and_literal_paths` (the tree removed, then the Hub recreated without the overlay);
   - `host_disable_removes_hostcare_data_tree` (U3: no `hostcare-data/` afterwards, `running-ops.json` included; the next `runtime_export` adds no overlay);
-  - `host_reboot_help_names_rate_limit_rule` (U1);
+  - `host_reboot_help_names_rate_limit_rule` (U1; P3: the help also says a Kubernetes install host waits for nodeadm's window and 24 h cap);
   - `host_disable_stops_on_hostcare_failure`;
   - `host_run_passes_exit_6`;
   - `host_reboot_default_window`;
@@ -450,7 +450,7 @@ Expected: green, and `putback`'s compare reports identical on vm1 and vm2.
 
 **Files:**
 - Modify: `CLAUDE.md`:
-  - an "Admin CLI" bullet for `./portcullis host …` (root through sudo, the units run the root-owned binary, `hostcare-data/` and the Hub's `docker-compose.hostcare*.yml` overlay only while on, a CLI reboot never rate-limited, status never fails for host care);
+  - an "Admin CLI" bullet for `./portcullis host …` (root through sudo, the units run the root-owned binary, `hostcare-data/` and the Hub's `docker-compose.hostcare*.yml` overlay only while on, a CLI reboot never rate-limited by hostcare (on a Kubernetes install host it still waits for nodeadm's grant, P3), status never fails for host care);
   - a "Testing" bullet for `e2e-hostcare-vm`: the HA test VMs, the shared group `e2e-ha-vm-test-vms`, freeze / putback, and the dirty marker;
   - **the release gate** (the "Release gate (until a CI runner with SELinux exists)" bullet under Deployment) gains host care on Fedora with SELinux enforcing and rootless Podman:
     - `./portcullis host enable` then `disable`, with `hostcare-prior-check.sh`-equivalent before/after lists (`rpm -qa`, the dnf5 automatic file, unit states), identical;

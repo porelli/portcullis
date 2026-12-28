@@ -124,7 +124,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
     - The writes use `fsutil.WriteFileAtomicGroup(<dir>/<name>, b, 0o640, gid)`.
     - A missing `dir` makes every write return `ErrOff` ("host care is off on primary").
     - `PendingSettings` / `PendingRequest` are the Hub's own last-written docs (read back from `dir`) whose seq the status hasn't reached, or whose id isn't in `reboot.request` yet.
-  - `func (h *Hub) RunningOps() hostcare.RunningOps`: every `h.ops` entry with `Running == true`, `op_id` / `op` / key / `At` as `started_at`, sorted by key, **at most 255** (FR9: when more run, the first 255 by key; the file is non-empty, so it reads as running either way). It is taken under `h.opsMu`.
+  - `func (h *Hub) RunningOps() hostcare.RunningOps`: every `h.ops` entry with `Running == true`, `op_id` / `op` / key / `At` as `started_at`, sorted by key, **at most 256** (§21.5's limit: when more run, the first 256 by key; the file is non-empty, so it reads as running either way). FR9's 255 cap, which left room for nodeagent's `nodeadm_lock` op, is superseded by U4: nodeagent no longer adds an op to the Hub's list, it writes its own file from nodeadm's `busy` (rules.md "Superseded note"). It is taken under `h.opsMu`.
   - `func (h *Hub) RunHostCareOps(ctx context.Context)`: on every `hostcareOpsChanged` and every 60 s, it calls `PushRunningOps` on the primary's source (plans 04 and 05 add the worker and nodeadm pushes here). A write error is logged once per distinct error class. With the directory missing, `PushRunningOps` returns `ErrOff` and nothing is written or created (U3); the loop keeps ticking, so the first tick after `host enable` recreated the Hub writes a fresh file.
   - Env: `HUB_HOSTCARE_DIR` (default `<ProjectDir>/hostcare-data/hub`), `HUB_HOSTCARE_STATUS_FILE` (default `<ProjectDir>/hostcare-data/host/status.json`). The gid is the Hub's own (`os.Getgid()`).
   - The Hub writes into the directory only while it is mounted, i.e. while host care is on (user ruling 2026-12-28, U3; this replaces the earlier planner's call to publish while off).
@@ -140,7 +140,7 @@ This plan covers the primary carrier. Workers (plan 04) and Kubernetes nodes (pl
   - `TestRunningOpsEmptyIsFreshEveryMinute`;
   - `TestRunHostCareOpsNeverCreatesDir` (U3: the directory missing → no write, the directory still missing after several ticks, no error log flood);
   - `TestRunHostCareOpsWritesOnceMounted` (the directory appears → the next tick writes a fresh file);
-  - `TestRunningOpsCapped255` (FR9: 300 running ops → 255 written, valid).
+  - `TestRunningOpsCapped256` (300 running ops → 256 written, valid; the 255 cap is superseded by U4).
 - [ ] **Step 2: Fail, implement, pass** — `go test -race ./internal/hostcare/ ./internal/hub/ -run 'FileSource|RunningOps|RunHostCare'`.
 - [ ] **Step 3: Commit** — `git commit -m "feat(hub): host care status reader and running-operations file (primary)"`
 
@@ -319,7 +319,7 @@ Expected: green on both VMs.
   - Kernel groups with severity, the other checks, scheduled / postponed: Task 6.
 - **Planner's calls in this plan:**
   - the section lives on the doctor page, since the spec says "health/doctor page", and there is no standalone server page in the new UI;
-  - running-ops are published only while `hostcare-data/hub` is mounted, i.e. while host care is on (user ruling 2026-12-28, U3, replacing "also while off"); at most 255 ops (FR9);
+  - running-ops are published only while `hostcare-data/hub` is mounted, i.e. while host care is on (user ruling 2026-12-28, U3, replacing "also while off"); at most 256 ops (§21.5; FR9's 255 superseded by U4);
   - the OOM container id is mapped by the Hub, where the runtime can, and shown raw otherwise;
   - no MCP tool for host care in this version (a reboot is disruptive; it can be added later through the confirmation flow);
   - host-care findings are not doctor findings. The section is the surface, and alerts go through Alertmanager. That avoids a second alert path.
