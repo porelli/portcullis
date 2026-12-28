@@ -208,7 +208,13 @@ enum Ack {
     Stalled,
 }
 
-type CmdTx = mpsc::Sender<(Cmd, oneshot::Sender<Ack>)>;
+/// One queued write and its ack, boxed: tokio's bounded channel allocates
+/// a block of 32 slots at creation whatever its capacity (1 here), so
+/// unboxed every connected stream paid 32 × 48 bytes (perf
+/// people_200x16).
+type Queued = Box<(Cmd, oneshot::Sender<Ack>)>;
+
+type CmdTx = mpsc::Sender<Queued>;
 
 struct StreamState {
     /// The connected writer (`s.w`), as the HTTP handler's queue.
@@ -363,7 +369,7 @@ impl Connection for StreamConn {
                 Cmd::Event(data)
             };
             let (ack_tx, ack_rx) = oneshot::channel();
-            let ack = if tx.send((cmd, ack_tx)).await.is_ok() {
+            let ack = if tx.send(Box::new((cmd, ack_tx))).await.is_ok() {
                 ack_rx.await.unwrap_or(Ack::Failed)
             } else {
                 Ack::Failed
@@ -419,7 +425,7 @@ async fn pump(
     w: &mut ResponseWriter<'_>,
     req: &Request,
     stream: &Arc<Stream>,
-    mut rx: mpsc::Receiver<(Cmd, oneshot::Sender<Ack>)>,
+    mut rx: mpsc::Receiver<Queued>,
     done: &CancelCtx,
     conn_done: &CancelCtx,
     ka: KeepAlive,
@@ -450,7 +456,8 @@ async fn pump(
         tokio::select! {
             biased;
             cmd = rx.recv() => {
-                let Some((cmd, ack)) = cmd else { break };
+                let Some(cmd) = cmd else { break };
+                let (cmd, ack) = *cmd;
                 let ok = match cmd {
                     Cmd::Event(data) => {
                         let mut b = Vec::new();
