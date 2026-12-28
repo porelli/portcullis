@@ -7306,7 +7306,7 @@ of() {
   (
     set -eo pipefail
     export CONTAINER_RUNTIME=docker PORTCULLIS_DOMAIN=x BACKUP_REPOSITORY="$OF/repo" BACKUP_PASSWORD=p FR_STATE="$FR/state.json"
-    _restic_require() { :; }; _restic_ensure_repo() { :; }; _backup_size_bytes() { echo 1; }
+    _restic_require() { :; }; _restic_ensure_repo() { :; }; _backup_size_bytes() { echo 1; }; _backup_load_cfg() { :; }
     _backup_metrics() { echo "metrics $1" >> "$OF/calls"; }
     _backup_app_stream() { printf TARSTREAM; }
     _restic() { echo "restic $*" >> "$OF/calls"; python3 "$FR/restic.py" "$@"; }
