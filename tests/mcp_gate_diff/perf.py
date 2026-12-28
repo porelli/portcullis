@@ -147,6 +147,18 @@ def read_cg(cg, name):
         return r.stdout
 
 
+def pgfaults(cg):
+    """memory.stat's pgfault: the cgroup's page faults so far (None when
+    unreadable, e.g. a native run without a cgroup)."""
+    if cg is None:
+        return None
+    for ln in read_cg(cg, "memory.stat").splitlines():
+        k, _, v = ln.partition(" ")
+        if k == "pgfault" and v.strip().isdigit():
+            return int(v)
+    return None
+
+
 def cpu_usec(cg):
     for ln in read_cg(cg, "cpu.stat").splitlines():
         k, _, v = ln.partition(" ")
@@ -325,13 +337,26 @@ def row_large(s, fakes):
     # once: the row measures the gate reading 6.4 MiB of SSE before its
     # answer, which must be the companion's result alone.
     comp.script["behaviour"] = {"list_issues": {"kind": "events", "n": 100, "pad": 64 << 10, "gated": False}}
+    f0 = pgfaults(s.cg)
     a = s.req(call("alice_gitea", mid=4, progress="perf"), timeout=120)
+    f1 = pgfaults(s.cg)
+    peak = mem(s.cg, "memory.peak")
+    # Report-only (floors compares neither key): the gate's page faults
+    # during the measured call and the same call again, warm (CI
+    # 52369576673: Rust 60.8 vs Go 49.3 ms on one cold call, no gap
+    # natively; the musl allocator's map/unmap per large event suspected).
+    w = s.req(call("alice_gitea", mid=5, progress="perf"), timeout=120)
+    f2 = pgfaults(s.cg)
+    diag = {"pgfault": None if f0 is None or f1 is None else f1 - f0,
+            "warm_pgfault": None if f1 is None or f2 is None else f2 - f1,
+            "warm_first_event_ms": None if w.t_first_event is None else round(w.t_first_event * 1000, 2)}
     ans = rpc_answer(a)
     res = ans.get("result") if isinstance(ans, dict) else None
     ok = isinstance(res, dict) and all(res.get(k) == v for k, v in SSE_100_RESULT.items())
-    out["sse_100x64k"] = {"status": status_text(a), "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
+    out["sse_100x64k"] = {"status": status_text(a), "events": len(a.events), "peak": peak,
                           "answer_ok": ok,
-                          "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
+                          "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2),
+                          **diag}
     if not ok:
         # What the gate answered instead (CI 52312343594: false on both
         # sides with nothing to show why), cut short.
