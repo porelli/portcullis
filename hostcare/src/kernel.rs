@@ -7,15 +7,20 @@
 //! errors logged just before a crash are read after it; `-k` would read
 //! the current boot only), priorities 0–6 (`info`: the kernel prints
 //! segfaults, the OOM summary with the container's cgroup, "Machine check
-//! events logged" and EDAC CE lines below `err`), JSON with `MESSAGE` and
-//! `PRIORITY` only (journalctl always adds `__CURSOR` and the timestamps),
-//! after our cursor or, on the first run, the last 24 h. 30 s, 4 MiB: a
-//! longer answer is read up to its last whole line and the next run goes on
-//! from there. Lines that aren't journal objects are skipped.
+//! events logged" and EDAC CE lines below `err`), JSON with `MESSAGE`,
+//! `PRIORITY`, `SYSLOG_FACILITY`, `_KERNEL_SUBSYSTEM` and `_KERNEL_DEVICE`
+//! only (journalctl always adds `__CURSOR` and the timestamps), after our
+//! cursor or, on the first run, the last 24 h. 30 s, 4 MiB: a longer answer
+//! ends the call at the cap (`stop_at_cap`), is read up to its last whole
+//! line and the next run goes on from there. Lines that aren't journal
+//! objects are skipped.
 //!
 //! **Classifying.** [`classify`]: anchored byte regexes (no Unicode tables,
 //! ruling C1), at least two kernel variants each (fixtures in
-//! `tests/fixtures/kernel/`). A line no pattern knows is ignored, whatever
+//! `tests/fixtures/kernel/`), each bound to the priority the kernel logs
+//! it at, kernel facility only, and hardened against the text a process
+//! controls (its comm, a file name, a cgroup name; see the classifying
+//! section). A line no pattern knows is ignored, whatever
 //! its priority. The OOM summary (`oom-kill:…task_memcg=…`) gives the
 //! container id; its "Killed process" line follows it and they count as
 //! one kill ([`merge`]).
@@ -52,7 +57,7 @@ pub const BASE_ARGS: &[&str] = &[
     "_TRANSPORT=kernel",
     "--priority=info",
     "--output=json",
-    "--output-fields=MESSAGE,PRIORITY",
+    "--output-fields=MESSAGE,PRIORITY,SYSLOG_FACILITY,_KERNEL_SUBSYSTEM,_KERNEL_DEVICE",
     "--no-pager",
     "--quiet",
 ];
@@ -82,6 +87,12 @@ pub struct Event {
     pub realtime_us: u64,
     /// `PRIORITY` (0–7), when present.
     pub priority: Option<u8>,
+    /// `SYSLOG_FACILITY` (0 for the kernel's own lines), when present.
+    pub facility: Option<u8>,
+    /// `_KERNEL_SUBSYSTEM` (dev_printk lines only), when present.
+    pub subsystem: Option<String>,
+    /// `_KERNEL_DEVICE` (dev_printk lines only), when present.
+    pub device: Option<String>,
     /// `MESSAGE` (a byte array decoded lossily).
     pub message: String,
 }
@@ -268,9 +279,12 @@ fn journal(sys: &dyn Sys, position: &str) -> Result<(Vec<u8>, bool), KernelError
         .args(BASE_ARGS)
         .arg(position)
         .timeout(TIMEOUT)
-        .out_cap(OUT_CAP);
+        .out_cap(OUT_CAP)
+        .stop_at_cap();
     let out = sys.run(&cmd).map_err(KernelError::Exec)?;
-    if out.success() {
+    // Stopped at the cap (journalctl then dies of the signal or of EPIPE):
+    // a partial success, read up to its last whole line.
+    if out.success() || out.truncated {
         Ok((out.stdout, out.truncated))
     } else {
         Err(KernelError::Failed(out.status))
@@ -282,7 +296,10 @@ fn journal(sys: &dyn Sys, position: &str) -> Result<(Vec<u8>, bool), KernelError
 /// refuses (rotated away) gets one retry from the last entry's second
 /// (`--since=@<s>`, else the last 24 h), dropping the entries up to the
 /// last one seen. Any other failure is an error and the caller keeps
-/// `pos`. Returns the events and the new position.
+/// `pos`. An answer longer than [`OUT_CAP`] ends the call there
+/// ([`Cmd::stop_at_cap`]): the entries up to its last whole line count and
+/// the next run goes on after them. Returns the events and the new
+/// position.
 pub fn read_events(
     sys: &dyn Sys,
     pos: &JournalPos,
@@ -333,7 +350,7 @@ fn parse_output(
     let mut events = Vec::new();
     let mut last = None;
     for line in whole.split(|b| *b == b'\n') {
-        let Some((cursor, us, priority, message)) = parse_entry(line) else {
+        let Some((cursor, us, message, ev)) = parse_entry(line) else {
             continue;
         };
         last = Some((cursor.clone(), us));
@@ -344,15 +361,17 @@ fn parse_output(
             events.push(Event {
                 cursor,
                 realtime_us: us,
-                priority,
                 message,
+                ..ev
             });
         }
     }
     (events, last)
 }
 
-type Entry = (String, u64, Option<u8>, Option<String>);
+/// A parsed line: cursor, time, message, and the other fields in an
+/// [`Event`] whose cursor, time and message are empty.
+type Entry = (String, u64, Option<String>, Event);
 
 /// One line: a journal object with a cursor of ours and a time, else
 /// `None`. `MESSAGE` is a string or a byte array (anything else: none).
@@ -361,11 +380,27 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
     let o = v.as_object()?;
     let cursor = o.get("__CURSOR")?.as_str().filter(|c| valid_cursor(c))?;
     let us: u64 = o.get("__REALTIME_TIMESTAMP")?.as_str()?.parse().ok()?;
-    let priority = o
-        .get("PRIORITY")
-        .and_then(Value::as_str)
-        .and_then(|p| p.parse::<u8>().ok())
-        .filter(|p| *p <= 7);
+    let small = |k: &str, max: u8| {
+        o.get(k)
+            .and_then(Value::as_str)
+            .and_then(|p| p.parse::<u8>().ok())
+            .filter(|p| *p <= max)
+    };
+    let text = |k: &str| {
+        o.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| s.len() <= 64)
+            .map(str::to_owned)
+    };
+    let ev = Event {
+        cursor: String::new(),
+        realtime_us: 0,
+        priority: small("PRIORITY", 7),
+        facility: small("SYSLOG_FACILITY", 23),
+        subsystem: text("_KERNEL_SUBSYSTEM"),
+        device: text("_KERNEL_DEVICE"),
+        message: String::new(),
+    };
     let message = match o.get("MESSAGE") {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Array(a)) => a
@@ -375,10 +410,27 @@ fn parse_entry(line: &[u8]) -> Option<Entry> {
             .map(|b| String::from_utf8_lossy(&b).into_owned()),
         _ => None,
     };
-    Some((cursor.to_owned(), us, priority, message))
+    Some((cursor.to_owned(), us, message, ev))
 }
 
 // ---- classifying -----------------------------------------------------------------
+//
+// Who controls what (the security review of round 1): a process controls
+// its comm (≤ 15 bytes), printed at the START of the segfault and `traps:`
+// lines, and the faulting file's basename (≤ 255 bytes) at their END. A
+// cgroup name is free text in any delegated tree (every user@.service).
+// So, in this order:
+// 1. the comm-led patterns are tried first, and a line with a comm-led
+//    shape is a segfault or nothing;
+// 2. every pattern has the priority the kernel logs it with (the source
+//    line is next to each), and the entry must have `SYSLOG_FACILITY` 0 (a
+//    write to /dev/kmsg from userspace can't set facility 0: kernel
+//    `devkmsg_write` only takes a non-zero facility from the prefix);
+// 3. the two dev_printk lines (nvme controller) need `_KERNEL_SUBSYSTEM`
+//    `nvme`; the others are plain printk and carry none;
+// 4. no `.*` before a fixed prefix of more than 16 bytes, so a comm can't
+//    reach any later text; the OOM summary's markers must each be there
+//    once and its memcg must be one of the engines' exact paths.
 
 /// How a pattern names its subject.
 #[derive(Clone, Copy)]
@@ -391,7 +443,7 @@ enum Name {
     Cpu,
     /// A fixed name.
     Fixed(&'static str),
-    /// The OOM summary: subject 2, memcg 1, pid 3.
+    /// The OOM summary: subject 1, pid 2 (the memcg from the markers).
     OomSummary,
     /// "Killed process": pid 1, subject 2.
     OomKilled,
@@ -401,151 +453,330 @@ struct Pattern {
     category: KernelCategory,
     re: Regex,
     name: Name,
+    /// The highest (numerically) syslog priority the kernel logs it at.
+    max_priority: u8,
+    /// The `_KERNEL_SUBSYSTEM` it must carry (dev_printk lines).
+    subsystem: Option<&'static str>,
 }
 
-const PATTERNS: &[(KernelCategory, &str, Name)] = {
+type Spec = (KernelCategory, &'static str, Name, u8, Option<&'static str>);
+
+// Priorities: 0 emerg, 1 alert, 2 crit, 3 err, 4 warning, 6 info. Source
+// references are to upstream Linux (6.1 – 6.18 unless noted).
+const PATTERNS: &[Spec] = {
     use KernelCategory::{FsReadonly, IoError, MachineCheck, OomKill, Segfault};
     &[
-        // Block layer (blk_print_req_error; 5.x prefixed blk_update_request).
+        // Comm-led, first. arch/x86/mm/fault.c show_signal_msg(): loglvl =
+        // KERN_INFO, KERN_EMERG for pid 1: "%s%s[%d]: segfault at %lx ip
+        // %px sp %px error %lx".
+        (
+            Segfault,
+            r"^(.{1,16}?)\[[0-9]+\]: segfault at [0-9a-f]+ ip ",
+            Name::Group,
+            6,
+            None,
+        ),
+        // arch/x86/kernel/traps.c show_signal(): pr_info("%s[%d] %s%s
+        // ip:%lx sp:%lx error:%lx"), pr_fmt "traps: ".
+        (
+            Segfault,
+            r"^traps: (.{1,16}?)\[[0-9]+\] general protection fault ip:",
+            Name::Group,
+            6,
+            None,
+        ),
+        // block/blk-mq.c blk_print_req_error(): printk_ratelimited(KERN_ERR
+        // "%s error, dev %s, sector %llu op 0x%x:(%s) …"); 5.x:
+        // blk_update_request(), KERN_ERR, "blk_update_request: " prefix.
         (
             IoError,
-            r"^(?:blk_update_request: )?(?:I/O|critical medium|critical target|critical nexus|critical space allocation|recoverable transport|timeout|protection) error, dev ([^ ,]+), sector ",
+            r"^(?:blk_update_request: )?(?:I/O|critical medium|critical target|critical nexus|critical space allocation|recoverable transport|timeout|protection) error, dev ([^ ,]+), sector [0-9]+ op 0x[0-9a-f]+:",
             Name::Group,
+            3,
+            None,
         ),
-        (IoError, r"^Buffer I/O error on dev ([^ ,]+), ", Name::Group),
-        // nvme_log_error: "<disk>: <op>(0x<n>) @ LBA <n>, <n> blocks, …".
+        // fs/buffer.c buffer_io_error(): printk_ratelimited(KERN_ERR
+        // "Buffer I/O error on dev %pg, logical block %llu%s").
         (
             IoError,
-            r"^(nvme[0-9]+n[0-9]+): [A-Za-z ]+\(0x[0-9a-f]+\) @ LBA [0-9]+, [0-9]+ blocks, ",
+            r"^Buffer I/O error on dev ([^ ,]+), logical block [0-9]+",
             Name::Group,
+            3,
+            None,
         ),
-        // nvme_timeout, 6.1 ("I/O 707 QID 3 timeout") and later ("I/O tag …").
+        // drivers/nvme/host/core.c nvme_log_error(): pr_err_ratelimited("%s:
+        // %s(0x%x) @ LBA %llu, %u blocks, %s (sct 0x%x / sc 0x%x) %s%s").
         (
             IoError,
-            r"^nvme (nvme[0-9]+): I/O (?:tag )?[0-9]+ .*timeout",
+            r"^(nvme[0-9]+n[0-9]+): [A-Za-z ]+\(0x[0-9a-f]+\) @ LBA [0-9]+, [0-9]+ blocks, [^(]+ \(sct 0x[0-9a-f]+ / sc 0x[0-9a-f]+\)",
             Name::Group,
+            3,
+            None,
         ),
+        // drivers/nvme/host/pci.c nvme_timeout(): dev_warn(dev->ctrl.device,
+        // "I/O %d QID %d timeout, aborting") (6.1), later "I/O tag %d (%04x)
+        // opcode %#x (%s) QID %d timeout, …". dev_printk: _KERNEL_SUBSYSTEM
+        // = the nvme class.
         (
             IoError,
-            r"^nvme (nvme[0-9]+): controller is down",
+            r"^nvme (nvme[0-9]+): I/O (?:tag [0-9]+ \([0-9a-f]{4}\) opcode 0x[0-9a-f]+ \([A-Za-z ]+\) |[0-9]+ )QID [0-9]+ timeout, ",
             Name::Group,
+            4,
+            Some("nvme"),
         ),
+        // drivers/nvme/host/pci.c nvme_timeout(): dev_warn(…, "controller is
+        // down; will reset: CSTS=0x%x, PCI_STATUS=0x%hx").
         (
             IoError,
-            r"^(ata[0-9]+(?:\.[0-9]+)?): (?:failed command|exception Emask)",
+            r"^nvme (nvme[0-9]+): controller is down; will reset: CSTS=0x",
             Name::Group,
+            4,
+            Some("nvme"),
         ),
+        // drivers/ata/libata-eh.c ata_eh_link_report(): ata_dev_err() /
+        // ata_link_err() "exception Emask 0x%x SAct 0x%x SErr 0x%x action
+        // 0x%x" and ata_dev_err(qc->dev, "failed command: %s"); the
+        // ata_*_printk macros are pr_err() (include/linux/libata.h), not
+        // dev_printk.
+        (
+            IoError,
+            r"^(ata[0-9]+(?:\.[0-9]+)?): (?:failed command: [A-Z]|exception Emask 0x[0-9a-f]+ SAct )",
+            Name::Group,
+            3,
+            None,
+        ),
+        // fs/ext4/super.c ext4_handle_error(): ext4_msg(sb, KERN_CRIT,
+        // "Remounting filesystem read-only").
         (
             FsReadonly,
-            r"^EXT4-fs \(([^ )]+)\): Remounting filesystem read-only",
+            r"^EXT4-fs \(([^ )]+)\): Remounting filesystem read-only$",
             Name::Group,
+            2,
+            None,
         ),
+        // fs/ext4/super.c __ext4_error(): printk(KERN_CRIT "EXT4-fs error
+        // (device %s): %s:%d: …").
         (
             FsReadonly,
-            r"^EXT4-fs error \(device ([^ )]+)\)",
+            r"^EXT4-fs error \(device ([^ )]+)\): [a-z0-9_]+:[0-9]+: ",
             Name::Group,
+            2,
+            None,
         ),
+        // fs/xfs/xfs_error.c xfs_corruption_error() / xfs_verifier_error():
+        // xfs_alert(mp, "Corruption detected. Unmount and run xfs_repair").
         (
             FsReadonly,
-            r"^XFS \(([^ )]+)\): .*(?:Corruption|[Ss]hutting down|shut down)",
+            r"^XFS \(([^ )]+)\): Corruption detected\. Unmount and run xfs_repair$",
             Name::Group,
+            1,
+            None,
         ),
-        // 6.x adds ": state <letters>" after the device.
+        // fs/xfs/xfs_fsops.c xfs_do_force_shutdown(): xfs_alert_tag(mp, tag,
+        // "%s (0x%x) detected at %pS (%s:%d).  Shutting down filesystem.").
         (
             FsReadonly,
-            r"^BTRFS[a-z: ]* \(device ([^ :)]+)(?:: state [A-Za-z]+)?\): forced readonly",
+            r"^XFS \(([^ )]+)\): (?:Log I/O Error|Metadata I/O Error|I/O Error|Corruption of in-memory data|Corruption of on-disk metadata|Metadata corruption detected) \(0x[0-9a-f]+\) detected at [!-~]+(?: \[[a-z0-9_]+\])? \([!-~]+:[0-9]+\)\.  Shutting down filesystem\.$",
             Name::Group,
+            1,
+            None,
         ),
+        // fs/btrfs/messages.c __btrfs_handle_fs_error(): pr_crit("BTRFS:
+        // error (device %s%s) in %s:%d: errno=%d %s") (6.x adds ": state
+        // …").
         (
             FsReadonly,
-            r"^BTRFS: error \(device ([^ :)]+)(?:: state [A-Za-z]+)?\) in ",
+            r"^BTRFS: error \(device ([^ :)]+)(?:: state [A-Za-z]+)?\) in [a-z0-9_]+:[0-9]+: errno=-?[0-9]+ ",
             Name::Group,
+            2,
+            None,
         ),
+        // The same function: btrfs_info(fs_info, "forced readonly").
         (
             FsReadonly,
-            r"^[A-Za-z0-9]+-fs \(([^ )]+)\): (?:Remounting filesystem read-only|Filesystem has been set read-only)",
+            r"^BTRFS info \(device ([^ :)]+)(?:: state [A-Za-z]+)?\): forced readonly$",
             Name::Group,
+            6,
+            None,
         ),
+        // fs/fat/misc.c __fat_fs_error(): fat_msg(sb, KERN_ERR, "Filesystem
+        // has been set read-only") (FAT, exFAT's "exFAT-fs").
+        (
+            FsReadonly,
+            r"^[A-Za-z0-9]+-fs \(([^ )]+)\): Filesystem has been set read-only$",
+            Name::Group,
+            3,
+            None,
+        ),
+        // mm/oom_kill.c dump_oom_victim(): pr_info("oom-kill:constraint=%s,
+        // nodemask=%*pbl", …), pr_cont ",cpuset=…,mems_allowed=…",
+        // [",oom_memcg=…" | ",global_oom"], ",task_memcg=…,task=%s,pid=%d,
+        // uid=%d". The memcg comes from [`oom_memcg`].
         (
             OomKill,
-            r"^oom-kill:.*,task_memcg=([^,]*),task=([^,]+),pid=([0-9]+),",
+            r"^oom-kill:constraint=CONSTRAINT_[A-Z]+,nodemask=[^,]*.*,task_memcg=/.*,task=(.{1,16}),pid=([0-9]+),uid=-?[0-9]+$",
             Name::OomSummary,
+            6,
+            None,
         ),
+        // mm/oom_kill.c __oom_kill_process(): pr_err("%s: Killed process %d
+        // (%s) total-vm:%lukB, …"), message "Out of memory" / "Memory cgroup
+        // out of memory".
         (
             OomKill,
-            r"^(?:Memory cgroup out of memory|Out of memory(?: \(oom_kill_allocating_task\))?): Killed process ([0-9]+) \((.{1,64}?)\)(?: |,|$)",
+            r"^(?:Memory cgroup out of memory|Out of memory(?: \(oom_kill_allocating_task\))?): Killed process ([0-9]+) \((.{1,16})\) total-vm:",
             Name::OomKilled,
+            3,
+            None,
         ),
+        // arch/x86/kernel/cpu/mce/core.c __print_mce(): pr_emerg(HW_ERR "CPU
+        // %d: Machine Check%s: %Lx Bank %d: %016Lx"), pr_fmt "mce: ".
         (
             MachineCheck,
-            r"^(?:mce: )?\[Hardware Error\]: CPU ([0-9]+): Machine Check",
+            r"^mce: \[Hardware Error\]: CPU ([0-9]+): Machine Check(?: Exception)?: [0-9a-f]+ Bank [0-9]+: [0-9a-f]{16}$",
             Name::Cpu,
+            0,
+            None,
         ),
+        // The same file, mce_notify_irq(): pr_info(HW_ERR "Machine check
+        // events logged").
         (
             MachineCheck,
-            r"^(?:mce: )?\[Hardware Error\]: Machine check events logged",
+            r"^(?:mce: )?\[Hardware Error\]: Machine check events logged$",
             Name::Fixed("mce"),
+            6,
+            None,
         ),
+        // drivers/edac/edac_mc.c edac_raw_mc_handle_error(): edac_mc_printk(
+        // mci, KERN_WARNING, "%d CE %s%son %s (…)") and KERN_EMERG for UE;
+        // edac_mc_printk is printk(level "EDAC MC%d: " …) (edac_mc.h).
         (
             MachineCheck,
-            r"^EDAC (MC[0-9]+): [0-9]+ (?:CE|UE) ",
+            r"^EDAC (MC[0-9]+): [0-9]+ (?:CE|UE) [A-Za-z][^\[]* on [!-~]+ \(.*\)$",
             Name::Lower,
+            4,
+            None,
         ),
+        // drivers/acpi/apei/ghes.c __ghes_print_estatus(): "%s{%u}" HW_ERR
+        // "Hardware error from APEI Generic Hardware Error Source: %d" at
+        // KERN_WARNING (corrected) or KERN_ERR.
         (
             MachineCheck,
-            r"^\{[0-9]+\}\[Hardware Error\]: Hardware error from APEI ",
+            r"^\{[0-9]+\}\[Hardware Error\]: Hardware error from APEI Generic Hardware Error Source: [0-9]+$",
             Name::Fixed("apei"),
-        ),
-        // The process name may hold spaces ("Web Content").
-        (
-            Segfault,
-            r"^(.{1,64}?)\[[0-9]+\]: segfault at ",
-            Name::Group,
-        ),
-        (
-            Segfault,
-            r"^traps: (.{1,64}?)\[[0-9]+\] general protection fault",
-            Name::Group,
+            4,
+            None,
         ),
     ]
 };
 
+/// A comm-led line (a segfault / `traps:` shape): whatever follows is
+/// the process's own text.
+const COMM_LED: &str = r"^(?:traps: )?.{1,16}\[[0-9]+\]:? ";
+
+struct Compiled {
+    patterns: Vec<Pattern>,
+    comm_led: Regex,
+    memcg: Vec<Regex>,
+}
+
+/// The engines' exact `task_memcg` paths (systemd cgroup driver), capture
+/// 1 the id (the rootless one: 1 and 2 the user, 3 the id). Nothing nested,
+/// no other parent.
+const MEMCG: &[&str] = &[
+    r"^/system\.slice/docker-([0-9a-f]{64})\.scope$",
+    r"^/machine\.slice/libpod-([0-9a-f]{64})\.scope(?:/container)?$",
+    r"^/kubepods\.slice/(?:kubepods-(?:burstable|besteffort)\.slice/)?kubepods-(?:(?:burstable|besteffort)-)?pod[0-9a-f_]{36}\.slice/(?:cri-containerd|crio)-([0-9a-f]{64})\.scope$",
+    r"^/user\.slice/user-([0-9]+)\.slice/user@([0-9]+)\.service/user\.slice/libpod-([0-9a-f]{64})\.scope(?:/container)?$",
+];
+
 /// The compiled patterns; `None` if one doesn't compile (a test holds
 /// that they do), which classifies nothing.
-fn patterns() -> Option<&'static [Pattern]> {
-    static P: OnceLock<Option<Vec<Pattern>>> = OnceLock::new();
+fn compiled() -> Option<&'static Compiled> {
+    static P: OnceLock<Option<Compiled>> = OnceLock::new();
     P.get_or_init(|| {
-        PATTERNS
+        let re = |s: &str| Regex::new(&format!("(?-u){s}")).ok();
+        let patterns = PATTERNS
             .iter()
-            .map(|(category, re, name)| {
-                Regex::new(&format!("(?-u){re}")).ok().map(|re| Pattern {
+            .map(|(category, s, name, max_priority, subsystem)| {
+                re(s).map(|re| Pattern {
                     category: *category,
                     re,
                     name: *name,
+                    max_priority: *max_priority,
+                    subsystem: *subsystem,
                 })
             })
-            .collect()
-    })
-    .as_deref()
-}
-
-fn container_re() -> Option<&'static Regex> {
-    static P: OnceLock<Option<Regex>> = OnceLock::new();
-    P.get_or_init(|| {
-        Regex::new(
-            r"(?-u)(?:^|/)(?:docker|libpod|cri-containerd|crio)-([0-9a-f]{64})\.scope(?:/|$)",
-        )
-        .ok()
+            .collect::<Option<Vec<_>>>()?;
+        let memcg = MEMCG.iter().map(|s| re(s)).collect::<Option<Vec<_>>>()?;
+        Some(Compiled {
+            patterns,
+            comm_led: re(COMM_LED)?,
+            memcg,
+        })
     })
     .as_ref()
 }
 
-/// The container id in an OOM summary's `task_memcg` (Docker, Podman,
-/// containerd and CRI-O scopes). hostcare never asks an engine.
-fn container_of(memcg: &[u8]) -> Option<ContainerId> {
-    let caps = container_re()?.captures(memcg)?;
-    let id = std::str::from_utf8(caps.get(1)?.as_bytes()).ok()?;
-    ContainerId::new(id)
+/// A dev_printk `_KERNEL_DEVICE` for a character device: `c<major>:<minor>`
+/// (systemd's journal-fields(7); the nvme controller is `/dev/nvmeN`).
+fn char_device(d: &str) -> bool {
+    d.strip_prefix('c')
+        .and_then(|r| r.split_once(':'))
+        .is_some_and(|(a, b)| {
+            !a.is_empty()
+                && !b.is_empty()
+                && a.bytes().all(|c| c.is_ascii_digit())
+                && b.bytes().all(|c| c.is_ascii_digit())
+        })
+}
+
+fn count(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// An OOM summary's `task_memcg`: the text between its `,task_memcg=` and
+/// `,task=` markers, each present exactly once (a cgroup or comm that
+/// repeats one makes the line ambiguous: no memcg).
+fn oom_memcg(line: &[u8]) -> Option<&[u8]> {
+    const MEMCG_KEY: &[u8] = b",task_memcg=";
+    const TASK_KEY: &[u8] = b",task=";
+    if count(line, MEMCG_KEY) != 1 || count(line, TASK_KEY) != 1 {
+        return None;
+    }
+    let start = find(line, MEMCG_KEY)?.checked_add(MEMCG_KEY.len())?;
+    let end = find(line, TASK_KEY)?;
+    line.get(start..end)
+}
+
+fn text(m: Option<regex::bytes::Match<'_>>) -> Option<&str> {
+    std::str::from_utf8(m?.as_bytes()).ok()
+}
+
+/// The container id of a `task_memcg`: one of [`MEMCG`]'s exact paths.
+/// hostcare never asks an engine.
+fn container_of(c: &Compiled, memcg: &[u8]) -> Option<ContainerId> {
+    for re in &c.memcg {
+        let Some(caps) = re.captures(memcg) else {
+            continue;
+        };
+        let id = if caps.len() == 4 {
+            // The rootless path: user-<uid>.slice and user@<uid>.service
+            // name the same user.
+            if text(caps.get(1))? != text(caps.get(2))? {
+                return None;
+            }
+            text(caps.get(3))?
+        } else {
+            text(caps.get(1))?
+        };
+        return ContainerId::new(id);
+    }
+    None
 }
 
 /// The OOM lines' pid: a summary's or a "Killed process" line's.
@@ -566,13 +797,33 @@ fn pid(b: Option<regex::bytes::Match<'_>>) -> Option<u64> {
     std::str::from_utf8(b?.as_bytes()).ok()?.parse().ok()
 }
 
-fn classify_hit(msg: &str) -> Option<Hit> {
-    let bytes = msg.as_bytes();
-    for p in patterns()? {
-        let Some(c) = p.re.captures(bytes) else {
+fn classify_hit(ev: &Event) -> Option<Hit> {
+    let c = compiled()?;
+    // Kernel entries only (facility 0), with a priority.
+    if ev.facility != Some(0) {
+        return None;
+    }
+    let priority = ev.priority?;
+    let bytes = ev.message.as_bytes();
+    let comm_led = c.comm_led.is_match(bytes);
+    for p in &c.patterns {
+        if comm_led && p.category != KernelCategory::Segfault {
+            // A comm-led line is a segfault or nothing.
+            return None;
+        }
+        if priority > p.max_priority {
+            continue;
+        }
+        if p.subsystem.is_some()
+            && (ev.subsystem.as_deref() != p.subsystem
+                || !ev.device.as_deref().is_some_and(char_device))
+        {
+            continue;
+        }
+        let Some(caps) = p.re.captures(bytes) else {
             continue;
         };
-        let one = || c.get(1).map(|m| m.as_bytes());
+        let one = || caps.get(1).map(|m| m.as_bytes());
         let (subject, container, oom) = match p.name {
             Name::Group => (Subject::from_bytes(one()?), None, None),
             Name::Lower => (
@@ -587,14 +838,14 @@ fn classify_hit(msg: &str) -> Option<Hit> {
             }
             Name::Fixed(s) => (Subject::from_bytes(s.as_bytes()), None, None),
             Name::OomSummary => (
-                Subject::from_bytes(c.get(2)?.as_bytes()),
-                container_of(one()?),
-                Some(OomLine::Summary(pid(c.get(3))?)),
+                Subject::from_bytes(one()?),
+                oom_memcg(bytes).and_then(|m| container_of(c, m)),
+                Some(OomLine::Summary(pid(caps.get(2))?)),
             ),
             Name::OomKilled => (
-                Subject::from_bytes(c.get(2)?.as_bytes()),
+                Subject::from_bytes(caps.get(2)?.as_bytes()),
                 None,
-                Some(OomLine::Killed(pid(c.get(1))?)),
+                Some(OomLine::Killed(pid(caps.get(1))?)),
             ),
         };
         if subject.as_str().is_empty() {
@@ -610,11 +861,13 @@ fn classify_hit(msg: &str) -> Option<Hit> {
     None
 }
 
-/// A kernel line's category, subject and (OOM kills) container id, or
-/// `None` for a line no pattern knows.
+/// A kernel entry's category, subject and (OOM kills) container id, or
+/// `None` for an entry no pattern knows: the message's shape, the
+/// priority the kernel logs that line with, `SYSLOG_FACILITY` 0 and, for
+/// the nvme controller lines, `_KERNEL_SUBSYSTEM` `nvme`.
 #[must_use]
-pub fn classify(msg: &str) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
-    classify_hit(msg).map(|h| (h.category, h.subject, h.container))
+pub fn classify(ev: &Event) -> Option<(KernelCategory, Subject, Option<ContainerId>)> {
+    classify_hit(ev).map(|h| (h.category, h.subject, h.container))
 }
 
 // ---- merging ---------------------------------------------------------------------
@@ -677,18 +930,20 @@ fn add(groups: &mut Vec<Group>, hit: Hit, at: i64, message: &str) {
 /// first. A group that breaks the bounds (a damaged state) is dropped.
 pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
     let cutoff = now.as_second().saturating_sub(KEEP_SECONDS);
+    // A time past `now` (a clock that went back) counts as `now`.
+    let at = |e: &Event| seconds(e.realtime_us).min(now.as_second());
     groups.retain(Group::valid);
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.realtime_us);
     let mut pending: Option<(u64, Hit, &Event)> = None;
     for e in sorted {
-        let Some(mut hit) = classify_hit(&e.message) else {
+        let Some(mut hit) = classify_hit(e) else {
             continue;
         };
         match hit.oom {
             Some(OomLine::Summary(p)) => {
                 if let Some((_, h, pe)) = pending.take() {
-                    add(groups, h, seconds(pe.realtime_us), &pe.message);
+                    add(groups, h, at(pe), &pe.message);
                 }
                 pending = Some((p, hit, e));
                 continue;
@@ -698,16 +953,16 @@ pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
                     if sp == p && h.subject == hit.subject {
                         hit.container = h.container;
                     } else {
-                        add(groups, h, seconds(pe.realtime_us), &pe.message);
+                        add(groups, h, at(pe), &pe.message);
                     }
                 }
             }
             None => {}
         }
-        add(groups, hit, seconds(e.realtime_us), &e.message);
+        add(groups, hit, at(e), &e.message);
     }
     if let Some((_, h, pe)) = pending {
-        add(groups, h, seconds(pe.realtime_us), &pe.message);
+        add(groups, h, at(pe), &pe.message);
     }
     groups.retain(|g| g.last_at >= cutoff);
     groups.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
@@ -715,7 +970,8 @@ pub fn merge(groups: &mut Vec<Group>, events: &[Event], now: Timestamp) {
 }
 
 /// The status's `kernel` (§21.6): the [`STATUS_CAP`] newest valid groups
-/// (newest `last_at` first), the others counted in `dropped`; `since` =
+/// (newest `last_at` first), the others counted in `dropped` (past the cap
+/// or failing [`Group::valid`], e.g. a damaged state); `since` =
 /// `history_start`, at most 30 days back.
 #[must_use]
 pub fn status_kernel(groups: &[Group], now: Timestamp, history_start: Timestamp) -> docs::Kernel {
@@ -788,14 +1044,27 @@ mod tests {
         ev
     }
 
+    /// A kernel entry at `at`, priority 0 (passes every pattern's bound).
     fn event(at: Timestamp, msg: &str) -> Event {
+        event_p(at, 0, msg)
+    }
+
+    fn event_p(at: Timestamp, priority: u8, msg: &str) -> Event {
         let us = u64::try_from(at.as_microsecond()).unwrap();
         Event {
             cursor: format!("s=0;i={us:x}"),
             realtime_us: us,
-            priority: Some(3),
+            priority: Some(priority),
+            facility: Some(0),
+            subsystem: None,
+            device: None,
             message: msg.to_owned(),
         }
+    }
+
+    /// A kernel entry at a fixed time with this priority.
+    fn line(priority: u8, msg: &str) -> Event {
+        event_p(t("2026-04-29T00:00:00Z"), priority, msg)
     }
 
     type Want = Option<(KernelCategory, &'static str, Option<&'static str>)>;
@@ -804,7 +1073,7 @@ mod tests {
         let ev = events(jsonl);
         assert_eq!(ev.len(), want.len(), "{file}: line count");
         for (e, w) in ev.iter().zip(want) {
-            let got = classify(&e.message);
+            let got = classify(e);
             let got = got
                 .as_ref()
                 .map(|(c, s, id)| (*c, s.as_str(), id.as_ref().map(ContainerId::as_str)));
@@ -871,14 +1140,15 @@ mod tests {
             ],
         );
         // The brief's older forms (5.x kernels) still match.
-        let old = classify(
+        let old = classify(&line(
+            3,
             "blk_update_request: I/O error, dev sdb, sector 2048 op 0x1:(WRITE) flags 0x800 phys_seg 1 prio class 0",
-        )
+        ))
         .unwrap();
         assert_eq!((old.0, old.1.as_str()), (IoError, "sdb"));
-        let fat = classify("FAT-fs (sdc1): Filesystem has been set read-only").unwrap();
+        let fat = classify(&line(3, "FAT-fs (sdc1): Filesystem has been set read-only")).unwrap();
         assert_eq!((fat.0, fat.1.as_str()), (FsReadonly, "sdc1"));
-        let mce = classify("[Hardware Error]: Machine check events logged").unwrap();
+        let mce = classify(&line(6, "[Hardware Error]: Machine check events logged")).unwrap();
         assert_eq!((mce.0, mce.1.as_str()), (MachineCheck, "mce"));
         // Every category has at least two distinct variants in the fixtures.
         let all: Vec<Event> = [DEBIAN_12, DEBIAN_13, UBUNTU_2404, FEDORA_44]
@@ -888,7 +1158,7 @@ mod tests {
         for cat in KernelCategory::ALL {
             let n = all
                 .iter()
-                .filter(|e| classify(&e.message).is_some_and(|c| c.0 == *cat))
+                .filter(|e| classify(e).is_some_and(|c| c.0 == *cat))
                 .count();
             assert!(n >= 2, "{cat:?}: {n}");
         }
@@ -924,26 +1194,43 @@ mod tests {
 
         // Each engine's scope shape, and nothing else.
         let memcg = |m: &str| {
-            classify(&format!(
+            classify(&line(6, &format!(
                 "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg={m},task_memcg={m},task=app,pid=7,uid=0"
-            ))
+            )))
             .and_then(|c| c.2)
             .map(|c| c.as_str().to_owned())
         };
         let id = "ab".repeat(32);
-        for shape in [
-            "docker-{}.scope",
-            "libpod-{}.scope",
-            "cri-containerd-{}.scope",
-            "crio-{}.scope",
+        let pod = "kubepods-burstable-pod0e1f2a3b_4c5d_6e7f_8091_a2b3c4d5e6f7.slice";
+        for m in [
+            format!("/system.slice/docker-{id}.scope"),
+            format!("/machine.slice/libpod-{id}.scope"),
+            format!("/machine.slice/libpod-{id}.scope/container"),
+            format!("/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-{id}.scope"),
+            format!("/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-{id}.scope/container"),
+            format!("/kubepods.slice/kubepods-burstable.slice/{pod}/cri-containerd-{id}.scope"),
+            format!("/kubepods.slice/kubepods-burstable.slice/{pod}/crio-{id}.scope"),
+            format!("/kubepods.slice/kubepods-pod0e1f2a3b_4c5d_6e7f_8091_a2b3c4d5e6f7.slice/crio-{id}.scope"),
         ] {
-            let m = format!("/system.slice/{}", shape.replace("{}", &id));
-            assert_eq!(memcg(&m).as_deref(), Some(id.as_str()), "{shape}");
+            assert_eq!(memcg(&m).as_deref(), Some(id.as_str()), "{m}");
         }
-        assert_eq!(
-            memcg(&format!("/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-{id}.scope/container")).as_deref(),
-            Some(id.as_str())
-        );
+        // Only those exact paths: no other parent, nothing nested, the
+        // rootless path's two uids equal, a leading slash.
+        for m in [
+            format!("/system.slice/libpod-{id}.scope"),
+            format!("system.slice/docker-{id}.scope"),
+            format!("docker-{id}.scope"),
+            format!("/user.slice/user-1000.slice/user@1000.service/app.slice/docker-{id}.scope"),
+            format!(
+                "/system.slice/docker-{}.scope/docker-{id}.scope",
+                "cd".repeat(32)
+            ),
+            format!("/user.slice/user-1000.slice/user@1001.service/user.slice/libpod-{id}.scope"),
+            format!("/machine.slice/libpod-{id}.scope/container/x"),
+            format!("/machine.slice/libpod-conmon-{id}.scope"),
+        ] {
+            assert_eq!(memcg(&m), None, "{m}");
+        }
         assert_eq!(memcg("/system.slice/tomcat10.service"), None);
         assert_eq!(
             memcg(&format!("/system.slice/docker-{}.scope", &id[..62])),
@@ -974,7 +1261,7 @@ mod tests {
         let ev = events(NOISE);
         assert_eq!(ev.len(), 8);
         for e in &ev {
-            assert_eq!(classify(&e.message), None, "{}", e.message);
+            assert_eq!(classify(e), None, "{}", e.message);
         }
         let mut groups = Vec::new();
         merge(&mut groups, &ev, t("2026-04-30T00:00:00Z"));
@@ -1222,7 +1509,7 @@ mod tests {
         assert_eq!(g[0].container_id.as_deref(), Some(DOCKER));
         // Long and non-ASCII lines: 200 characters, printable ASCII + '…'.
         let long = format!(
-            "EXT4-fs error (device sdb1): é\u{1b}[0m {}",
+            "EXT4-fs error (device sdb1): ext4_find_entry:1683: é\u{1b}[0m {}",
             "a ".repeat(300)
         );
         let mut g = Vec::new();
@@ -1234,16 +1521,223 @@ mod tests {
         assert_eq!(g[0].sample.chars().count(), 200);
         assert!(g[0]
             .sample
-            .starts_with("EXT4-fs error (device sdb1): ??[0m a a"));
+            .starts_with("EXT4-fs error (device sdb1): ext4_find_entry:1683: ??[0m a a"));
         assert!(g[0]
             .sample
             .chars()
             .all(|c| (' '..='~').contains(&c) || c == '…'));
         // A non-ASCII process name: '?' in the subject, never dropped.
-        let c = classify("prozeß[12]: segfault at 0 ip 0 sp 0 error 4").unwrap();
+        let c = classify(&line(6, "prozeß[12]: segfault at 0 ip 0 sp 0 error 4")).unwrap();
         assert_eq!(c.1.as_str(), "proze?");
-        let c = classify(&format!("{}[12]: segfault at 0", "p".repeat(80)));
-        assert!(c.is_none() || c.unwrap().1.as_str().len() <= 64);
+        // A comm is at most 15 bytes (TASK_COMM_LEN 16): 16 still matches,
+        // a longer one isn't a kernel segfault line at all.
+        let c = classify(&line(
+            6,
+            &format!("{}[12]: segfault at 0 ip 0 sp 0 error 4", "p".repeat(16)),
+        ));
+        assert_eq!(c.unwrap().1.as_str(), "p".repeat(16));
+        assert!(classify(&line(
+            6,
+            &format!("{}[12]: segfault at 0 ip 0 sp 0 error 4", "p".repeat(17))
+        ))
+        .is_none());
+        // A 64-character device name is a 64-character subject; longer is cut to 64.
+        for (n, want) in [(64, 64), (80, 64)] {
+            let msg = format!(
+                "Buffer I/O error on dev {}, logical block 1, async page read",
+                "d".repeat(n)
+            );
+            let c = classify(&line(3, &msg)).unwrap();
+            assert_eq!(c.1.as_str(), "d".repeat(want));
+        }
+    }
+
+    /// A segfault line with a chosen comm (≤ 15 bytes, the line's start)
+    /// and faulting file (≤ 255 bytes, its end), as the kernel prints it.
+    fn seg(comm: &str, file: &str) -> Event {
+        line(6, &format!("{comm}[4242]: segfault at 0 ip 00007f3a1b2c3d4e sp 00007ffd11223344 error 4 in {file}[7f3a1b228000+155000] likely on CPU 2 (core 2, socket 0)"))
+    }
+
+    fn gp(comm: &str, file: &str) -> Event {
+        line(6, &format!("traps: {comm}[4242] general protection fault ip:7f8a9b0c1d2e sp:7ffe3c4d5e6f error:0 in {file}[7f8a9a000000+2a0000]"))
+    }
+
+    #[test]
+    fn forged_comm_lines_never_spoof_a_category() {
+        let hex = "ab".repeat(32);
+        let memcg = format!(",task_memcg=/system.slice/docker-{hex}.scope,task=postgres,pid=1,");
+        let xfs = "Corruption detected. Unmount and run xfs_repair";
+        let long = format!(
+            "{}{}",
+            ") Corruption Shutting down shut down ".repeat(6),
+            "x".repeat(20)
+        );
+        assert!(long.len() <= 255);
+        let comms: &[(&str, &str)] = &[
+            // The review's three verified forgeries.
+            ("EDAC MC0: 1 CE ", "libc.so.6"),
+            ("XFS (sda): x", "Corruption"),
+            ("oom-kill:x", &memcg),
+            // One per category and shape.
+            ("I/O error, dev ", "sda, sector 1 op 0x0:(READ)"),
+            ("Buffer I/O erro", "r on dev sda, logical block 1"),
+            (
+                "nvme0n1: Read(0",
+                "x2) @ LBA 1, 8 blocks, X (sct 0x2 / sc 0x81)",
+            ),
+            ("nvme nvme0: I/O", " 1 QID 1 timeout, aborting"),
+            ("ata1.00: failed", " command: READ"),
+            ("ata1.00: except", "ion Emask 0x0 SAct 0x0"),
+            ("EXT4-fs (sda1):", " Remounting filesystem read-only"),
+            ("EXT4-fs error (", "device sda1): f:1: x"),
+            ("XFS (sda): ", xfs),
+            ("BTRFS: error (d", "evice sda) in f:1: errno=-5 x"),
+            ("BTRFS info (dev", "ice sda): forced readonly"),
+            ("FAT-fs (sda1): ", "Filesystem has been set read-only"),
+            (
+                "Out of memory: ",
+                "Killed process 1 (postgres) total-vm:1kB",
+            ),
+            (
+                "Memory cgroup o",
+                "ut of memory: Killed process 1 (x) total-vm:",
+            ),
+            ("mce: [Hardware ", "Error]: Machine check events logged"),
+            ("[Hardware Error", "]: Machine check events logged"),
+            (
+                "mce: [Hardware ",
+                "Error]: CPU 1: Machine Check: 0 Bank 1: be00000000800400",
+            ),
+            (
+                "{1}[Hardware Er",
+                "ror]: Hardware error from APEI Generic Hardware Error Source: 0",
+            ),
+            ("EDAC MC0: 1 UE ", "memory read error on x (y)"),
+            // A long basename full of other patterns' words.
+            ("x", &long),
+            ("XFS (dm-0): ", &long),
+        ];
+        for (comm, file) in comms {
+            for ev in [seg(comm, file), gp(comm, file)] {
+                // Also as if logged at every priority.
+                for p in 0..=7 {
+                    let ev = Event {
+                        priority: Some(p),
+                        ..ev.clone()
+                    };
+                    if let Some((cat, _, id)) = classify(&ev) {
+                        assert_eq!((cat, id), (Segfault, None), "{p} {}", ev.message);
+                    }
+                }
+                let (cat, subject, id) = classify(&ev).unwrap();
+                assert_eq!((cat, id), (Segfault, None), "{}", ev.message);
+                assert_eq!(subject.as_str(), *comm);
+            }
+        }
+        // Merged: segfault groups only, no container id anywhere.
+        let mut g = Vec::new();
+        let ev: Vec<Event> = comms.iter().map(|(c, f)| seg(c, f)).collect();
+        merge(&mut g, &ev, t("2026-04-30T00:00:00Z"));
+        assert!(g
+            .iter()
+            .all(|g| g.category == Segfault && g.container_id.is_none()));
+        // Any other line with a comm-led shape is nothing.
+        assert!(classify(&line(0, "EDAC MC0: 1 CE [12]: x on y (z)")).is_none());
+        assert!(classify(&line(
+            0,
+            "traps: XFS (sda)[1] Corruption detected. Unmount and run xfs_repair"
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn priority_facility_and_subsystem_bound_each_pattern() {
+        let real: &[(u8, &str)] = &[
+            (4, "EDAC MC0: 1 CE memory read error on CPU_SrcID#0_Ha#0_Chan#1_DIMM#0 (channel:1 slot:0)"),
+            (1, "XFS (dm-2): Corruption detected. Unmount and run xfs_repair"),
+            (2, "EXT4-fs (sdb1): Remounting filesystem read-only"),
+            (3, "I/O error, dev sda, sector 1 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0"),
+            (3, "Memory cgroup out of memory: Killed process 1 (x) total-vm:1kB, anon-rss:0kB"),
+            (0, "mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 5: be00000000800400"),
+            (6, "python3[1]: segfault at 0 ip 0 sp 0 error 4"),
+        ];
+        for (max, msg) in real {
+            for p in 0..=7u8 {
+                let got = classify(&line(p, msg)).is_some();
+                assert_eq!(got, p <= *max, "{p} {msg}");
+            }
+            // Not facility 0 (a userspace write to /dev/kmsg), or none: nothing.
+            for f in [Some(1), Some(3), None] {
+                let ev = Event {
+                    facility: f,
+                    ..line(0, msg)
+                };
+                assert!(classify(&ev).is_none(), "{f:?} {msg}");
+            }
+            assert!(classify(&Event {
+                priority: None,
+                ..line(0, msg)
+            })
+            .is_none());
+        }
+        // The nvme controller lines are dev_printk: subsystem nvme and a
+        // character device, else nothing.
+        let nvme = |sub: Option<&str>, dev: Option<&str>| {
+            classify(&Event {
+                subsystem: sub.map(str::to_owned),
+                device: dev.map(str::to_owned),
+                ..line(4, "nvme nvme0: I/O 707 QID 3 timeout, aborting")
+            })
+            .map(|c| c.1.as_str().to_owned())
+        };
+        assert_eq!(nvme(Some("nvme"), Some("c240:0")).as_deref(), Some("nvme0"));
+        for (sub, dev) in [
+            (None, Some("c240:0")),
+            (Some("block"), Some("c240:0")),
+            (Some("nvme"), None),
+            (Some("nvme"), Some("b259:0")),
+            (Some("nvme"), Some("+pci:0000:01:00.0")),
+            (Some("nvme"), Some("c240:")),
+        ] {
+            assert_eq!(nvme(sub, dev), None, "{sub:?} {dev:?}");
+        }
+        // The OOM summary's markers must each be there once.
+        let id = "ab".repeat(32);
+        let summary = |memcg: &str, task: &str| {
+            classify(&line(6, &format!("oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg=/x,task_memcg={memcg},task={task},pid=7,uid=0")))
+        };
+        let ok = format!("/system.slice/docker-{id}.scope");
+        assert!(summary(&ok, "app").unwrap().2.is_some());
+        let evil = format!("/user.slice/user-1000.slice/user@1000.service/x,task_memcg={ok}");
+        let c = summary(&evil, "app").unwrap();
+        assert_eq!((c.0, c.2), (OomKill, None));
+        assert!(summary(&ok, "a,task=b").unwrap().2.is_none());
+        assert!(summary(&format!("{ok},task=y"), "app").unwrap().2.is_none());
+        // The summary needs its fixed prefix and a '/' memcg.
+        assert!(classify(&line(
+            6,
+            &format!("oom-kill:x,task_memcg={ok},task=app,pid=7,uid=0")
+        ))
+        .is_none());
+        assert!(classify(&line(6, &format!("oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),task_memcg=docker-{id}.scope,task=app,pid=7,uid=0"))).is_none());
+    }
+
+    #[test]
+    fn future_times_count_as_now() {
+        let now = t("2026-04-20T00:00:00Z");
+        let mut g = Vec::new();
+        merge(
+            &mut g,
+            &[event(
+                t("2027-01-01T00:00:00Z"),
+                "EXT4-fs (sdb1): Remounting filesystem read-only",
+            )],
+            now,
+        );
+        assert_eq!(
+            (g[0].first_at, g[0].last_at),
+            (now.as_second(), now.as_second())
+        );
     }
 
     fn sys() -> FakeSys {
@@ -1269,6 +1763,7 @@ mod tests {
         assert_eq!(calls[0].timeout, Duration::from_secs(30));
         assert_eq!(calls[0].out_cap, 4 * 1024 * 1024);
         assert!(calls[0].env_extra.is_empty());
+        assert!(calls[0].stop_at_cap);
 
         // The next run: --after-cursor; nothing new keeps the position.
         let after = format!("--after-cursor={}", last.cursor);
@@ -1354,6 +1849,38 @@ mod tests {
         // The cut line is dropped; the next run starts after the last whole one.
         assert_eq!(ev.len(), 8);
         assert_eq!(pos.cursor, Some(ev[7].cursor.clone()));
+        // Stopped at the cap: killed by the signal (or EPIPE), truncated: a
+        // partial success, never an error, never a cursor retry.
+        for status in [143, 137, 1] {
+            let s = sys();
+            let after = format!("--after-cursor={}", ev[0].cursor);
+            let out = Output {
+                status,
+                stdout: format!("{}{}", DEBIAN_12, &DEBIAN_13[..100]).into_bytes(),
+                stderr: Vec::new(),
+                truncated: true,
+            };
+            s.on(JOURNALCTL, &argv(&after), Ok(out));
+            let pos = JournalPos {
+                cursor: Some(ev[0].cursor.clone()),
+                last_realtime_us: Some(ev[0].realtime_us),
+            };
+            let (got, next) = read_events(&s, &pos).unwrap();
+            assert_eq!(got.len(), 8, "{status}");
+            assert_eq!(next.cursor, Some(ev[7].cursor.clone()));
+            assert_eq!(s.call_lines().len(), 1);
+        }
+        // Not truncated and killed: still an error (the position stays).
+        let s = sys();
+        s.on(
+            JOURNALCTL,
+            &argv("--since=-24h"),
+            Ok(Output::failed(143, "")),
+        );
+        assert_eq!(
+            read_events(&s, &JournalPos::default()),
+            Err(KernelError::Failed(143))
+        );
 
         // MESSAGE as a byte array (journald does that for non-UTF-8).
         let mut bytes: Vec<String> = b"app\xff[9]: segfault at 0 ip 0 sp 0 error 4"
@@ -1361,12 +1888,12 @@ mod tests {
             .map(u8::to_string)
             .collect();
         let line = format!(
-            r#"{{"__CURSOR":"s=1;i=1","__REALTIME_TIMESTAMP":"1776985600000000","PRIORITY":"6","MESSAGE":[{}]}}"#,
+            r#"{{"__CURSOR":"s=1;i=1","__REALTIME_TIMESTAMP":"1776985600000000","PRIORITY":"6","SYSLOG_FACILITY":"0","MESSAGE":[{}]}}"#,
             bytes.join(",")
         );
         let (ev, _) = parse_output(line.as_bytes(), false, None);
         assert_eq!(ev.len(), 1);
-        let c = classify(&ev[0].message).unwrap();
+        let c = classify(&ev[0]).unwrap();
         assert_eq!((c.0, c.1.as_str()), (Segfault, "app?"));
         bytes.push("300".to_owned());
         let line = format!(

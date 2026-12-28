@@ -6,7 +6,10 @@
 //! up to `out_cap` bytes each (the rest is read and discarded, so the
 //! child never blocks on a full pipe; `truncated` says so), and a timeout:
 //! SIGTERM to the child's process group, then SIGKILL after
-//! [`KILL_GRACE`]. Threads for the pipes, no async runtime. A command line
+//! [`KILL_GRACE`]. With [`Cmd::stop_at_cap`], a stdout past `out_cap`
+//! instead ends the run: reading stops, the group gets SIGTERM, the grace,
+//! SIGKILL (the same signalling rules as below), and the output so far is
+//! returned truncated, with the signal's status. Threads for the pipes, no async runtime. A command line
 //! is never built from a string an input file supplied: `prog` is a static
 //! path or a config path (`<checkout>/portcullis`), the env names are
 //! `&'static str`, arguments come from config and enums.
@@ -26,7 +29,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -94,6 +98,9 @@ pub struct Cmd {
     /// The working directory (`None`: inherited). A config path, never an
     /// input file's (§21.12 runs `./portcullis` "in `<checkout>`").
     pub cwd: Option<PathBuf>,
+    /// A stdout past `out_cap` ends the run (see the module docs) instead
+    /// of being read and discarded until the command exits.
+    pub stop_at_cap: bool,
 }
 
 impl fmt::Debug for Cmd {
@@ -111,6 +118,7 @@ impl fmt::Debug for Cmd {
             )
             .field("as_user", &self.as_user)
             .field("cwd", &self.cwd)
+            .field("stop_at_cap", &self.stop_at_cap)
             .finish()
     }
 }
@@ -138,6 +146,7 @@ impl Cmd {
             env_extra: Vec::new(),
             as_user: None,
             cwd: None,
+            stop_at_cap: false,
         }
     }
 
@@ -192,6 +201,14 @@ impl Cmd {
     #[must_use]
     pub fn as_user(mut self, user: User) -> Cmd {
         self.as_user = Some(user);
+        self
+    }
+
+    /// Ends the run once stdout passes `out_cap` (the output so far,
+    /// truncated, is the result) instead of draining it to the end.
+    #[must_use]
+    pub fn stop_at_cap(mut self) -> Cmd {
+        self.stop_at_cap = true;
         self
     }
 
@@ -252,7 +269,8 @@ pub struct Output {
     pub stdout: Vec<u8>,
     /// stderr, at most `out_cap` bytes.
     pub stderr: Vec<u8>,
-    /// Either stream was longer than `out_cap`.
+    /// Either stream was longer than `out_cap` (stderr too: a caller that
+    /// cares about stdout alone may see it set by a long stderr).
     pub truncated: bool,
 }
 
@@ -345,22 +363,38 @@ pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
         });
     }
     let (tx, rx) = mpsc::channel::<(bool, Vec<u8>, bool)>();
+    let capped = Arc::new(AtomicBool::new(false));
     let mut readers = 0u8;
     if let Some(r) = child.stdout.take() {
-        spawn_drain(r, cmd.out_cap, true, tx.clone());
+        let stop = cmd.stop_at_cap.then(|| Arc::clone(&capped));
+        spawn_drain(r, cmd.out_cap, true, tx.clone(), stop);
         readers = 1;
     }
     if let Some(r) = child.stderr.take() {
-        spawn_drain(r, cmd.out_cap, false, tx);
+        spawn_drain(r, cmd.out_cap, false, tx, None);
         readers = readers.saturating_add(1);
     }
     let leader = Leader::new(child);
 
-    match leader.exited_by(deadline) {
+    match leader.exited_by(deadline, Some(&capped)) {
         Wait::Exited => {}
         // Reaped behind our back (ECHILD) or unobservable: no signal, no
         // reap, never a fake success.
         Wait::Lost => return Err(ExecError::Spawn),
+        // Stop at cap: stdout stopped being read. TERM, the grace (bounded
+        // by the deadline), then the normal path below, which KILLs the
+        // group while the leader is unreaped and reaps it.
+        Wait::Running if capped.load(Ordering::SeqCst) => {
+            if !leader.signal(Signal::TERM) {
+                return Err(ExecError::Spawn);
+            }
+            let grace = Instant::now()
+                .checked_add(KILL_GRACE)
+                .map_or(deadline, |g| g.min(deadline));
+            if leader.exited_by(grace, None) == Wait::Lost {
+                return Err(ExecError::Spawn);
+            }
+        }
         Wait::Running => {
             // Timed out: TERM, the grace, KILL, all while unreaped; the
             // readers are left to finish on their own once the pipes close.
@@ -368,7 +402,7 @@ pub fn run(cmd: &Cmd) -> Result<Output, ExecError> {
                 return Err(ExecError::Spawn);
             }
             let grace = Instant::now().checked_add(KILL_GRACE).unwrap_or(deadline);
-            if leader.exited_by(grace) == Wait::Lost || !leader.signal(Signal::KILL) {
+            if leader.exited_by(grace, None) == Wait::Lost || !leader.signal(Signal::KILL) {
                 return Err(ExecError::Spawn);
             }
             let _ = leader.reap();
@@ -462,12 +496,13 @@ impl Leader {
     }
 
     /// Polls until the leader has exited (left as a zombie) or is lost, or
-    /// `deadline` passes (`Running`).
-    fn exited_by(&self, deadline: Instant) -> Wait {
+    /// `deadline` passes or `stop` is set (`Running`).
+    fn exited_by(&self, deadline: Instant, stop: Option<&AtomicBool>) -> Wait {
         loop {
             let w = self.state();
             let now = Instant::now();
-            if w != Wait::Running || now >= deadline {
+            let stopped = stop.is_some_and(|s| s.load(Ordering::SeqCst));
+            if w != Wait::Running || now >= deadline || stopped {
                 return w;
             }
             thread::sleep(POLL.min(deadline.saturating_duration_since(now)));
@@ -499,15 +534,23 @@ fn spawn_drain<R: Read + Send + 'static>(
     cap: usize,
     is_out: bool,
     tx: mpsc::Sender<(bool, Vec<u8>, bool)>,
+    stop: Option<Arc<AtomicBool>>,
 ) {
     thread::spawn(move || {
-        let (buf, trunc) = drain(r, cap);
+        let (buf, trunc) = drain(r, cap, stop.is_some());
+        // The pipe's read end closes here (a writer then gets EPIPE).
+        if trunc {
+            if let Some(s) = &stop {
+                s.store(true, Ordering::SeqCst);
+            }
+        }
         let _ = tx.send((is_out, buf, trunc));
     });
 }
 
-/// Reads `r` to its end, keeping at most `cap` bytes.
-fn drain(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
+/// Reads `r` to its end, keeping at most `cap` bytes; with `stop`, stops
+/// reading once past the cap.
+fn drain(mut r: impl Read, cap: usize, stop: bool) -> (Vec<u8>, bool) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut truncated = false;
@@ -521,6 +564,9 @@ fn drain(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
                 }
                 if take < n {
                     truncated = true;
+                    if stop {
+                        break;
+                    }
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -623,6 +669,64 @@ mod tests {
     }
 
     #[test]
+    fn exec_stop_at_cap_ends_an_endless_writer() {
+        // Without the mode, an endless writer runs into the timeout.
+        let endless = || {
+            Cmd::new("/bin/sh")
+                .args([
+                    "-c",
+                    "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done",
+                ])
+                .out_cap(100_000)
+        };
+        let r = run(&endless().timeout(Duration::from_millis(500)));
+        assert_eq!(r, Err(ExecError::Timeout));
+        // With it: the cap ends the run, the output so far is returned,
+        // truncated, with the signal's status; well before the timeout.
+        let t0 = Instant::now();
+        let out = run(&endless().stop_at_cap().timeout(Duration::from_secs(20))).unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.stdout.len(), 100_000);
+        assert!(out.stdout.starts_with(b"xxxx"));
+        assert!(out.status > 128, "{}", out.status);
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        // Its whole group goes too.
+        let out = run(&Cmd::new("/bin/sh")
+            .args([
+                "-c",
+                "sleep 30 >/dev/null 2>&1 & echo $!; while :; do echo yyyyyyyyyyyyyyyyyyyyyyy; done",
+            ])
+            .out_cap(50_000)
+            .stop_at_cap()
+            .timeout(Duration::from_secs(20)))
+        .unwrap();
+        assert!(out.truncated);
+        let pid: i32 = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(gone(pid), "grandchild {pid} survived");
+        // Under the cap: a normal run.
+        let out = run(&Cmd::new("/bin/sh")
+            .args(["-c", "echo hi; exit 3"])
+            .stop_at_cap())
+        .unwrap();
+        assert_eq!(
+            (out.status, out.stdout.as_slice(), out.truncated),
+            (3, &b"hi\n"[..], false)
+        );
+        // A writer that also exceeds the timeout before the cap: Timeout.
+        let r = run(&Cmd::new("/bin/sleep")
+            .arg("5")
+            .stop_at_cap()
+            .timeout(Duration::from_millis(200)));
+        assert_eq!(r, Err(ExecError::Timeout));
+    }
+
+    #[test]
     fn exec_stdin_status_and_errors() {
         let out = run(&Cmd::new("/bin/cat").stdin(b"hello".to_vec())).unwrap();
         assert_eq!(
@@ -719,7 +823,7 @@ mod tests {
         let st = waitid(WaitId::Pid(leader.pid), WaitIdOptions::EXITED).unwrap();
         assert!(st.is_some());
         let soon = Instant::now().checked_add(Duration::from_secs(1)).unwrap();
-        assert_eq!(leader.exited_by(soon), Wait::Lost);
+        assert_eq!(leader.exited_by(soon, None), Wait::Lost);
         assert_eq!(leader.state(), Wait::Lost);
         assert!(!leader.signal(Signal::KILL));
 
@@ -733,7 +837,7 @@ mod tests {
         assert_eq!(leader.state(), Wait::Running);
         assert!(leader.signal(Signal::KILL));
         let soon = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
-        assert_eq!(leader.exited_by(soon), Wait::Exited);
+        assert_eq!(leader.exited_by(soon, None), Wait::Exited);
         assert!(leader.signal(Signal::KILL));
         assert!(leader.reap().is_some());
     }

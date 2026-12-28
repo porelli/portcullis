@@ -6,7 +6,11 @@ images can't show kernel errors, and a real host's journal carries its
 identifiers. The messages follow the upstream printk formats of the kernels
 the named releases ship; the JSON follows what hostcare's own command prints
 (`journalctl _TRANSPORT=kernel --priority=info --output=json
---output-fields=MESSAGE,PRIORITY …`): with `--output-fields`, journalctl still
+--output-fields=MESSAGE,PRIORITY,SYSLOG_FACILITY,_KERNEL_SUBSYSTEM,_KERNEL_DEVICE …`):
+every line has `SYSLOG_FACILITY` `0` (journald writes it for every kernel
+record), and the two dev_printk lines (the nvme controller timeouts) carry
+`_KERNEL_SUBSYSTEM` `nvme` and `_KERNEL_DEVICE` `c<major>:<minor>`; the other
+messages are plain printk and carry neither. With `--output-fields`, journalctl still
 always prints `__CURSOR`, `__REALTIME_TIMESTAMP`, `__MONOTONIC_TIMESTAMP` and
 `_BOOT_ID`, plus `__SEQNUM` / `__SEQNUM_ID` from systemd 254 (so not on
 Debian 12's 252). Numbers are JSON strings, as journalctl writes them.
