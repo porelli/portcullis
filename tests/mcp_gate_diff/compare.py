@@ -391,9 +391,11 @@ def pin_case(pin, spec, step_input=None):
     """The pin's case the step names: spec["case"] = {key: value} over the
     doc's `cases` (all must match), else the doc itself. With the step's
     request (round 2): a case naming a `method` fits only a step that sent
-    it, and one naming a `cursor` only a step whose params.cursor is it."""
+    it, and a spec with "cursor_shape" only a step whose cursor has it."""
     doc = pin["doc"]
     sel = spec.get("case")
+    if step_input is not None and not _spec_sent(spec, step_input):
+        return None
     if not sel:
         return doc
     for c in doc.get("cases", []):
@@ -415,11 +417,41 @@ def step_cursors(raw):
             if isinstance(m, dict) and isinstance(m.get("params"), dict)]
 
 
+# go-sdk v1.9.1's gob type definition of pageToken{LastUID string}, as
+# encodeCursor writes it first (gocompat gob.rs PAGE_TOKEN_DEF).
+PAGE_TOKEN_DEF = b"\x22\x7f\x03\x01\x01\x09pageToken\x01\xff\x80\x00\x01\x01\x01\x07LastUID\x01\x0c\x00\x00\x00"
+
+
+def bare_gob_cursor(s):
+    """True when s is a bare go-sdk cursor: padded base64url of the
+    pageToken type definition then one value message holding LastUID,
+    nothing after; never a gate envelope (unwrap_cursor)."""
+    if not isinstance(s, str) or unwrap_cursor(s) is not None:
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(s)
+    except ValueError:
+        return False
+    if base64.urlsafe_b64encode(raw).decode() != s or not raw.startswith(PAGE_TOKEN_DEF):
+        return False
+    v = raw[len(PAGE_TOKEN_DEF):]
+    # [len] ff 80 (type id 64) 01 (field 0 delta) [n] uid 00, small lengths.
+    if len(v) < 6 or v[0] != len(v) - 1 or v[1:4] != b"\xff\x80\x01":
+        return False
+    n = v[4]
+    return n < 0x80 and len(v) == 6 + n and v[-1] == 0
+
+
 def _case_sent(case, raw):
-    if "method" in case and case["method"] not in step_methods(raw):
-        return False
-    if "cursor" in case and case["cursor"] not in step_cursors(raw):
-        return False
+    return "method" not in case or case["method"] in step_methods(raw)
+
+
+def _spec_sent(spec, raw):
+    """The step's own (harness-side) request checks: "cursor_shape": "gob"
+    = every params.cursor sent is a bare go-sdk gob (bare_gob_cursor)."""
+    if spec.get("cursor_shape") == "gob":
+        cs = step_cursors(raw)
+        return bool(cs) and all(bare_gob_cursor(c) for c in cs)
     return True
 
 
@@ -452,8 +484,11 @@ def pin_fits(pin, spec, g, r, step_input=None):
     if case is None:
         return "no case %s in the pin" % spec.get("case")
     if not _case_sent(case, step_input or b""):
-        return "the pin's case %s names a method %r / cursor %r the step didn't send (sent %s)" % (
-            spec.get("case"), case.get("method"), case.get("cursor"), step_methods(step_input or b""))
+        return "the pin's case %s names a method %r the step didn't send (sent %s)" % (
+            spec.get("case"), case.get("method"), step_methods(step_input or b""))
+    if not _spec_sent(spec, step_input or b""):
+        return "the step's cursor isn't a %s cursor (sent %s)" % (
+            spec.get("cursor_shape"), step_cursors(step_input or b""))
     if spec.get("input_path"):
         want_in = _get(pin["doc"], spec["input_path"])
         have = _text(step_input or b"")

@@ -527,14 +527,30 @@ class Units(unittest.TestCase):
         def req(method, params):
             body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
             return b"POST /mcp HTTP/1.1\r\nHost: x\r\n\r\n" + body
-        # Round 2: the case fits only the request that was sent: its method,
-        # and the bare gob case's own cursor.
+        # Round 2: the case fits only the request that was sent: its method.
         sel = {"case": {"method": "prompts/list"}}
         self.assertIsNotNone(compare.pin_case(bridge, sel, req("prompts/list", {"cursor": "c"})))
         self.assertIsNone(compare.pin_case(bridge, sel, req("tools/list", {"cursor": "c"})))
-        gob = compare.pin_case(doc, {"case": {"name": "bare gob"}})["cursor"]
-        self.assertIsNotNone(compare.pin_case(doc, {"case": {"name": "bare gob"}}, req("tools/list", {"cursor": gob})))
-        self.assertIsNone(compare.pin_case(doc, {"case": {"name": "bare gob"}}, req("tools/list", {"cursor": "Dv-x"})))
+        # Round 3: the bare gob case's cursor is checked harness-side (never
+        # read from the vector): go-sdk's encodeCursor("t10"), byte for byte.
+        from scenarios import aggregate
+        gob = {"case": {"name": "bare gob"}, "cursor_shape": "gob"}
+        self.assertEqual(aggregate.BARE_GOB, "In8DAQEJcGFnZVRva2VuAf-AAAEBAQdMYXN0VUlEAQwAAAAI_4ABA3QxMAA=")
+        self.assertTrue(compare.bare_gob_cursor(aggregate.BARE_GOB))
+        self.assertIsNotNone(compare.pin_case(doc, gob, req("tools/list", {"cursor": aggregate.BARE_GOB})))
+        env = base64.urlsafe_b64encode(b"\x01" + b"T" * 32 + base64.urlsafe_b64decode(aggregate.BARE_GOB))
+        bad = [
+            "Kf-BAwEBCnBhZ2VUb2tlbgH_ggABAQEDVUlEAQwAAAAI_4IBA3QxMAA=",  # round 2's: field UID
+            env.rstrip(b"=").decode(),  # a gate envelope around it
+            aggregate.BARE_GOB.rstrip("="),  # unpadded: not URLEncoding
+            base64.urlsafe_b64encode(compare.PAGE_TOKEN_DEF + b"\x08\xff\x80\x01\x03t10\x00\x00").decode(),
+            "Dv-x",
+        ]
+        for c in bad:
+            self.assertFalse(compare.bare_gob_cursor(c), c)
+            self.assertIsNone(compare.pin_case(doc, gob, req("tools/list", {"cursor": c})), c)
+        self.assertIsNone(compare.pin_case(doc, gob, req("tools/list", {})))
+        self.assertNotIn("cursor", compare.pin_case(doc, {"case": {"name": "bare gob"}}))
 
         class Stub:
             answers = {}

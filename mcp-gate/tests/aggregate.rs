@@ -2397,10 +2397,7 @@ async fn gob_cursor_from_client() {
         (
             "bare gob",
             &cs,
-            // The pin's own cursor (the live harness sends the same one).
-            cases.iter().find(|c| c["name"] == "bare gob").unwrap()["cursor"]
-                .as_str()
-                .unwrap(),
+            "Kf-BAwEBCnBhZ2VUb2tlbgH_ggABAQEDVUlEAQwAAAAI_4IBA3QxMAA=",
             "tools/list",
         ),
     ] {
