@@ -25,7 +25,7 @@ into a memory emptyDir at start. */ -}}
   "memory" "128Mi" "nets" (list "portcullis-sessions")
   "hashes" (list "secrets-sessions")
   "args" (list "valkey-server" "/etc/valkey/valkey.conf")
-  "health" (dict "test" (list "sh" "-c" "valkey-cli -h 127.0.0.1 ping 2>&1 | grep -q NOAUTH") "interval" 5 "timeout" 3 "retries" 10 "startPeriod" 5)
+  "health" (dict "test" (list "sh" "-c" "valkey-cli -h 127.0.0.1 ping 2>&1 | grep -q NOAUTH") "interval" 30 "timeout" 3 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "valkey" "port" 6379))
   "mounts" (list
     (dict "name" "data" "mountPath" "/data")

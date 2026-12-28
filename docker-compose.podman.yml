@@ -6,49 +6,135 @@
 # podman-restart.service starts containers, and it starts exactly those with
 # restart-policy=always (`podman start --all --filter restart-policy=always`):
 # unless-stopped ones would stay down. Docker keeps unless-stopped
-# (docker-compose.yml). CI checks that this file names every core service
-# that has a restart policy, with always, and nothing else.
+# (docker-compose.yml).
+#
+# healthcheck: start_interval reset, the cadence from before it. Compose
+# refuses start_interval below Engine API 1.44 ("can't set
+# healthcheck.start_interval as feature require Docker Engine v25 or
+# later"), and Podman 5's compat API reports 1.41 (and would ignore it).
+# Podman also runs a container's first check one interval after its start
+# (a systemd timer, no immediate run), so the 30 / 60 s Docker cadence would
+# hold depends_on and wait_healthy back here: each check keeps its old
+# interval and retries instead (the same time to unhealthy, and the socket
+# proxies still turn unhealthy soon after a podman.socket restart, which
+# runtime_proxies_refresh relies on).
+#
+# CI checks that this file names every core service that has a restart
+# policy, with always, plus exactly the start_interval reset above on every
+# service whose healthcheck sets start_interval, and nothing else.
 
 services:
   alertmanager:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 15s
+      retries: 5
   blackbox:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 15s
+      retries: 5
   domains:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 3
   enroll:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 3
   forward-auth:
     restart: always
   forward-auth-ext:
     restart: always
   grafana:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 15s
+      retries: 5
   group-gate:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 3
   hub:
     restart: always
   keycloak:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 12
   lldap:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 5s
+      retries: 5
   mcp-gate:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 3
   postgres:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 5s
+      retries: 10
   prometheus:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 15s
+      retries: 5
   sessions:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 5s
+      retries: 10
   socket-proxy-hub:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 5
   socket-proxy-traefik:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 5
   textfile-exporter:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 30s
+      retries: 3
   traefik:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 5
   vault:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 5s
+      retries: 5
   wg:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 3

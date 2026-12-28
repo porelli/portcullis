@@ -232,10 +232,13 @@ def check_services(comp, docs):
                 if got != want or p["failureThreshold"] != fth or "initialDelaySeconds" in p:
                     F.add(f"{name}: {nm}Probe {p} != compose healthcheck {hc}")
             if "start_period" in hc:
+                # K17: every start_interval (else interval) for the start
+                # period plus the retries' time, as Docker counts them.
                 st = K.seconds(hc["start_period"])
-                fth = math.ceil(st / iv) + re_
-                if not sp or sp["exec"]["command"] != cmd or sp["periodSeconds"] != iv or sp["failureThreshold"] != fth:
-                    F.add(f"{name}: startupProbe {sp} != start_period {hc['start_period']} (want failureThreshold {fth})")
+                si = K.seconds(hc.get("start_interval", hc.get("interval", "30s")))
+                fth = math.ceil(st / si) + math.ceil(re_ * iv / si)
+                if not sp or sp["exec"]["command"] != cmd or sp["periodSeconds"] != si or sp["failureThreshold"] != fth:
+                    F.add(f"{name}: startupProbe {sp} != start_period {hc['start_period']} (want periodSeconds {si}, failureThreshold {fth})")
             elif sp:
                 F.add(f"{name}: a startupProbe without a compose start_period")
         elif c.get("livenessProbe") or c.get("startupProbe"):

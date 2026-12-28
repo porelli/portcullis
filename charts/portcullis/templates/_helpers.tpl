@@ -35,9 +35,12 @@ healthcheck), labelled with its component and its compose networks.
 portcullis.probes <healthcheck dict> — compose healthcheck → probes (Task 4's
 mapping, K17): readiness = the exec, periodSeconds = interval, timeoutSeconds
 = timeout, failureThreshold = retries; liveness the same with failureThreshold
-× 2; start_period → a startupProbe (periodSeconds = interval,
-failureThreshold = ceil(start_period / interval) + retries). Never
-initialDelaySeconds. A CMD-SHELL test runs as ["sh", "-c", <string>].
+× 2; start_period → a startupProbe (periodSeconds = start_interval, else
+interval; failureThreshold = ceil(start_period / period) + ceil(retries ×
+interval / period): the start period plus the retries' time, as Docker
+counts it). Never initialDelaySeconds. A CMD-SHELL test runs as ["sh",
+"-c", <string>]. The Hub's translator and tests/k8s_parity.py use the same
+mapping.
 */}}
 {{- define "portcullis.probes" -}}
 {{- $h := . -}}
@@ -86,12 +89,13 @@ livenessProbe:
   failureThreshold: {{ mul $re 2 }}
   {{- end }}
 {{- if $h.startPeriod }}
+{{- $si := int ($h.startInterval | default $iv) }}
 startupProbe:
   exec:
     command: {{ toJson $cmd }}
-  periodSeconds: {{ $iv }}
+  periodSeconds: {{ $si }}
   timeoutSeconds: {{ $to }}
-  failureThreshold: {{ add (div (add (int $h.startPeriod) (sub $iv 1)) $iv) $re }}
+  failureThreshold: {{ add (div (add (int $h.startPeriod) (sub $si 1)) $si) (div (add (mul $re $iv) (sub $si 1)) $si) }}
 {{- end }}
 {{- end }}
 

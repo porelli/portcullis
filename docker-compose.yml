@@ -172,11 +172,23 @@ services:
       - ${PORTCULLIS_ENGINE_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
     networks:
       - socket-proxy-traefik
+    # Health check cadence (every core check): each check is a `docker
+    # exec`, which cost ~0.24 s of CPU (most of a 2-vCPU host's load at
+    # 5–10 s intervals). So 30 s for services others wait on (depends_on
+    # service_healthy), 60 s for the rest, and every check has a
+    # start_period with start_interval 2s: while a container starts it is
+    # checked every 2 s, so it turns healthy (depends_on, Traefik routing,
+    # ./portcullis up / wait_healthy) as fast as before; the slow cadence
+    # applies only once it is healthy. Docker Engine 25+ (API 1.44). Rootless
+    # Podman can't take start_interval (compose refuses it below API 1.44):
+    # docker-compose.podman.yml resets it and keeps the old cadence there.
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
-      interval: 10s
+      interval: 30s
       timeout: 3s
-      retries: 5
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 64m
     pids_limit: 64
     restart: unless-stopped
@@ -223,9 +235,11 @@ services:
       - socket-proxy-hub
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
-      interval: 10s
+      interval: 30s
       timeout: 3s
-      retries: 5
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 64m
     pids_limit: 64
     restart: unless-stopped
@@ -364,10 +378,11 @@ services:
         ipv4_address: ${PORTCULLIS_VPN_EDGE_TRAEFIK_IP:-172.31.254.66}
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
-      interval: 10s
+      interval: 60s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 512m
     pids_limit: 512
     depends_on:
@@ -418,14 +433,15 @@ services:
       - portcullis
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U keycloak"]
-      interval: 5s
+      interval: 30s
       timeout: 5s
-      retries: 10
+      retries: 3
       # Long, like Keycloak's: on Kubernetes this is the startup probe's
       # window, and a kill during initdb or WAL recovery leaves a cluster
       # that never starts (a slow CI disk took initdb past 110 s). Docker
       # reports healthy as soon as pg_isready answers.
       start_period: 300s
+      start_interval: 2s
     mem_limit: 1g
     pids_limit: 256
     shm_size: 128m
@@ -464,12 +480,16 @@ services:
     networks:
       - portcullis
     healthcheck:
-      # Exit code 0 only when initialised AND unsealed.
-      test: ["CMD", "vault", "status"]
-      interval: 5s
+      # Vault's HTTP health, not `vault status` (a Go CLI start per check):
+      # 200 exactly when `vault status` exits 0 — initialised and unsealed,
+      # active or any kind of standby (the query maps every unsealed state
+      # to 200; uninitialised 501 and sealed 503 fail). No token.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health?standbyok=true&perfstandbyok=true&drsecondarycode=200&haunhealthycode=200&removedcode=200"]
+      interval: 30s
       timeout: 3s
-      retries: 5
-      start_period: 30s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 512m
     pids_limit: 256
     restart: unless-stopped
@@ -520,10 +540,16 @@ services:
       traefik.http.middlewares.directory-redirect.redirectregex.replacement: https://people.${PORTCULLIS_DOMAIN:-portcullis.local}/
       traefik.http.services.lldap.loadbalancer.server.port: "17170"
     healthcheck:
-      test: ["CMD", "/app/lldap", "healthcheck", "--config-file", "/dev/null"]
-      interval: 5s
+      # Not `lldap healthcheck`: its process start derives the private key
+      # from the seed on every run. The same two listeners instead (HTTP
+      # /health answers 200, the LDAP port accepts); neither check reaches
+      # the database. No secret involved.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:17170/health && nc -z 127.0.0.1 3890"]
+      interval: 30s
       timeout: 3s
-      retries: 5
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 256m
     pids_limit: 128
     restart: unless-stopped
@@ -609,15 +635,16 @@ services:
       # arguments on whitespace (a `bash -c '<script>'` reached the
       # container as `bash -c '{'`), so no CMD argument may contain a space.
       test: ["CMD-SHELL", "bash -c '{ printf \"HEAD /health/ready HTTP/1.0\\r\\n\\r\\n\" >&0; grep \"HTTP/1.0 200\"; } 0<>/dev/tcp/localhost/9000'"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 12
+      retries: 3
       # 300 s: Keycloak's `start` re-augments on every start, and a busy
       # 2-vCPU host needed ~160 s after an image change (test server
-      # 2026-11-13) against the old 30 s + 12 × 10 s. A check that passes
-      # during start_period marks it healthy at once, so a fast start isn't
-      # delayed; only failures inside it don't count.
+      # 2026-11-13). A check that passes during start_period marks it
+      # healthy at once (checked every start_interval there), so a fast
+      # start isn't delayed; only failures inside it don't count.
       start_period: 300s
+      start_interval: 2s
     mem_limit: 2g
     pids_limit: 1024
     labels:
@@ -699,10 +726,11 @@ services:
     # (NOAUTH), which also proves the default user is off.
     healthcheck:
       test: ["CMD-SHELL", "valkey-cli -h 127.0.0.1 ping 2>&1 | grep -q NOAUTH"]
-      interval: 5s
+      interval: 30s
       timeout: 3s
-      retries: 10
-      start_period: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 128m
     pids_limit: 64
     restart: unless-stopped
@@ -1005,9 +1033,11 @@ services:
       # The binary's own probe (the scratch image has no shell): GET
       # http://127.0.0.1:8080/healthz, 3 s timeout, exit 0 on 200.
       test: ["CMD", "/usr/local/bin/group-gate", "healthcheck"]
-      interval: 10s
+      interval: 60s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 128m
     pids_limit: 64
     labels:
@@ -1415,9 +1445,11 @@ services:
     # own probe, GET http://127.0.0.1:8443/healthz, 3 s, exit 0 on 200.
     healthcheck:
       test: ["CMD", "/usr/local/bin/enroll", "healthcheck"]
-      interval: 10s
+      interval: 60s
       timeout: 3s
       retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 128m
     pids_limit: 128
     labels:
@@ -1520,9 +1552,11 @@ services:
       - domains-egress
     healthcheck:
       test: ["CMD", "domains", "healthcheck"]
-      interval: 10s
+      interval: 60s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 256m
     pids_limit: 128
     restart: unless-stopped
@@ -1626,9 +1660,11 @@ services:
       - "hub:${PORTCULLIS_MCP_HUB_IP:-172.31.253.3}"
     healthcheck:
       test: ["CMD", "mcp-gate", "healthcheck"]
-      interval: 10s
+      interval: 60s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 1g
     pids_limit: 256
     labels:
@@ -1754,10 +1790,11 @@ services:
       - "${PORTCULLIS_LINK_PORT:-51821}:${PORTCULLIS_LINK_PORT:-51821}/udp"
     healthcheck:
       test: ["CMD", "/wg", "healthcheck"]
-      interval: 10s
+      interval: 60s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 128m
     pids_limit: 128
     restart: unless-stopped
@@ -1817,10 +1854,11 @@ services:
       - portcullis-metrics-hub
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
-      interval: 15s
+      interval: 60s
       timeout: 5s
-      retries: 5
-      start_period: 30s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 1g
     pids_limit: 256
     restart: unless-stopped
@@ -1844,9 +1882,11 @@ services:
       - alerting
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
-      interval: 15s
+      interval: 60s
       timeout: 5s
-      retries: 5
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 128m
     pids_limit: 64
     restart: unless-stopped
@@ -1869,9 +1909,11 @@ services:
       - portcullis
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9115/-/healthy"]
-      interval: 15s
+      interval: 60s
       timeout: 5s
-      retries: 5
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 64m
     pids_limit: 64
     restart: unless-stopped
@@ -1895,9 +1937,11 @@ services:
       - monitoring
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
-      interval: 30s
+      interval: 60s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 64m
     pids_limit: 64
     restart: unless-stopped
@@ -1950,10 +1994,11 @@ services:
       - portcullis-proxy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
-      interval: 15s
+      interval: 60s
       timeout: 5s
-      retries: 5
-      start_period: 30s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     mem_limit: 512m
     pids_limit: 256
     labels:

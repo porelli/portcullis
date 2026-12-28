@@ -12,13 +12,25 @@ docker compose -f docker-compose.yml -f docker-compose.podman-selinux.yml --prof
 tests/lint_healthchecks.sh .env
 # The podman overlay: restart: always (what podman-restart.service
 # starts at boot) on exactly the core services that have a restart
-# policy, nothing else; Docker keeps unless-stopped.
+# policy, and the start_interval reset (`!reset null`, plus the old
+# interval and retries) on exactly those whose healthcheck sets
+# start_interval (compose refuses it below Engine API 1.44; Podman 5
+# reports 1.41), nothing else; Docker keeps unless-stopped.
 docker compose -f docker-compose.yml -f docker-compose.podman.yml --profile '*' config -q
 WANT_RS="$(docker compose -f docker-compose.yml --profile '*' config --format json | jq -c '[.services | to_entries[] | select(.value.restart != null) | .key] | sort')"
-GOT_RS="$(yq -o=json '.services' docker-compose.podman.yml | jq -c '[to_entries[] | select(.value == {"restart": "always"}) | .key] | sort')"
+GOT_RS="$(yq -o=json '.services' docker-compose.podman.yml | jq -c '[to_entries[] | select((.value | del(.healthcheck)) == {"restart": "always"}) | .key] | sort')"
 ALL_RS="$(yq -o=json '.services' docker-compose.podman.yml | jq -c 'keys | sort')"
 [ "$WANT_RS" = "$GOT_RS" ] && [ "$GOT_RS" = "$ALL_RS" ] \
   || { echo "FAIL: docker-compose.podman.yml must set only restart: always on every core service with a restart policy (want $WANT_RS, got $GOT_RS / $ALL_RS)"; exit 1; }
+WANT_HC="$(docker compose -f docker-compose.yml --profile '*' config --format json | jq -c '[.services | to_entries[] | select(.value.healthcheck.start_interval != null) | .key] | sort')"
+GOT_HC="$(yq -o=json '.services' docker-compose.podman.yml | jq -c '[to_entries[] | select(.value.healthcheck != null) | select((.value.healthcheck | keys) == ["interval", "retries", "start_interval"] and .value.healthcheck.start_interval == null) | .key] | sort')"
+ALL_HC="$(yq -o=json '.services' docker-compose.podman.yml | jq -c '[to_entries[] | select(.value.healthcheck != null) | .key] | sort')"
+TAGS="$(yq -o=json '[.services[] | select(has("healthcheck")) | .healthcheck.start_interval | tag] | unique' docker-compose.podman.yml | jq -c .)"
+[ "$WANT_HC" = "$GOT_HC" ] && [ "$GOT_HC" = "$ALL_HC" ] && [ "$TAGS" = '["!reset"]' ] \
+  || { echo "FAIL: docker-compose.podman.yml must reset start_interval (!reset null, with interval and retries only) on exactly the services whose healthcheck sets it (want $WANT_HC, got $GOT_HC / $ALL_HC, tags $TAGS)"; exit 1; }
+CFG_PM="$(docker compose -f docker-compose.yml -f docker-compose.podman.yml --profile '*' config --format json)"
+printf '%s' "$CFG_PM" | jq -e '[.services[] | .healthcheck.start_interval // empty] == []' >/dev/null \
+  || { echo "FAIL: a start_interval survives the podman overlay"; exit 1; }
 docker compose -f docker-compose.yml --profile '*' config --format json | jq -e '[.services[] | select(.restart != null) | .restart] | unique == ["unless-stopped"]' >/dev/null \
   || { echo "FAIL: Docker's restart policy is unless-stopped everywhere"; exit 1; }
 docker compose -f docker-compose.yml --profile monitoring config -q

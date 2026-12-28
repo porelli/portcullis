@@ -32,7 +32,7 @@ Amendment 2). */ -}}
     "--health-enabled=true" "--metrics-enabled=true" "--spi-x509cert-lookup--provider=traefik"
     "--truststore-paths=/opt/keycloak/conf/truststores/portcullis" "--spi-crl-storage--infinispan--cache-time=60"
     "--features-disabled=impersonation")
-  "health" (dict "test" (list "sh" "-c" "bash -c '{ printf \"HEAD /health/ready HTTP/1.0\\r\\n\\r\\n\" >&0; grep \"HTTP/1.0 200\"; } 0<>/dev/tcp/localhost/9000'") "interval" 10 "timeout" 5 "retries" 12 "startPeriod" 300)
+  "health" (dict "test" (list "sh" "-c" "bash -c '{ printf \"HEAD /health/ready HTTP/1.0\\r\\n\\r\\n\" >&0; grep \"HTTP/1.0 200\"; } 0<>/dev/tcp/localhost/9000'") "interval" 30 "timeout" 5 "retries" 3 "startPeriod" 300 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 8080) (dict "name" "management" "port" 9000))
   "env" (list
     (dict "name" "KC_DB" "value" "postgres")

@@ -675,7 +675,7 @@ runtime_proxies_refresh() {
 # health is not healthy, with the exit code and output of its last three
 # health checks (on stderr; outputs flattened and clipped to 300
 # characters). Health checks print probe answers (HTTP status lines,
-# `vault status`, PING replies), never a secret. Best effort, never fails.
+# wget errors, PING replies), never a secret. Best effort, never fails.
 compose_health_report() {
   local cid name st
   _rt_docker_only
