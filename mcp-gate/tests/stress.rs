@@ -51,6 +51,37 @@ impl Write for Capture {
     }
 }
 
+/// A future of about 8 KiB: a buffer held across an await.
+async fn big_future() -> u8 {
+    let buf = std::hint::black_box([7u8; 8192]);
+    tokio::task::yield_now().await;
+    std::hint::black_box(&buf)[8191]
+}
+
+/// `supervise::caught` boxes its future when called: a future awaiting it
+/// (the gate's `serve_guarded`) holds the box's pointer, never an inline
+/// copy of the guarded future (perf people_200x16: about 6 KiB per held
+/// request while `caught` was an `async fn`). The guard still catches.
+#[tokio::test]
+async fn caught_keeps_no_inline_copy_of_its_future() {
+    let inner = std::mem::size_of_val(&big_future());
+    assert!(inner >= 8192, "the probe future is {inner} bytes");
+    let outer = async { supervise::caught("test", big_future()).await };
+    let size = std::mem::size_of_val(&outer);
+    assert!(size < 256, "a future awaiting caught is {size} bytes");
+    assert_eq!(outer.await, Some(7));
+    let panicking = async {
+        supervise::caught("test", async {
+            tokio::task::yield_now().await;
+            panic!("test: the guarded future panics");
+        })
+        .await
+    };
+    assert!(std::mem::size_of_val(&panicking) < 256);
+    let r: Option<()> = panicking.await;
+    assert_eq!(r, None);
+}
+
 /// Task 19 `task_panic_restarts` (E1): a supervised task that panics is
 /// logged and run again; the access log's writer, panicking with a line
 /// taken, writes that line after its restart (none lost, none twice).

@@ -56,16 +56,22 @@ pub fn install_panic_hook() {
 /// `fut` polled under `catch_unwind` (the hook silent, the message never
 /// shown): None when it panicked. The future is dropped after the catch,
 /// outside the unwind.
-pub async fn caught<F: Future>(name: &'static str, fut: F) -> Option<F::Output> {
+///
+/// A plain fn, not an `async fn`: `fut` goes into its box here, so a
+/// caller awaiting it holds the box's pointer only. An `async fn` would
+/// keep `fut` inline in its unresumed state, and so in every caller's
+/// future (the gate's `serve_guarded`: one whole handler future per
+/// request, dead after the first poll).
+pub fn caught<F: Future>(name: &'static str, fut: F) -> Caught<F> {
     install_panic_hook();
     Caught {
         fut: Box::pin(fut),
         name,
     }
-    .await
 }
 
-struct Caught<F: Future> {
+/// [`caught`]'s future.
+pub struct Caught<F: Future> {
     fut: Pin<Box<F>>,
     name: &'static str,
 }
