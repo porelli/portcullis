@@ -670,7 +670,7 @@ _kube_keygen() {
   kube_images_ready
   img="$(printf '%s' "$_K_IMAGES" | jq -r --arg s "$svc" '.[$s] // empty')"
   [ -n "$img" ] || fail "no image for $svc"
-  if [ "$svc" = mcp-gate ]; then rd="$(printf '%s' "$_K_IMAGES" | jq -r '.pyhelper // empty')"; [ -n "$rd" ] || fail "no image for pyhelper"; fi
+  if [ "$svc" = mcp-gate ]; then rd="$(_kube_image_of pyhelper)" || return 1; fi
   ns="$(kube_ns)"
   name="keygen-$svc-$(openssl rand -hex 3)"
   # Created, waited for, read, deleted (not `kubectl run -i`: a pod that

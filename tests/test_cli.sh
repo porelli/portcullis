@@ -2103,8 +2103,9 @@ expect_eq "mcp-gate's healthcheck is exactly [CMD, mcp-gate, healthcheck] in com
   "$(svc_health "$ROOT_DIR" mcp-gate mcp-gate)" ""
 expect_eq "no GOMEMLIMIT for the Rust mcp-gate in compose or the chart (mem_limit 1g stays)" \
   "$(cat "$ROOT_DIR/docker-compose.yml" "$ROOT_DIR/charts/portcullis/templates/mcp-gate.yaml" | grep -c GOMEMLIMIT || true)" 0
+# (six: the five helper pods and _kube_keygen's mcp-gate reader.)
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
-  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
+  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:6"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \
   "$(bash -c "source '$ROOT_DIR/scripts/lib/common.sh' >/dev/null 2>&1; source '$ROOT_DIR/scripts/lib/network.sh'; case \" \$CORE_SERVICE_NAMES \" in *' pyhelper '*) echo yes ;; esac")" yes
 # VPN (contract §16, security ruling): every core router's entrypoints

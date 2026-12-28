@@ -6527,10 +6527,14 @@ expect_eq "_kube_keygen never reads a keygen pod's logs" "$(sed -n '/^_kube_keyg
 # mv, sleep, cat), so an init container of the gate's image runs
 # `mcp-gate keygen --out /k/key` (atomic, 0600) into the memory emptyDir and
 # the pinned pyhelper image idles in the pod's one container and serves
-# `exec cat /k/key`; never logs, never a shell in the gate's image.
+# `exec cat /k/key`; never logs, never a shell in the gate's image. The
+# pyhelper image is the release's (_kube_image_of: digests.json first, as
+# every other pyhelper pod): here only digests.json names it.
 k_fixtures; rm -f "$KS/order" "$KS/kubectl-stdin"
-MG_IMGS="{\"mcp-gate\":\"localhost/portcullis-mcp-gate@sha256:$(printf '%064d' 6)\",\"pyhelper\":\"localhost/portcullis-pyhelper@sha256:$(printf '%064d' 7)\"}"
-OUT="$(kt "_K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005" 2>/dev/null)"
+echo "{\"pyhelper\":\"localhost/portcullis-pyhelper@sha256:$(printf '%064d' 7)\"}" > "$KS/mg-digests.json"
+MG_IMGS="{\"mcp-gate\":\"localhost/portcullis-mcp-gate@sha256:$(printf '%064d' 6)\"}"
+MG_DIG="kube_digests_file() { echo '$KS/mg-digests.json'; }"
+OUT="$(kt "$MG_DIG; _K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005" 2>/dev/null)"
 expect_eq "_kube_keygen mcp-gate: the key read by exec cat in the pyhelper reader, never logs; create → wait → exec" \
   "$(printf '%s\n' "$OUT" | grep -c '^AGE-SECRET-KEY-1KUBE'):$(grep -E '^(create pod|wait|logs|exec)' "$KS/order" | awk '{print ($1 == "exec") ? $1 " " $2 : $1}' | tr '\n' ',')" "1:create,wait,exec reader,"
 expect_eq "_kube_keygen mcp-gate: init container = the gate's image running mcp-gate keygen --out /k/key; the one container = pyhelper idling (sleep)" \
@@ -6540,11 +6544,12 @@ expect_eq "_kube_keygen mcp-gate: restricted (non-root 10005, no token, RuntimeD
   "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(.kind == "Pod") | [.spec.securityContext.runAsUser, .spec.automountServiceAccountToken, .spec.securityContext.seccompProfile.type, ([.spec.initContainers[0], .spec.containers[0]] | map([.securityContext.capabilities.drop, .securityContext.readOnlyRootFilesystem, .securityContext.allowPrivilegeEscalation, .volumeMounts[0].mountPath])), .spec.volumes[0].emptyDir.medium, ([.. | strings | select(. == "sh")] | length)]' 2>/dev/null)" \
   '[10005,false,"RuntimeDefault",[[["ALL"],true,false,"/k"],[["ALL"],true,false,"/k"]],"Memory",0]'
 : > "$KS/order"
-OUT="$(kt "_K_IMAGES='{\"mcp-gate\":\"localhost/portcullis-mcp-gate@sha256:$(printf '%064d' 6)\"}'; _kube_keygen mcp-gate 10005" 2>&1)"
+# No digests.json and the resolved pins without pyhelper.
+OUT="$(kt "kube_digests_file() { echo '$KS/none.json'; }; kube_resolve_images() { _K_IMAGES='$MG_IMGS'; }; _K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005" 2>&1)"
 case "$OUT" in *"no image for pyhelper"*) t_pass "_kube_keygen mcp-gate: no pyhelper image → refused before any pod" ;; *) t_fail "keygen no pyhelper: $OUT" ;; esac
 expect_eq "_kube_keygen mcp-gate: no pod without the pyhelper image" "$(grep -c '^create pod' "$KS/order" 2>/dev/null || true)" 0
 rm -f "$KS/order"
-OUT="$(kt "export STUB_WAIT_RC=1; KUBE_POD_WAIT=1 _K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005")"
+OUT="$(kt "$MG_DIG; export STUB_WAIT_RC=1; KUBE_POD_WAIT=1 _K_IMAGES='$MG_IMGS'; _kube_keygen mcp-gate 10005")"
 case "$OUT" in *"did not complete"*"rc=1") t_pass "_kube_keygen mcp-gate: a pod that never gets Ready (keygen failed) → diagnosed, rc 1" ;; *) t_fail "keygen mcp-gate diag: $OUT" ;; esac
 expect_eq "_kube_keygen mcp-gate: a failed pod is never read" "$(grep -c '^logs\|^exec' "$KS/order" || true)" 0
 
