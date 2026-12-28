@@ -473,20 +473,58 @@ def reload(page: Page, what: str):
     return mailcheck.navigate(page, base._note_retry, what)
 
 
+def mail_ready(page: Page) -> bool:
+    """The mail card can act: + New mail password enabled, or the limit
+    note shown. The card loads apart from the Sign-in view (GET
+    /api/me/signin, whose fresh_auth + New needs), so a body without
+    either is a view still loading or failed (the old UI drew the card
+    only after the view)."""
+    try:
+        create = page.locator('[data-msi-act="mail-create"]')
+        if create.count() and create.first.is_enabled():
+            return True
+        full = page.locator("#msi-mail-full")
+        return bool(full.count() and full.first.is_visible())
+    except PWError:
+        return False
+
+
+def view_failed(page: Page) -> bool:
+    """The Sign-in view's read failed ("Couldn’t load the sign-in
+    methods"): the page never asks again by itself."""
+    try:
+        alert = page.locator("#msi-methods [role=alert]")
+        return bool(alert.count() and alert.first.is_visible())
+    except PWError:
+        return False
+
+
 def open_mail(page: Page):
     goto(page, PEOPLE + "/signin")
     deadline = time.time() + 90
+    last_reload = time.time()
     while time.time() < deadline:
         if base.on_login_pages(page):
             base.passkey_flow(page, until=PEOPLE, label="people", expect_stepups=0)
             goto(page, PEOPLE + "/signin")
+            last_reload = time.time()
         body = page.locator("[data-msi-mail-body]")
-        if body.count() and body.first.is_visible():
+        if body.count() and body.first.is_visible() and mail_ready(page):
             return body.first
         page.wait_for_timeout(500)
-        if time.time() > deadline - 60 and int(deadline - time.time()) % 15 == 0:
+        # A failed view read (e.g. Chromium aborting it right after the
+        # SSO round trip: 499 in Traefik's log) is read again by a reload.
+        if view_failed(page) and time.time() - last_reload > 5:
+            print("    the Sign-in view didn't load: reloading", flush=True)
+            reload(page, PEOPLE + "/signin (view failed)")
+            last_reload = time.time()
+        elif time.time() > deadline - 60 and int(deadline - time.time()) % 15 == 0:
             reload(page, PEOPLE + "/signin (reload)")
+            last_reload = time.time()
     base.shot(page, "mail-section-missing")
+    if page.locator("[data-msi-mail-body]").count():
+        raise AssertionError(f"the Mail passwords section never became usable (+ New mail password disabled, no limit note; "
+                             f"the Sign-in view {'failed' if view_failed(page) else 'not loaded'}) at {page.url}")
     raise AssertionError(f"no Mail passwords section on the Sign-in page (at {page.url})")
 
 
