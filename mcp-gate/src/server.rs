@@ -794,18 +794,50 @@ impl Activity {
             return;
         }
         st.writing = st.writing.saturating_add(1);
-        let log = Arc::clone(&self.log);
-        let slot = Arc::clone(slot);
+        let mut pending = PendingOwn {
+            log: Arc::clone(&self.log),
+            slot: Arc::clone(slot),
+            allow,
+            queued: false,
+        };
         tokio::spawn(async move {
             // Counted by the log; Healthy() turns false when it matters.
-            let queued = log.write(l).await.is_ok();
-            let mut st = slot.st();
-            st.writing = st.writing.saturating_sub(1);
-            st.own_allow |= allow && queued;
-            if st.own || st.holds == 0 {
-                settle_on(&log, &mut st);
+            if pending.log.write(l).await.is_ok() {
+                pending.queued();
             }
+            // `pending` drops here: the count goes down and the request
+            // settles.
         });
+    }
+}
+
+/// Task 21G re-review 1 (m-2): one own line of a request on its way to
+/// the log ([`Activity::write_own`]). Its drop takes it off the request's
+/// `writing` count, records the allow only if the line was queued, and
+/// settles the request, so a task cancelled or unwound before its write
+/// ended can't leave the count raised (the extra line held back for ever).
+struct PendingOwn {
+    log: Arc<Log>,
+    slot: Arc<Slot>,
+    allow: bool,
+    queued: bool,
+}
+
+impl PendingOwn {
+    /// The line is in the log's queue.
+    fn queued(&mut self) {
+        self.queued = true;
+    }
+}
+
+impl Drop for PendingOwn {
+    fn drop(&mut self) {
+        let mut st = self.slot.st();
+        st.writing = st.writing.saturating_sub(1);
+        st.own_allow |= self.allow && self.queued;
+        if st.own || st.holds == 0 {
+            settle_on(&self.log, &mut st);
+        }
     }
 }
 

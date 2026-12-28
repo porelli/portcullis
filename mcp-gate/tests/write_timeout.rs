@@ -1199,6 +1199,42 @@ async fn own_allow_counts_only_once_queued() {
     }
 }
 
+/// Task 21G re-review 1 (m-1), the dropped-allow half deterministically:
+/// an own `allow` that finds the log full waits 50 ms and is dropped; the
+/// log is then drained, and only then does the request time out, so the
+/// extra line is written (the queue is empty) and must not claim the
+/// dropped allow: plain `deny:write_timeout`, no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_own_allow_never_claimed() {
+    let held = Held::default();
+    let (d, r) = open_request(8, Some(held.hook())).await;
+    let filler = |i: usize| mcp_gate::accesslog::Line {
+        decision: format!("filler-{i}"),
+        ..Default::default()
+    };
+    assert!(d.log.try_write(&filler(0)));
+    assert!(within(Duration::from_secs(5), || d.log.slots_len_for_tests() == 0).await);
+    let mut i = 1;
+    while d.log.try_write(&filler(i)) {
+        i += 1;
+    }
+    d.act
+        .event(own_event(&r.id, "https://a.example.com/mcp", "allow"));
+    // Past the 50 ms wait: the allow is dropped (QueueFull).
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    held.open();
+    assert!(within(Duration::from_secs(5), || d.log.slots_len_for_tests() == 0).await);
+    d.act.write_timeout(&r.id);
+    r.end();
+    let got: Vec<String> = log_lines(&d, i + 1).await.iter().map(decision).collect();
+    assert!(!got.iter().any(|g| g == "allow"), "{got:?}");
+    assert_eq!(
+        got.last().map(String::as_str),
+        Some("deny:write_timeout"),
+        "{got:?}"
+    );
+}
+
 /// A 2025-11-25 session on the aggregate (mcp.example.com): its id.
 async fn agg_session(e: &Env, tok: &str) -> String {
     session_on(e, "mcp.example.com", tok, "{}").await
