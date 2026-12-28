@@ -1005,7 +1005,8 @@ mkdir -p "$WORK/kcbin" "$WORK/kc"
 cp -R "$HERE/../keycloak" "$PORTCULLIS_ROOT/keycloak"
 cat > "$WORK/kc/clients.json" <<'JSON'
 [{"id":"fwd-uuid","clientId":"portcullis-forward-auth","attributes":{}},
- {"id":"ai-uuid","clientId":"portcullis-ai-claude","attributes":{"portcullis.hub.template":"portcullis-ai"}}]
+ {"id":"ai-uuid","clientId":"portcullis-ai-claude","attributes":{"portcullis.hub.template":"portcullis-ai"}},
+ {"id":"dg-uuid","clientId":"admin-cli","directAccessGrantsEnabled":true,"attributes":{}}]
 JSON
 cat > "$WORK/kc/scopes.json" <<'JSON'
 [{"id":"acr-id","name":"acr"},{"id":"groups-id","name":"groups"},
@@ -1041,6 +1042,8 @@ case "$p" in
   "$R/clients?clientId=portcullis-forward-auth") jq -c '[.[] | select(.clientId == "portcullis-forward-auth")]' "$KC_FIX/clients.json" ;;
   "$R/clients/fwd-uuid") jq -c '.[0]' "$KC_FIX/clients.json" ;;
   "$R/clients/ai-uuid") jq -c '.[1]' "$KC_FIX/clients.json" ;;
+  "$R/clients/dg-uuid") jq -c '.[2]' "$KC_FIX/clients.json" ;;
+  "$R/clients?max=10000") cat "$KC_FIX/clients.json" ;;
   "$R/client-scopes") cat "$KC_FIX/scopes.json" ;;
   "$R/client-scopes/mcp-id") jq -c '.[4]' "$KC_FIX/scopes.json" ;;
   # What configure POSTed / PUT before (the Keycloak it talks to keeps it).
@@ -1063,11 +1066,23 @@ case "$p" in
   # sent are applied on top unless KC_REALM_KEEP is set (Keycloak 26.8
   # keeping the policy).
   "$R")
-    base='{"realm":"portcullis","browserFlow":"portcullis-universal","loginTheme":"portcullis","webAuthnPolicyPasswordlessAttestationConveyancePreference":"none","webAuthnPolicyPasswordlessAuthenticatorAttachment":"cross-platform","webAuthnPolicyPasswordlessRequireResidentKey":"Yes","webAuthnPolicyPasswordlessUserVerificationRequirement":"required"}'
+    # The bindings already pinned (the flow list is empty here, so configure
+    # can't pin them); KC_DG_BROKEN: the stock direct grant flow stayed bound
+    # (a failed sync).
+    dg=portcullis-direct-grant; [ -z "${KC_DG_BROKEN:-}" ] || dg="direct grant"
+    base='{"realm":"portcullis","browserFlow":"portcullis-universal","directGrantFlow":"'"$dg"'","resetCredentialsFlow":"portcullis-reset-credentials","loginTheme":"portcullis","webAuthnPolicyPasswordlessAttestationConveyancePreference":"none","webAuthnPolicyPasswordlessAuthenticatorAttachment":"cross-platform","webAuthnPolicyPasswordlessRequireResidentKey":"Yes","webAuthnPolicyPasswordlessUserVerificationRequirement":"required"}'
     if [ -n "${KC_REALM_KEEP:-}" ]; then printf '%s' "$base"
-    else jq -sc --argjson b "$base" --arg p "$p" 'reduce (.[] | select(.m == "PUT" and .p == $p) | .b | fromjson) as $x ($b; . + $x)' "$KC_LOG"; fi ;;
+    # A rebuilt flow's binding names "<alias>.<suffix>" until its rename
+    # (which the stub doesn't model): read back as the alias.
+    else jq -sc --argjson b "$base" --arg p "$p" --arg broken "${KC_DG_BROKEN:-}" 'reduce (.[] | select(.m == "PUT" and .p == $p) | .b | fromjson) as $x ($b; . + $x)
+        | with_entries(if (.key | test("Flow$")) and (.value | type) == "string" then .value |= sub("\\.[0-9a-z]+$"; "") else . end)
+        | if $broken != "" then .directGrantFlow = "direct grant" else . end' "$KC_LOG"; fi ;;
   "$R/authentication/flows/portcullis-universal/executions")
-    echo '[{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509b-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509c-id"},{"providerId":"portcullis-method","level":3},{"providerId":"portcullis-template","level":0}]' ;;
+    echo '[{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509b-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509c-id"},{"providerId":"portcullis-method","level":3},{"providerId":"portcullis-directory-only","level":0,"requirement":"REQUIRED"},{"providerId":"portcullis-template","level":0}]' ;;
+  "$R/authentication/flows/portcullis-direct-grant/executions"|"$R/authentication/flows/portcullis-reset-credentials/executions")
+    echo '[{"providerId":"direct-grant-validate-username","level":0,"requirement":"REQUIRED"},{"providerId":"portcullis-directory-only","level":0,"requirement":"REQUIRED"}]' ;;
+  "$R/authentication/flows/direct%20grant/executions")
+    echo '[{"providerId":"direct-grant-validate-username","level":0,"requirement":"REQUIRED"},{"providerId":"direct-grant-validate-password","level":0,"requirement":"REQUIRED"}]' ;;
   "$R/authentication/config/x509-id") echo '{"id":"x509-id","alias":"x509-config","config":{"default.reference.value":"mtls","default.reference.maxAge":"36000"}}' ;;
   "$R/authentication/config/x509b-id") echo '{"id":"x509b-id","alias":"x509-browser-config","config":{"default.reference.value":"file","default.reference.maxAge":"36000"}}' ;;
   "$R/authentication/config/x509c-id") echo '{"id":"x509c-id","alias":"operator-x509","config":{"default.reference.value":"mtls","default.reference.maxAge":"36000"}}' ;;
@@ -1082,6 +1097,25 @@ PATH="$WORK/kcbin:$PATH" KC_LOG="$WORK/kc/log" KC_FIX="$WORK/kc" \
   "$CLI" keycloak configure >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
 expect_eq "keycloak configure (stub admin API) exits 0" "$RC" 0
 [ "$RC" = 0 ] || sed 's/^/    /' "$WORK/err" | tail -5
+expect_eq "keycloak configure: every sign-in flow checked for directory people only, no client's direct grant touched" \
+  "$(grep -cx '    every sign-in flow lets only directory people in' "$WORK/out"):$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis/clients/dg-uuid")] | length' "$WORK/kc/log")" "1:0"
+# Fail closed: a direct grant binding whose flow lacks the check (its sync
+# failed: the stock "direct grant" stayed bound) fails configure, naming
+# the binding, and turns direct access grants off where they are on.
+: > "$WORK/kc/log.dg"
+RC=0
+PATH="$WORK/kcbin:$PATH" KC_LOG="$WORK/kc/log.dg" KC_FIX="$WORK/kc" KC_DG_BROKEN=1 \
+  "$CLI" keycloak configure >"$WORK/out.dg" 2>"$WORK/err.dg" </dev/null || RC=$?
+expect_eq "keycloak configure: a direct grant flow without portcullis-directory-only fails configure (exit 1)" "$RC" 1
+expect_eq "keycloak configure: the failure names the binding" \
+  "$(grep -c "Keycloak-local accounts could sign in: no REQUIRED portcullis-directory-only in the realm's directGrantFlow (direct grant)" "$WORK/err.dg")" 1
+expect_eq "keycloak configure: direct access grants turned off on the client that had them (admin-cli), its client otherwise unchanged" \
+  "$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis/clients/dg-uuid") | .b | fromjson]' "$WORK/kc/log.dg")" \
+  '[{"id":"dg-uuid","clientId":"admin-cli","directAccessGrantsEnabled":false,"attributes":{}}]'
+expect_eq "keycloak configure: the failed binding is named in the client's line" \
+  "$(grep -c 'client admin-cli: direct access grants off (its direct grant flow direct grant lets Keycloak-local accounts in)' "$WORK/out.dg")" 1
+expect_eq "keycloak configure: nothing else rebinds the realm's direct grant on the failure path" \
+  "$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis") | .b | fromjson | select(has("directGrantFlow"))] | length' "$WORK/kc/log.dg")" 0
 expect_eq "keycloak configure re-read the realm's passkey policy after its PUT (the drifted one fixed)" \
   "$(grep -c 'passkey policy: direct attestation' "$WORK/out")" 1
 # Authenticator-app codes (contract §8.1): the OTP policy in the realm PUT,

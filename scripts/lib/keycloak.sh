@@ -580,6 +580,7 @@ keycloak_configure() {
     | kc_send PUT "/$KC_REALM")"
   _kc_report "branding" "$code" 204 || true
 
+  _kc_directory_only_guard
   ok "Keycloak configured. Admin console: https://auth.$domain/admin/master/console/"
   echo "    SAML metadata: https://auth.$domain/realms/$KC_REALM/protocol/saml/descriptor"
 }
@@ -806,13 +807,75 @@ _kc_pin_bindings() {
     key="${b%%:*}" alias="${b#*:}"
     cur="$(kc_get "/$KC_REALM" | jq -r --arg k "$key" '.[$k] // ""')"
     [ "$cur" = "$alias" ] && continue
-    if [ -z "$(_kc_flow_id "$alias")" ]; then
-      warn "    $key: flow $alias is missing (its sync failed): the realm keeps $cur"
-      continue
-    fi
+    # A missing flow (its sync failed) isn't bound: _kc_directory_only_guard
+    # then fails configure (and turns the direct grant off).
+    [ -n "$(_kc_flow_id "$alias")" ] || continue
     code="$(jq -nc --arg k "$key" --arg a "$alias" '{($k): $a}' | kc_send PUT "/$KC_REALM")"
     _kc_report "$key = $alias (was ${cur:-unset})" "$code" 204 || true
   done
+}
+
+# _kc_flow_has_directory_only <alias> — the realm flow <alias> runs
+# portcullis-directory-only REQUIRED at its top level (exactly once).
+_kc_flow_has_directory_only() {
+  [ -n "$1" ] || return 1
+  kc_get "/$KC_REALM/authentication/flows/$(jq -rn --arg a "$1" '$a | @uri')/executions" \
+    | jq -e '[.[]? | select(.level == 0 and .providerId == "portcullis-directory-only" and .requirement == "REQUIRED")] | length == 1' \
+      >/dev/null 2>&1
+}
+
+# _kc_directory_only_guard — fail closed (contract §8.1 "Directory people
+# only"): every binding that can give a person a session must be a flow
+# with the check — the realm's browser, direct grant and reset-credentials
+# flows, the invite IdP's first-broker and post-broker flows. Any that
+# isn't (a flow sync or binding PUT failed, or someone rebound it) fails
+# configure, naming each binding. Nothing is loosened on the way: the
+# realm keeps what it had, except that a direct grant binding without the
+# check also turns off direct access grants on every client that has them
+# (a password grant is the one way in that needs no browser; nothing in
+# Portcullis uses it, and configure never turns it back on). A client's
+# direct grant override without the check gets the same. Browser flow
+# overrides are the Hub's access flows: copies of the realm browser flow,
+# rebuilt by the Hub when it changes, and their portcullis-template refuses
+# such an account too.
+_kc_directory_only_guard() {
+  info "Checking every sign-in flow lets only directory people in..."
+  local realm bad="" key alias idp clients uuid code dg_bad=false
+  realm="$(kc_get "/$KC_REALM")"
+  printf '%s' "$realm" | jq -e '.realm' >/dev/null 2>&1 \
+    || fail "can't read realm $KC_REALM to check its sign-in flows: Keycloak-local accounts might sign in. Check Keycloak, then run ./portcullis keycloak configure again."
+  for key in browserFlow directGrantFlow resetCredentialsFlow; do
+    alias="$(printf '%s' "$realm" | jq -r --arg k "$key" '.[$k] // ""')"
+    if ! _kc_flow_has_directory_only "$alias"; then
+      bad="$bad, the realm's $key (${alias:-unset})"
+      [ "$key" != directGrantFlow ] || dg_bad=true
+    fi
+  done
+  idp="$(kc_get "/$KC_REALM/identity-provider/instances/portcullis-invite")"
+  if printf '%s' "$idp" | jq -e '.alias' >/dev/null 2>&1; then
+    for key in firstBrokerLoginFlowAlias postBrokerLoginFlowAlias; do
+      alias="$(printf '%s' "$idp" | jq -r --arg k "$key" '.[$k] // ""')"
+      _kc_flow_has_directory_only "$alias" || bad="$bad, the invite identity provider's $key (${alias:-unset})"
+    done
+  fi
+  clients="$(kc_get "/$KC_REALM/clients?max=10000")"
+  printf '%s' "$clients" | jq -e 'type == "array"' >/dev/null 2>&1 \
+    || fail "can't list the clients of realm $KC_REALM to check their direct grants. Check Keycloak, then run ./portcullis keycloak configure again."
+  for uuid in $(printf '%s' "$clients" | jq -r '.[] | select(.directAccessGrantsEnabled == true) | .id'); do
+    local override flow_alias=""
+    override="$(printf '%s' "$clients" | jq -r --arg u "$uuid" '.[] | select(.id == $u) | .authenticationFlowBindingOverrides.direct_grant // ""')"
+    if [ -n "$override" ]; then
+      flow_alias="$(kc_get "/$KC_REALM/authentication/flows/$override" | jq -r '.alias // ""')"
+      _kc_flow_has_directory_only "$flow_alias" && continue
+    elif [ "$dg_bad" = false ]; then
+      continue
+    fi
+    code="$(kc_get "/$KC_REALM/clients/$uuid" | jq -c '.directAccessGrantsEnabled = false' | kc_send PUT "/$KC_REALM/clients/$uuid")"
+    _kc_report "client $(printf '%s' "$clients" | jq -r --arg u "$uuid" '.[] | select(.id == $u) | .clientId'): direct access grants off (its direct grant flow ${flow_alias:-$(printf '%s' "$realm" | jq -r '.directGrantFlow // "unset"')} lets Keycloak-local accounts in)" "$code" 204 \
+      || bad="$bad, client $uuid's direct grant (couldn't be turned off)"
+  done
+  [ -z "$bad" ] || fail "Keycloak-local accounts could sign in: no REQUIRED portcullis-directory-only in ${bad#, }. A flow sync or binding failed (see above): fix it, then run ./portcullis keycloak configure again."
+  echo "    every sign-in flow lets only directory people in"
 }
 
 # _kc_sync_flow <top-alias> — make the realm's flow tree equal to the
