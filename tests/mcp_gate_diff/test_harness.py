@@ -264,13 +264,13 @@ class FakeGates(unittest.TestCase):
         self.assertEqual(perf.floors("cheap", {"a": {"p99_us": 10}}, {"a": {"p99_us": 20}}), [])
         self.assertEqual(len(perf.floors("cheap", {"a": {"p99_us": 10}}, {"a": {"p99_us": 21}})), 1)
         self.assertEqual(len(perf.floors("idle", {"rss": 5}, {"rss": 6})), 1)
-        self.assertEqual(perf.floors("large", {"x": {"first_event_ms": 1.0}}, {"x": {"first_event_ms": 6.0}}), [])
+        self.assertEqual(perf.floors("cheap", {"x": {"first_event_ms": 1.0}}, {"x": {"first_event_ms": 6.0}}), [])
         self.assertEqual(len(perf.floors("budget", {"peak": 900 << 20}, {"peak": 800 << 20})), 1)
         # I8: a side that didn't run, and an answer that isn't Go's, miss.
         self.assertEqual(len(perf.floors("idle", {"rss": 5}, {"error": "boom"})), 1)
         self.assertEqual(len(perf.floors("idle", {}, {"rss": 5})), 1)
         self.assertEqual(len(perf.floors("cheap", {"a": {"codes": {"200": 200}}}, {"a": {"codes": {"200": 199, "503": 1}}})), 1)
-        self.assertEqual(len(perf.floors("large", {"x": {"status": "HTTP/1.1 200 OK"}}, {"x": {"status": "HTTP/1.1 413 x"}})), 1)
+        self.assertEqual(len(perf.floors("cheap", {"x": {"status": "HTTP/1.1 200 OK"}}, {"x": {"status": "HTTP/1.1 413 x"}})), 1)
         self.assertEqual(len(perf.floors("budget", {"peak": 9, "status_set": ["200", "503"]},
                                          {"peak": 9, "status_set": ["200"]})), 1)
         self.assertEqual(len(perf.floors("cheap", {"a": {"p99_us": 1}}, {"b": 1})), 1)
@@ -382,6 +382,19 @@ class Units(unittest.TestCase):
             "answer": {"status_line": status, "headers": [["Content-Type", "application/json"]],
                        "body": body, "body_len": len(body), "events": [], "end": "closed"},
             "backend": list(backend), "access": list(access), "stderr": []}, "go", compare.Masks())
+
+    def test_passthrough_elicitation_id_compared(self):
+        """Round 2 I1: a companion's elicitationId passes through; a gate
+        that changes it ("e1" → "ATTACKER") is allow-side, never equal."""
+        def ev(eid):
+            return ('{"jsonrpc":"2.0","id":3,"method":"elicitation/create","params":{"mode":"url",'
+                    '"url":"https://gitea.example.com/x","elicitationId":"%s"}}' % eid)
+        out = compare.classify({}, self.side(body=ev("e1")), self.side(body=ev("ATTACKER")), {})
+        self.assertEqual(out[0], "allow-side")
+        self.assertEqual(compare.classify({}, self.side(body=ev("e1")), self.side(body=ev("e1")), {})[0], "equal")
+        # The gates' own: the Hub's fixed confirmation id, equal as it is.
+        fixed = sorted(compare.FIXED_IDS)[0]
+        self.assertEqual(compare.classify({}, self.side(body=ev(fixed)), self.side(body=ev(fixed)), {})[0], "equal")
 
     def test_expect_allow_go_refused_fails(self):
         """I6: both sides refusing a flow step is a harness failure."""

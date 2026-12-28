@@ -9,8 +9,8 @@
 //! and Hub URLs on loopback fakes; the access log's group this process's
 //! own, as the container's group 10001), every step's recorded request
 //! sent as it was (the placeholders put back, the run's random values —
-//! session ids, cursor envelopes, gate states, elicitation ids — mapped to
-//! this run's), and compared with what the recorded run got:
+//! session ids, cursor envelopes, gate states — mapped to this run's), and
+//! compared with what the recorded run got:
 //! - the answer's status line, headers (Date aside), body bytes and end;
 //! - the step's access-log lines (`time` masked, `duration_ms` as its
 //!   class, run.py's `access_line`), stderr lines (`<ts> `);
@@ -18,7 +18,8 @@
 //!
 //! The random values are paired by position, value class by value class
 //! (26-character base32 ids, 32 hex digits, `portcullis-gate:` states,
-//! `nextCursor` / `elicitationId` / `cursor` string values), recorded
+//! `nextCursor` / `cursor` string values: only what the gate generates;
+//! an `elicitationId` passes through, never paired), recorded
 //! against live, before anything is compared: what this run made is
 //! written back as the recorded run's value, so a value the gate makes up
 //! differently (a format change) still differs.
@@ -293,12 +294,16 @@ fn string_values(b: &[u8], key: &str) -> Vec<Vec<u8>> {
     out
 }
 
-/// Every random-value class of a text, in order.
+/// Every random-value class of a text, in order: only values the gate
+/// generates (R8 envelopes, sent back as `cursor`; its `portcullis-gate:`
+/// states; session ids and generation tokens by shape). An
+/// `elicitationId` is never paired: the gate's own is the Hub's fixed
+/// confirmation id and a companion's passes through, so a changed one is
+/// a difference (round 2, I1).
 pub fn random_values(b: &[u8]) -> Vec<Vec<Vec<u8>>> {
     vec![
         string_values(b, "nextCursor"),
         string_values(b, "cursor"),
-        string_values(b, "elicitationId"),
         states(b),
         runs(b, 26, is_b32),
         runs(b, 32, is_hex),

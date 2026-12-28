@@ -17,7 +17,9 @@ never to make the compared text. normalise() changes only:
   (R8's envelope makes Rust's listing longer; the body is compared);
 - D3, at its positions only (I1): the `Mcp-Session-Id` header value, a
   `portcullis-gate:` state, the log port's `.gen` tokens in
-  X-Portcullis-Next, an `elicitationId` value, each numbered PER FIELD
+  X-Portcullis-Next, each numbered PER FIELD (never an `elicitationId`:
+  the gates' own is the Hub's fixed confirmation id, a companion's passes
+  through and is compared as sent; round 2 I1)
   in order of first appearance on its side; a value the step's own input
   holds before any answer did (client-chosen) maps to itself; a value
   once numbered is replaced by its number wherever it appears later
@@ -68,7 +70,6 @@ import fixtures
 RAND = re.compile(r"(?<![A-Z2-7])[A-Z2-7]{26}(?![A-Z2-7])")
 GATE_STATE = re.compile(r"portcullis-gate:[A-Za-z0-9_-]+")
 HEX32 = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
-ELICIT_ID = re.compile(r'("elicitationId"\s*:\s*")([^"\\]*)(")')
 LOG_TS = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(\.\d+)? ")
 FIXED_IDS = {"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}  # the fake Hub's confirmation id
 WT = "deny:write_timeout"
@@ -110,12 +111,14 @@ class Masks:
         return self.text(value)
 
     def text(self, s):
-        """Position masks that hold anywhere (gate states, elicitation ids),
-        then every value already numbered."""
+        """Position masks that hold anywhere (the gate's own states), then
+        every value already numbered. An elicitationId is never masked by
+        position (round 2, I1): the gates' own one is the Hub's
+        confirmation id (FIXED_IDS, compared as it is) and a companion's
+        passes through, so a changed one is a difference."""
         if not s:
             return s
         s = GATE_STATE.sub(lambda m: self.num("state", m.group(0)), s)
-        s = ELICIT_ID.sub(lambda m: m.group(1) + self.num("eid", m.group(2)) + m.group(3), s)
         for v, tok in sorted(self.known.items(), key=lambda kv: -len(kv[0])):
             if v in s:
                 s = s.replace(v, tok)
