@@ -369,7 +369,7 @@
     },
     {
       "alias": "portcullis-direct-grant",
-      "description": "Direct grant (a client with direct access grants on): Keycloak's own steps with directory people only right after the username",
+      "description": "Direct grant (a client with direct access grants on): Keycloak's own steps, then directory people only once the credentials are checked",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
@@ -379,12 +379,6 @@
           "authenticatorFlow": false,
           "requirement": "REQUIRED",
           "priority": 10
-        },
-        {
-          "authenticator": "portcullis-directory-only",
-          "authenticatorFlow": false,
-          "requirement": "REQUIRED",
-          "priority": 15
         },
         {
           "authenticator": "direct-grant-validate-password",
@@ -397,6 +391,12 @@
           "requirement": "CONDITIONAL",
           "priority": 30,
           "flowAlias": "portcullis-direct-grant-otp"
+        },
+        {
+          "authenticator": "portcullis-directory-only",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 40
         }
       ]
     },
@@ -423,29 +423,23 @@
     },
     {
       "alias": "portcullis-reset-credentials",
-      "description": "Reset credentials (reset is off; passwords live in LLDAP, which Keycloak only reads): directory people only, then always denied",
+      "description": "Reset credentials (reset is off; passwords live in LLDAP, which Keycloak only reads): always denied, the same answer for every username; directory people only behind it",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
       "authenticationExecutions": [
         {
-          "authenticator": "reset-credentials-choose-user",
+          "authenticator": "deny-access-authenticator",
           "authenticatorFlow": false,
           "requirement": "REQUIRED",
-          "priority": 10
+          "priority": 10,
+          "authenticatorConfig": "reset-credentials-deny"
         },
         {
           "authenticator": "portcullis-directory-only",
           "authenticatorFlow": false,
           "requirement": "REQUIRED",
           "priority": 20
-        },
-        {
-          "authenticator": "deny-access-authenticator",
-          "authenticatorFlow": false,
-          "requirement": "REQUIRED",
-          "priority": 30,
-          "authenticatorConfig": "reset-credentials-deny"
         }
       ]
     },

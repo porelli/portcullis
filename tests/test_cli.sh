@@ -1376,11 +1376,19 @@ expect_eq "realm export: portcullis-universal is REQUIRED portcullis-authenticat
 # known; the direct grant and reset-credentials bindings are export flows.
 expect_eq "realm export: the invite first login links an existing user, then directory people only" \
   "$(flow portcullis-invite-link)" '["REQUIRED idp-detect-existing-broker-user","REQUIRED idp-auto-link","REQUIRED portcullis-directory-only"]'
-expect_eq "realm export: portcullis-direct-grant = Keycloak's steps with directory people only after the username" \
+# The check comes after every credential step (as in the browser flow): a
+# refusal never tells a caller without the credentials which kind of
+# account (local, directory, none) a username is.
+expect_eq "realm export: portcullis-direct-grant = Keycloak's steps, then directory people only once the credentials are checked" \
   "$(flow portcullis-direct-grant) $(flow portcullis-direct-grant-otp)" \
-  '["REQUIRED direct-grant-validate-username","REQUIRED portcullis-directory-only","REQUIRED direct-grant-validate-password","CONDITIONAL portcullis-direct-grant-otp"] ["REQUIRED conditional-user-configured","REQUIRED direct-grant-validate-otp"]'
-expect_eq "realm export: portcullis-reset-credentials = choose user, directory people only, deny" \
-  "$(flow portcullis-reset-credentials)" '["REQUIRED reset-credentials-choose-user","REQUIRED portcullis-directory-only","REQUIRED deny-access-authenticator"]'
+  '["REQUIRED direct-grant-validate-username","REQUIRED direct-grant-validate-password","CONDITIONAL portcullis-direct-grant-otp","REQUIRED portcullis-directory-only"] ["REQUIRED conditional-user-configured","REQUIRED direct-grant-validate-otp"]'
+expect_eq "realm export: portcullis-reset-credentials = deny (the same answer for every username), then directory people only" \
+  "$(flow portcullis-reset-credentials)" '["REQUIRED deny-access-authenticator","REQUIRED portcullis-directory-only"]'
+expect_eq "realm export: in every flow portcullis-directory-only comes after all the identifying / credential steps" \
+  "$(jq -c '[.authenticationFlows[] | select(.topLevel and .alias != "portcullis-registration-flow")
+      | (.authenticationExecutions | sort_by(.priority) | map(.authenticator // .flowAlias)) as $e
+      | [.alias, ($e | index("portcullis-directory-only")), ($e | length)]]' "$RX")" \
+  '[["portcullis-universal",1,3],["portcullis-invite-link",2,3],["portcullis-invite-session",0,5],["portcullis-direct-grant",3,4],["portcullis-reset-credentials",1,2]]'
 expect_eq "realm export: the bindings (browser, direct grant, reset credentials) and reset off" \
   "$(jq -c '[.browserFlow, .directGrantFlow, .resetCredentialsFlow, .resetPasswordAllowed, .registrationAllowed]' "$RX")" \
   '["portcullis-universal","portcullis-direct-grant","portcullis-reset-credentials",false,false]'
