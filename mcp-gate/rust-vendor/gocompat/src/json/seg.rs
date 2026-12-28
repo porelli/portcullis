@@ -716,7 +716,7 @@ fn unquote_with(
     String::from_utf8(out).unwrap_or_else(|e| go_lossy(e.as_bytes()))
 }
 
-/// go-sdk's `checkMaxDepth` (json.go:94): the nesting over the whole
+/// go-sdk's `checkMaxDepth` (json.go:89): the nesting over the whole
 /// input exceeds `max`. The same state machine as the byte-by-byte
 /// original ([`exceeds_depth_bytewise`]), each run between the bytes it
 /// acts on skipped a word at a time: outside a string a quote or a
@@ -1508,8 +1508,12 @@ mod tests {
         &[0xf0, 0x80, 0x80, 0x80],
         &[0xf0, 0x8f, 0xbf, 0xbf],
         &[0xf0, 0x90, 0x80, 0x80],
+        &[0xf1, 0x80, 0x80, 0x80],
+        &[0xf3, 0xbf, 0xbf, 0xbf],
         &[0xf4, 0x8f, 0xbf, 0xbf],
         &[0xf4, 0x90, 0x80, 0x80],
+        &[0xe2, 0x41],
+        &[0xf0, 0x90, 0x41],
         &[0xf5, 0x80, 0x80, 0x80],
         &[0xf8, 0x88, 0x80, 0x80, 0x80],
         &[0xfe],
@@ -1669,6 +1673,16 @@ mod tests {
                         depth_case(&v);
                     }
                 }
+            }
+        }
+        // A string cut after its backslash at the input's end, at every
+        // word offset.
+        for pre in 0..=16usize {
+            for lead in [&b""[..], b"[", b"{\"k\":"] {
+                let mut v = vec![b'a'; pre];
+                v.extend_from_slice(lead);
+                v.extend_from_slice(b"\"\\");
+                depth_case(&v);
             }
         }
         for k in [999usize, 1000, 1001] {
