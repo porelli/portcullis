@@ -12,7 +12,8 @@
 //!   commits the last green CI run's export and sets `PINNED`);
 //!   `MCP_GATE_DIFF_REQUIRE=1` makes an absent export a failure;
 //! - checks the export against `PINNED` (CI run id, scenario and step
-//!   counts, the file's sha256) and its format version;
+//!   counts, the file's sha256, the skipped scenarios' names) and its
+//!   format version;
 //! - runs the secret scan over the whole file: no `RDSECRET` marker, no
 //!   fixture token, age identity, hub secret or private-key text, no
 //!   `AGE-SECRET-KEY-1` identity;
@@ -29,7 +30,9 @@
 //!   values paired by position, `diff_replay`'s doc). A container run's
 //!   process facts (uid 10005, group 10001) are recreated as this
 //!   process's own (the access log's group); its paths as the run saw them
-//!   (`path_view`). Not replayable, counted: `diff_replay::SKIP_GROUPS`.
+//!   (`path_view`). Not replayable: `diff_replay::SKIP_GROUPS` and the
+//!   scenarios with a `replay: false` step, whose names must be exactly
+//!   `PINNED`'s list (`check_skips`).
 //!
 //! `replay_self_consistency` proves the replay itself: a scenario recorded
 //! here against scripted fakes, then replayed on a fresh gate (new
@@ -69,9 +72,19 @@ const EXPORTS: [&str; 2] = [
     "tests/vectors/diff_fixed.json",
 ];
 
-/// (CI run id, scenario count, step count, the file's sha256): set by
-/// Task 25 with the export.
-const PINNED: Option<(&str, usize, usize, &str)> = None;
+/// (CI run id, scenario count, step count, the file's sha256, the names of
+/// the serve scenarios the replay skips — `SKIP_GROUPS` and those with a
+/// step marked `replay: false`, sorted —): set by Task 25 with the export,
+/// the names from the replay's own `skipped` line, reviewed. A scenario
+/// that newly stops replaying fails here rather than shrinking the proof.
+type Pinned = (
+    &'static str,
+    usize,
+    usize,
+    &'static str,
+    &'static [&'static str],
+);
+const PINNED: Option<Pinned> = None;
 
 const EXPORT_VERSION: u64 = 2;
 const EXIT_WAIT: Duration = Duration::from_secs(20);
@@ -925,8 +938,8 @@ fn replay_diff_fixed() {
         eprintln!("diff_fixed: no export yet (Task 25 commits it); skipped");
         return;
     };
-    let (run_id, n_sc, n_steps, sha) =
-        PINNED.expect("an export is committed: set PINNED (run id, counts, sha256)");
+    let (run_id, n_sc, n_steps, sha, pinned_skips) = PINNED
+        .expect("an export is committed: set PINNED (run id, counts, sha256, skipped scenarios)");
     assert_eq!(
         hex::encode(Sha256::digest(&raw)),
         sha,
@@ -953,15 +966,48 @@ fn replay_diff_fixed() {
     let (exits, served, skipped) = replay_all(&doc, "diff-fixed");
     eprintln!(
         "diff_fixed: run {run_id}: {exits} exit scenarios replayed, {served} serve scenarios ({} steps) \
-         replayed, {skipped} skipped (groups {:?})",
+         replayed, {} skipped (groups {:?}): {skipped:?}",
         steps.len(),
+        skipped.len(),
         diff_replay::SKIP_GROUPS
     );
+    check_skips(&skipped, pinned_skips);
+}
+
+/// The skipped scenarios are exactly the pinned ones (sorted, no
+/// duplicates), never just as many.
+fn check_skips(skipped: &[String], pinned: &[&str]) {
+    let mut want: Vec<&str> = pinned.to_vec();
+    want.sort_unstable();
+    want.dedup();
+    assert_eq!(
+        want.len(),
+        pinned.len(),
+        "PINNED's skipped names repeat one"
+    );
+    let have: Vec<&str> = skipped.iter().map(String::as_str).collect();
+    assert_eq!(have, want, "the skipped serve scenarios aren't PINNED's");
+}
+
+#[test]
+fn skipped_set_is_exact() {
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    check_skips(&s(&["a", "b"]), &["b", "a"]);
+    for (have, pinned) in [
+        (s(&["a"]), &["a", "b"][..]),
+        (s(&["a", "c"]), &["a", "b"][..]),
+        (s(&["a", "b", "c"]), &["a", "b"][..]),
+        (s(&["a", "b"]), &["a", "b", "a"][..]),
+    ] {
+        let r = std::panic::catch_unwind(|| check_skips(&have, pinned));
+        assert!(r.is_err(), "{have:?} vs {pinned:?} passed");
+    }
 }
 
 /// Every scenario of an export: the exit ones through `replay_exit`, the
-/// serve ones through `replay_serve`. → (exit, serve, skipped) counts.
-fn replay_all(doc: &Value, tag: &str) -> (usize, usize, usize) {
+/// serve ones through `replay_serve`. → (exit, serve counts, the skipped
+/// serve scenarios' names, sorted).
+fn replay_all(doc: &Value, tag: &str) -> (usize, usize, Vec<String>) {
     let ph = placeholders();
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{tag}-{}", std::process::id()));
     let mut by_sc: BTreeMap<String, Vec<&Map<String, Value>>> = BTreeMap::new();
@@ -973,7 +1019,7 @@ fn replay_all(doc: &Value, tag: &str) -> (usize, usize, usize) {
             .or_default()
             .push(st);
     }
-    let (mut exits, mut served, mut skipped) = (0usize, 0usize, 0usize);
+    let (mut exits, mut served, mut skipped) = (0usize, 0usize, Vec::new());
     let mut diffs = Vec::new();
     let fakes = diff_replay::Fakes::start();
     for sc in doc["scenarios"].as_array().expect("scenarios") {
@@ -990,7 +1036,7 @@ fn replay_all(doc: &Value, tag: &str) -> (usize, usize, usize) {
                 if diff_replay::SKIP_GROUPS.contains(&sc["group"].as_str().unwrap_or_default())
                     || steps.iter().any(|st| !diff_replay::replayable(st))
                 {
-                    skipped += 1;
+                    skipped.push(name.to_owned());
                     continue;
                 }
                 let _one = REPLAY
@@ -1019,6 +1065,7 @@ fn replay_all(doc: &Value, tag: &str) -> (usize, usize, usize) {
             .collect::<Vec<_>>()
             .join("\n---\n")
     );
+    skipped.sort();
     (exits, served, skipped)
 }
 
@@ -1037,7 +1084,8 @@ fn replay_local_export() {
     assert_eq!(doc["version"].as_u64(), Some(EXPORT_VERSION));
     let (exits, served, skipped) = replay_all(&doc, "diff-local");
     eprintln!(
-        "diff_fixed: {path}: {exits} exit, {served} serve scenarios replayed, {skipped} skipped"
+        "diff_fixed: {path}: {exits} exit, {served} serve scenarios replayed, {} skipped: {skipped:?}",
+        skipped.len()
     );
 }
 
