@@ -1012,6 +1012,18 @@ impl H {
 
     /// One raw POST to the gate (status, body).
     async fn raw(&self, user: &str, amr: &str, resource: &str, body: &str) -> (u16, String) {
+        self.raw_in(user, amr, resource, "", body).await
+    }
+
+    /// [`H::raw`] in the session `sid` ("" = none).
+    async fn raw_in(
+        &self,
+        user: &str,
+        amr: &str,
+        resource: &str,
+        sid: &str,
+        body: &str,
+    ) -> (u16, String) {
         let http = HttpClient::new(ClientConfig::default());
         let url = gocompat::url::parse(format!("http://{}/mcp", self.addr).as_bytes()).unwrap();
         let mut header = Header::new();
@@ -1024,6 +1036,9 @@ impl H {
         }
         if !resource.is_empty() {
             header.set(b"X-Test-Resource", resource.as_bytes());
+        }
+        if !sid.is_empty() {
+            header.set(b"Mcp-Session-Id", sid.as_bytes());
         }
         let req = goclient::Request {
             method: "POST",
@@ -1606,6 +1621,37 @@ async fn call_routing() {
     assert!(refused(&call(&cs, "gitea__nope", Some(r#"{"x":1}"#)).await));
     assert_eq!(h.last().args_sha256(), NIL_ARGS_SHA256);
     assert_eq!(gitea.requests(), n, "an unknown name reached gitea");
+    // The other nil-Args lines (review minor): people's
+    // deny:bad_arguments (arguments the canon refuses) here; admit's
+    // deny:<reason> and rate_limited where those tests reach them:
+    // `client_per_upstream` (deny:client), `expiring_per_upstream`
+    // (deny:population) and `per_upstream_limits_in_band`. `refused`'s
+    // tools/call line (route's deny:bad_arguments, a params name_of can't
+    // read) is unreachable through the SDK: the server refuses such a
+    // call itself (-32602, 400 without params) before the aggregate, and
+    // no line is written.
+    let before = h.event_list().len();
+    for body in [
+        r#"{"jsonrpc":"2.0","id":90,"method":"tools/call"}"#,
+        r#"{"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":5}}"#,
+    ] {
+        let (code, out) = h.raw_in("alice", "", "", &cs.id(), body).await;
+        assert!(
+            (code == 400 && out.contains("missing required \"params\""))
+                || (code == 200 && out.contains("-32602")),
+            "{code} {out}"
+        );
+    }
+    assert_eq!(h.event_list().len(), before, "{:?}", h.event_list());
+    assert!(refused(
+        &call(&cs, "portcullis__my_apps", Some(r#"{"a":1,"a":2}"#)).await
+    ));
+    let e = h.last();
+    assert_eq!(
+        (e.decision.as_str(), e.resource.as_str()),
+        ("deny:bad_arguments", PEOPLE_URL)
+    );
+    assert_eq!(e.args_sha256(), NIL_ARGS_SHA256);
 }
 
 /// Six more companions shaped like gitea (`app1`…`app6`).
@@ -1786,6 +1832,8 @@ async fn per_upstream_limits_in_band() {
         (last.decision.as_str(), last.resource.as_str()),
         ("rate_limited", GITEA_URL)
     );
+    // Round 5: Go's line has nil Args, hashed as `{}`.
+    assert_eq!(last.args_sha256(), NIL_ARGS_SHA256);
     assert!(
         !call(&cs, "grafana__search_dashboards", None)
             .await
@@ -1885,6 +1933,8 @@ async fn client_per_upstream() {
         ),
         ("deny:client", GITEA_URL, GENERIC)
     );
+    // Round 5: admit's deny:<reason> has nil Args, hashed as `{}`.
+    assert_eq!(last.args_sha256(), NIL_ARGS_SHA256);
     h2.agg.reconcile().await;
     assert!(!tool_map(&cs2).await.contains_key("gitea__list_issues"));
 }
@@ -2174,6 +2224,7 @@ async fn expiring_per_upstream() {
         (last.decision.as_str(), last.resource.as_str()),
         ("deny:population", GRAFANA_URL)
     );
+    assert_eq!(last.args_sha256(), NIL_ARGS_SHA256);
     assert!(!tool_map(&cs)
         .await
         .contains_key("grafana__search_dashboards"));
