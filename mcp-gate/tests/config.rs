@@ -162,6 +162,27 @@ fn user_attributes_vectors() {
     m.finish("user_attributes_vectors");
 }
 
+/// Fuzz regression user_attributes/be72c79e… (CI run 52211744960): two
+/// invalid field names and two fields on one header, in two `fields`
+/// objects that Go merges. Go's map walk logs 1 or 2 skips before the
+/// collision, never 0 (a small map iterates as a rotation of its slots);
+/// Rust skips every invalid field first, Go's 2-skip outcome.
+#[test]
+fn user_attributes_skips_logged_before_the_header_check() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fuzz/regressions/user_attributes/be72c79ee7036700e2e93bab9178db6d5c1e337c");
+    let doc = std::fs::read(&path).expect("regression input");
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let l2 = Arc::clone(&lines);
+    let log: config::Log = Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string()));
+    let res = config::parse_attributes(&doc, &log);
+    assert_eq!(res.err().as_deref(), Some("two fields on one header"));
+    assert_eq!(
+        *lines.lock().unwrap(),
+        vec!["user-attributes.json: skipping an invalid field"; 2]
+    );
+}
+
 /// TestVectorRoundTrip (G47, §15.4): the shared vectors decode strictly
 /// and re-encode byte for byte.
 #[test]

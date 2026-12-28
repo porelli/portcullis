@@ -6,7 +6,9 @@
 //! colliding fields / host headers / user keys it meets first, and so
 //! the error, the log lines before it and which colliding user key wins.
 //! This walks every map in key order (gocompat's `GoMap` is sorted), one
-//! of Go's outcomes each (the oracle records the set).
+//! of Go's outcomes each (the oracle records the set); the fields are
+//! the exception: every invalid one is skipped (and logged) before the
+//! header-collision check (see `parse_attributes`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,11 +118,24 @@ pub fn parse_attributes(b: &[u8], log: &Log) -> Result<Attributes, String> {
     }
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut by_header: BTreeMap<String, String> = BTreeMap::new();
+    // Go meets the invalid and the colliding fields in its map's order, so
+    // it logs any number of skips before "two fields on one header". Key
+    // order is not always one of its orders: Go iterates a small map as a
+    // rotation of its insertion slots, and for some documents every
+    // rotation meets an invalid field before the collision (fuzz
+    // regression user_attributes/be72c79e…: Go logs 1 or 2 skips, never
+    // 0). Every invalid field skipped first, then the collision check, is
+    // the rotation that starts right after the collision's first field:
+    // one of Go's outcomes whenever one pair collides.
+    let mut valid: Vec<(&String, &String)> = Vec::new();
     for (name, header) in doc.fields.0.iter().flatten() {
         if name.len() > 31 || !attr_field(name) || !attr_header(header) {
             log("user-attributes.json: skipping an invalid field");
             continue;
         }
+        valid.push((name, header));
+    }
+    for (name, header) in valid {
         let lower = to_lower_str(header);
         if by_header.get(&lower).is_some_and(|other| other != name) {
             return Err("two fields on one header".to_string());
