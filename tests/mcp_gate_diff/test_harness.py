@@ -544,6 +544,48 @@ class Units(unittest.TestCase):
         r2 = dict(rust, backend=rust["backend"] + [dict(resp, body=resp["body"] % 2)])
         self.assertEqual(compare.classify({"parallel": 8, "fanout": True}, g2, r2, {})[0], "allow-side")
 
+    def test_log_port_paging(self):
+        """Round 5 (CI 52241503506, logport_paging): the served lines'
+        time by position and duration_ms by class, the cursor's log-file
+        id and time by position, its offset exact; anything else differs."""
+        import base64
+
+        def cur(gen, off, t):
+            return base64.urlsafe_b64encode(("mg2|%s|%d|%d" % (gen, off, t)).encode()).rstrip(b"=").decode()
+
+        def line(t, ms, tool="gitea__list"):
+            return ('{"time":"%s","decision":"allow","tool":"%s","duration_ms":%d}' % (t, tool, ms))
+
+        def side(next_cursor, lines):
+            body = "".join(ln + "\n" for ln in lines)
+            return compare.normalise({
+                "input": b"GET /log?limit=1 HTTP/1.1\r\n\r\n",
+                "answer": {"status_line": "HTTP/1.1 200 OK",
+                           "headers": [["Content-Type", "application/x-ndjson"], ["X-Portcullis-Next", next_cursor]],
+                           "body": body, "body_len": len(body), "events": [], "end": "closed"},
+                "backend": [], "access": [], "stderr": []}, "go", compare.Masks())
+
+        go_gen, rust_gen = "fd64aae864881f33e1088a1033da65cf", "69ba2fa3b722f805248ac38dbb3b9274"
+        go = side(cur(go_gen, 285, 1798443156), [line("2026-12-27T10:00:00.1Z", 3)])
+        rust = side(cur(rust_gen, 285, 1798443163), [line("2026-12-27T10:00:07.9Z", 12)])
+        self.assertEqual(compare.classify({}, go, rust, {})[0], "equal")
+        self.assertEqual(dict(go["headers"])["X-Portcullis-Next"], "<log cursor mg2|<gen1>|285|<unix time>>")
+        self.assertIn('"time":"<time>"', go["body"])
+        self.assertIn('"duration_ms":"<1s"', go["body"])
+        # An empty generation (no file yet) stays empty.
+        self.assertEqual(compare.log_cursor(cur("", 0, 1), compare.Masks()), "<log cursor mg2||0|<unix time>>")
+        bad = {
+            "a changed offset": side(cur(rust_gen, 286, 1798443163), [line("2026-12-27T10:00:07.9Z", 12)]),
+            "a changed line": side(cur(rust_gen, 285, 1798443163), [line("2026-12-27T10:00:07.9Z", 12, "gitea__x")]),
+            "another duration class": side(cur(rust_gen, 285, 1798443163), [line("2026-12-27T10:00:07.9Z", 1000)]),
+            "an extra line": side(cur(rust_gen, 285, 1798443163), [line("t", 1), line("t", 1)]),
+            "a non-canonical cursor": side(cur(rust_gen, 285, 1798443163) + "=", [line("t", 1)]),
+            "a cursor with a sign": side(base64.urlsafe_b64encode(("mg2|%s|+285|1" % rust_gen).encode())
+                                         .rstrip(b"=").decode(), [line("t", 1)]),
+        }
+        for why, r in bad.items():
+            self.assertEqual(compare.classify({}, go, r, {})[0], "allow-side", why)
+
     def test_e10_dropped_names(self):
         """Round 5 (CI 52241503506; PORTING class 11, E10): Rust quotes a
         dropped name outside the tool alphabet in warnDropped's line, Go

@@ -119,6 +119,9 @@ class Masks:
         if n == "mcp-session-id":
             return self.num("sid", value.strip())
         if n == "x-portcullis-next":
+            c = log_cursor(value.strip(), self)
+            if c is not None:
+                return c
             value = HEX32.sub(lambda m: self.num("gen", m.group(0)), value)
         return self.text(value)
 
@@ -135,6 +138,31 @@ class Masks:
             if v in s:
                 s = s.replace(v, tok)
         return s
+
+
+LOG_CURSOR = re.compile(r"mg2\|([0-9a-f]{32}|)\|(0|[1-9][0-9]*)\|(0|[1-9][0-9]*)")
+
+
+def log_cursor(s, masks):
+    """Round 5 (CI 52241503506, logport_paging): the log port's
+    X-Portcullis-Next, accesslog.Cursor.String() = unpadded base64url of
+    `mg2|<generation>|<offset>|<unix time>` (read.go:58, canonical only)
+    → `<log cursor mg2|<gen N>|<offset>|<unix time>>`: the generation (the
+    log file's random id) numbered per side like every other id, the time
+    by position, the offset exact. None: not that shape (compared as
+    it is)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", s or ""):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+        text = raw.decode("ascii")
+    except ValueError:
+        return None
+    m = LOG_CURSOR.fullmatch(text)
+    if not m or base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != s:
+        return None
+    gen = masks.num("gen", m.group(1)) if m.group(1) else ""
+    return "<log cursor mg2|%s|%s|<unix time>>" % (gen, m.group(2))
 
 
 def unwrap_cursor(s):
@@ -285,7 +313,14 @@ def normalise(step, side, masks, own=()):
                             body = body.replace(e["data"], sp, 1)
             else:
                 body = splice_cursor(body, side)
-        out["body"] = masks.text(body)
+        if any(k.lower() == "content-type" and v.split(";")[0].strip().lower() == "application/x-ndjson"
+               for k, v in a["headers"]):
+            # Round 5 (logport_paging): the log port's served lines, each
+            # masked at its positions like the gate's own access lines
+            # (time → <time>, duration_ms → its class); the rest exact.
+            out["body"] = "\n".join(access_line(ln, masks) if ln else ln for ln in body.split("\n"))
+        else:
+            out["body"] = masks.text(body)
         out["end"] = a["end"]
         # The parsed events: only for the outcome (JSON-RPC errors).
         out["_events"] = [e.get("data") or "" for e in a["events"]]
