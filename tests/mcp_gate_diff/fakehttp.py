@@ -12,6 +12,7 @@ callable that blocks: the streaming proof's release gates), or a "reset"
 
 import socket
 import socketserver
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
@@ -169,6 +170,18 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
         super().__init__(addr, _Handler)
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.thread.start()
+
+    # A peer closing its side (a gate dropping an idle keep-alive or an
+    # abandoned upstream request) is expected; it is counted, not printed.
+    # Every other handler error keeps socketserver's traceback.
+    PEER_GONE = (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)
+    peer_gone = 0
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], self.PEER_GONE):
+            self.peer_gone += 1
+            return
+        super().handle_error(request, client_address)
 
     @property
     def port(self):

@@ -539,6 +539,34 @@ class Units(unittest.TestCase):
         self.assertEqual({n for _, n in marked} & {"gate_disabled", "gate_alice_removed"},
                          {"gate_disabled", "gate_alice_removed"})
 
+    def test_fake_server_peer_gone_quiet(self):
+        """Round 3: a peer's reset is counted without a traceback; any other
+        handler error keeps socketserver's."""
+        import contextlib
+        import io
+        import fakehttp
+        srv = fakehttp.Server(("127.0.0.1", 0), fakehttp.Recorder())
+        try:
+            for exc in (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+                buf = io.StringIO()
+                try:
+                    raise exc()
+                except OSError:
+                    with contextlib.redirect_stderr(buf):
+                        srv.handle_error(None, ("127.0.0.1", 1))
+                self.assertEqual(buf.getvalue(), "", exc)
+            self.assertEqual(srv.peer_gone, 3)
+            buf = io.StringIO()
+            try:
+                raise ValueError("a fake's bug")
+            except ValueError:
+                with contextlib.redirect_stderr(buf):
+                    srv.handle_error(None, ("127.0.0.1", 1))
+            self.assertIn("ValueError: a fake's bug", buf.getvalue())
+            self.assertEqual(srv.peer_gone, 3)
+        finally:
+            srv.stop()
+
     def test_background_listen_race(self):
         """Round 3 (CI 52221456333): the upstream listen lands anywhere
         among the step's requests and takes one of the racing ids (Go's
