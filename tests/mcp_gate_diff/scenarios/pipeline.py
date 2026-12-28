@@ -100,23 +100,27 @@ def scenarios():
     out = [Scenario("pipeline_refusals", "pipeline", steps)]
     # The resource rate limit (resource_rpm 120, burst 30): the 31st request
     # in a burst is refused; another resource is unaffected.
-    burst = [Step("burst_%02d" % i, list_tools("alice_people", host="people.example.com")) for i in range(32)]
-    burst.append(Step("burst_other_resource", list_tools("alice_gitea")))
-    out.append(Scenario("pipeline_rate_limit", "pipeline", burst))
+    # I6: the first 30 and the other resource are allowed (their upstreams
+    # are the fakes: container mode).
+    burst = [Step("burst_%02d" % i, list_tools("alice_people", host="people.example.com"),
+                  expect="allow" if i < 30 else None) for i in range(32)]
+    burst.append(Step("burst_other_resource", list_tools("alice_gitea"), expect="allow"))
+    out.append(Scenario("pipeline_rate_limit", "pipeline", burst, needs_companions=True))
     # JWKS: an unknown kid refetches (throttled), rotation publishes r2, a
     # removed key stops verifying at the next refresh, a failed fetch keeps
     # the old set (spec Review Focus 8).
     def jw(mode="ok", kids=None):
         return lambda ctx: ctx.fakes.jwks.script(mode=mode, kids=kids)
     out.append(Scenario("pipeline_jwks", "pipeline", [
-        Step("r1_ok", list_tools("alice_gitea")),
+        Step("r1_ok", list_tools("alice_gitea"), expect="allow"),
         Step("r2_unknown", list_tools("alice_gitea_r2")),
         Step("r2_published_within_throttle", list_tools("alice_gitea_r2"), before=jw(kids=["r1", "r2", "e1"])),
-        Step("r2_after_throttle", list_tools("alice_gitea_r2"), before=lambda ctx: time.sleep(8)),  # past 5 s, well inside 60 s
+        Step("r2_after_throttle", list_tools("alice_gitea_r2"), before=lambda ctx: time.sleep(8),  # past 5 s, well inside 60 s
+             expect="allow"),
         Step("fetch_fails_old_set_kept", list_tools("alice_gitea_r2"), before=jw(mode="5xx")),
-        Step("r1_still", list_tools("alice_gitea")),
+        Step("r1_still", list_tools("alice_gitea"), expect="allow"),
         Step("bad_set_kept", list_tools("alice_gitea"), before=jw(mode="not_json")),
         Step("redirect_not_followed", list_tools("alice_gitea_es256"), before=jw(mode="redirect")),
         Step("oversize_set", list_tools("alice_gitea_es256"), before=jw(mode="oversize")),
-    ]))
+    ], needs_companions=True))
     return out

@@ -183,11 +183,11 @@ def in_session(host, token, init_step, msg, version=V2025, **kw):
 
 
 def load(groups=None):
-    from scenarios import (aggregate, companions, confirmations, g28, logport, pipeline, portcullis,
+    from scenarios import (aggregate, companions, confirmations, g28, gaps, logport, pipeline, portcullis,
                            protocol, reloads, sdk, startup)
     out = []
     for mod in (startup, pipeline, protocol, companions, confirmations, aggregate, portcullis, g28,
-                reloads, logport, sdk):
+                reloads, logport, sdk, gaps):
         out.extend(mod.scenarios())
     names = [s.name for s in out]
     dup = {n for n in names if names.count(n) > 1}

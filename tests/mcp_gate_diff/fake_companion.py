@@ -279,11 +279,13 @@ class Companion(Fake):
                 out.append(self._gated(key, k, sse_event(note, "e%d" % k if eid else None)))
             out.append(self._gated(key, n, sse_event(ok, "e%d" % n if eid else None)))
             return out
-        if kind == "elicit":  # elicitation/create on the call's stream, then the result
+        if kind == "elicit":  # a server request on the call's stream (elicitation/create,
+            # or b["method"]: sampling/createMessage, roots/list), then the result
             rid = "elicit-1"
             ev = threading.Event()
             self.pending[json.dumps(rid)] = ev
-            req = {"jsonrpc": "2.0", "id": rid, "method": "elicitation/create", "params": b["params"]}
+            req = {"jsonrpc": "2.0", "id": rid, "method": b.get("method", "elicitation/create"),
+                   "params": b["params"]}
             closing = self.closing
 
             def result():
