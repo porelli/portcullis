@@ -463,12 +463,12 @@ class Units(unittest.TestCase):
 
     @staticmethod
     def side(status="HTTP/1.1 200 OK", body='{"jsonrpc":"2.0","id":1,"result":{}}', access=('{"decision":"allow"}',),
-             backend=()):
+             backend=(), stderr=()):
         return compare.normalise({
             "input": b"POST /mcp HTTP/1.1\r\n\r\n{}",
             "answer": {"status_line": status, "headers": [["Content-Type", "application/json"]],
                        "body": body, "body_len": len(body), "events": [], "end": "closed"},
-            "backend": list(backend), "access": list(access), "stderr": []}, "go", compare.Masks())
+            "backend": list(backend), "access": list(access), "stderr": list(stderr)}, "go", compare.Masks())
 
     def test_passthrough_elicitation_id_compared(self):
         """Round 2 I1: a companion's elicitationId passes through; a gate
@@ -507,6 +507,36 @@ class Units(unittest.TestCase):
         self.assertEqual(len(inits), 11)  # alice bob carol root x i p u t v n
         self.assertTrue(all(st.fanout for st in inits))
         self.assertFalse(any(st.fanout for st in agg if st.name.endswith("_initialized")))
+
+    def test_e10_dropped_names(self):
+        """Round 5 (CI 52241503506; PORTING class 11, E10): Rust quotes a
+        dropped name outside the tool alphabet in warnDropped's line, Go
+        writes it raw. Equal only when the quoted name unquotes to Go's
+        and quote_clipped leaves it whole."""
+        p = "2026/12/28 07:29:51 mcp-gate: template warning: aggregate resource names collide and are dropped: "
+        go = self.side(stderr=(p + "file:///r0",))
+        self.assertTrue(go["stderr"][0].startswith("<ts> mcp-gate:"), go["stderr"])
+        self.assertEqual(compare.classify({}, go, self.side(stderr=(p + '"file:///r0"',)), {})[0], "equal")
+        # Several names, plain and quoted, a Go escape in one.
+        pt = p.replace("resource", "tool")
+        g2 = self.side(stderr=(pt + "a__x, b c\n, file:///r1",))
+        r2 = self.side(stderr=(pt + 'a__x, "b c\\n", "file:///r1"',))
+        self.assertEqual(compare.classify({}, g2, r2, {})[0], "equal")
+        # A clipped name (quote_clipped cut it at 256 bytes) still differs.
+        long = "file:///" + "x" * 300
+        g3 = self.side(stderr=(p + long,))
+        r3 = self.side(stderr=(p + '"' + long[:256] + '"',))
+        self.assertEqual(compare.classify({}, g3, r3, {})[0], "allow-side")
+        # A tool-alphabet name is never quoted by Rust: quoted, it differs.
+        g4 = self.side(stderr=(pt + "a__x",))
+        self.assertEqual(compare.classify({}, g4, self.side(stderr=(pt + '"a__x"',)), {})[0], "allow-side")
+        # Another name, and another line that only looks alike, differ.
+        self.assertEqual(compare.classify({}, go, self.side(stderr=(p + '"file:///r9"',)), {})[0], "allow-side")
+        other = "<ts> mcp-gate: aggregate: names collide and are dropped: "
+        self.assertIsNone(compare.e10_dropped_line(other + '"file:///r0"'))
+        # A quote that isn't Go's own form of the name (another escape).
+        self.assertIsNone(compare.e10_dropped_line(p + '"file:\\x3a///r0"'))
+        self.assertEqual(compare.go_quote("a\x00b\u2028\"\\"), '"a\\x00b\\u2028\\"\\\\"')
 
     def test_parallel_answer(self):
         """Round 2: a parallel step compares the outcome multiset and the

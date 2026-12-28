@@ -421,6 +421,133 @@ def listen_view(g, r):
     return (dict(g, backend=sg[0], backend_listen=sg[1]), dict(r, backend=sr[0], backend_listen=sr[1]))
 
 
+E10_DROPPED = re.compile(r"^((?:<ts> )?mcp-gate: template warning: aggregate (?:tool|resource|prompt) names "
+                         r"collide and are dropped: )(.*)$", re.S)
+TOOL_ALPHABET = re.compile(r"[A-Za-z0-9_./-]{1,256}")
+E10_MAX = 256  # protocol::LOG_FRAGMENT_MAX
+_GO_ESC = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v"}
+_GO_UNESC = {v[1]: k for k, v in _GO_ESC.items()}
+
+
+def go_quote(s):
+    """Go's strconv.Quote of a valid UTF-8 string (unicode.IsPrint taken
+    as str.isprintable, ASCII space printable: a rune the two judge apart
+    only makes the round trip below fail, never pass)."""
+    out = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch.isprintable():
+            out.append(ch)
+        elif ch in _GO_ESC:
+            out.append(_GO_ESC[ch])
+        elif o < 0x20 or o == 0x7F:
+            out.append("\\x%02x" % o)
+        elif o < 0x10000:
+            out.append("\\u%04x" % o)
+        else:
+            out.append("\\U%08x" % o)
+    return "".join(out) + '"'
+
+
+def go_unquote_at(text, i):
+    """The Go-quoted string starting at text[i] → (value, end); None when
+    it isn't one (Go's escapes; \\x / octal only below 0x80, so the value
+    stays text)."""
+    if i >= len(text) or text[i] != '"':
+        return None
+    out, j = [], i + 1
+    while j < len(text):
+        ch = text[j]
+        if ch == '"':
+            return "".join(out), j + 1
+        if ch == "\n":
+            return None
+        if ch != "\\":
+            out.append(ch)
+            j += 1
+            continue
+        e = text[j + 1:j + 2]
+        if e in _GO_UNESC:
+            out.append(_GO_UNESC[e])
+            j += 2
+        elif e in ('"', "\\"):
+            out.append(e)
+            j += 2
+        elif e in ("x", "u", "U"):
+            n = {"x": 2, "u": 4, "U": 8}[e]
+            h = text[j + 2:j + 2 + n]
+            if len(h) != n or not all(c in "0123456789abcdefABCDEF" for c in h):
+                return None
+            v = int(h, 16)
+            if (e == "x" and v >= 0x80) or v > 0x10FFFF or 0xD800 <= v <= 0xDFFF:
+                return None
+            out.append(chr(v))
+            j += 2 + n
+        elif e and e in "01234567":
+            h = text[j + 1:j + 4]
+            if len(h) != 3 or not all(c in "01234567" for c in h) or int(h, 8) >= 0x80:
+                return None
+            out.append(chr(int(h, 8)))
+            j += 4
+        else:
+            return None
+    return None
+
+
+def e10_dropped_line(ln):
+    """Round 5, PORTING class 11 (E10, the main session's ruling;
+    controller's harness rule, CI 52241503506): Rust's warnDropped line
+    quotes a dropped name outside the tool alphabet where Go writes it
+    raw. → Go's line for Rust's when every name is either a plain tool
+    alphabet name or a quoted name outside that alphabet that unquotes
+    (Go's rules) to a name quote_clipped leaves unchanged (≤ 256 bytes,
+    re-quoted to the same text: a clipped name still differs); None for
+    any other line."""
+    m = E10_DROPPED.match(ln)
+    if not m:
+        return None
+    text, i, names, quoted = m.group(2), 0, [], False
+    while True:
+        if text[i:i + 1] == '"':
+            u = go_unquote_at(text, i)
+            if u is None:
+                return None
+            name, end = u
+            if TOOL_ALPHABET.fullmatch(name) or len(name.encode()) > E10_MAX or go_quote(name) != text[i:end]:
+                return None
+            names.append(name)
+            quoted, i = True, end
+        else:
+            end = text.find(", ", i)
+            end = len(text) if end < 0 else end
+            name = text[i:end]
+            if not TOOL_ALPHABET.fullmatch(name):
+                return None
+            names.append(name)
+            i = end
+        if i == len(text):
+            break
+        if text[i:i + 2] != ", ":
+            return None
+        i += 2
+    return m.group(1) + ", ".join(names) if quoted else None
+
+
+def e10_view(r):
+    """Rust's warnDropped lines in Go's raw form (e10_dropped_line); the
+    rest of stderr as it is."""
+    st = r.get("stderr")
+    if not st:
+        return r
+    out = []
+    for ln in st:
+        go = e10_dropped_line(ln)
+        out.append(go if go is not None else ln)
+    return dict(r, stderr=out)
+
+
 # --- outcomes -----------------------------------------------------------------------------
 
 def _rpc_errors(norm):
@@ -743,6 +870,8 @@ def classify(step, g, r, pins):
             status_of(g), decisions(g))
     # Round 3: the background listen's race (listen_view) before both views.
     g, r = listen_view(g, r)
+    # Round 5: the E10 warnDropped quoting (PORTING class 11), Rust's side.
+    r = e10_view(r)
     # The backend requests as a flat multiset: what Rust sent more and the
     # pins' checks (round 2); the fan-out view only for the diff.
     flat = {"go": g.get("backend", []) + g.get("backend_listen", []),
