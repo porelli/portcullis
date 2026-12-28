@@ -137,8 +137,10 @@ pub fn marshal_no_html<T: GoEncode + ?Sized>(v: &T) -> Vec<u8> {
 impl Encoder {
     /// A Go string (any bytes).
     pub fn string(&mut self, s: &[u8]) {
-        // Quoting grows a byte to at most 6 (`\u00XX`), plus the quotes.
-        self.grow(s.len().saturating_mul(6).saturating_add(2));
+        // Exactly the quoted length (a large string isn't reserved six
+        // times over), so append_quote never reallocates on its own; a
+        // byte more for the delimiter after it.
+        self.grow(super::wire::quote_len(s, !self.no_html).saturating_add(1));
         super::wire::append_quote(&mut self.buf, s, !self.no_html);
     }
 
@@ -156,6 +158,16 @@ impl Encoder {
     /// bytes, e.g. a nested `MarshalJSON`'s output).
     pub fn raw_bytes(&mut self, b: &[u8]) {
         self.raw(b);
+    }
+
+    /// A borrowed `json.RawMessage`'s bytes, written as [`RawMessage`]
+    /// writes them (its `encode_go` is this): no copy of the value is
+    /// made first, and the buffer grows once by the exact output size.
+    pub fn raw_value(&mut self, raw: &[u8]) {
+        let n = compact_raw(raw, self.no_html, None);
+        // A byte more: the value's closing delimiter rarely needs a grow.
+        self.grow(n.saturating_add(1));
+        compact_raw(raw, self.no_html, Some(&mut self.buf));
     }
 
     /// One struct member's key and colon (the comma before it unless
@@ -184,7 +196,16 @@ impl Encoder {
         if need <= self.buf.capacity() {
             return;
         }
-        let cap = need.max(self.buf.capacity().saturating_mul(2)).max(64);
+        // Go's `nextslicecap` (runtime/slice.go:326): double below 256,
+        // then 1.25x plus 192 — a large value written once is not
+        // followed by a doubling for its closing byte.
+        let old = self.buf.capacity();
+        let next = if old < 256 {
+            old.saturating_mul(2)
+        } else {
+            old.saturating_add(old.saturating_add(3 * 256) / 4)
+        };
+        let cap = need.max(next).max(64);
         let mut grown = Vec::with_capacity(cap);
         grown.extend_from_slice(&self.buf);
         let mut old = std::mem::replace(&mut self.buf, grown);
@@ -440,55 +461,67 @@ impl GoEncode for RawMessage {
             e.null();
             return;
         };
-        e.grow(raw.len().saturating_mul(6));
-        let mut in_string = false;
-        let mut escaped = false;
-        let mut i = 0usize;
-        while let Some(&c) = raw.get(i) {
-            i = i.saturating_add(1);
-            if !in_string {
-                if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
-                    continue;
-                }
-                if c == b'"' {
-                    in_string = true;
-                }
-                e.buf.push(c);
-                continue;
-            }
-            if escaped {
-                escaped = false;
-                e.buf.push(c);
-                continue;
-            }
-            match c {
-                b'\\' => {
-                    escaped = true;
-                    e.buf.push(c);
-                }
-                b'"' => {
-                    in_string = false;
-                    e.buf.push(c);
-                }
-                b'<' | b'>' | b'&' if e.no_html => e.buf.push(c),
-                b'<' => e.buf.extend_from_slice(b"\\u003c"),
-                b'>' => e.buf.extend_from_slice(b"\\u003e"),
-                b'&' => e.buf.extend_from_slice(b"\\u0026"),
-                0xe2 if raw.get(i) == Some(&0x80)
-                    && matches!(raw.get(i.saturating_add(1)), Some(0xa8 | 0xa9)) =>
-                {
-                    let last = raw.get(i.saturating_add(1)).copied().unwrap_or(0);
-                    e.buf
-                        .extend_from_slice(if last == 0xa8 { b"\\u2028" } else { b"\\u2029" });
-                    i = i.saturating_add(2);
-                }
-                c => e.buf.push(c),
-            }
-        }
+        e.raw_value(raw);
     }
     fn is_empty_go(&self) -> bool {
         self.bytes().is_empty()
     }
+}
+
+/// [`RawMessage`]'s output for `raw`: appended to `out` when given; the
+/// output's length either way (the first pass sizes the buffer).
+fn compact_raw(raw: &[u8], no_html: bool, mut out: Option<&mut Vec<u8>>) -> usize {
+    let mut n = 0usize;
+    let mut put = |b: &[u8]| {
+        n = n.saturating_add(b.len());
+        if let Some(o) = out.as_mut() {
+            o.extend_from_slice(b);
+        }
+    };
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while let Some(&c) = raw.get(i) {
+        i = i.saturating_add(1);
+        if !in_string {
+            if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                continue;
+            }
+            if c == b'"' {
+                in_string = true;
+            }
+            put(&[c]);
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            put(&[c]);
+            continue;
+        }
+        match c {
+            b'\\' => {
+                escaped = true;
+                put(&[c]);
+            }
+            b'"' => {
+                in_string = false;
+                put(&[c]);
+            }
+            b'<' | b'>' | b'&' if no_html => put(&[c]),
+            b'<' => put(b"\\u003c"),
+            b'>' => put(b"\\u003e"),
+            b'&' => put(b"\\u0026"),
+            0xe2 if raw.get(i) == Some(&0x80)
+                && matches!(raw.get(i.saturating_add(1)), Some(0xa8 | 0xa9)) =>
+            {
+                let last = raw.get(i.saturating_add(1)).copied().unwrap_or(0);
+                put(if last == 0xa8 { b"\\u2028" } else { b"\\u2029" });
+                i = i.saturating_add(2);
+            }
+            c => put(&[c]),
+        }
+    }
+    n
 }
 
 /// Go `[]byte`: standard base64 in a string, nil = `null`
@@ -635,5 +668,70 @@ mod tests {
         assert!(len <= cap && len > 60_000, "{len} {cap}");
         // The quoted string was reserved in one step: 6 × 10000 + 2 fits.
         assert!(cap >= 60_002 + 14, "{cap}");
+    }
+
+    /// mcp-gate Task 22 round 5: a string and a raw value grow the buffer
+    /// once by their exact output length (and a byte for the delimiter),
+    /// never six times the input; the bytes are unchanged.
+    #[test]
+    fn exact_reservations() {
+        let strings: [&[u8]; 6] = [
+            b"plain",
+            b"<a & b>",
+            b"q\"\\\n\r\t\x08\x0c\x01\x7f",
+            "\u{2028}x\u{2029}\u{e9}\u{FFFD}".as_bytes(),
+            &[0xff, b'a', 0xe2, 0x80],
+            &[0xe2, 0x80, 0xa8],
+        ];
+        for html in [true, false] {
+            for s in strings {
+                let mut want = Vec::new();
+                super::super::wire::append_quote(&mut want, s, html);
+                assert_eq!(
+                    super::super::wire::quote_len(s, html),
+                    want.len(),
+                    "{s:?} {html}"
+                );
+                let mut e = Encoder {
+                    buf: Vec::new(),
+                    no_html: !html,
+                };
+                e.string(s);
+                assert_eq!(e.buf, want, "{s:?} {html}");
+                assert!(e.buf.capacity() <= want.len().max(63) + 1, "{s:?}");
+            }
+        }
+        let raws: [(&[u8], &str, &str); 4] = [
+            (
+                b" { \"k\" : \"<&>\" , \"a\":[1, 2] } ",
+                r#"{"k":"\u003c\u0026\u003e","a":[1,2]}"#,
+                r#"{"k":"<&>","a":[1,2]}"#,
+            ),
+            (
+                "\"\u{2028}x\u{2029}\"".as_bytes(),
+                r#""\u2028x\u2029""#,
+                r#""\u2028x\u2029""#,
+            ),
+            (br#""a\"<b""#, r#""a\"\u003cb""#, r#""a\"<b""#),
+            (b"null", "null", "null"),
+        ];
+        for (raw, with_html, without) in raws {
+            for (no_html, want) in [(false, with_html), (true, without)] {
+                let mut e = Encoder {
+                    buf: Vec::new(),
+                    no_html,
+                };
+                e.raw_value(raw);
+                assert_eq!(String::from_utf8_lossy(&e.buf), want);
+                assert_eq!(compact_raw(raw, no_html, None), want.len());
+                assert!(e.buf.capacity() <= want.len().max(63) + 1, "{want}");
+                let mut r = Encoder {
+                    buf: Vec::new(),
+                    no_html,
+                };
+                RawMessage(Some(raw.to_vec())).encode_go(&mut r);
+                assert_eq!(r.buf, e.buf);
+            }
+        }
     }
 }

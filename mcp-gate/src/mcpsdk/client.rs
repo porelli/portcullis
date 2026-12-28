@@ -53,7 +53,7 @@ use tokio::sync::{oneshot, Mutex};
 use tokio::time::Instant;
 
 use super::elicit_schema;
-use super::jsonrpc::{self, Id, Message, WireError};
+use super::jsonrpc::{self, Id, Message, Raw, WireError};
 use super::protocol::{
     self, sdk_unmarshal, CallToolResult, ElicitParams, ElicitResult, GetPromptResult, GoAny,
     Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
@@ -971,10 +971,15 @@ impl Obj {
     }
 
     fn raw(&mut self, k: &str, v: &[u8]) {
+        let key = enc(k);
+        // Exactly this member and the byte after it (`,` or `}`): a large
+        // value isn't followed by a doubling of the buffer (round 5).
+        self.buf
+            .reserve_exact(key.len().saturating_add(v.len()).saturating_add(3));
         if self.buf.len() > 1 {
             self.buf.push(b',');
         }
-        self.buf.extend_from_slice(&enc(k));
+        self.buf.extend_from_slice(&key);
         self.buf.push(b':');
         self.buf.extend_from_slice(v);
     }
@@ -1749,25 +1754,31 @@ impl ClientSession {
         p: &CallToolParams,
     ) -> Result<CallToolResult, ClientError> {
         let s = &self.inner;
-        let mut o = Obj::new();
-        if let Some(m) = meta_bytes(&p.meta, s.inject().as_deref()) {
-            o.raw("_meta", &m);
-        }
-        o.str("name", &p.name);
-        let args = match &p.arguments {
-            Some(a) => enc(&RawMessage(Some(a.clone()))),
-            None => b"{}".to_vec(),
+        // Task 22 round 5: the params are built again (from the same
+        // inputs) for the one retry rather than kept as a second copy of a
+        // large call.
+        let inject = s.inject();
+        let build = || {
+            let mut o = Obj::new();
+            if let Some(m) = meta_bytes(&p.meta, inject.as_deref()) {
+                o.raw("_meta", &m);
+            }
+            o.str("name", &p.name);
+            match &p.arguments {
+                // Written from the borrowed bytes (no copy first).
+                Some(a) => o.raw("arguments", &enc(&Raw(a))),
+                None => o.raw("arguments", b"{}"),
+            }
+            add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
+            o.finish()
         };
-        o.raw("arguments", &args);
-        add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
-        let params = o.finish();
         s.channel_send_gate()?;
         let tool = s.tools_send_gate(&p.name, None)?;
         let res = s
             .call(
                 &ctx.clone().with_tool(tool.clone()),
                 "tools/call",
-                params.clone(),
+                build(),
                 sdk_result,
             )
             .await;
@@ -1784,7 +1795,7 @@ impl ClientSession {
                             .call(
                                 &ctx.clone().with_tool(fresh),
                                 "tools/call",
-                                params,
+                                build(),
                                 sdk_result,
                             )
                             .await;

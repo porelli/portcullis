@@ -989,6 +989,81 @@ fn set_body_and_writer_status() {
     });
 }
 
+/// mcp-gate's bridge (Task 22 round 5): Body::take_replaced_within hands
+/// over a replaced body nothing has read, when it fits the limit (what
+/// `io.ReadAll(http.MaxBytesReader(w, r.Body, max))` would return), and
+/// later reads are io.EOF; otherwise None and the body is untouched.
+struct Retake {
+    rec: Arc<Rec>,
+}
+
+impl Handler for Retake {
+    fn serve<'a, 'c: 'a>(&'a self, _req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let show = |b: Option<zeroize::Zeroizing<Vec<u8>>>| match b {
+                Some(b) => String::from_utf8_lossy(&b).into_owned(),
+                None => "none".to_string(),
+            };
+            // The connection's own body is never handed over.
+            self.rec
+                .add(format!("own {}", show(body.take_replaced_within(100))));
+            body.set_body(zeroize::Zeroizing::new(b"replaced".to_vec()));
+            self.rec
+                .add(format!("past {}", show(body.take_replaced_within(7))));
+            self.rec
+                .add(format!("fits {}", show(body.take_replaced_within(8))));
+            let mut p = [0u8; 5];
+            let (n, err) = body.read(&mut p).await;
+            self.rec.add(format!("then {n} {:?}", err.is_some()));
+            body.set_body(zeroize::Zeroizing::new(b"again".to_vec()));
+            let (n, _) = body.read(&mut p[..2]).await;
+            self.rec.add(format!(
+                "read {} {}",
+                n,
+                show(body.take_replaced_within(100))
+            ));
+            let (n, err) = body.read(&mut p).await;
+            self.rec.add(format!(
+                "rest {} {:?}",
+                String::from_utf8_lossy(&p[..n]),
+                err.is_some()
+            ));
+            Reply::from(gocompat::http::Answer::default())
+        })
+    }
+}
+
+#[test]
+fn take_replaced_within_hands_over() {
+    paced(async {
+        let rec = Arc::new(Rec::default());
+        let addr = listen(
+            options("main", Some(8192)),
+            Arc::new(Retake { rec: rec.clone() }),
+        )
+        .await;
+        let mut c = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        c.write_all(
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
+        )
+        .await
+        .unwrap();
+        let mut out = Vec::new();
+        c.read_to_end(&mut out).await.unwrap();
+        assert_eq!(
+            *rec.events.lock().unwrap(),
+            vec![
+                "own none",
+                "past none",
+                "fits replaced",
+                "then 0 true",
+                "read 2 none",
+                "rest ain false",
+            ]
+        );
+    });
+}
+
 /// Answers "ok"; `/slow` first waits 500 ms. Counts the requests served.
 struct Served {
     n: AtomicUsize,

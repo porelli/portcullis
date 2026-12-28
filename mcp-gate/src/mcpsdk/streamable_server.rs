@@ -600,10 +600,16 @@ enum BodyRead {
 }
 
 async fn read_body(body: &mut Body<'_>, max: u64) -> BodyRead {
+    // The gate's own replaced body (`r.Body = bytes.NewReader(b)`) within
+    // the limit: the bytes this read would return, without a copy (round 5).
+    if let Some(mut b) = body.take_replaced_within(max) {
+        return BodyRead::Ok(std::mem::take(&mut *b));
+    }
     let mut r = MaxBytes::new(body, max);
-    let (data, err) = read_all(&mut r).await;
+    let (mut data, err) = read_all(&mut r).await;
     match err {
-        None => BodyRead::Ok(data.to_vec()),
+        // Moved out, not copied (round 5).
+        None => BodyRead::Ok(std::mem::take(&mut *data)),
         Some(e) => {
             let text = e.to_string();
             if text == gocompat::http::io::MAX_BYTES_ERROR {
@@ -1028,6 +1034,12 @@ impl Handler {
             Ok(p) => p,
             Err(r) => return r,
         };
+        // Decoded: the body's bytes aren't needed while the call runs
+        // (round 5; Go's are garbage from here). Zeroed as the gate's
+        // own read of it was (it may be that buffer, handed over).
+        let mut data = data;
+        zeroize::Zeroize::zeroize(&mut data);
+        drop(data);
         let extra = Arc::new(RequestExtra {
             token_info: token,
             header: req.header.clone(),

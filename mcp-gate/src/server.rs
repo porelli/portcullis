@@ -282,7 +282,11 @@ pub struct ReqInfo {
     resource: Option<Resource>,
     method: String,
     tool: String,
-    args: Option<Vec<u8>>,
+    /// `digestFor(method, args)`, computed once when the call is parsed
+    /// (Task 22 round 5: the raw arguments aren't kept, nor copied with
+    /// every `ReqInfo`, nor canonicalised again for every line; the same
+    /// value Go computes per line from the same two inputs).
+    args_sha256: String,
     upstream_status: i64,
 }
 
@@ -295,7 +299,7 @@ impl ReqInfo {
             resource: None,
             method: String::new(),
             tool: String::new(),
-            args: None,
+            args_sha256: String::new(),
             upstream_status: 0,
         }
     }
@@ -400,7 +404,11 @@ fn line(ri: &ReqInfo, decision: &str) -> Line {
     }
     l.method = log_method(&ri.method);
     l.tool = log_tool(&l.method, &ri.tool);
-    l.args_sha256 = digest_for(&l.method, ri.args.as_deref());
+    // `digestFor(logMethod(method), args)`: logMethod keeps "tools/call",
+    // so this is the digest of the parse.
+    if l.method == "tools/call" {
+        l.args_sha256 = ri.args_sha256.clone();
+    }
     l
 }
 
@@ -1391,13 +1399,15 @@ impl GateHandler {
     fn stage_parse_call(&self, body: &[u8], ri: &mut ReqInfo) -> Stage<bool> {
         match parse_call(body) {
             Some((m, tool, args)) => {
+                ri.args_sha256 = digest_for(&m, args.as_deref());
+                drop(args);
                 ri.method = m;
                 ri.tool = tool;
-                ri.args = args;
                 Ok(ri.method == "tools/call")
             }
             None => {
                 ri.method = "tools/call".to_string();
+                ri.args_sha256 = digest_for(&ri.method, None);
                 self.d.act.refused(ri, "deny:protocol");
                 Err(json_error(
                     400,
@@ -1550,7 +1560,9 @@ impl GateHandler {
     ) -> Reply {
         r2.header.del(REQUEST_ID_HEADER.as_bytes());
         // One form of the arguments on every resource (final review M1).
-        if c.tool_call && canon::arguments(ri.args.as_deref().unwrap_or_default()).is_err() {
+        // The parse's digest is empty exactly when its arguments have no
+        // canonical form (`digestFor`: canon failed).
+        if c.tool_call && ri.args_sha256.is_empty() {
             let r = json_error(
                 400,
                 sdk::CODE_INVALID_PARAMS,

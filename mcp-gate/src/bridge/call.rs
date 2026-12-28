@@ -301,10 +301,10 @@ impl Bridge {
             confirmed = true;
             ev.confirmation = out.confirmation_id;
         }
-        let args = p.args.bytes().to_vec();
+        // One copy of the canonical bytes per round's params (round 5).
         let mut params = CallToolParams {
             name: p.name.clone(),
-            arguments: Some(args.clone()),
+            arguments: Some(p.args.bytes().to_vec()),
             input_responses: encode_answers(std::mem::take(&mut p.input_responses)),
             request_state: std::mem::take(&mut p.request_state),
             ..CallToolParams::default()
@@ -422,7 +422,7 @@ impl Bridge {
             }
             params = CallToolParams {
                 name: p.name.clone(),
-                arguments: Some(args.clone()),
+                arguments: params.arguments.take(),
                 input_responses: encode_answers(answers),
                 request_state: res.request_state.clone(),
                 ..CallToolParams::default()

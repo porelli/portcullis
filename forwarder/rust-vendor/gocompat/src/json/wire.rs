@@ -612,6 +612,41 @@ pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8], html: bool) {
     dst.push(b'"');
 }
 
+/// The length [`append_quote`] appends for `src` (the quotes included),
+/// so a buffer can grow once by exactly that.
+pub(crate) fn quote_len(src: &[u8], html: bool) -> usize {
+    let mut out = 2usize;
+    let mut n = 0usize;
+    while let Some(c) = at(src, n) {
+        if c < utf8::RUNE_SELF {
+            n = add(n, 1);
+            if !escape_ascii(c) || (!html && matches!(c, b'&' | b'<' | b'>')) {
+                out = add(out, 1);
+                continue;
+            }
+            let w = match c {
+                b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+                _ => 6,
+            };
+            out = add(out, w);
+            continue;
+        }
+        let (r, rn) = utf8::decode_rune(tail(src, n));
+        n = add(n, rn);
+        out = add(
+            out,
+            if r == utf8::RUNE_ERROR && rn == 1 {
+                "\u{FFFD}".len()
+            } else if r == '\u{2028}' || r == '\u{2029}' {
+                6
+            } else {
+                rn
+            },
+        );
+    }
+    out
+}
+
 /// Go `appendEscapedASCII` (encode.go:112).
 fn append_escaped_ascii(dst: &mut Vec<u8>, c: u8) {
     match c {

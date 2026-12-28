@@ -781,15 +781,24 @@ impl Inner {
             secret_header.push(s.clone());
         }
         header.set(b"User-Agent", USER_AGENT.as_bytes());
+        // The body moves on (round 5: not a copy of a large call).
+        let goclient::Request {
+            method: req_method,
+            url,
+            body,
+            host: _,
+            header: old_header,
+            secret_header: old_secret,
+        } = req;
+        drop((old_header, old_secret));
         let out = goclient::Request {
-            method: req.method,
-            url: req.url.clone(),
+            method: req_method,
+            url,
             host: Vec::new(),
             header,
             secret_header,
-            body: req.body.clone(),
+            body,
         };
-        drop(req);
         let mut resp = self.base.round_trip(method, out, deadline).await?;
         resp.header.del(b"Set-Cookie");
         resp.header.del(b"Set-Cookie2");

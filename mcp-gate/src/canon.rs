@@ -34,9 +34,11 @@ impl std::fmt::Display for CanonError {
 
 impl std::error::Error for CanonError {}
 
-/// Canonical arguments: made only by [`arguments`].
+/// Canonical arguments: made only by [`arguments`]. Shared, never
+/// changed: a clone (the event's copy, the confirmation's) is the same
+/// bytes, not another copy of a large call's arguments (Task 22 round 5).
 #[derive(Clone, PartialEq, Eq)]
-pub struct CanonArgs(Vec<u8>);
+pub struct CanonArgs(std::sync::Arc<Vec<u8>>);
 
 impl std::fmt::Debug for CanonArgs {
     // The arguments may carry what a person typed: never in Debug.
@@ -53,7 +55,7 @@ impl CanonArgs {
 
     /// Lowercase hex of the canonical bytes' SHA-256.
     pub fn sha256_hex(&self) -> String {
-        hex_lower(&Sha256::digest(&self.0))
+        hex_lower(&Sha256::digest(self.0.as_slice()))
     }
 }
 
@@ -106,7 +108,7 @@ pub(crate) fn hex_lower(b: &[u8]) -> String {
 pub fn arguments(raw: &[u8]) -> Result<CanonArgs, CanonError> {
     let t = strings::trim_space(raw);
     if t.is_empty() || t == b"null" {
-        return Ok(CanonArgs(b"{}".to_vec()));
+        return Ok(CanonArgs(std::sync::Arc::new(b"{}".to_vec())));
     }
     if t.first() != Some(&b'{') || std::str::from_utf8(t).is_err() {
         return Err(CanonError);
@@ -117,7 +119,7 @@ pub fn arguments(raw: &[u8]) -> Result<CanonArgs, CanonError> {
     if s.contains('\u{2028}') || s.contains('\u{2029}') {
         return Err(CanonError);
     }
-    Ok(CanonArgs(c))
+    Ok(CanonArgs(std::sync::Arc::new(c)))
 }
 
 fn check(b: &[u8]) -> Result<(), CanonError> {

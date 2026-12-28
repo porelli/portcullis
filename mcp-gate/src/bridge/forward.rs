@@ -179,7 +179,8 @@ fn raw_call(req: &Request) -> Option<RawCall> {
     let input_responses = params::input_responses(raw.unwrap_or_default()).ok()?;
     Some(RawCall {
         name: p.name,
-        arguments: p.arguments.bytes().to_vec(),
+        // Moved, not copied (round 5): `bytes()`'s value.
+        arguments: p.arguments.0.unwrap_or_default(),
         input_responses,
         request_state: p.request_state,
     })
@@ -363,7 +364,7 @@ impl Bridge {
         // upstream.
         let mut cp = None;
         if method == "tools/call" {
-            let Some(call) = call else {
+            let Some(mut call) = call else {
                 ev.decision = "deny:bad_arguments".to_string();
                 return Err(rpc_error(CODE_INVALID_PARAMS, "missing params"));
             };
@@ -392,6 +393,9 @@ impl Bridge {
                     &refusal("bad_arguments", &call.name, &r.label),
                 ));
             };
+            // From here on the canonical bytes are the arguments (round 5:
+            // the raw ones aren't kept while the call runs).
+            call.arguments = Vec::new();
             ev.args = Some(c.clone());
             let d = call_decision(&Policy::of(&r), &call.name, &c, None);
             if !d.allow {

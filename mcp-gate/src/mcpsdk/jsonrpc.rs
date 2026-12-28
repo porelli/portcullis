@@ -286,11 +286,13 @@ pub fn read_batch(data: &[u8]) -> Result<(Vec<Message>, bool), JsonRpcError> {
 }
 
 /// A raw value under `omitempty` (empty = omitted).
-struct Raw<'a>(&'a [u8]);
+/// A borrowed raw value, written as a `json.RawMessage` (Task 22 round
+/// 5: without copying it first).
+pub(crate) struct Raw<'a>(pub(crate) &'a [u8]);
 
 impl GoEncode for Raw<'_> {
     fn encode_go(&self, e: &mut Encoder) {
-        RawMessage(Some(self.0.to_vec())).encode_go(e);
+        e.raw_value(self.0);
     }
     fn is_empty_go(&self) -> bool {
         self.0.is_empty()

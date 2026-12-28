@@ -624,6 +624,24 @@ impl Body<'_> {
         self.ex.replaced = Some((b, 0));
     }
 
+    /// `io.ReadAll(http.MaxBytesReader(w, r.Body, max))` on a body
+    /// [`Body::set_body`] replaced and nothing has read yet, when it holds
+    /// at most `max` bytes: the same bytes (that read hits neither the
+    /// limit nor an error), handed over instead of copied; later reads
+    /// return `io.EOF` as after that read. None otherwise (the caller
+    /// reads as usual): no replaced body, one already read from, one past
+    /// `max`, or after the handler's panic.
+    pub fn take_replaced_within(&mut self, max: u64) -> Option<Zeroizing<Vec<u8>>> {
+        if self.ex.resp.panicked.is_some() {
+            return None;
+        }
+        let (b, off) = self.ex.replaced.as_mut()?;
+        if *off != 0 || u64::try_from(b.len()).ok().is_none_or(|n| n > max) {
+            return None;
+        }
+        Some(std::mem::take(b))
+    }
+
     /// The status a Go `statusWriter` wrapping this request's
     /// `http.ResponseWriter` records: the first `WriteHeader` code, or
     /// 200 at the first `Write` before any, else 0. Only calls made
