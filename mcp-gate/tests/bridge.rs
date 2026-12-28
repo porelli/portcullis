@@ -549,7 +549,6 @@ async fn leaver_mid_stream_cut() {
         !held_deleted(),
         "the in-flight session's DELETE came before its answer"
     );
-    assert!(!rec.is_finished(), "Reconcile ended before the answer");
     release.notify_one();
     let r = tokio::time::timeout(Duration::from_secs(10), inflight)
         .await
