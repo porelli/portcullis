@@ -1,12 +1,14 @@
 //! inflight.go: the memory caps in front of every body read (final review
 //! I3). `PerPersonInFlight` (6) POSTs per person at once across every
-//! resource (over it: 429), and a gate-wide budget: each POST holds
-//! `BodyFactor` (3) × its body (Content-Length, else the maximum until the
-//! body is read), at least 64 KiB, until it ends; no room within
-//! `BudgetWait` (2 s) = 503.
+//! resource (over it: 429), and a gate-wide budget: each POST holds a
+//! charge of its body (Content-Length, else the maximum until the body is
+//! read), at least 64 KiB, until it ends: Go's `BodyFactor` (3×) of its
+//! person's share and [`POOL_BODY_FACTOR`] (8×) of the pool; no room
+//! within `BudgetWait` (2 s) = 503.
 //!
 //! Task 17's I3 ruling (option c): the budget is ONE gate-wide [`Pool`] of
-//! [`POOL_BYTES`] (896 MiB) that the downstream bodies (3× each, here) and
+//! [`POOL_BYTES`] (896 MiB) that the downstream bodies (8× each since
+//! Task 22 round 5, here) and
 //! the decoded upstream results ([`RESULT_FACTOR`] = 28× each, the bridge's
 //! [`PoolLease`]s) share; Go's separate 512 MiB body budget is gone. A
 //! result lease never waits ([`PoolLease::grow`] takes the bytes at once or
@@ -53,8 +55,8 @@ pub const BODY_FACTOR: i64 = 3;
 /// share still takes [`BODY_FACTOR`]: the per-person rule is unchanged.
 pub const POOL_BODY_FACTOR: i64 = 8;
 /// The shared pool (I3): 896 MiB of weighted bytes. One maximal body
-/// charge (8 MiB × 3 = 24 MiB) and one maximal result charge (16 MiB × 28 =
-/// 448 MiB) fit together.
+/// (8 MiB × 8 = 64 MiB of the pool) and one maximal result charge (16 MiB
+/// × 28 = 448 MiB) fit together; 14 maximal bodies fill it.
 pub const POOL_BYTES: i64 = 896 << 20;
 /// What a decoded upstream result holds per raw byte (Task 16's probe b:
 /// 28.2× on a 4 MB page of numbers).
@@ -92,8 +94,9 @@ impl std::fmt::Display for InFlightRefusal {
     }
 }
 
-/// Go's `limits.Charge(n)`: what a body of n bytes holds (n × 3, Go's
-/// wrapping int64 product, at least 64 KiB).
+/// Go's `limits.Charge(n)`: what a body of n bytes holds of its person's
+/// share (n × 3, Go's wrapping int64 product, at least 64 KiB); the pool
+/// takes [`pool_charge`] of it.
 pub fn charge(n: i64) -> i64 {
     n.wrapping_mul(BODY_FACTOR).max(MIN_CHARGE)
 }

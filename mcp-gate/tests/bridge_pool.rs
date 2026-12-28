@@ -1715,7 +1715,20 @@ async fn upstream_after_person_leaves(ver: &str, close_socket: bool) -> Vec<Stri
         up.seen()
     );
     drop(sock);
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    let cancelled = || {
+        up.seen()
+            .iter()
+            .any(|s| s == "POST notifications/cancelled")
+    };
+    if close_socket {
+        // Nothing may come: watch for 4 s after the socket is gone (a
+        // load spike can only make a wrong cancel later, never invent one).
+        let _ = eventually(4, cancelled).await;
+    } else {
+        // Her client's 1.5 s deadline must reach the companion: wait for
+        // it (under load it took longer than a fixed 4 s once).
+        let _ = eventually(30, cancelled).await;
+    }
     up.seen()
 }
 

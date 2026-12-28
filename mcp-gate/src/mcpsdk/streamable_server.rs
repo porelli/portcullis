@@ -1020,7 +1020,10 @@ impl Handler {
         if !req.header.values(LAST_EVENT_ID_HEADER).is_empty() {
             return error("can't send Last-Event-ID for POST request", 400);
         }
-        let data = match read {
+        // Zeroed wherever it drops, a refusal's early return included, as
+        // the gate's own read of it was (it may be that buffer, handed
+        // over by `read_body`; round 5).
+        let data = zeroize::Zeroizing::new(match read {
             Some(d) => d,
             None => match read_body(body, self.inner.opts.max_body).await {
                 BodyRead::Ok(d) => d,
@@ -1029,16 +1032,14 @@ impl Handler {
                 }
                 BodyRead::Failed(_) => return error("failed to read body", 400),
             },
-        };
+        });
         let post = match self.check_post(req, &data, &header_version, conn, server) {
             Ok(p) => p,
             Err(r) => return r,
         };
         // Decoded: the body's bytes aren't needed while the call runs
-        // (round 5; Go's are garbage from here). Zeroed as the gate's
-        // own read of it was (it may be that buffer, handed over).
-        let mut data = data;
-        zeroize::Zeroize::zeroize(&mut data);
+        // (round 5; Go's are garbage from here), so they are zeroed and
+        // freed now.
         drop(data);
         let extra = Arc::new(RequestExtra {
             token_info: token,
