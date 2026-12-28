@@ -67,8 +67,9 @@ docker network inspect portcullis-mcp | jq -e '.[0].Internal == true and .[0].IP
 in_gate_net() { docker run --rm --network "container:$CID" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
                   --user 10005:10005 "$ALPINE" "$@"; }
 # keycloak / hub come from /etc/hosts (extra_hosts), pinned to their
-# portcullis-mcp addresses, which really are theirs.
-docker inspect -f '{{json .HostConfig.ExtraHosts}}' "$CID" | jq -e '. == ["keycloak:172.31.253.2", "hub:172.31.253.3"]' >/dev/null \
+# portcullis-mcp addresses, which really are theirs. Sorted first: compose
+# keeps extra_hosts in a map, so the engine gets them in either order.
+docker inspect -f '{{json .HostConfig.ExtraHosts}}' "$CID" | jq -e 'sort == ["hub:172.31.253.3", "keycloak:172.31.253.2"]' >/dev/null \
   || { echo "FAIL: the gate's extra_hosts: $(docker inspect -f '{{json .HostConfig.ExtraHosts}}' "$CID")"; exit 1; }
 in_gate_net cat /etc/hosts > /tmp/gate-hosts
 if ! grep -qE '^172\.31\.253\.2[[:space:]]+keycloak$' /tmp/gate-hosts || ! grep -qE '^172\.31\.253\.3[[:space:]]+hub$' /tmp/gate-hosts; then
