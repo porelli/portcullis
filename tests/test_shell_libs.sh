@@ -7225,7 +7225,7 @@ rm -rf "$RH/m"; mkdir -p "$RH/m/src/i" "$RH/m/dst/i"; echo a > "$RH/m/src/i/1.ta
 tar -cf "$RH/m/s.tar" -C "$RH/m/src" ./i; echo hub > "$RH/m/dst/i/2.tar.partial"
 APP_DST="$RH/m/dst" python3 -c "$_BACKUP_PY_APP_UNTAR" < "$RH/m/s.tar" 2>/dev/null; rc=$?
 expect_eq "restore untar: files 0600 whatever the archive's mode, the Hub's <name>.partial untouched, no temp left" \
-  "$rc:$(file_mode "$RH/m/dst/i/1.tar"):$(file_mode "$RH/m/dst/i/2.tar"):$(cat "$RH/m/dst/i/2.tar.partial"):$(ls -A "$RH/m/dst/i" | grep -c portcullis-restore || true)" "0:600:600:hub:0"
+  "$rc:$(file_mode "$RH/m/dst/i/1.tar"):$(file_mode "$RH/m/dst/i/2.tar"):$(cat "$RH/m/dst/i/2.tar.partial"):$(find "$RH/m/dst/i" -name '*.portcullis-restore' | wc -l | tr -d ' ')" "0:600:600:hub:0"
 printf '%s' "$_BACKUP_PY_APP_UNTAR" | sed 's#^                os.link(tmp, target)$#                raise PermissionError(1, "Operation not permitted")#' > "$RH/m/nolink.py"
 printf '%s' "$_BACKUP_PY_APP_UNTAR" | sed 's#^                shutil.copyfileobj(tf.extractfile(m), out)$#                raise OSError(28, "No space left on device")#' > "$RH/m/full.py"
 rm -rf "$RH/m/dst"; mkdir -p "$RH/m/dst"; APP_DST="$RH/m/dst" python3 "$RH/m/nolink.py" < "$RH/m/s.tar" 2>"$RH/m/err"; rc=$?
