@@ -65,6 +65,10 @@ takes are Go's race. With a listen on both sides and the same ids per
 target (in send order apart from the listen, the listen never before its
 session's first request), the listens are a multiset and the ids on
 those targets RPC_ID; everything else, counts included, stays exact.
+Parallel steps (round 5, parallel_view): the N concurrent requests' order
+and their racing ids are the race on both sides: the backend is a
+multiset with every request id RPC_ID, plus the ids sent per session.
+warnDropped (round 5, e10_view): PORTING class 11's quoting, Rust's side.
 """
 
 import base64
@@ -419,6 +423,26 @@ def listen_view(g, r):
     if sg is None or sr is None or sg[2] != sr[2]:
         return g, r
     return (dict(g, backend=sg[0], backend_listen=sg[1]), dict(r, backend=sr[0], backend_listen=sr[1]))
+
+
+def parallel_view(n):
+    """Round 5 (CI 52241503506: busy_parallel, mint_parallel): a parallel
+    step sends the same request N times at once, so on both sides which
+    of the racing requests reaches a companion first, and which JSON-RPC
+    id the gate's client gives each, is the race. Every request's id
+    becomes RPC_ID, the backend a multiset, and `backend_ids` the ids sent
+    per upstream session (sorted): bodies, headers, methods, counts and
+    the id set stay exact. Responses (a companion's own request's answer)
+    keep their ids (_rpc_id)."""
+    bs, ids = [], {}
+    for b in n.get("backend", []):
+        rid = _rpc_id(b)
+        if rid:
+            ids.setdefault(_session_of(b), []).append(rid[0])
+            b = dict(b, body=rid[1])
+        bs.append(b)
+    return dict(n, backend=sorted(bs, key=backend_key),
+                backend_ids={s: sorted(v) for s, v in sorted(ids.items())})
 
 
 E10_DROPPED = re.compile(r"^((?:<ts> )?mcp-gate: template warning: aggregate (?:tool|resource|prompt) names "
@@ -869,7 +893,10 @@ def classify(step, g, r, pins):
         return "coverage", "the scenario says Go refuses this step and Go allowed it (status %d, lines %s)" % (
             status_of(g), decisions(g))
     # Round 3: the background listen's race (listen_view) before both views.
-    g, r = listen_view(g, r)
+    if step.get("parallel"):
+        g, r = parallel_view(g), parallel_view(r)
+    else:
+        g, r = listen_view(g, r)
     # Round 5: the E10 warnDropped quoting (PORTING class 11), Rust's side.
     r = e10_view(r)
     # The backend requests as a flat multiset: what Rust sent more and the

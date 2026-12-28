@@ -508,6 +508,42 @@ class Units(unittest.TestCase):
         self.assertTrue(all(st.fanout for st in inits))
         self.assertFalse(any(st.fanout for st in agg if st.name.endswith("_initialized")))
 
+    def test_parallel_view(self):
+        """Round 5 (CI 52241503506: busy_parallel, mint_parallel): in a
+        parallel step the concurrent requests' order and which racing id
+        each takes are the race; the multiset of bodies (ids masked), the
+        ids sent and everything else stay exact."""
+        def rq(method, mid, extra=""):
+            return {"target": "gitea/gitea", "method": "POST", "path": "/mcp",
+                    "headers": [["Mcp-Method", method]],
+                    "body": '{"jsonrpc":"2.0","id":%d,"method":"%s","params":{%s}}' % (mid, method, extra)}
+        L = "subscriptions/listen"
+        hub = {"target": "hub", "method": "POST", "path": "/internal/credentials", "headers": [], "body": "{}"}
+        go = self.side(backend=[hub, rq("server/discover", 1), rq("tools/list", 2), rq(L, 3), rq("tools/list", 4),
+                                rq("tools/call", 5), rq("tools/list", 6), rq("tools/call", 7)])
+        # busy_parallel's Rust order: the listen and a list trade ids, a
+        # call goes out before a list.
+        rust = self.side(backend=[hub, rq("server/discover", 1), rq(L, 2), rq("tools/list", 3), rq("tools/list", 4),
+                                  rq("tools/call", 7), rq("tools/list", 6), rq("tools/call", 5)])
+        self.assertEqual(compare.classify({"parallel": 8, "fanout": True}, go, rust, {})[0], "equal")
+        self.assertNotEqual(compare.classify({"fanout": True}, go, rust, {})[0], "equal")
+        bad = {
+            "an extra request": rust["backend"] + [rq("tools/list", 8)],
+            "an id outside the set": rust["backend"][:-1] + [rq("tools/call", 9)],
+            "a changed body": rust["backend"][:-1] + [rq("tools/call", 5, extra='"x":1')],
+            "a missing request": rust["backend"][:-1],
+            "another method": rust["backend"][:-1] + [rq("tools/list", 5)],
+        }
+        for why, b in bad.items():
+            out = compare.classify({"parallel": 8, "fanout": True}, go, dict(rust, backend=b), {})[0]
+            self.assertNotEqual(out, "equal", why)
+        # A companion's own request's answer keeps its id.
+        resp = {"target": "gitea/gitea", "method": "POST", "path": "/mcp", "headers": [],
+                "body": '{"jsonrpc":"2.0","id":%d,"result":{}}'}
+        g2 = dict(go, backend=go["backend"] + [dict(resp, body=resp["body"] % 1)])
+        r2 = dict(rust, backend=rust["backend"] + [dict(resp, body=resp["body"] % 2)])
+        self.assertEqual(compare.classify({"parallel": 8, "fanout": True}, g2, r2, {})[0], "allow-side")
+
     def test_e10_dropped_names(self):
         """Round 5 (CI 52241503506; PORTING class 11, E10): Rust quotes a
         dropped name outside the tool alphabet in warnDropped's line, Go

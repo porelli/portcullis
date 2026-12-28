@@ -439,6 +439,7 @@ def compare_scenario(sc, recs, pins):
             rn["streamed"] = not r.get("late")
         spec = {"pin": st.pin if st is not None else None,
                 "expect": getattr(st, "expect", None), "fanout": getattr(st, "fanout", False),
+                "parallel": getattr(st, "parallel", 0),
                 "input": g.get("input") if isinstance(g.get("input"), bytes) else None}
         if name == "<startup>" and sc.pin and sc.pin.get("input_env"):
             # A start-up pin's input: the env value both gates were given.
