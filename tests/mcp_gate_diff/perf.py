@@ -31,7 +31,11 @@ Rows (each side, Go then Rust):
 Floor (spec): Rust's peak RSS <= Go's in every row and < 800 MiB in the
 budget row; CPU per request <= 2x Go's (p99 too); first SSE event <= Go's
 + 5 ms. Every answer's status (and the events) must be Go's, and a row
-that failed on either side is a miss too. Both sides get compose's env
+that failed on either side is a miss too. Each row also has its expected
+outcome on both sides (expected(): verify all 200, large 200 with 101
+events, the aggregate 200 with every clone tool, people every init and
+GET 200), so a row measuring refusals can't pass; the rows run with the
+rates raised (perf_limits) and payloads that fit the fixed size limits. Both sides get compose's env
 (GOMEMLIMIT=900MiB). A miss is reported (exit 1), never tuned around.
 
   perf.py --go IMG --rust IMG --report FILE
@@ -61,6 +65,20 @@ from scenarios import V2026, Scenario, get, meta2026, post, rpc  # noqa: E402
 G = "gitea.example.com"
 GITEA = "gitea/gitea"
 FLOOR_RSS_BUDGET = 800 << 20
+# Round 2 I2: the large rows must be allowed, so they fit the fixed
+# limits (max_request_bytes 8 MiB, max_result_bytes 16 MiB) with room for
+# the JSON-RPC envelope around them.
+BLOB = (8 << 20) - 4096
+RESULT = (16 << 20) - 4096
+# The rows measure allowed requests: the per-person and per-resource rates
+# (the contract vector's 120 rpm, burst 30) would refuse most of them.
+PERF_RATE = 100000
+
+
+def perf_limits(g):
+    g["limits"].update(resource_rpm=PERF_RATE, resource_burst=PERF_RATE, person_rpm=PERF_RATE,
+                       tool_calls_rpm=PERF_RATE)
+    return g
 
 
 class Ctx:
@@ -207,9 +225,9 @@ def row_verify(token):
 def row_large(s, fakes):
     comp = fakes.companions[GITEA]
     out = {}
-    a = s.req(call("alice_gitea", {"blob": "x" * (8 << 20)}), timeout=120)
+    a = s.req(call("alice_gitea", {"blob": "x" * BLOB}), timeout=120)
     out["body_8mib"] = {"status": a.status_line, "peak": mem(s.cg, "memory.peak")}
-    comp.script["behaviour"] = {"list_issues": {"kind": "big", "bytes": 16 << 20}}
+    comp.script["behaviour"] = {"list_issues": {"kind": "big", "bytes": RESULT}}
     a = s.req(call("alice_gitea", mid=2), timeout=120)
     out["result_16mib"] = {"status": a.status_line, "peak": mem(s.cg, "memory.peak")}
     comp.script["sse"] = True
@@ -225,13 +243,13 @@ def row_large(s, fakes):
         comp.release(k + 1)
     a = clients.request(s.gate.addr, call("alice_gitea", mid=4), timeout=120, on_event=on_event,
                         idle_after=run.answered)
-    out["sse_100x64k"] = {"events": len(a.events), "peak": mem(s.cg, "memory.peak"),
+    out["sse_100x64k"] = {"status": a.status_line, "events": len(a.events), "peak": mem(s.cg, "memory.peak"),
                           "first_event_ms": None if a.t_first_event is None else round(a.t_first_event * 1000, 2)}
     return out
 
 
 def row_budget(s, _):
-    big = {"blob": "x" * (8 << 20)}
+    big = {"blob": "x" * BLOB}
     first_503 = []
     t0 = time.monotonic()
 
@@ -290,7 +308,8 @@ def agg_gate(g):
     return g
 
 
-AGG_SCENARIO = Scenario("perf_aggregate", "perf", [], gate=agg_gate, needs_companions=True, companions={
+AGG_SCENARIO = Scenario("perf_aggregate", "perf", [], gate=lambda g: agg_gate(perf_limits(g)),
+                        needs_companions=True, companions={
     n: {"tools": [{"name": "t%04d" % k, "inputSchema": {"type": "object"}} for k in range(AGG_TOOLS)]}
     for n in agg_names()})
 
@@ -299,11 +318,14 @@ def agg_list():
     return post(A, rpc("tools/list", meta2026()), token="alice_mcp", version=V2026)(Ctx())
 
 
-def tool_count(a):
+def tool_names(a):
     try:
-        return len(json.loads(a.body)["result"]["tools"])
+        return [t["name"] for t in json.loads(a.body)["result"]["tools"]]
     except (ValueError, KeyError, TypeError):
         return None
+
+
+CLONE_TOOLS = {"p%02d__t%04d" % (i, k) for i in range(AGG_N) for k in range(AGG_TOOLS)}
 
 
 def row_aggregate(s, _):
@@ -315,8 +337,14 @@ def row_aggregate(s, _):
     c0 = cpu_usec(s.cg)
     t0 = time.monotonic()
     a = s.req(raw, timeout=120)
-    first = {"status": "%s tools=%s" % (status_key(a), tool_count(a)), "cpu_us": cpu_usec(s.cg) - c0,
-             "ms": round((time.monotonic() - t0) * 1000, 1), "peak": mem(s.cg, "memory.peak")}
+    cpu, ms = cpu_usec(s.cg) - c0, round((time.monotonic() - t0) * 1000, 1)
+    names = tool_names(a)
+    # Every clone's 1000 tools exactly once, and the fixture companions'
+    # on top (expected(): 200 tools=20000 + those).
+    first = {"status": "%s tools=%s" % (status_key(a), None if names is None else len(names)), "cpu_us": cpu,
+             "ms": ms, "peak": mem(s.cg, "memory.peak"),
+             "clone_tools": None if names is None else len(CLONE_TOOLS & set(names)),
+             "fixture_tools": None if names is None else len([n for n in names if n not in CLONE_TOOLS])}
     out = {"first": first, "cached": cpu_per_request(s, raw, n=50)}
     out["peak"] = mem(s.cg, "memory.peak")
     return out
@@ -329,6 +357,7 @@ GF = "grafana.example.com"
 
 
 def people_gate(g):
+    perf_limits(g)
     for name in ("gitea", "grafana"):
         r = fixtures.resource(g, name)
         r["population"] = sorted(set(r["population"]) | set(fixtures.PERF_PEOPLE))
@@ -484,6 +513,56 @@ ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("a
         ("verify_es256", row_verify("alice_gitea_es256")), ("large", row_large), ("budget", row_budget),
         ("aggregate_20x1000", row_aggregate), ("people_200x16", row_people)]
 ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO}
+DEFAULT_SCENARIO = Scenario("perf", "perf", [], gate=perf_limits, needs_companions=True)
+PEOPLE_N = len(fixtures.PERF_PEOPLE) * 2 * PEOPLE_SESSIONS  # 200 x 2 companions x 16 = 6400
+SSE_100_EVENTS = 101  # the 100 progress events and the result's
+
+
+def _code(status_line):
+    parts = (status_line or "").split(" ")
+    return parts[1] if len(parts) > 1 else None
+
+
+def _total_tools(a_status):
+    """The n of first.status "<code> tools=<n>"."""
+    try:
+        return int(a_status.split("tools=")[1])
+    except (IndexError, ValueError, AttributeError):
+        return None
+
+
+def expected(name, v):
+    """Round 2 I2: each row's own expected outcome, on each side; a row
+    that measured refusals would compare equal and prove nothing."""
+    miss = []
+    where = lambda k: "%s.%s" % (name, k)  # noqa: E731
+
+    def want(k, got, exp):
+        if got != exp:
+            miss.append("%s: expected %s, got %s" % (where(k), json.dumps(exp), json.dumps(got)))
+    if name.startswith("verify_"):
+        want("codes", v.get("codes"), {"200": 200})
+        for c in ("c16", "c64"):
+            want(c + ".codes", (v.get(c) or {}).get("codes"), {"200": 640})
+    elif name == "large":
+        for k in ("body_8mib", "result_16mib", "sse_16mib", "sse_100x64k"):
+            want(k + ".status", _code((v.get(k) or {}).get("status")), "200")
+        want("sse_100x64k.events", (v.get("sse_100x64k") or {}).get("events"), SSE_100_EVENTS)
+    elif name == "aggregate_20x1000":
+        first = v.get("first") or {}
+        st = first.get("status") or ""
+        want("first.status", st.split(" ")[0], "200")
+        want("first.clone_tools", first.get("clone_tools"), AGG_N * AGG_TOOLS)
+        total, fx = _total_tools(st), first.get("fixture_tools")
+        if not isinstance(fx, int) or fx <= 0 or total != AGG_N * AGG_TOOLS + fx:
+            miss.append("%s: expected 200 tools=%d + the fixture companions' (%s), got %s"
+                        % (where("first.status"), AGG_N * AGG_TOOLS, fx, json.dumps(st)))
+        want("cached.codes", (v.get("cached") or {}).get("codes"), {"200": 50})
+    elif name == "people_200x16":
+        want("init.codes", (v.get("init") or {}).get("codes"), {"200": PEOPLE_N})
+        want("get.codes", (v.get("get") or {}).get("codes"), {"200": PEOPLE_N})
+        want("list.codes", (v.get("list") or {}).get("codes"), {"200": PEOPLE_N // PEOPLE_SESSIONS})
+    return miss
 
 
 def add_agg_companions(net, fakes):
@@ -503,6 +582,8 @@ def floors(name, g, r):
             miss.append("%s: the %s side didn't run (%s)" % (name, side, (v or {}).get("error", "no result")))
     if miss:
         return miss
+    for side, v in (("go", g), ("rust", r)):
+        miss += ["%s (%s)" % (m, side) for m in expected(name, v)]
 
     def walk(gv, rv, path):
         key = path[-1] if path else ""
@@ -544,7 +625,7 @@ def main(argv=None):
                        [a for a, _ in run.COMPANIONS.values()] + [agg_alias(n) for n in agg_names()])
     fakes = run.Fakes(net)
     add_agg_companions(net, fakes)
-    default_sc = Scenario("perf", "perf", [], needs_companions=True)
+    default_sc = DEFAULT_SCENARIO
     report = {"rows": {}, "misses": [], "not_measured": []}
     base = Path(tempfile.mkdtemp(prefix="mcp-gate-perf-"))
     try:

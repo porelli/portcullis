@@ -276,6 +276,43 @@ class FakeGates(unittest.TestCase):
         self.assertEqual(len(perf.floors("cheap", {"a": {"p99_us": 1}}, {"b": 1})), 1)
         self.assertIn("GOMEMLIMIT", perf.COMPOSE_ENV)
 
+    def test_perf_expected(self):
+        """Round 2 I2: each row's expected outcome, a miss on either side
+        when it isn't met — even when Go and Rust agree on the refusal."""
+        import perf
+        ok = "HTTP/1.1 200 OK"
+        verify = {"codes": {"200": 200}, "c16": {"codes": {"200": 640}}, "c64": {"codes": {"200": 640}}}
+        self.assertEqual(perf.expected("verify_rs256", verify), [])
+        both429 = dict(verify, codes={"200": 30, "429": 170})
+        self.assertEqual(len(perf.floors("verify_rs256", both429, both429)), 2)  # one per side
+        large = {"body_8mib": {"status": ok}, "result_16mib": {"status": ok}, "sse_16mib": {"status": ok},
+                 "sse_100x64k": {"status": ok, "events": 101}}
+        self.assertEqual(perf.expected("large", large), [])
+        self.assertEqual(len(perf.expected("large", dict(large, body_8mib={"status": "HTTP/1.1 413 x"}))), 1)
+        self.assertEqual(len(perf.expected("large", dict(large, sse_100x64k={"status": ok, "events": 7}))), 1)
+        n = perf.AGG_N * perf.AGG_TOOLS
+        agg = {"first": {"status": "200 tools=%d" % (n + 12), "clone_tools": n, "fixture_tools": 12},
+               "cached": {"codes": {"200": 50}}}
+        self.assertEqual(perf.expected("aggregate_20x1000", agg), [])
+        short = {"first": {"status": "200 tools=%d" % (n - 1 + 12), "clone_tools": n - 1, "fixture_tools": 12},
+                 "cached": {"codes": {"200": 50}}}
+        self.assertEqual(len(perf.expected("aggregate_20x1000", short)), 2)
+        none = {"first": {"status": "200 tools=%d" % n, "clone_tools": n, "fixture_tools": 0},
+                "cached": {"codes": {"200": 50}}}
+        self.assertEqual(len(perf.expected("aggregate_20x1000", none)), 1)
+        self.assertEqual(perf.PEOPLE_N, 6400)
+        people = {"init": {"codes": {"200": 6400}}, "get": {"codes": {"200": 6400}}, "list": {"codes": {"200": 400}}}
+        self.assertEqual(perf.expected("people_200x16", people), [])
+        self.assertEqual(len(perf.expected("people_200x16", dict(people, get={"codes": {"200": 6399, "429": 1}}))), 1)
+        # The rows run with the rates raised and payloads inside the fixed
+        # size limits.
+        g = perf.DEFAULT_SCENARIO.gate_doc()
+        self.assertEqual(g["limits"]["resource_burst"], perf.PERF_RATE)
+        self.assertEqual(perf.AGG_SCENARIO.gate_doc()["limits"]["person_rpm"], perf.PERF_RATE)
+        self.assertEqual(perf.PEOPLE_SCENARIO.gate_doc()["limits"]["resource_rpm"], perf.PERF_RATE)
+        self.assertLess(perf.BLOB, g["limits"]["max_request_bytes"])
+        self.assertLess(perf.RESULT, g["limits"]["max_result_bytes"])
+
     @unittest.skipUnless(os.environ.get("MCP_GATE_DIFF_SELFTEST_ALL"), "every scenario on the fake gates: minutes")
     def test_every_scenario_runs(self):
         """Every serve scenario (g28's sudo aside) runs on two equal fake
