@@ -90,13 +90,18 @@ def save(path, *layer_files):
         t.addfile(ti, io.BytesIO(m))
 
 
-def run(tmp, *layer_files):
+def run(tmp, *layer_files, extra=("/data",)):
     p = pathlib.Path(tmp) / "image.tar"
     save(p, *layer_files)
     return subprocess.run(
-        [sys.executable, "-I", str(CHECK), str(p), "/" + BIN, "10003:10003", "/data"],
+        [sys.executable, "-I", str(CHECK), str(p), "/" + BIN, "10003:10003", *extra],
         capture_output=True, text=True,
     )
+
+
+def setgid_data_files():
+    """wg's shape: /data 10006:10001 2750 (setgid)."""
+    return replace(good_files(), "data", mode=0o2750, uid=10006, gid=10001)
 
 
 def replace(files, name, **kw):
@@ -104,9 +109,9 @@ def replace(files, name, **kw):
 
 
 class ImageFiles(unittest.TestCase):
-    def check_fails(self, want, *layer_files):
+    def check_fails(self, want, *layer_files, extra=("/data",)):
         with tempfile.TemporaryDirectory() as tmp:
-            r = run(tmp, *layer_files)
+            r = run(tmp, *layer_files, extra=extra)
         self.assertNotEqual(r.returncode, 0, f"passed: {r.stdout}")
         self.assertIn(want, r.stderr)
 
@@ -145,6 +150,45 @@ class ImageFiles(unittest.TestCase):
 
     def test_setgid_dir(self):
         self.check_fails("setuid", replace(good_files(), "data", mode=0o2750))
+
+    # A setgid /data passes only when the call names its mode (`/data=2750`).
+    def test_good_setgid_data_with_expected_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run(tmp, setgid_data_files(), extra=("/data=2750",))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_setgid_data_in_upper_layer_with_expected_mode(self):
+        files = setgid_data_files()
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run(tmp, files[:-1], files[-1:], extra=("/data=2750",))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_setgid_data_without_expected_mode(self):
+        self.check_fails("setuid", setgid_data_files())
+
+    def test_expected_mode_but_not_setgid(self):
+        self.check_fails("want a directory of 2750", good_files(), extra=("/data=2750",))
+
+    def test_expected_mode_other_bits(self):
+        self.check_fails("want a directory of 2750", replace(setgid_data_files(), "data", mode=0o2770),
+                         extra=("/data=2750",))
+
+    def test_expected_mode_setuid_too(self):
+        self.check_fails("setuid", replace(setgid_data_files(), "data", mode=0o6750), extra=("/data=2750",))
+
+    def test_expected_mode_on_a_file(self):
+        files = [f for f in setgid_data_files() if f["name"] != "data/"]
+        files.append(entry("data", b"x", mode=0o2750, uid=10006, gid=10001))
+        self.check_fails("setuid", files, extra=("/data=2750",))
+
+    def test_expected_mode_other_setgid_still_fails(self):
+        self.check_fails("setuid", replace(setgid_data_files(), BIN, mode=0o2755), extra=("/data=2750",))
+        self.check_fails("setuid", replace(setgid_data_files(), "usr/local", mode=0o2755),
+                         extra=("/data=2750",))
+
+    def test_expected_mode_only_2750(self):
+        self.check_fails("only expected mode is 2750", replace(setgid_data_files(), "data", mode=0o2755),
+                         extra=("/data=2755",))
 
     def test_binary_not_root(self):
         self.check_fails("owned by", replace(good_files(), BIN, uid=10003, gid=10003))

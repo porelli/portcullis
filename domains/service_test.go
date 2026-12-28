@@ -36,6 +36,7 @@ import (
 	"github.com/letsencrypt/pebble/v2/va"
 	"github.com/letsencrypt/pebble/v2/wfe"
 	"github.com/libdns/libdns"
+	"github.com/miekg/dns"
 
 	"github.com/portcullis/domains/internal/dnsplan"
 	"github.com/portcullis/domains/internal/dnssec"
@@ -1732,13 +1733,152 @@ func TestDNSSECEndpointSigns(t *testing.T) {
 	if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); !pl.DNSSEC.ProviderCanSign || len(pl.DNSSEC.Steps) == 0 {
 		t.Fatalf("dnssec %+v", pl.DNSSEC)
 	}
-	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
+	// team-sg's zone is example.org: the request must name it.
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"Example.org."}`, true); code != 202 {
 		t.Fatalf("= %d %s", code, body)
 	}
 	e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
 	time.Sleep(200 * time.Millisecond)
 	if n := enabled.Load(); n != 1 {
 		t.Fatalf("EnableDNSSEC called %d times", n)
+	}
+}
+
+// signerEnv enrolls name with a recording signer and waits for it to be
+// ready (the zone stays unsigned: the signer only counts).
+func signerEnv(t *testing.T, name string, mod func(e *testEnv)) (*testEnv, *atomic.Int32) {
+	t.Helper()
+	// Registered before the service starts: cleanups run last-first, so
+	// the service has stopped before the entry is removed (race-free).
+	// The build is looked up at call time: newEnv registers this test's
+	// fake (before its service starts).
+	enabled := new(atomic.Int32)
+	providers["fake-signer"] = providerSpec{required: []string{"api_token"},
+		build:  func(c map[string]string) (dnsProvider, error) { return providers["fake"].build(c) },
+		dnssec: func(map[string]string) (dnssec.StatusReader, error) { return recordingSigner{enabled}, nil }}
+	t.Cleanup(func() { delete(providers, "fake-signer") })
+	e := newEnv(t, false)
+	if mod != nil {
+		mod(e)
+	}
+	e.do("PUT", "/domains/"+name, `{"provider":"fake-signer","credentials":{"api_token":"`+goodToken+`"}}`, true)
+	e.waitState(name, StateReady, 60*time.Second)
+	return e, enabled
+}
+
+// A subdomain's signing request turns on the parent zone (example.org):
+// refused without confirm_zone_signing or with another zone (409
+// zone_signing_needs_confirm naming the zone; nothing requested), the
+// plan says would_sign_zone, and the right zone is accepted.
+func TestDNSSECParentZoneNeedsConfirm(t *testing.T) {
+	const name = "team-pz.example.org"
+	e, enabled := signerEnv(t, name, nil)
+	if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); pl.DNSSEC.WouldSignZone != "example.org" || pl.DNSSEC.State != dnssec.Unsigned {
+		t.Fatalf("plan dnssec %+v", pl.DNSSEC)
+	}
+	for _, b := range []string{`{"enable":true}`, `{"enable":true,"confirm_zone_signing":""}`,
+		`{"enable":true,"confirm_zone_signing":"team-pz.example.org"}`, `{"enable":true,"confirm_zone_signing":"other.example"}`} {
+		code, body := e.do("POST", "/domains/"+name+"/dnssec", b, true)
+		var got struct {
+			Error     string `json:"error"`
+			ErrorKind string `json:"error_kind"`
+			Zone      string `json:"zone"`
+		}
+		_ = json.Unmarshal([]byte(body), &got)
+		if code != 409 || got.ErrorKind != "zone_signing_needs_confirm" || got.Zone != "example.org" || !strings.Contains(got.Error, "example.org") {
+			t.Fatalf("%s = %d %s", b, code, body)
+		}
+		if d := e.domain(name); d.SignRequested || d.SignZone != "" {
+			t.Fatalf("%s: requested anyway: %+v", b, d)
+		}
+	}
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"example.org"}`, true); code != 202 {
+		t.Fatalf("confirmed = %d %s", code, body)
+	}
+	e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
+}
+
+// No confirmation when the zone is the domain itself, or when the parent
+// zone is signed already (nothing turns on there).
+func TestDNSSECNoConfirmOwnOrSignedZone(t *testing.T) {
+	t.Run("own zone", func(t *testing.T) {
+		const name = "team-oz.example.org"
+		e, enabled := signerEnv(t, name, func(e *testEnv) { e.zone.SetSOA(name) })
+		if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); pl.DNSSEC.Zone != name || pl.DNSSEC.WouldSignZone != "" {
+			t.Fatalf("plan dnssec %+v", pl.DNSSEC)
+		}
+		if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
+			t.Fatalf("= %d %s", code, body)
+		}
+		e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && e.idle(name) })
+	})
+	t.Run("parent signed", func(t *testing.T) {
+		const name = "team-ps.example.org"
+		e, enabled := signerEnv(t, name, func(e *testEnv) {
+			if _, err := e.zone.Sign("example.org"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if pl := e.planOf("/domains/" + name + "/dns?refresh=1"); pl.DNSSEC.State == dnssec.Unsigned || pl.DNSSEC.WouldSignZone != "" {
+			t.Fatalf("plan dnssec %+v", pl.DNSSEC)
+		}
+		if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
+			t.Fatalf("= %d %s", code, body)
+		}
+		// The records step judges the unconfirmed parent zone again: still signed, so it signs.
+		e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
+	})
+}
+
+// A parent zone with a DS but no DNSKEY (bogus, yet not signed) needs the
+// confirmation like an unsigned one.
+func TestDNSSECParentDSWithoutKeysNeedsConfirm(t *testing.T) {
+	const name = "team-dk.example.org"
+	e, _ := signerEnv(t, name, func(e *testEnv) {
+		e.zone.PublishDS("example.org", &dns.DS{KeyTag: 1, Algorithm: dns.ECDSAP256SHA256, DigestType: dns.SHA256, Digest: strings.Repeat("ab", 32)})
+	})
+	code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true)
+	if code != 409 || !strings.Contains(body, "zone_signing_needs_confirm") {
+		t.Fatalf("= %d %s", code, body)
+	}
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"example.org"}`, true); code != 202 {
+		t.Fatalf("confirmed = %d %s", code, body)
+	}
+}
+
+// The records step signs only the zone the request judged: a zone found
+// differently since, a stored request naming no zone, or an unconfirmed
+// parent zone that needs the confirmation now drops the request (no
+// EnableDNSSEC, no retry loop).
+func TestDNSSECZoneMovedDropsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, zone string
+		confirmed  bool
+		want       string
+	}{
+		{"team-zm.example.org", "elsewhere.example", true, "not elsewhere.example as requested"},
+		{"team-zn.example.org", "", false, "names no zone"},
+		{"team-zu.example.org", "example.org", false, "needs its confirmation"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			name := tc.name
+			e, enabled := signerEnv(t, name, nil)
+			e.svc.mu.Lock()
+			d := e.svc.doc.Domains[name]
+			d.SignRequested, d.SignZone, d.SignConfirmed, d.NextAttempt = true, tc.zone, tc.confirmed, time.Time{}
+			e.svc.mu.Unlock()
+			e.svc.Kick()
+			e.waitFor("request dropped", 30*time.Second, func() bool {
+				d := e.domain(name)
+				return !d.SignRequested && d.SignZone == "" && d.State == StateError
+			})
+			if n := enabled.Load(); n != 0 {
+				t.Fatalf("EnableDNSSEC called %d times", n)
+			}
+			if d := e.domain(name); !strings.Contains(d.LastError, tc.want) {
+				t.Fatalf("last_error %q", d.LastError)
+			}
+		})
 	}
 }
 

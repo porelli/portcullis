@@ -1,0 +1,4 @@
+CONNECT 10.214.0.10:7000 HTTP/1.1
+Host: 10.214.0.10:7000
+Proxy-Authorization: Bearer tok-a
+

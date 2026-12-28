@@ -2568,6 +2568,42 @@ expect_eq "the lost-devices note is the last call of the docker and the kubernet
 expect_eq "restore: each app project downed once, never the core project by -p" \
   "$(grep -c '^compose -p ' "$STUB_DIR/calls")" "2"
 expect_ok "restore: no app down removes volumes" sh -c "! grep -q '^compose -p .* -v' '$STUB_DIR/calls'"
+# The live ACME flip settle point (dns.sh) survives the whole docker
+# restore: secrets/ is emptied for the throwaway Vault before
+# _restore_secrets runs, so it has to be saved before that (fail closed:
+# a lost one would let the next flip settle before the old pin's TTL).
+rs_setup
+mkdir -p "$WORK/rs-root/secrets/domains/relax" "$WORK/rs-backup/secrets/domains"
+printf 'RELAX_WRITTEN_AT=1900000000\nRELAX_OLD_TTL=3600\nRELAX_NOT_BEFORE=1900003660\n' > "$WORK/rs-root/secrets/domains/relax/acme-relax.env"
+echo restored > "$WORK/rs-backup/secrets/domains/api-secret"
+(
+  export PORTCULLIS_ROOT="$WORK/rs-root" BACKUP_ROOT="$WORK/rs-root/backups"
+  _backup_check_layout() { :; }; _backup_check_manifest() { :; }; network_check() { :; }
+  stack_prepare() { :; }; env_reload() { :; }; secrets_fix_perms() { :; }
+  _backup_load_cfg() {
+    _BACKUP_CFG='{"name":"portcullis","volumes":{"hub_secrets":{"name":"portcullis_hub_secrets"},"postgres_data":{"name":"portcullis_postgres_data"},"vault_data":{"name":"portcullis_vault_data"}}}'
+  }
+  _restore_pg() { :; }
+  _restore_vault() { _restore_secrets "$1"; exit 3; }
+  backup_restore "$WORK/rs-backup" true false
+) >"$WORK/rs-out" 2>&1; rc=$?
+expect_eq "docker restore: the live acme-relax.env survives emptying secrets/ (rc 3 = stopped after _restore_secrets)" \
+  "$rc:$(cat "$WORK/rs-root/secrets/domains/relax/acme-relax.env" 2>/dev/null | paste -sd' ' -):$(cat "$WORK/rs-root/secrets/domains/api-secret" 2>/dev/null)" \
+  "3:RELAX_WRITTEN_AT=1900000000 RELAX_OLD_TTL=3600 RELAX_NOT_BEFORE=1900003660:restored"
+# A restore that fails after emptying secrets/ (here at the first logical
+# restore) still leaves it in place: a rerun keeps it again.
+rs_setup
+mkdir -p "$WORK/rs-root/secrets/domains/relax"
+printf 'RELAX_NOT_BEFORE=1900003660\n' > "$WORK/rs-root/secrets/domains/relax/acme-relax.env"
+rs_restore; rc=$?
+expect_eq "docker restore failing after secrets/ is emptied: the live acme-relax.env is still there" \
+  "$rc:$(cat "$WORK/rs-root/secrets/domains/relax/acme-relax.env" 2>/dev/null)" "3:RELAX_NOT_BEFORE=1900003660"
+# Putting it back fails: an empty file stays (no usable point = the
+# flip waits 24 h, dns.sh), never no file (= no pending flip).
+rm -rf "$WORK/rsec2-root" "$WORK/rsec2-backup"; mkdir -p "$WORK/rsec2-root/secrets" "$WORK/rsec2-backup/secrets/domains"
+(PORTCULLIS_ROOT="$WORK/rsec2-root"; _RESTORE_RELAX_KEEP="$WORK/rsec2-missing"; _restore_relax_put) >/dev/null 2>&1
+expect_eq "restore: a settle point that can't be put back leaves an empty one (reads as lost: 24 h), not none" \
+  "$([ -f "$WORK/rsec2-root/secrets/domains/relax/acme-relax.env" ] && echo file):$(wc -c < "$WORK/rsec2-root/secrets/domains/relax/acme-relax.env" 2>/dev/null | tr -d ' '):$(PORTCULLIS_ROOT="$WORK/rsec2-root"; _dns_relax_point)" "file:0:"
 
 # Test a failing dc stop hub (N2)
 cat > "$WORK/bin/docker" <<'STUB'

@@ -150,7 +150,7 @@ services:
   # Read-only Docker API for Traefik's docker provider: containers,
   # networks, events, version (+ /_ping). No writes (POST=0).
   socket-proxy-traefik:
-    image: ghcr.io/linuxserver/socket-proxy:3.4.10@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
+    image: ghcr.io/linuxserver/socket-proxy:3.4.11@sha256:82cd81286ce9b7378d33ed21163fab119dbd36682d165a9e6eff4355ab5fde59
     <<: *hardening
     # HAProxy runs as root (the socket is root:docker) and chroots to "/".
     cap_add: [SYS_CHROOT]
@@ -191,7 +191,7 @@ services:
   # /containers/{id}/archive) is allowed (ALLOW_ARCHIVE): the Hub's instance
   # backups / restores copy volume data through never-started helpers.
   socket-proxy-hub:
-    image: ghcr.io/linuxserver/socket-proxy:3.4.10@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
+    image: ghcr.io/linuxserver/socket-proxy:3.4.11@sha256:82cd81286ce9b7378d33ed21163fab119dbd36682d165a9e6eff4355ab5fde59
     <<: *hardening
     cap_add: [SYS_CHROOT]
     read_only: true
@@ -432,7 +432,7 @@ services:
     restart: unless-stopped
 
   vault:
-    image: docker.io/hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    image: docker.io/hashicorp/vault:2.2.3@sha256:df86384e9c87a4b5fdabfd7440a2f00ca5689cbc78742278d53900dec781bf0f
     <<: *hardening
     # The image's vault user (uid 100, gid 1000). secrets/vault-unseal is
     # group 1000, mode 0750/0640 (./portcullis vault init|up).
@@ -1424,7 +1424,7 @@ services:
       traefik.enable: "true"
       traefik.docker.network: portcullis
       # One-time invite links (enroll/src/invite/): public, no forward-auth
-      # (the user has no passkey yet). The only router on enroll.<domain>
+      # (the user has no passkey yet). The only routers on enroll.<domain>
       # (contract §5 "Core routers"): any other path there gets Traefik's
       # 404. Only /invite/* reaches enroll this way; the token / JWKS
       # (:8445) and invite API (:8444) ports are not routed by Traefik
@@ -1435,6 +1435,19 @@ services:
       traefik.http.routers.enroll-invite.priority: "110"
       traefik.http.routers.enroll-invite.middlewares: rate-limit-auth@file,client-headers@file,security-headers@file
       traefik.http.routers.enroll-invite.service: enroll
+      # The invite pages' static files (enroll/src/assets.rs ASSETS, exactly
+      # those five paths, never a prefix: any other /invite/ path stays on
+      # enroll-invite): the general rate limit, like keycloak-resources. Under
+      # rate-limit-auth (10/s burst 20) a page is up to 6 requests, so a few
+      # reloads in a second got 429s on the CSS and fonts (an unstyled page).
+      # The same middlewares as enroll-invite otherwise; above its priority.
+      # k8s_parity.py checks the list against ASSETS and the chart.
+      traefik.http.routers.enroll-invite-assets.rule: Host(`enroll.${PORTCULLIS_DOMAIN:-portcullis.local}`) && (Path(`/invite/_assets/portcullis-tokens.css`) || Path(`/invite/_assets/portcullis-base.css`) || Path(`/invite/_assets/fonts/portcullis-fonts.css`) || Path(`/invite/_assets/fonts/inter-latin-wght-normal.woff2`) || Path(`/invite/_assets/fonts/jetbrains-mono-latin-wght-normal.woff2`))
+      traefik.http.routers.enroll-invite-assets.entrypoints: ${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}
+      traefik.http.routers.enroll-invite-assets.tls.options: default
+      traefik.http.routers.enroll-invite-assets.priority: "120"
+      traefik.http.routers.enroll-invite-assets.middlewares: rate-limit@file,client-headers@file,security-headers@file
+      traefik.http.routers.enroll-invite-assets.service: enroll
       traefik.http.services.enroll.loadbalancer.server.port: "8443"
     volumes:
       - ./secrets/enroll:/run/secrets/portcullis-enroll:ro
@@ -1657,8 +1670,9 @@ services:
   # files and the Vault metrics token: secrets/monitoring/ (./portcullis up).
   # VPN service (contract §16; wg/): the edge — the only PROXY v2 client of
   # Traefik's vpnsecure — and the built-in people VPN, on userspace
-  # WireGuard (wireguard-go + gVisor netstack): no capability, no device, no
-  # sysctl, not privileged, no engine access. Profile wg (./portcullis vpn
+  # WireGuard (the Rust wg, the static /wg alone in a scratch image: gotatun +
+  # a smoltcp netstack): no capability, no device, no sysctl, not privileged,
+  # no engine access. Profile wg (./portcullis vpn
   # init adds it to COMPOSE_PROFILES). The people role runs only with
   # PORTCULLIS_VPN_BUILTIN=on and a key in secrets/wg/people.key (an empty
   # file = off).
@@ -1895,7 +1909,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: docker.io/grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    image: docker.io/grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     profiles: [monitoring]
     <<: *hardening
     user: "472:472"

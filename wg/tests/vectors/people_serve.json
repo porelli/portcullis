@@ -1,0 +1,63 @@
+{
+  "cases": [
+    {
+      "free_after": [
+        "80",
+        "53/tcp",
+        "53/udp"
+      ],
+      "name": "taken_443",
+      "result": "people: listening on 443 failed",
+      "taken": "443"
+    },
+    {
+      "free_after": [
+        "443",
+        "53/tcp",
+        "53/udp"
+      ],
+      "name": "taken_80",
+      "result": "people: listening on 80 failed",
+      "taken": "80"
+    },
+    {
+      "free_after": [
+        "443",
+        "80",
+        "53/udp"
+      ],
+      "name": "taken_53_tcp",
+      "result": "people: listening on 53/tcp failed",
+      "taken": "53/tcp"
+    },
+    {
+      "free_after": [
+        "443",
+        "80",
+        "53/tcp"
+      ],
+      "name": "taken_53_udp",
+      "result": "people: listening on 53/udp failed",
+      "taken": "53/udp"
+    },
+    {
+      "free_after": [
+        "443",
+        "80",
+        "53/tcp",
+        "53/udp"
+      ],
+      "name": "ctx_cancelled",
+      "result": ""
+    },
+    {
+      "closed_log": [
+        "people: dns/tcp: accept tcp 10.213.0.1:53: endpoint is in invalid state",
+        "people: dns/udp: EOF",
+        "people: http: accept tcp 10.213.0.1:80: endpoint is in invalid state"
+      ],
+      "name": "stack_closed",
+      "result": ""
+    }
+  ]
+}

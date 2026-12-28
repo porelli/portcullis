@@ -1,0 +1,48 @@
+{
+  "class": "edge-session-buffers",
+  "rule": "Task 10 fix round 3, Alternative A (\"Edge memory\"): a gateway connection that passed every Go check (the user cap last) when the edge's session buffer budget has no slot for it (slots = splice_budget / SLOT_BYTES): its provider's reserve spent with every shared slot taken, or under pressure (half the shared slots taken) its provider or person at its share. Go admits it (two 32 KiB buffers more, no bound). Rust rejects it busy (Go's label, counted rejected{provider,busy}), a plain close (FIN) before the dial: nothing reaches Traefik. An admitted session is never delayed, made to give a buffer back or closed for memory. Each case is one test of tests/edge_budget.rs (test), which reads slots, the refused sources (refused: PROXY v2 source addresses, each refused with rust.reason / rust.close) and the admitted ones from here. not_refused: a provider holding nothing admitted from its reserve while the shared slots are full, and the slot freed by an ended session admitting the next one.",
+  "cases": [
+    {
+      "name": "a_budget_without_slots_refuses_every_session",
+      "test": "tests/edge_budget.rs::a_budget_without_slots_refuses_every_session",
+      "slots": 0,
+      "refused": ["100.64.0.7:40000"],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "fin"}
+    },
+    {
+      "name": "a_spent_budget_refuses_busy_until_a_session_ends",
+      "test": "tests/edge_budget.rs::a_spent_budget_refuses_busy_until_a_session_ends",
+      "slots": 2,
+      "refused": ["100.64.0.9:40001", "10.50.0.2:40003"],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "fin"}
+    },
+    {
+      "name": "a_provider_past_its_reserve_with_the_shared_slots_full",
+      "test": "tests/edge_budget.rs::a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full",
+      "slots": 96,
+      "refused": ["10.52.0.1", "100.64.0.9"],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "fin"}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full",
+      "test": "tests/edge_budget.rs::a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full",
+      "slots": 96,
+      "admitted": ["10.52.0.1"],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    },
+    {
+      "name": "the_slot_of_an_ended_session_admits_the_next",
+      "test": "tests/edge_budget.rs::a_spent_budget_refuses_busy_until_a_session_ends",
+      "slots": 2,
+      "admitted": ["100.64.0.9:40004"],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    }
+  ]
+}

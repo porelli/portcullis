@@ -114,6 +114,11 @@ type DNSSECInfo struct {
 	ProviderCanSign bool         `json:"provider_can_sign"`
 	DS              []dnssec.DS  `json:"ds"`
 	Steps           []string     `json:"steps"`
+	// WouldSignZone: the zone turning signing on would sign when that is
+	// not the name itself (an added subdomain: the main domain's or
+	// another parent zone) and the provider can sign it now; the sign
+	// request must name it (confirm_zone_signing). "" otherwise.
+	WouldSignZone string `json:"would_sign_zone,omitempty"`
 }
 
 // Plan is the plan object (contract §12.2).
@@ -938,6 +943,9 @@ func dnssecInfo(ctx context.Context, in Input, d string) DNSSECInfo {
 	zone := bare(r.Zone)
 	dsLine := func(x dnssec.DS) string {
 		return fmt.Sprintf("key tag %d, algorithm %d, digest type %d, digest %s", x.KeyTag, x.Algorithm, x.DigestType, x.Digest)
+	}
+	if in.CanSign && r.State == dnssec.Unsigned && zone != "" && zone != bare(d) {
+		info.WouldSignZone = zone
 	}
 	switch r.State {
 	case dnssec.Unsigned:

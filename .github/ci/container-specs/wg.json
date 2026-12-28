@@ -1,0 +1,19 @@
+{
+  "user": "10006:10006",
+  "group_add": ["10007", "10009"],
+  "networks": ["portcullis-vpn", "portcullis-vpn-edge", "portcullis_wg-egress", "portcullis_portcullis-metrics-wg", "portcullis-link", "portcullis-link-data"],
+  "memory": 134217728,
+  "pids_limit": 128,
+  "tmpfs": [],
+  "ports": {"51820/udp": "51820", "51821/udp": "51821"},
+  "mounts": {
+    "/vpn-doc": {"type": "volume", "name": "portcullis_vpn_doc", "rw": false},
+    "/link-doc": {"type": "volume", "name": "portcullis_link_doc", "rw": false},
+    "/data": {"type": "volume", "name": "portcullis_wg_data", "rw": true},
+    "/run/portcullis/wg/people.key": {"type": "bind", "source": "secrets/wg/people.key", "rw": false},
+    "/run/portcullis/wg/link.key": {"type": "bind", "source": "secrets/wg/link.key", "rw": false},
+    "/run/portcullis/wg/link-tls.key": {"type": "bind", "source": "secrets/wg/link-tls.key", "rw": false},
+    "/run/portcullis/wg/link-tls.crt": {"type": "bind", "source": "secrets/wg/link-tls.crt", "rw": false},
+    "/run/portcullis/wg/node-ca.crt": {"type": "bind", "source": "certs/node-ca.crt", "rw": false}
+  }
+}

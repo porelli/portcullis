@@ -403,7 +403,9 @@ impl<R: AsyncBufRead + Unpin + ?Sized> Src<'_, R> {
         &mut self,
         n: usize,
         full: bool,
-        sink: &mut dyn FnMut(&[u8]),
+        // Send: `read`'s future holds it across awaits, and the edge
+        // reads headers in spawned tasks.
+        sink: &mut (dyn FnMut(&[u8]) + Send),
     ) -> Result<(), Fail> {
         let mut got = 0usize;
         while got < n {

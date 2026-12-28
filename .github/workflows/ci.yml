@@ -526,9 +526,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mcp-gate/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
         working-directory: mcp-gate
         env:
@@ -560,17 +560,6 @@ jobs:
           # PORTING.md's table (MG5); strict: a missing, malformed or
           # stale row fails.
           MCP_GATE_SDK_REACH_STRICT=1 bash ../.github/ci/mcp-gate-sdk-reach.sh
-      - name: wg unit tests (vpn.json reader, userspace WireGuard tunnel, edge, people role, resolver; contract §16)
-        working-directory: wg
-        run: |
-          go mod verify
-          go vet ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          # The image is CGO-free (netstack, no TUN): the binary must build so.
-          CGO_ENABLED=0 go build -o /dev/null .
-          # Reads ../tests/vpn_json_vectors.json (the Hub's byte copy).
-          test -s ../tests/vpn_json_vectors.json
-          CGO_ENABLED=1 go test -race ./...
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
         run: |
@@ -825,6 +814,29 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
+  # wg/PORTING.md "Fuzzing": gate-fuzz's shape for wg's netstack and tunnel.
+  wg-fuzz:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',wg-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-fuzz ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-fuzz ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-fuzz
+      - name: Fuzz every target 60 s
+        env:
+          FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
+        run: bash .github/ci/rust-hardening.sh fuzz wg 60
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg-fuzz-crashes
           path: ${{ runner.temp }}/fuzz-artifacts
           if-no-files-found: ignore
 
@@ -1185,6 +1197,65 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # The Rust wg (wg/PORTING.md): .github/ci/wg-rust.sh.
+  wg-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # tests/e2e/vpn-client for the replay stage.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh wg
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('wg/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      - name: gocompat
+        run: bash .github/ci/wg-rust.sh gocompat
+      - name: Hardening
+        run: bash .github/ci/wg-rust.sh hardening
+      - name: wg
+        run: bash .github/ci/wg-rust.sh crate
+      - name: Replay the committed exports (diff_fixed.rs, replay_tunnel.rs with vpn-client)
+        timeout-minutes: 20
+        run: bash .github/ci/wg-rust.sh replay
+      - name: Scripts
+        run: bash .github/ci/wg-rust.sh scripts
+      - name: Image (BuildKit)
+        run: bash .github/ci/wg-rust.sh image
+      - name: Image (buildah)
+        run: bash .github/ci/wg-rust.sh buildah
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      # Last, after the cache save (its builder container writes into
+      # ~/.cargo/registry as root), and even when an earlier step failed:
+      # another miss must not hide a memory result.
+      - name: Saturation, all three roles at once under --memory 128m (oom_kill 0)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: bash .github/ci/wg-rust.sh saturation
 
   # The Rust mcp-gate against the Go one (plan Task 22, proof bar B), while
   # Go exists: .github/ci/mcp-gate-diff.sh. One images job (the harness's
@@ -2022,6 +2093,11 @@ jobs:
       - name: Test the VPN service (wg userspace, least privilege; vpnsecure trusts only wg's PROXY)
         timeout-minutes: 15
         run: bash .github/ci/build-and-test-vpn-service.sh
+      # The Rust wg as it runs, people and link roles on (contract §16,
+      # CLAUDE.md "VPN service wg"): its six networks, mounts, the two UDP
+      # ports only, no capability / device, 128m / 128 pids.
+      - name: Check the running wg against its container spec
+        run: bash .github/ci/rust-hardening.sh container .github/ci/container-specs/wg.json wg
 
       - name: Test signin reset-core (lockout recovery, as uid 10001)
         run: |
@@ -6376,6 +6452,8 @@ jobs:
           sbom: false
           cache-from: type=gha,scope=mcp-gate
           cache-to: ""
+      # The Rust wg (wg/Dockerfile, wg/.dockerignore). Cache scope wg, saved
+      # by push runs on main only.
       - name: Build the VPN service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # porting-go-tests.sh [--strict] <dir> — every Go test of <dir>'s *_test.go
-# files, recursively (wg's internal/*/ packages; target/ and rust-vendor/
+# files, recursively (mcp-gate's internal/*/ packages; target/ and rust-vendor/
 # are skipped), is mapped in
 # <dir>/PORTING.md's Go-test table ("## Go test → Rust test mapping"): each
 # `func TestX(` except TestOracle (the vector generator, not a behaviour
@@ -15,7 +15,7 @@
 # ported in part: `PARTIAL (Task N: what is missing)`) is listed; with
 # --strict (or PORTING_STRICT=1) each one fails — CI switches to strict
 # once every task is in (Task 20).
-# CI: later wg (the forwarder's and enroll's Go are gone).
+# CI: mcp-gate-rust (the forwarder's, enroll's and wg's Go are gone).
 set -euo pipefail
 strict="${PORTING_STRICT:-0}"
 if [ "${1:-}" = "--strict" ]; then

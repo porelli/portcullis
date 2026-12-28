@@ -1,0 +1,40 @@
+{
+  "class": "agent-label-pairs",
+  "rule": "final review 2 A-M1: MAX_AGENT_LABEL_PAIRS = 131072: an agent body whose series hold more than 131072 label pairs together (counted when a series is new; quantile / le aren't pairs) stops the parse at the series past it with expfmt::TOO_MANY_LABEL_PAIRS and that agent's scrape is refused (scrape_ok 0). Go has no cap: it parses the body. Each case is series lines portcullis_agent_p{l0=\"<i>\",l1=\"v\",...} 1 of labels pairs each; replayed by tests/agent.rs::agent_label_pair_cap, which requires each case's parse_agent outcome exactly and Go's (the unlimited parse) to be ok. No oracle case comes near the cap (every oracle case's outcome is Go's).",
+  "cases": [
+    {
+      "name": "1025_series_of_128",
+      "test": "tests/agent.rs::agent_label_pair_cap",
+      "series": 1025,
+      "labels": 128,
+      "go": {"outcome": "ok"},
+      "rust": {"outcome": "refused", "error": "too_many_label_pairs"}
+    },
+    {
+      "name": "4370_series_of_30",
+      "test": "tests/agent.rs::agent_label_pair_cap",
+      "series": 4370,
+      "labels": 30,
+      "go": {"outcome": "ok"},
+      "rust": {"outcome": "refused", "error": "too_many_label_pairs"}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "1024_series_of_128",
+      "test": "tests/agent.rs::agent_label_pair_cap",
+      "series": 1024,
+      "labels": 128,
+      "go": {"outcome": "ok"},
+      "rust": {"outcome": "ok"}
+    },
+    {
+      "name": "4369_series_of_30",
+      "test": "tests/agent.rs::agent_label_pair_cap",
+      "series": 4369,
+      "labels": 30,
+      "go": {"outcome": "ok"},
+      "rust": {"outcome": "ok"}
+    }
+  ]
+}

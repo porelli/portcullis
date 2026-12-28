@@ -27,14 +27,14 @@ done
 # mcp-gate/Dockerfile stays Go (compose builds it) until the Rust cut-over
 # (mcp-gate-rust plan Task 23), which drops it here; Go.Dockerfile (CI and
 # the harness) stays until the Go code goes (Task 26).
-GO_DFS="domains/Dockerfile mcp-gate/Dockerfile mcp-gate/Go.Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+GO_DFS="domains/Dockerfile mcp-gate/Dockerfile mcp-gate/Go.Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086
   echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
 fi
-# One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, enroll/Dockerfile, mcp-gate/Dockerfile.rust, later wg/Dockerfile.rust).
-RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile enroll/Dockerfile mcp-gate/Dockerfile.rust"
+# One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, enroll/Dockerfile, wg/Dockerfile, mcp-gate/Dockerfile.rust).
+RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile enroll/Dockerfile wg/Dockerfile mcp-gate/Dockerfile.rust"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086

@@ -116,7 +116,7 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
 | `_PCT_RE`, `_ENCODED_SEPARATOR_RE`, the absolute-form regex, `re.sub(r";[^/]*", …)` | private `has_pct_escape`, `has_encoded_separator`, `absolute_form_path` (`.` excludes only `\n`), `strip_params` | `paths_vectors` |
 | `_resolve_dot_segments` (1297) | `paths::resolve_dot_segments` | `paths_vectors`, `unquote_details` |
 | `normalize_path_candidates(raw_uri)` (1316) | `paths::normalize_path_candidates(&str) -> Result<Vec<String>, PathError>` (missing header = `""`) | `paths_vectors` (10002 paths), `normalisation`, `group_required_and_bypass_attempts`, `hash_denied_on_path_rules`, `pr164_refusals_and_cut_candidates` |
-| `SIGNIN_EXACT`, `SIGNIN_IMPERSONATION_EXACT`, `SIGNIN_PREFIXES` (1393–1399), `signin_path(host, raw_path, impersonated)` (1402) | `paths::` same constants, `signin_path(domain, host, raw_path, impersonated)` (`DOMAIN_OK` = `valid_hostname(domain)`) | `paths_vectors` (both `impersonated` values per path; 1000 generated Sign-in paths), `signin_needs_the_people_host_and_a_domain` |
+| `SIGNIN_EXACT`, `SIGNIN_IMPERSONATION_EXACT`, `SIGNIN_PREFIXES` (1393–1399), `signin_path(host, raw_path, impersonated)` (1402) | `paths::` same constants, `signin_path(domain, host, raw_path, impersonated)` (`DOMAIN_OK` = `valid_hostname(domain)`) | `paths_vectors` (both `impersonated` values per path; 1000 generated Sign-in paths; the contract §4 new-UI flips, "New-UI Sign-in paths" below), `signin_needs_the_people_host_and_a_domain`, `new_ui_*` |
 | `_prefix_matches`, `required_path_groups(rules, candidates)` (1427–1447) | private `prefix_matches`, `paths::required_path_groups(&[(String, String)], &[String])` (`str.lower()` = `py_lower`; longest = code-point length, first on a tie) | `paths_vectors` (3 rule sets per normalised path), `prefix_segment_boundary_and_longest_wins` |
 | `PUBLIC_MATCHES`, `PUBLIC_KEYS`, `ALWAYS_CREDENTIAL_HEADERS`, `_PUBLIC_TOKEN` (1460–1464) | `public_guard::` same names (`PublicMatch` enum for a path's `match`) | `public_config_vectors` |
 | `_TOKEN_CHARS_RE`, `_PUBLIC_PATH_RE`, `_NAME_RE`, `_HEADER_NAME_RE`, `_EXT_RE`, `_LOG_SEG_RE` (1465–1469, 1691) | private character checks `token_chars`, `public_path_re`, `name_re`, `header_name_re`, `ext_re`, `log_seg` | `public_config_vectors`, `public_guard_request_vectors` |
@@ -346,6 +346,37 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
   the repeated decoding produced is `DelimiterRepeated`; new U+FFFD from it is `NotUtf8Repeated` (texts verbatim);
   each form also yields its cut at the first `?` / `#`. Vectors: group `pr164` (every literal of #164's tests,
   mixed-case escapes, then 2000 seeded paths, own seed 164), plus the earlier groups regenerated.
+
+### New-UI Sign-in paths (contract §4, cutover requirement)
+
+- **Class: allow-side by contract ruling, not a port difference.** Contract §4 "Sign-in paths of the new UI" (plan 11
+  Task 2) adds the Hub's Next.js Sign-in and Stop pages to the Sign-in paths, on `people.<main domain>` only, with
+  `signin_path`'s signature, normalising and every-candidate rule unchanged: `SIGNIN_NEW_UI_EXACT` (`/signin/`,
+  `/signin/index.txt`, `/signin/__next._tree.txt`, `/signin/__next.signin.__PAGE__.txt`, `/theme-init.js`,
+  `/freshauth-callback.js`, `/api/session`), `/_next/static/` in `SIGNIN_PREFIXES` (strictly under it, like the
+  others), and, only on a live impersonation, four more `SIGNIN_IMPERSONATION_EXACT` entries (`/impersonation/stop/`,
+  `/impersonation/stop/index.txt`, `/impersonation/stop/__next._tree.txt`,
+  `/impersonation/stop/__next.impersonation.stop.__PAGE__.txt`). `SIGNIN_EXACT` and `/static/` stay: `/signin` and
+  `/impersonation/stop` are the Hub's `308`s to the new pages, and both serve a rollback to the old Hub image (their
+  removal is a parked post-release deny-side follow-up).
+- **The fixed vectors stay byte-identical.** `tests/vectors/paths.json` was recorded before the ruling; `paths_vectors`
+  pins its sha256 and expects the new answer for exactly the raws in `tests/vectors/signin_new_ui_flips.json`
+  (hand-written from the replay's differences, never generated; each raw must be in `paths.json` with its recorded
+  pair as `was`, and every flip is allow-side, `false` → `true`), the recorded answer for every other path. Six flips,
+  all of the `signin` pair `[plain, impersonated]`: `/signin/`, `/signin/.` and `/signin/%2e/` `[false, false]` →
+  `[true, true]`; `/impersonation/stop/`, `/impersonation/stop//` and `/impersonation/stop////` `[false, false]` →
+  `[false, true]` (duplicate slashes and dot segments normalise to the new exact paths). No other of the 10002 cases'
+  answers changed.
+- **The request replays are unchanged**: `tests/replay.rs` (`requests.json`), `tests/diff_fixed.rs` and
+  `tests/diff_fixed_answers.rs` pass with no listed difference (no recorded request is a `people.<d>` request to a new
+  path with a session that misses the `people` template).
+- **Why it's safe** (contract §4): the added files are the static export, the same bytes for every person (no data),
+  and `/api/session` returns only the caller's own runtime values; every action still goes through the
+  `/api/me/signin*` and impersonation routes under their own rules. With the old Hub the new paths are `404`s.
+- Tests: `tests/paths.rs` `new_ui_signin_paths_exact_after_normalising` (the 7 exact paths, `/_next/static/…`, `/./signin/`,
+  queries cut; `/signin%2F` refused), `new_ui_signin_paths_refused` (other pages and payloads, the prefix alone,
+  `/_next/data/`, traversal and encoded separators under `/_next/static/`, look-alikes; every new path on `hub.<d>` and
+  the apex), `new_ui_imp_signin_paths` (the Stop paths only when impersonated).
 
 ### public guard notes (Task 7)
 
