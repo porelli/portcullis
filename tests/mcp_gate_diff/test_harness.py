@@ -240,6 +240,35 @@ class FakeGates(unittest.TestCase):
             self.assertEqual(len(perf.AGG_SCENARIO.companions[n]["tools"]), perf.AGG_TOOLS)
         self.assertIn("aggregate_20x1000", [n for n, _ in perf.ROWS])
 
+    def test_perf_verify_workers(self):
+        """verify_rs256 / verify_es256 (round 5, CI 52260487127: one person
+        for every worker met the 6-in-flight cap, 429 on both sides): each
+        of the 64 workers its own perf person, in gitea's population with
+        a gitea credential, the token signed with the row's algorithm, and
+        every ES256 token in the perf report's secret scan."""
+        import perf
+        g = perf.ROW_SCENARIOS["verify_es256"].gate(fixtures.base_gate())
+        pop = set(fixtures.resource(g, "gitea")["population"])
+        creds = {(c["instance"], c["user"]) for c in perf.ROW_SCENARIOS["verify_es256"].creds_doc()["credentials"]}
+        self.assertIs(perf.ROW_SCENARIOS["verify_rs256"], perf.ROW_SCENARIOS["verify_es256"])
+        lits = {v for _, v in fixtures.perf_secret_literals()}
+        for alg, want in (("rs256", "RS256"), ("es256", "ES256")):
+            toks = [b(None)[len("Bearer "):] for b in perf.verify_tokens(alg)]
+            self.assertEqual(len(toks), max(perf.VERIFY_CONC))
+            users = []
+            for t in toks:
+                h, p, _ = t.split(".")
+                hd = json.loads(base64.urlsafe_b64decode(h + "=" * (-len(h) % 4)))
+                cl = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+                self.assertEqual(hd["alg"], want)
+                self.assertEqual(cl["aud"], ["https://gitea.example.com/mcp"])
+                users.append(cl["preferred_username"])
+                self.assertIn(t, lits)
+            self.assertEqual(len(set(users)), len(users))
+            for u in users:
+                self.assertIn(u, pop)
+                self.assertIn(("gitea", u), creds)
+
     def test_perf_people_fixtures(self):
         """The second set: 200 people, a gitea credential each (age), a
         gitea and a grafana token each signed by the first set's r1 (RSA

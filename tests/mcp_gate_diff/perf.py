@@ -11,8 +11,10 @@ Rows (each side, Go then Rust):
                   metadata GET, a 401 without a token, a 403 by population
   verify_rs256 / verify_es256
                   an allowed tools/list (2026-07-28, stateless) through the
-                  companion: CPU per request p50 / p99, throughput at 16
-                  and 64 concurrent
+                  companion: CPU per request p50 / p99 (alice), throughput
+                  at 16 and 64 concurrent, each worker its own perf person
+                  (p000..p063: the second set's r1 tokens, the third
+                  set's e1 ones), so the per-person cap never answers
   large           a tools/call with an 8 MiB body, a 16 MiB JSON result,
                   100 x 64 KiB SSE events: peak RSS, time to first event
   budget          6 x 8 MiB POSTs at once from each of 7 people in gitea's
@@ -180,12 +182,15 @@ def cpu_per_request(s, raw, n=200):
     return {"p50_us": pct(per, 0.5), "p99_us": pct(per, 0.99), "codes": codes}
 
 
-def throughput(s, raw, conc, total=640):
+def throughput(s, raws, conc, total=640):
+    """total requests over conc workers; worker i sends raws[i] (round 5,
+    CI 52260487127: one person for every worker met the per-person cap of
+    6 in flight, 429 on both sides, so each worker is its own person)."""
     left = [total]
     lock = threading.Lock()
     codes = {}
 
-    def worker():
+    def worker(raw):
         while True:
             with lock:
                 if left[0] <= 0:
@@ -196,7 +201,7 @@ def throughput(s, raw, conc, total=640):
             with lock:
                 codes[k] = codes.get(k, 0) + 1
     t0 = time.monotonic()
-    ts = [threading.Thread(target=worker) for _ in range(conc)]
+    ts = [threading.Thread(target=worker, args=(raws[i],)) for i in range(conc)]
     for t in ts:
         t.start()
     for t in ts:
@@ -231,12 +236,26 @@ def row_cheap(s, _):
             "population": cpu_per_request(s, lst("dave_gitea"), n=CHEAP_N)}
 
 
-def row_verify(token):
+VERIFY_CONC = (16, 64)
+
+
+def verify_tokens(alg):
+    """One bearer per worker, each its own perf person: RS256 the second
+    set's r1 gitea tokens, ES256 the third set's e1 ones."""
+    people = fixtures.PERF_ES256_PEOPLE[:max(VERIFY_CONC)]
+    if alg == "es256":
+        toks = [fixtures.perf_es256_token(p) for p in people]
+    else:
+        toks = [fixtures.perf_token(p + "_gitea") for p in people]
+    return [(lambda tok: (lambda ctx: "Bearer " + tok))(t) for t in toks]
+
+
+def row_verify(token, alg):
     def f(s, _):
-        raw = lst(token)
-        out = cpu_per_request(s, raw)
-        out["c16"] = throughput(s, raw, 16)
-        out["c64"] = throughput(s, raw, 64)
+        out = cpu_per_request(s, lst(token))
+        raws = [lst(b) for b in verify_tokens(alg)]
+        for c in VERIFY_CONC:
+            out["c%d" % c] = throughput(s, raws, c)
         return out
     return f
 
@@ -566,10 +585,13 @@ def row_people(s, _):
     return out
 
 
-ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("alice_gitea")),
-        ("verify_es256", row_verify("alice_gitea_es256")), ("large", row_large), ("budget", row_budget),
+ROWS = [("idle", row_idle), ("cheap", row_cheap), ("verify_rs256", row_verify("alice_gitea", "rs256")),
+        ("verify_es256", row_verify("alice_gitea_es256", "es256")), ("large", row_large), ("budget", row_budget),
         ("aggregate_20x1000", row_aggregate), ("people_200x16", row_people)]
-ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO, "budget": BUDGET_SCENARIO}
+# The verify rows' workers are perf people (round 5): gitea's population
+# and credentials take the second set.
+ROW_SCENARIOS = {"aggregate_20x1000": AGG_SCENARIO, "people_200x16": PEOPLE_SCENARIO, "budget": BUDGET_SCENARIO,
+                 "verify_rs256": PEOPLE_SCENARIO, "verify_es256": PEOPLE_SCENARIO}
 CHEAP_N = 200  # requests per cheap row case (row_cheap passes it to cpu_per_request)
 DEFAULT_SCENARIO = Scenario("perf", "perf", [], gate=perf_limits, needs_companions=True)
 PEOPLE_N = len(fixtures.PERF_PEOPLE) * 2 * PEOPLE_SESSIONS  # 200 x 2 companions x 16 = 6400

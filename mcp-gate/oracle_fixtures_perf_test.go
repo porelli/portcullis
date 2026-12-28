@@ -18,6 +18,7 @@ package main
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -121,5 +122,81 @@ func TestFixturesDiffHarnessPerf(t *testing.T) {
 	}
 	sort.Strings(names)
 	fxJSON(t, dir, "credentials.json", map[string]any{"credentials": creds})
+	fxJSON(t, dir, "tokens.json", map[string]any{"names": names, "tokens": tokens})
+}
+
+// The third set (perf rows verify_es256 c16 / c64, round 5): a gitea token
+// each for p000..p063 signed by the first set's e1 (ES256), so every one
+// of 64 concurrent workers is its own person (the per-person cap of 6 in
+// flight answered 429 with one person). The people's gitea credentials
+// are the second set's. jti RDSECRET14-<p>-gitea. Made once into its own
+// new directory, never regenerated:
+//
+//	MCP_GATE_DIFF_FIXTURES_PERF_ES256_OUT=$PWD/tests/diff_harness_fixtures_perf_es256 go test -run TestFixturesDiffHarnessPerfES256 .
+const (
+	fxPerfES256Env    = "MCP_GATE_DIFF_FIXTURES_PERF_ES256_OUT"
+	fxPerfES256People = 64
+)
+
+func fxPerfE1(t *testing.T) *fxKey {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fxPerfFirst, "keys.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]struct {
+		JWK        map[string]string `json:"jwk"`
+		PrivatePEM string            `json:"private_pem"`
+	}
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatal(err)
+	}
+	e1, ok := keys["e1"]
+	if !ok {
+		t.Fatal("keys.json: no e1")
+	}
+	blk, _ := pem.Decode([]byte(e1.PrivatePEM))
+	if blk == nil {
+		t.Fatal("keys.json: e1 has no PEM block")
+	}
+	k, err := x509.ParseECPrivateKey(blk.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fxKey{
+		kid: "e1", alg: "ES256", jwk: e1.JWK,
+		sign: func(d []byte) []byte {
+			r, s, err := ecdsa.Sign(rand.Reader, k, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := make([]byte, 64)
+			r.FillBytes(out[:32])
+			s.FillBytes(out[32:])
+			return out
+		},
+	}
+}
+
+func TestFixturesDiffHarnessPerfES256(t *testing.T) {
+	dir := os.Getenv(fxPerfES256Env)
+	if dir == "" {
+		t.Skip("the diff harness's ES256 perf fixtures are made once (" + fxPerfES256Env + ")")
+	}
+	if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+		t.Fatalf("%s must name an existing empty directory (the fixtures are never regenerated)", fxPerfES256Env)
+	}
+	e1 := fxPerfE1(t)
+	tokens := map[string]any{}
+	names := []string{}
+	for i := 0; i < fxPerfES256People; i++ {
+		user := fmt.Sprintf("p%03d", i)
+		c := fxClaims(user, "gitea", 14)
+		c["jti"] = "RDSECRET14-" + user + "-gitea"
+		name := user + "_gitea_es256"
+		tokens[name] = map[string]any{"kid": "e1", "token": fxSign(t, e1, c), "claims": c}
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	fxJSON(t, dir, "tokens.json", map[string]any{"names": names, "tokens": tokens})
 }

@@ -128,6 +128,24 @@ def perf_credentials():
     return copy.deepcopy(_load_perf("credentials.json")["credentials"])
 
 
+# The third set (oracle_fixtures_perf_test.go's TestFixturesDiffHarnessPerfES256,
+# one run, never regenerated): a gitea token each for p000..p063 signed by
+# the first set's e1 (ES256, jti RDSECRET14-<p>-gitea), for verify_es256's
+# 16 / 64 concurrent workers, one person each (their credentials are the
+# second set's).
+FIX_PERF_ES256 = REPO / "mcp-gate" / "tests" / "diff_harness_fixtures_perf_es256"
+PERF_ES256_PEOPLE = ["p%03d" % i for i in range(64)]
+
+
+@functools.lru_cache(maxsize=None)
+def _load_perf_es256():
+    return json.loads((FIX_PERF_ES256 / "tokens.json").read_text())
+
+
+def perf_es256_token(person):
+    return _load_perf_es256()["tokens"][person + "_gitea_es256"]["token"]
+
+
 def perf_secret_literals():
     out = secret_literals()
     for k, v in sorted(_load_perf("tokens.json")["tokens"].items()):
@@ -135,6 +153,9 @@ def perf_secret_literals():
         out.append(("perf-token-signature:" + k, v["token"].rsplit(".", 1)[1]))
     for p in PERF_PEOPLE:
         out.append(("perf-credential:" + p, "RDSECRET12-gitea-" + p))
+    for k, v in sorted(_load_perf_es256()["tokens"].items()):
+        out.append(("perf-es256-token:" + k, v["token"]))
+        out.append(("perf-es256-token-signature:" + k, v["token"].rsplit(".", 1)[1]))
     return out
 
 
