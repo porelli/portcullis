@@ -2397,6 +2397,12 @@ async fn gob_cursor_from_client() {
         (
             "bare gob",
             &cs,
+            // Not a go-sdk cursor: a gob pageToken whose one field is `UID`
+            // (go-sdk's is `LastUID`), so Go's decoder refuses it too ("unexpected
+            // EOF"). Rust refuses any client cursor without its envelope, so
+            // this still shows the case's deny:cursor; the harness sends
+            // go-sdk's real encodeCursor("t10") (scenarios/aggregate.py
+            // BARE_GOB). The vector's "pageToken{UID: ...}" text is stale.
             "Kf-BAwEBCnBhZ2VUb2tlbgH_ggABAQEDVUlEAQwAAAAI_4IBA3QxMAA=",
             "tools/list",
         ),
