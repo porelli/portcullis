@@ -88,7 +88,7 @@ Other pages link to those homes.
     - the off state's text, pointing to `./portcullis host enable`;
     - what the Hub can't do (no shell, no package names, no arbitrary commands): a bounded file interface, linking `hardening.md#host-care`.
   - `docs/operations/servers.md`: a short `### Host care on worker servers` under `## Monitoring and status`. It says enable runs on the worker, and the agent carries settings, status and requests; then link to `cli.md#host-care`.
-  - `docs/operations/kubernetes.md`: `### Host care` under `## Day to day`. It covers nodeagent running hostcare, `join.sh` installing it, cluster-wide settings and the install host; then link.
+  - `docs/operations/kubernetes.md`: `### Host care` under `## Day to day`. It covers nodeagent running hostcare, `join.sh --hostcare` staging the binary (downloaded and checked once) for `nodeagent hostcare enable` to check again and install, cluster-wide settings and the install host; then link.
   - `docs/operations/high-availability.md`: under `## Operations`, next to the maintenance text, one paragraph. Host-care reboots use the node maintenance route with one more rule: one node at a time, and nodeadm's existing refusals (quorum, DB upgrade, below 3 servers) are never confirmed by host care. An admin's `./portcullis ha maintenance` is unchanged.
 
 - [ ] **Step 1: Write the four sections.** Take the wording of UI strings from the Hub's `ui/apps/hub/lib/host-care/model.ts` on main, verbatim.
