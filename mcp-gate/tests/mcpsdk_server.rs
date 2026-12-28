@@ -1195,6 +1195,91 @@ async fn elicit_times_out_60s() {
     }
 }
 
+/// A transport whose answer writes take 100 ms and record (ACKS)
+/// whether the request's context was already cancelled when the write
+/// completed.
+#[derive(Default)]
+struct SlowAck;
+
+impl Connection for SlowAck {
+    fn write(&self, ctx: Ctx, msg: Message) -> BoxFuture<Result<(), WriteError>> {
+        let answer = matches!(msg, Message::Response { .. });
+        Box::pin(async move {
+            if answer {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                ACKS.lock().unwrap().push(ctx.cancel.is_done());
+            }
+            Ok(())
+        })
+    }
+    fn session_id(&self) -> String {
+        "slowack".to_string()
+    }
+    fn supports_protocol_version(&self, _v: &str) -> bool {
+        true
+    }
+    fn close(&self) {}
+}
+
+static ACKS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+/// Round 5 (harness CI 52241503506): Go's processResult cancels a
+/// request's context once its answer is written (jsonrpc2 conn.go:770).
+/// The answer's write completes with the context still live (the cancel
+/// never races the answer), and the handler's context is cancelled right
+/// after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finish_cancels_the_request_context_after_the_answer() {
+    let server = ss_server();
+    let seen: Arc<Mutex<Option<Ctx>>> = Arc::default();
+    let s2 = seen.clone();
+    let h: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+        *s2.lock().unwrap() = Some(ctx.clone());
+        Box::pin(async { Ok(result_of(r#"{"ok":true}"#)) })
+    });
+    server.add_tool(tool("cap", ""), Some(h)).expect("add");
+    let conn = Arc::new(SlowAck);
+    let state = SessionState {
+        initialize_params: Some(InitInfo {
+            protocol_version: "2025-11-25".to_string(),
+            has_capabilities: true,
+            elicitation: None,
+            client_name: "c".to_string(),
+        }),
+        initialized: true,
+        negotiated_version: "2025-11-25".to_string(),
+        ..SessionState::default()
+    };
+    let ss = server.connect(conn.clone(), Some(state), None);
+    ACKS.lock().unwrap().clear();
+    let call = Message::Request {
+        id: Id::Int(7),
+        method: "tools/call".to_string(),
+        params: Some(br#"{"name":"cap","arguments":{}}"#.to_vec()),
+    };
+    assert!(ss.deliver(call, None, Ctx::default()).await);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while ACKS.lock().unwrap().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "no answer written");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        *ACKS.lock().unwrap(),
+        [false],
+        "cancelled before the answer's write completed"
+    );
+    let ctx = seen.lock().unwrap().clone().expect("the handler ran");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !ctx.cancel.is_done() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the handler's context outlived its answer"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(conn);
+}
+
 /// I1: a client gone mid-call cancels nothing (go-sdk's detached
 /// context: the call runs to completion), and the late answer drops its
 /// stream and route, so the session is back to its standalone stream.

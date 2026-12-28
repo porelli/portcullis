@@ -114,6 +114,7 @@ pub struct Cut {
     pub full: Arc<Mutex<Vec<Seen>>>,
     pub push: Arc<tokio::sync::Notify>,
     pub dangerous: Arc<AtomicBool>,
+    pub elicit_answers: ElicitAnswers,
     _inner: Companion,
     task: tokio::task::JoinHandle<()>,
 }
@@ -149,7 +150,13 @@ struct Front {
     ended: AtomicBool,
     pushed_on: AtomicBool,
     held_list: AtomicBool,
+    elicit_answers: ElicitAnswers,
+    elicit_answered: Arc<tokio::sync::Notify>,
 }
+
+/// The gate's answers to the companion's `elicit-1`: the action
+/// (`error` for an error answer) and when it arrived.
+pub type ElicitAnswers = Arc<Mutex<Vec<(String, std::time::Instant)>>>;
 
 /// Hop-by-hop and framing headers: each side's transport writes its own.
 fn hop(k: &[u8]) -> bool {
@@ -273,6 +280,61 @@ impl HttpHandler for Front {
                 let _ = w.flush().await;
                 let what = if connect { "cut stream" } else { "big stream" };
                 self.hold(req, what, 8).await;
+                return streamed();
+            }
+            // Round 5 (harness CI 52241503506, the diff harness's `elicit`
+            // companion): the answer to the companion's own request
+            // `elicit-1` is recorded, never proxied.
+            if v.get("method").is_none()
+                && v["id"] == "elicit-1"
+                && (v.get("result").is_some() || v.get("error").is_some())
+            {
+                let action = v["result"]["action"]
+                    .as_str()
+                    .unwrap_or("error")
+                    .to_string();
+                self.elicit_answers
+                    .lock()
+                    .unwrap()
+                    .push((action, std::time::Instant::now()));
+                self.elicit_answered.notify_waiters();
+                return Reply::from(Answer {
+                    status: 202,
+                    ..Answer::default()
+                });
+            }
+            // `ask`: an in-band form elicitation with the fixed id
+            // `elicit-1` on the call's stream, then the result after the
+            // answer or 1 s: `elicit <action>` / `elicit none`.
+            if jm == "tools/call" && v["params"]["name"] == "ask" {
+                let id = v["id"].to_string();
+                let before = self.elicit_answers.lock().unwrap().len();
+                let mut w = body.writer();
+                w.header().set(b"Content-Type", b"text/event-stream");
+                w.write_header(200).await;
+                let ask = r#"{"jsonrpc":"2.0","id":"elicit-1","method":"elicitation/create","params":{"mode":"form","message":"name?","requestedSchema":{"type":"object","properties":{}}}}"#;
+                let _ = w.write(format!("data: {ask}\n\n").as_bytes()).await;
+                let _ = w.flush().await;
+                let end = tokio::time::Instant::now() + Duration::from_secs(1);
+                let act = loop {
+                    let got = self.elicit_answers.lock().unwrap().get(before).cloned();
+                    if let Some((a, _)) = got {
+                        break a;
+                    }
+                    if tokio::time::Instant::now() >= end {
+                        break "none".to_string();
+                    }
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(20),
+                        self.elicit_answered.notified(),
+                    )
+                    .await;
+                };
+                let out = format!(
+                    "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"elicit {act}\"}}]}}}}\n\n"
+                );
+                let _ = w.write(out.as_bytes()).await;
+                let _ = w.flush().await;
                 return streamed();
             }
             if jm == "tools/call" && v["params"]["name"] == "boom" {
@@ -477,6 +539,7 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
         }
         s.add_tool(tool("big"), None).unwrap();
         s.add_tool(tool("boom"), None).unwrap();
+        s.add_tool(tool("ask"), None).unwrap();
         // `slow`: a healthy call still running while another is refused.
         let h: ToolHandler = Arc::new(|_ctx, _req| -> BoxFuture<_> {
             Box::pin(async move {
@@ -485,6 +548,14 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
             })
         });
         s.add_tool(tool("slow"), Some(h)).unwrap();
+        // `hang`: never answers within a test (20 s).
+        let h: ToolHandler = Arc::new(|_ctx, _req| -> BoxFuture<_> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                Ok(text_result("ok hang"))
+            })
+        });
+        s.add_tool(tool("hang"), Some(h)).unwrap();
         let mut hdr = tool("hdr");
         hdr.input_schema = any(HDR_SCHEMA);
         s.add_tool(hdr, Some(fake_companion::ok_tool(rec))).unwrap();
@@ -510,7 +581,10 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
     let rec: Arc<Mutex<Vec<String>>> = Arc::default();
     let full: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let push = Arc::new(tokio::sync::Notify::new());
+    let elicit_answers: ElicitAnswers = Arc::default();
     let front = Front {
+        elicit_answers: elicit_answers.clone(),
+        elicit_answered: Arc::new(tokio::sync::Notify::new()),
         shape,
         opts,
         inner: inner.port,
@@ -542,6 +616,7 @@ pub async fn start_with(version: &str, shape: Shape, opts: Opts) -> Cut {
         full,
         push,
         dangerous,
+        elicit_answers,
         _inner: inner,
         task,
     }

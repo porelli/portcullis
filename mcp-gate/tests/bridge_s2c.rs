@@ -29,6 +29,7 @@ use mcp_gate::mcpsdk::protocol::{
 };
 use mcp_gate::mcpsdk::server::{BoxFuture, Middleware, ServerResult, ToolHandler};
 
+use support::cut_companion;
 use support::fake_companion::{self, any, text_result, tool};
 use support::{call, ctx10, res_mut, result_text, snapshot, ClientOpts, Harness, GITEA_UP};
 
@@ -401,5 +402,112 @@ async fn server_to_client_requests_multi_round_trip() {
     assert!(!side.is_empty(), "no side-channel event");
     for e in side {
         assert!(!e.client.is_empty(), "{e:?}");
+    }
+}
+
+/// Round 5 (harness CI 52241503506, companion_server_requests_declared):
+/// the companion's in-band elicitation `elicit-1` (cut_companion's `ask`)
+/// reaches the person, who never answers; the companion gives up after
+/// 1 s and ends the call. Go cancels the call's context once its answer
+/// is written (jsonrpc2 processResult), so the relay ends there and the
+/// companion gets `decline` at once, not after ELICIT_WAIT (60 s). Then a
+/// second `ask` on the same link, with the same id; the person answers it
+/// when `second_answers`. → (the two results, the companion's answers,
+/// how long after the first call the first answer came, the person's
+/// elicitations).
+async fn ask_twice(ver: &str, second_answers: bool) -> (Vec<String>, Vec<String>, Duration, usize) {
+    let up = cut_companion::start(ver, cut_companion::Shape::Sse).await;
+    let sn = snapshot(
+        |f| res_mut(f, "gitea")["protocol"] = serde_json::json!([ver]),
+        false,
+    );
+    let h = Harness::new(sn, &[(GITEA_UP, up.port)], |_| {}).await;
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a2 = asked.clone();
+    let handler: ElicitationHandler = Arc::new(move |_ctx, _p: ElicitParams| {
+        let n = a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if n == 0 || !second_answers {
+                std::future::pending::<()>().await;
+            }
+            Ok(ElicitResult {
+                action: "accept".to_string(),
+                content: GoMap(Some(BTreeMap::new())),
+                ..ElicitResult::default()
+            })
+        })
+    });
+    let (cs, _) = h
+        .connect(
+            "alice",
+            ClientOpts {
+                version: "2025-11-25".to_string(),
+                opts: Some(ClientOptions {
+                    capabilities: caps(),
+                    elicitation_handler: Some(handler),
+                    ..ClientOptions::default()
+                }),
+                ..ClientOpts::default()
+            },
+        )
+        .await;
+    let mut texts = Vec::new();
+    let r = call(&cs, "ask", None).await.unwrap();
+    texts.push(result_text(&r));
+    let ended = std::time::Instant::now();
+    assert!(
+        support::eventually(5, || !up.elicit_answers.lock().unwrap().is_empty()).await,
+        "{ver}: the companion's elicitation was never answered after its call ended"
+    );
+    let first_after = up.elicit_answers.lock().unwrap()[0]
+        .1
+        .saturating_duration_since(ended);
+    let r = call(&cs, "ask", None).await.unwrap();
+    texts.push(result_text(&r));
+    assert!(
+        support::eventually(5, || up.elicit_answers.lock().unwrap().len() >= 2).await,
+        "{ver}: the second elicitation was never answered"
+    );
+    let answers = up
+        .elicit_answers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(a, _)| a.clone())
+        .collect();
+    (
+        texts,
+        answers,
+        first_after,
+        asked.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// The person's answer is written before her call's context ends, and
+/// the relay pending on that context is then declined at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relayed_elicitation_declined_when_its_call_answers() {
+    for ver in ["2026-07-28", "2025-11-25"] {
+        let (texts, answers, after, asked) = ask_twice(ver, false).await;
+        assert_eq!(texts, ["elicit none", "elicit none"], "{ver}");
+        assert_eq!(answers, ["decline", "decline"], "{ver}");
+        assert!(
+            after < Duration::from_secs(5),
+            "{ver}: declined {after:?} after the call"
+        );
+        assert_eq!(asked, 2, "{ver}: the person is asked each time");
+    }
+}
+
+/// A later server request reusing the id `elicit-1` is handled (the
+/// first one's relay ended with its call), not refused as a duplicate:
+/// the person's answer to it reaches the companion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reused_server_request_id_handled_after_its_call() {
+    for ver in ["2026-07-28", "2025-11-25"] {
+        let (texts, answers, _, asked) = ask_twice(ver, true).await;
+        assert_eq!(texts, ["elicit none", "elicit accept"], "{ver}");
+        assert_eq!(answers, ["decline", "accept"], "{ver}");
+        assert_eq!(asked, 2, "{ver}");
     }
 }

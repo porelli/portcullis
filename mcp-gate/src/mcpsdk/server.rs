@@ -2087,7 +2087,15 @@ impl ServerSession {
     }
 
     /// `processResult`: the response for a call (a notification's
-    /// result is dropped).
+    /// result is dropped), then the request's own context cancelled, for
+    /// calls and notifications alike (go-sdk v1.9.1
+    /// internal/jsonrpc2/conn.go:770 `req.cancel(nil)`), only once the
+    /// write returned: the transport acknowledged the answer's bytes
+    /// (`Ack::Written`) or refused them, so the cancel never races the
+    /// answer. Whatever still waits on that context ends there, as in
+    /// Go: a companion's relayed elicitation is declined at once instead
+    /// of after ELICIT_WAIT (round 5, harness CI 52241503506:
+    /// companion_server_requests_declared).
     async fn finish(&self, ctx: Ctx, id: Id, method: String, res: HandlerResult) {
         if id.is_valid() {
             let msg = match res {
@@ -2121,6 +2129,8 @@ impl ServerSession {
             // breaks the connection: the other calls are cancelled.
             let _ = self.write(ctx.with_request_id(id), msg, true).await;
         }
+        // "Cancel the request to free any associated resources."
+        ctx.cancel.cancel();
         self.busy_add(-1);
     }
 
