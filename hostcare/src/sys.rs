@@ -64,6 +64,10 @@ pub trait Sys {
     /// The filesystem holding `path` (an absolute host path, used as given:
     /// the caller decides whether it lives under [`Sys::root`]).
     fn statvfs(&self, path: &Path) -> io::Result<Space>;
+    /// Whether two absolute host paths (used as given, symlinks followed)
+    /// are on the same filesystem (`stat`'s `st_dev`); an error when either
+    /// can't be stat'ed (`NotFound` when one is missing).
+    fn same_filesystem(&self, a: &Path, b: &Path) -> io::Result<bool>;
     /// The running kernel's release (`uname -r`).
     fn uname_release(&self) -> io::Result<String>;
 }
@@ -274,6 +278,12 @@ impl Sys for RealSys {
         }
     }
 
+    fn same_filesystem(&self, a: &Path, b: &Path) -> io::Result<bool> {
+        let sa = rustix::fs::stat(a)?;
+        let sb = rustix::fs::stat(b)?;
+        Ok(sa.st_dev == sb.st_dev)
+    }
+
     fn uname_release(&self) -> io::Result<String> {
         let u = rustix::system::uname();
         u.release()
@@ -371,6 +381,11 @@ mod tests {
         assert!(!s.uname_release().unwrap().is_empty());
         let sp = s.statvfs(Path::new("/")).unwrap();
         assert!(sp.total > 0 && sp.avail <= sp.total);
+        assert!(s.same_filesystem(Path::new("/"), Path::new("/")).unwrap());
+        let missing = s
+            .same_filesystem(Path::new("/"), Path::new("/nonexistent-hostcare-test"))
+            .unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
         #[cfg(target_os = "linux")]
         assert_eq!(s.boot_id().unwrap().len(), 32);
     }

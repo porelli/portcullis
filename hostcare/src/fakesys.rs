@@ -36,6 +36,7 @@ struct State {
     euid: u32,
     uname: Option<String>,
     spaces: HashMap<PathBuf, Space>,
+    devs: HashMap<PathBuf, u64>,
     commands: HashMap<Key, Result<Output, ExecError>>,
     calls: Vec<Cmd>,
     reboots: usize,
@@ -60,6 +61,7 @@ impl FakeSys {
                 euid: 0,
                 uname: Some("6.1.0-test".to_owned()),
                 spaces: HashMap::new(),
+                devs: HashMap::new(),
                 commands: HashMap::new(),
                 calls: Vec::new(),
                 reboots: 0,
@@ -101,6 +103,12 @@ impl FakeSys {
     /// Sets the filesystem `statvfs(path)` answers (other paths fail).
     pub fn set_space(&self, path: &Path, space: Space) {
         self.st().spaces.insert(path.to_owned(), space);
+    }
+
+    /// Sets the device id `same_filesystem` compares for `path` (paths
+    /// without one are missing: `NotFound`).
+    pub fn set_dev(&self, path: &Path, dev: u64) {
+        self.st().devs.insert(path.to_owned(), dev);
     }
 
     /// Maps a command (by its executed argv, [`Cmd::argv`]) to an outcome.
@@ -198,6 +206,17 @@ impl Sys for FakeSys {
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 
+    fn same_filesystem(&self, a: &Path, b: &Path) -> io::Result<bool> {
+        let s = self.st();
+        let dev = |p: &Path| {
+            s.devs
+                .get(p)
+                .copied()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
+        Ok(dev(a)? == dev(b)?)
+    }
+
     fn uname_release(&self) -> io::Result<String> {
         self.st()
             .uname
@@ -287,6 +306,18 @@ mod tests {
         );
         assert_eq!(f.statvfs(Path::new("/")).unwrap().avail, 5);
         assert!(f.statvfs(Path::new("/boot")).is_err());
+        f.set_dev(Path::new("/"), 1);
+        assert!(f.same_filesystem(Path::new("/"), Path::new("/")).unwrap());
+        assert_eq!(
+            f.same_filesystem(Path::new("/boot"), Path::new("/"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        f.set_dev(Path::new("/boot"), 2);
+        assert!(!f
+            .same_filesystem(Path::new("/boot"), Path::new("/"))
+            .unwrap());
         assert_eq!(f.uname_release().unwrap(), "6.1.0-test");
     }
 }
