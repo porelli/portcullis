@@ -42,10 +42,11 @@ logf = os.path.join(os.environ["MCP_GATE_DATA"], "access.jsonl")
 ups = dict(kv.split("=", 1) for kv in os.environ["FAKE_GATE_UPSTREAMS"].split(",") if kv)
 def log(s):
     sys.stderr.write(time.strftime("%Y/%m/%d %H:%M:%S ") + s + "\n"); sys.stderr.flush()
-def line(decision, status):
+def line(decision, status, **extra):
     with open(logf, "a") as f:
-        f.write(json.dumps({"time": "2026-12-27T00:00:00Z", "user": "alice", "decision": decision,
-                            "upstream_status": status, "duration_ms": 0}, separators=(",", ":")) + "\n")
+        f.write(json.dumps(dict({"time": "2026-12-27T00:00:00Z", "user": "alice", "decision": decision,
+                                 "upstream_status": status, "duration_ms": 0}, **extra),
+                           separators=(",", ":")) + "\n")
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -91,7 +92,7 @@ class H(BaseHTTPRequestHandler):
         status, data = self.forward(body)
         line("allow", status)
         if rust and variant == "wt_line":
-            line("deny:write_timeout", 0)
+            line("deny:write_timeout", 0, after="allow")
         if rust and variant == "allow_diff":
             data = data.replace(b"list_issues", b"LIST_issues")
         if rust:
@@ -117,8 +118,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 while True: time.sleep(1)
 '''
 
-R8 = {"file": "bridge_r8_cursor.json", "class": "R8", "go_allows": True,
-      "rust": {"code": -32602, "decision": "deny:cursor"}}
+R8 = {"file": "bridge_r8_cursor.json", "class": "R8", "case": {"method": "tools/list"}}
 G = "gitea.example.com"
 
 
@@ -236,25 +236,66 @@ class Units(unittest.TestCase):
     def test_cursor_envelope(self):
         inner = b"page-2"
         env = base64.urlsafe_b64encode(b"\x01" + b"T" * 32 + inner).rstrip(b"=").decode()
-        self.assertEqual(compare.unwrap_cursor(env), "page-2")
+        self.assertEqual(compare.unwrap_cursor(env), b"page-2")
         self.assertIsNone(compare.unwrap_cursor("page-2"))
         self.assertIsNone(compare.unwrap_cursor(base64.urlsafe_b64encode(b"\x02" + b"T" * 32).decode()))
-        go = compare.json_text('{"result":{"nextCursor":"page-2"}}', "go", compare.Masks())
-        rs = compare.json_text('{"result":{"nextCursor":"%s"}}' % env, "rust", compare.Masks())
+        go = compare.splice_cursor('{"result":{"nextCursor":"page-2","tools":[]}}', "go")
+        rs = compare.splice_cursor('{"result":{"nextCursor":"%s","tools":[]}}' % env, "rust")
         self.assertEqual(go, rs)
         # Never the raw envelope: Go's bare cursor on the Rust side differs.
-        self.assertNotEqual(compare.json_text('{"result":{"nextCursor":"page-2"}}', "rust", compare.Masks()), go)
+        self.assertNotEqual(compare.splice_cursor('{"result":{"nextCursor":"page-2"}}', "rust"), go)
+        # Only result.nextCursor: one inside a tool result stays as sent.
+        inner = '{"result":{"content":[],"structuredContent":{"nextCursor":"%s"}}}' % env
+        self.assertEqual(compare.splice_cursor(inner, "rust"), inner)
+        self.assertNotEqual(compare.flip_tag(env), env)
+        self.assertEqual(compare.unwrap_cursor(compare.flip_tag(env)), b"page-2")
 
-    def test_masks_consistent_per_side(self):
+    def test_masks_at_positions_only(self):
         m = compare.Masks()
-        a = m.sub("s=ABCDEFGHIJKLMNOPQRSTUV2345 t=ABCDEFGHIJKLMNOPQRSTUV2345 u=ZZZZZZZZZZZZZZZZZZZZZZZZZZ")
-        self.assertEqual(a, "s=<rand1> t=<rand1> u=<rand2>")
-        self.assertIn("ABCDEFGHIJKLMNOPQRSTUVWXYZ", m.sub("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        self.assertEqual(m.header("Mcp-Session-Id", "ABCDEFGHIJKLMNOPQRSTUV2345"), "<sid1>")
+        self.assertEqual(m.header("Mcp-Session-Id", "ZZZZZZZZZZZZZZZZZZZZZZZZZZ"), "<sid2>")
+        # A numbered value is its number everywhere after; an unknown one
+        # in a body is compared as it is.
+        self.assertEqual(m.text("s=ABCDEFGHIJKLMNOPQRSTUV2345 q=QQQQQQQQQQQQQQQQQQQQQQQQQQ"),
+                         "s=<sid1> q=QQQQQQQQQQQQQQQQQQQQQQQQQQ")
+        # A client-chosen value maps to itself.
+        m2 = compare.Masks()
+        m2.seed("Mcp-Session-Id: NOSUCHSESSIONNOSUCHSESSION")
+        self.assertEqual(m2.header("Mcp-Session-Id", "NOSUCHSESSIONNOSUCHSESSION"), "NOSUCHSESSIONNOSUCHSESSION")
+        # Two sides issuing in swapped order differ.
+        g, r = compare.Masks(), compare.Masks()
+        for x in ("A" * 26, "B" * 26):
+            g.header("Mcp-Session-Id", x)
+        for x in ("B" * 26, "A" * 26):
+            r.header("Mcp-Session-Id", x)
+        self.assertNotEqual(g.text("use " + "A" * 26), r.text("use " + "A" * 26))
 
     def test_access_line(self):
         m = compare.Masks()
         a = compare.access_line('{"time":"2026-01-01T00:00:00Z","decision":"allow","duration_ms":1500}', m)
-        self.assertEqual(a, '{"decision":"allow","duration_ms":">=1s"}')
+        self.assertEqual(a, '{"time":"<time>","decision":"allow","duration_ms":">=1s"}')
+
+    def test_bytes_compared_not_json(self):
+        """C1: every encoder difference the review probed is allow-side."""
+        def side(body, events=None):
+            return {"input": b"POST /mcp HTTP/1.1\r\n\r\n{}",
+                    "answer": {"status_line": "HTTP/1.1 200 OK", "headers": [["Content-Type", "application/json"]],
+                               "body": body, "body_len": len(body), "events": events or [], "end": "closed"},
+                    "backend": [], "access": ['{"decision":"allow"}'], "stderr": []}
+        pairs = [('{"t":"\\u003cb\\u003e"}', '{"t":"<b>"}'), ('{"n":1.0}', '{"n":1.00}'),
+                 ('{"a":1}', '{ "a": 1 }'), ('{"a":1,"a":2}', '{"a":2}'),
+                 ('{"t":"\\u0026"}', '{"t":"&"}'), ('{"t":"\\u2028"}', '{"t":"\u2028"}')]
+        for gb, rb in pairs:
+            g = compare.normalise(side(gb), "go", compare.Masks())
+            r = compare.normalise(side(rb), "rust", compare.Masks())
+            self.assertEqual(compare.classify({}, g, r, {})[0], "allow-side", (gb, rb))
+        # The same in an upstream request body (Review Focus 3).
+        rec = lambda b: {"target": "gitea/gitea", "method": "POST", "path": "/mcp", "headers": [], "body": b}
+        g = dict(side('{}'), backend=[rec(b'{"a":"\\u003c"}')])
+        r = dict(side('{}'), backend=[rec(b'{"a":"<"}')])
+        out = compare.classify({}, compare.normalise(g, "go", compare.Masks()),
+                               compare.normalise(r, "rust", compare.Masks()), {})
+        self.assertEqual(out[0], "allow-side")
 
     def test_keygen_shape(self):
         out = compare.keygen_shape("# created: 2026-12-27T00:00:00Z\n# public key: age1" + "q" * 58 +

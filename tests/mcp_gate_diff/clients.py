@@ -45,7 +45,8 @@ class Answer:
 
     def to_dict(self):
         return {"status_line": self.status_line.decode("latin-1"), "headers": self.headers,
-                "body": self.body.decode("utf-8", "replace") if not self.sse else "",
+                # Lossless (surrogateescape): the comparison is on these bytes.
+                "body": self.body.decode("utf-8", "surrogateescape"),
                 "body_len": len(self.body), "events": self.events, "end": self.end}
 
 
@@ -144,10 +145,10 @@ def parse_sse(buf, out):
                 data.append(v)
                 seen = True
             elif k in ("id", "event", "retry"):
-                ev[k] = v.decode("utf-8", "replace")
+                ev[k] = v.decode("utf-8", "surrogateescape")
                 seen = True
         if seen:
-            ev["data"] = b"\n".join(data).decode("utf-8", "replace") if data else None
+            ev["data"] = b"\n".join(data).decode("utf-8", "surrogateescape") if data else None
             out.append(ev)
     return buf
 
@@ -197,7 +198,12 @@ def request(addr, raw, timeout=20.0, on_event=None, idle_after=None, linger=0.5,
                 a.body += c
         elif cl:
             n = int(cl[0]) if cl[0].isdigit() else 0
-            a.body = r.exact(n) or r.buf
+            got = r.exact(n)
+            if got is None:  # shorter than its Content-Length
+                a.body = r.buf
+                a.end = "short"
+                return a
+            a.body = got
         else:
             while r.fill():
                 pass
@@ -213,6 +219,7 @@ def _read_sse(a, r, te, cl, t0, on_event, idle_after, linger):
 
     def feed(data):
         nonlocal pending
+        a.body += data  # the stream's bytes as sent (de-chunked): compared raw
         before = len(a.events)
         pending = parse_sse(pending + data, a.events)
         for k in range(before, len(a.events)):

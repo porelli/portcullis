@@ -71,11 +71,15 @@ def age_identity():
 # Secrets a scenario writes itself (startup's refused hub secrets): the
 # export carries their placeholder; diff_fixed.rs holds the same literals.
 SETUP_SECRETS = {"short": "RDSECRET7-short-0123456789", "s31": "RDSECRET8-" + "a" * 21}
+# Values a client forges in identity headers (they must never reach an
+# upstream; the export carries their placeholder).
+FORGED = {"companion": "RDSECRET10-forged", "portcullis": "RDSECRET11-forged"}
 
 
 def secret_literals():
     """(label, literal) pairs the scan looks for (never printed: the label
-    names a finding)."""
+    names a finding): every fixture secret, the decrypted credentials, the
+    caller secret, the foreign credential, the scenarios' own secrets."""
     out = [("marker", MARKER)]
     for k, v in sorted(tokens().items()):
         out.append(("token:" + k, v))
@@ -88,6 +92,14 @@ def secret_literals():
         body = "".join(v["private_pem"].splitlines()[1:-1])
         out.append(("private-key:" + k, body[:64]))
     out.append(("hub-secret", hub_secret()))
+    for key, v in sorted(CREDENTIALS.items()):
+        out.append(("credential:" + "/".join(key), v))
+    out.append(("caller-secret", CALLER_SECRET))
+    out.append(("credential:foreign", FOREIGN))
+    for name, v in sorted(SETUP_SECRETS.items()):
+        out.append(("setup-secret:" + name, v))
+    for name, v in sorted(FORGED.items()):
+        out.append(("forged:" + name, v))
     return out
 
 
@@ -98,6 +110,10 @@ def redactions():
     m = {}
     for k, v in sorted(tokens().items()):
         m[v] = "<token:%s>" % k
+        # A crafted token (payload_swap) carries a real signature alone.
+        m.setdefault(v.rsplit(".", 1)[1], "<token-signature:%s>" % k)
+    for name, v in FORGED.items():
+        m[v] = "<forged:%s>" % name
     for key, v in CREDENTIALS.items():
         m[v] = "<credential:%s>" % "/".join(key)
     m[CALLER_SECRET] = "<caller-secret:grafana/grafana>"

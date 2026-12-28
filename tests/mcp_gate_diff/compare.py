@@ -1,36 +1,60 @@
 """What is compared and how a difference is classified (spec "What is
-compared", proof bar B, D3, ruling R8, Task 22 carries).
+compared", proof bar B, D3, ruling R8, Task 22 carries, review fix
+round 1).
 
 A side's record of one step (run.py): the answer (status line, headers
-in order, body or SSE events with the end class), the backend requests
-of the step (JWKS, Hub, each companion: method, target, header lines,
-body), the access-log lines the step added, the stderr lines it added,
-and the late releases of the streaming proof. normalise() masks only:
-- `Date` (dropped) and Go's log timestamp prefix;
-- D3: random ids (rand.Text's 26 base32 characters, gate states, .gen
-  tokens), mapped consistently per side in order of first appearance;
-- R8: every non-empty `nextCursor` of the Rust side is unwrapped
-  (base64url of version 1 ‖ 32-byte tag ‖ inner) and compared by its
-  inner bytes; a cursor that doesn't unwrap stays as it is (and differs);
-- the access log's `time` (dropped) and `duration_ms` (as a class: 0,
-  under 1 s, 1 s or more);
-- each side's own listen addresses in stderr (native mode's ports).
+in order, the body's bytes — an event stream's de-chunked bytes too —,
+the parsed SSE events, the end class), the backend requests of the step
+(target, method, path, header lines, body bytes), the access-log lines,
+the stderr lines and the late releases of the streaming proof.
+
+Everything is compared AS BYTES (C1). JSON is parsed only to find a
+field's position (the R8 cursor, the JSON-RPC error of the outcome),
+never to make the compared text. normalise() changes only:
+- the `Date` header (dropped) and Go's log timestamp prefix;
+- Content-Length, read as `<body length>` when it is the one length
+  header, equals the bytes read and no Transfer-Encoding is present
+  (R8's envelope makes Rust's listing longer; the body is compared);
+- D3, at its positions only (I1): the `Mcp-Session-Id` header value, a
+  `portcullis-gate:` state, the log port's `.gen` tokens in
+  X-Portcullis-Next, an `elicitationId` value, each numbered PER FIELD
+  in order of first appearance on its side; a value the step's own input
+  holds before any answer did (client-chosen) maps to itself; a value
+  once numbered is replaced by its number wherever it appears later
+  (access lines, stderr, upstream requests), so a swap of two issued ids
+  is a difference;
+- R8, only in the answer to tools/list, resources/list,
+  resources/templates/list and prompts/list, only `result.nextCursor`:
+  the value's bytes are spliced to `<cursor:hex(inner)>` on both sides
+  (Rust: the envelope's inner bytes after its format is checked —
+  version 1, a 32-byte tag, canonical unpadded base64url; Go: the JSON
+  string's text). Never in an upstream request: Rust must send the
+  client's unwrapped cursor, byte-equal to Go's;
+- the access log's `time` value and `duration_ms` (as a class: 0, under
+  1 s, 1 s or more), in place in the raw line;
+- each side's own listen addresses and tree in stderr.
 
 classify(): equal → "equal". Otherwise:
-- Rust allowed (2xx with no deny line and no JSON-RPC error) and
-  anything differs → "allow-side" (FAIL; the controller's BLOCKED);
-- Rust sent a backend request Go never sent (a companion, the Hub or the
-  JWKS) → "allow-side" (FAIL);
-- else a deny-side difference: accepted only through the step's pin
-  (`accepted/<file>`, loaded and checked here: the file exists, its class
-  and go_allows agree with what Go did, its rule fits Rust's answer) →
-  "accepted:<pin>"; any other → "deny-side-new" (FAIL);
-- a step with a pin whose Rust answer is now an allow → "pin-now-allows"
-  (FAIL).
-Class 14 (Task 17W / 21G): Rust's extra `deny:write_timeout` access-log
-lines after the step's own lines are accepted through
-server_write_timeout.json only; the lines are paired by order, so an
-extra Rust line never hides a missing Go line.
+- a step the scenario says Go allows (`expect="allow"`) that Go didn't →
+  "coverage" (FAIL: the environment proved nothing, I6);
+- Rust allowed and anything differs → "allow-side" (FAIL);
+- Rust sent a backend request Go never sent → "allow-side" (FAIL);
+- else deny-side: accepted only through the step's pin, matched to the
+  pin file's content (I2): the file's case (selected by the step), its
+  go_allows checked against what Go did, its `rust` rule against Rust's
+  answer and line, and nothing else differing but the status line, the
+  answer's body / events / content headers, the JSON-RPC error and the
+  lines' decision / upstream_status / duration (and fields the case's
+  rule names); Rust's backend a sub-multiset of Go's (nothing upstream
+  when the case says so) → "accepted:<pin>"; any other → "deny-side-new"
+  or "pin-mismatch" (FAIL);
+- a pinned step Rust now allows → "pin-now-allows" (FAIL).
+Class 14: Rust's trailing `deny:write_timeout` lines, shaped as the pin
+says (`"after":"allow"` exactly when the own line is `allow`), accepted
+through server_write_timeout.json only.
+Fan-out (I7): a step marked `fanout` (the aggregate's concurrent upstream
+calls, unordered in Go) compares backend records per target (in order
+within a target) and its access / stderr lines as a multiset.
 """
 
 import base64
@@ -44,70 +68,119 @@ import fixtures
 RAND = re.compile(r"(?<![A-Z2-7])[A-Z2-7]{26}(?![A-Z2-7])")
 GATE_STATE = re.compile(r"portcullis-gate:[A-Za-z0-9_-]+")
 HEX32 = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
+ELICIT_ID = re.compile(r'("elicitationId"\s*:\s*")([^"\\]*)(")')
 LOG_TS = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(\.\d+)? ")
 FIXED_IDS = {"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}  # the fake Hub's confirmation id
 WT = "deny:write_timeout"
 WT_PIN = "server_write_timeout.json"
+LIST_METHODS = ("tools/list", "resources/list", "resources/templates/list", "prompts/list")
 
 
 class Masks:
-    """One side's D3 map: each random value its first-seen number."""
+    """One side's D3 map: per field, each value its first-seen number."""
 
     def __init__(self):
-        self.seen = {}
+        self.fields = {}
+        self.literal = set()
+        self.known = {}
 
-    def num(self, v):
-        if v not in self.seen:
-            self.seen[v] = len(self.seen) + 1
-        return "<rand%d>" % self.seen[v]
+    def seed(self, text):
+        """Values the client sent before any answer issued them map to
+        themselves (a client-chosen id is compared as it is)."""
+        for rx in (RAND, HEX32, GATE_STATE):
+            for m in rx.finditer(text or ""):
+                if m.group(0) not in self.known:
+                    self.literal.add(m.group(0))
 
-    def sub(self, s):
+    def num(self, field, v):
+        if not v or v in self.literal or v in FIXED_IDS:
+            return v
+        if v not in self.known:
+            seen = self.fields.setdefault(field, {})
+            seen[v] = len(seen) + 1
+            self.known[v] = "<%s%d>" % (field, seen[v])
+        return self.known[v]
+
+    def header(self, name, value):
+        n = name.lower()
+        if n == "mcp-session-id":
+            return self.num("sid", value.strip())
+        if n == "x-portcullis-next":
+            value = HEX32.sub(lambda m: self.num("gen", m.group(0)), value)
+        return self.text(value)
+
+    def text(self, s):
+        """Position masks that hold anywhere (gate states, elicitation ids),
+        then every value already numbered."""
         if not s:
             return s
-        s = GATE_STATE.sub(lambda m: "portcullis-gate:" + self.num(m.group(0)), s)
-        s = HEX32.sub(lambda m: self.num(m.group(0)), s)
-        return RAND.sub(lambda m: m.group(0) if m.group(0) in FIXED_IDS else self.num(m.group(0)), s)
+        s = GATE_STATE.sub(lambda m: self.num("state", m.group(0)), s)
+        s = ELICIT_ID.sub(lambda m: m.group(1) + self.num("eid", m.group(2)) + m.group(3), s)
+        for v, tok in sorted(self.known.items(), key=lambda kv: -len(kv[0])):
+            if v in s:
+                s = s.replace(v, tok)
+        return s
 
 
 def unwrap_cursor(s):
-    """Rust's envelope → the inner cursor text (None: not an envelope)."""
+    """Rust's envelope → the inner bytes (None: not a well-formed one).
+    The format is proven here (version 1, 32 tag bytes, canonical
+    unpadded base64url); the tag itself is a per-process HMAC, proven by
+    Rust accepting its own cursor back and refusing one with a flipped
+    tag byte (the companion scenarios' c_page2 / c_tampered_tag)."""
+    if not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", s):
+        return None
     try:
         raw = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
-    except (ValueError, TypeError):
+    except ValueError:
         return None
     if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != s or len(raw) < 33 or raw[0] != 1:
         return None
+    return raw[33:]
+
+
+def flip_tag(env):
+    """A Rust envelope with one tag byte flipped (same version, inner)."""
+    raw = bytearray(base64.urlsafe_b64decode(env + "=" * (-len(env) % 4)))
+    raw[1] ^= 0x01
+    return base64.urlsafe_b64encode(bytes(raw)).rstrip(b"=").decode()
+
+
+NEXT_CURSOR = re.compile(r'("nextCursor"\s*:\s*")((?:[^"\\]|\\.)*)(")')
+
+
+def splice_cursor(text, side):
+    """R8: `result.nextCursor` of a list answer (one JSON-RPC message),
+    spliced in place to <cursor:hex(inner)>. Located by a parse; only the
+    value's bytes change."""
     try:
-        return raw[33:].decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
-def _cursors(v, side):
-    if isinstance(v, dict):
-        out = {}
-        for k, x in v.items():
-            if k == "nextCursor" and isinstance(x, str) and x:
-                inner = unwrap_cursor(x) if side == "rust" else x
-                out[k] = "<cursor:%s>" % inner if inner is not None else x
-            else:
-                out[k] = _cursors(x, side)
-        return out
-    if isinstance(v, list):
-        return [_cursors(x, side) for x in v]
-    return v
-
-
-def json_text(data, side, masks):
-    """A body / event data: JSON re-encoded with its key order kept and the
-    cursors unwrapped, then masked; anything else masked as text."""
-    if data is None:
-        return None
-    try:
-        v = json.loads(data, object_pairs_hook=dict)
+        v = json.loads(text)
     except (ValueError, TypeError):
-        return masks.sub(data)
-    return masks.sub(json.dumps(_cursors(v, side), separators=(",", ":"), ensure_ascii=False))
+        return text
+    res = v.get("result") if isinstance(v, dict) else None
+    cur = res.get("nextCursor") if isinstance(res, dict) else None
+    if not isinstance(cur, str) or not cur:
+        return text
+    ms = [m for m in NEXT_CURSOR.finditer(text) if json.loads('"%s"' % m.group(2)) == cur]
+    if len(ms) != 1:
+        return text  # ambiguous: left as it is (and differs if it does)
+    m = ms[0]
+    inner = unwrap_cursor(cur) if side == "rust" else cur.encode("utf-8", "surrogatepass")
+    if inner is None:
+        return text
+    return text[:m.start(2)] + "<cursor:%s>" % inner.hex() + text[m.end(2):]
+
+
+def step_methods(raw):
+    """The JSON-RPC method(s) of a step's request bytes."""
+    if not raw:
+        return []
+    body = raw.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in raw else b""
+    try:
+        v = json.loads(body)
+    except ValueError:
+        return []
+    return [m.get("method") for m in (v if isinstance(v, list) else [v]) if isinstance(m, dict)]
 
 
 KEYGEN = [(re.compile(r"^# created: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"), "# created: <RFC 3339 UTC>"),
@@ -131,15 +204,15 @@ def duration_class(ms):
     return "0" if ms == 0 else ("<1s" if ms < 1000 else ">=1s")
 
 
+TIME_FIELD = re.compile(r'("time"\s*:\s*")[^"]*(")')
+DURATION_FIELD = re.compile(r'("duration_ms"\s*:\s*)(\d+)')
+
+
 def access_line(raw, masks):
-    try:
-        v = json.loads(raw, object_pairs_hook=dict)
-    except ValueError:
-        return "<not json> " + masks.sub(raw)
-    v.pop("time", None)
-    if isinstance(v.get("duration_ms"), int):
-        v["duration_ms"] = duration_class(v["duration_ms"])
-    return masks.sub(json.dumps(v, separators=(",", ":"), ensure_ascii=False))
+    """The raw line, `time` and `duration_ms` replaced in place."""
+    s = TIME_FIELD.sub(lambda m: m.group(1) + "<time>" + m.group(2), raw, count=1)
+    s = DURATION_FIELD.sub(lambda m: m.group(1) + '"%s"' % duration_class(int(m.group(2))), s, count=1)
+    return masks.text(s)
 
 
 def stderr_line(ln, own, masks):
@@ -147,34 +220,59 @@ def stderr_line(ln, own, masks):
     for a, ph in own:
         if a:
             ln = ln.replace(a, ph)
-    return masks.sub(ln)
+    return masks.text(ln)
 
 
-def backend(rec, side, masks):
-    hs = []
-    for k, v in rec["headers"]:
-        hs.append([k, masks.sub(v)])
-    body = rec["body"].decode("utf-8", "replace") if isinstance(rec["body"], bytes) else rec["body"]
-    return {"target": rec["target"], "method": rec["method"], "path": masks.sub(rec["path"]),
-            "headers": hs, "body": json_text(body, side, masks) if body else ""}
+def _text(b):
+    return b.decode("utf-8", "surrogateescape") if isinstance(b, (bytes, bytearray)) else (b or "")
+
+
+def backend(rec, masks):
+    return {"target": rec["target"], "method": rec["method"], "path": masks.text(rec["path"]),
+            "headers": [[k, masks.header(k, v)] for k, v in rec["headers"]],
+            "body": masks.text(_text(rec["body"]))}
+
+
+def _framing_length(a):
+    cl = [v for k, v in a["headers"] if k.lower() == "content-length"]
+    te = [v for k, v in a["headers"] if k.lower() == "transfer-encoding"]
+    return len(cl) == 1 and not te and cl[0].strip() == str(a.get("body_len", -1))
 
 
 def normalise(step, side, masks, own=()):
     """step: a side's raw record (run.py) → the comparable form."""
+    if step.get("input"):
+        masks.seed(_text(step["input"]))
     a = step.get("answer")
     out = {}
+    listing = any(m in LIST_METHODS for m in step_methods(step.get("input")))
     if a is not None:
         out["status_line"] = a["status_line"]
-        # Content-Length as "the body's length" when it is: R8's envelope
-        # makes Rust's listing longer, and the body itself is compared.
-        blen = a.get("body_len", len(a["body"].encode()))
-        out["headers"] = [[k, "<body length>" if k.lower() == "content-length" and v.strip() == str(blen)
-                           else masks.sub(v)] for k, v in a["headers"] if k.lower() != "date"]
-        out["body"] = json_text(a["body"], side, masks) if a["body"] else ""
-        out["events"] = [{"id": e["id"] and masks.sub(e["id"]), "event": e["event"], "retry": e["retry"],
-                          "data": json_text(e["data"], side, masks)} for e in a["events"]]
+        # Session ids first, so the body's mentions of them map alike.
+        hs = []
+        for k, v in a["headers"]:
+            if k.lower() == "date":
+                continue
+            if k.lower() == "content-length" and _framing_length(a):
+                hs.append([k, "<body length>"])
+            else:
+                hs.append([k, masks.header(k, v)])
+        out["headers"] = hs
+        body = a["body"] or ""
+        if listing:
+            if a["events"]:
+                for e in a["events"]:
+                    if e.get("data"):
+                        sp = splice_cursor(e["data"], side)
+                        if sp != e["data"]:
+                            body = body.replace(e["data"], sp, 1)
+            else:
+                body = splice_cursor(body, side)
+        out["body"] = masks.text(body)
         out["end"] = a["end"]
-    out["backend"] = [backend(r, side, masks) for r in step.get("backend", [])]
+        # The parsed events: only for the outcome (JSON-RPC errors).
+        out["_events"] = [e.get("data") or "" for e in a["events"]]
+    out["backend"] = [backend(r, masks) for r in step.get("backend", [])]
     out["access"] = [access_line(ln, masks) for ln in step.get("access", [])]
     out["stderr"] = [stderr_line(ln, own, masks) for ln in step.get("stderr", [])]
     if "stdout" in step:
@@ -185,11 +283,23 @@ def normalise(step, side, masks, own=()):
     return out
 
 
+def fanout_view(n):
+    """I7: the aggregate's concurrent fan-out, unordered in Go."""
+    m = dict(n)
+    per = {}
+    for b in n.get("backend", []):
+        per.setdefault(b["target"], []).append(b)
+    m["backend"] = sorted(per.items())
+    m["access"] = sorted(n.get("access", []))
+    m["stderr"] = sorted(n.get("stderr", []))
+    return m
+
+
 # --- outcomes -----------------------------------------------------------------------------
 
 def _rpc_errors(norm):
     errs = []
-    texts = [norm.get("body") or ""] + [e["data"] or "" for e in norm.get("events", [])]
+    texts = [norm.get("body") or ""] if not norm.get("_events") else list(norm["_events"])
     for t in texts:
         try:
             v = json.loads(t)
@@ -201,33 +311,38 @@ def _rpc_errors(norm):
     return errs
 
 
+def _line(ln):
+    try:
+        v = json.loads(ln)
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
 def decisions(norm):
-    out = []
-    for ln in norm.get("access", []):
-        try:
-            out.append(json.loads(ln).get("decision", ""))
-        except ValueError:
-            out.append("?")
-    return out
+    return [_line(ln).get("decision", "?") for ln in norm.get("access", [])]
+
+
+def status_of(norm):
+    st = norm.get("status_line", "").split(" ")
+    try:
+        return int(st[1])
+    except (IndexError, ValueError):
+        return 0
 
 
 def allowed(norm):
-    """The side let the request through: a 2xx (or 0 for a stream cut
-    after its head), no JSON-RPC error, and no deny line of its own."""
-    st = norm.get("status_line", "").split(" ")
-    try:
-        status = int(st[1])
-    except (IndexError, ValueError):
-        status = 0
-    if "status_line" in norm and not 200 <= status < 300:
+    """The side let the request through: a 2xx answer (no status — the
+    connection closed or reset unanswered — is a refusal), no JSON-RPC
+    error, and an allow among its lines when it wrote any."""
+    if "status_line" in norm and not 200 <= status_of(norm) < 300:
         return False
     if _rpc_errors(norm):
         return False
     ds = decisions(norm)
     if ds and not any(d == "allow" for d in ds):
         return False
-    # A start-up the gate went through ("running": it served; a stop's
-    # exit after serving is the end phase's).
+    # A start-up the gate went through ("running": it served).
     if "exit" in norm and norm["exit"] not in (0, None, "running"):
         return False
     return True
@@ -251,95 +366,172 @@ def rust_sent_more(g, r):
 
 
 def diff_fields(g, r):
-    return [k for k in sorted(set(g) | set(r)) if g.get(k) != r.get(k)]
+    return [k for k in sorted(set(g) | set(r)) if not k.startswith("_") and g.get(k) != r.get(k)]
 
 
 # --- pins -----------------------------------------------------------------------------------
 
-def _walk_go_allows(x, out):
-    if isinstance(x, dict):
-        for k, v in x.items():
-            if k == "go_allows":
-                out.append(v)
-            _walk_go_allows(v, out)
-    elif isinstance(x, list):
-        for v in x:
-            _walk_go_allows(v, out)
-
-
 def load_pins(directory=None):
-    """name → {"class", "go_allows": set, "doc"} for every accepted/*.json."""
+    """name → {"class", "doc"} for every accepted/*.json."""
     d = Path(directory or fixtures.ACCEPTED)
     pins = {}
     for p in sorted(d.glob("*.json")):
         doc = json.loads(p.read_text())
-        ga = []
-        _walk_go_allows(doc, ga)
-        pins[p.name] = {"class": doc.get("class") if isinstance(doc, dict) else None,
-                        "go_allows": set(ga), "doc": doc}
+        pins[p.name] = {"class": doc.get("class") if isinstance(doc, dict) else None, "doc": doc}
     return pins
 
 
-def pin_fits(pin, spec, g, r):
-    """The step's pin spec {"file", "class", "go_allows", "rust": {code,
-    decision, status, message_prefix}} against both normalised sides."""
+def pin_case(pin, spec):
+    """The pin's case the step names: spec["case"] = {key: value} over the
+    doc's `cases` (all must match), else the doc itself."""
+    doc = pin["doc"]
+    sel = spec.get("case")
+    if not sel:
+        return doc
+    for c in doc.get("cases", []):
+        if all(c.get(k) == v for k, v in sel.items()):
+            return c
+    return None
+
+
+def _get(doc, path):
+    for p in path.split("."):
+        if not isinstance(doc, dict) or p not in doc:
+            return None
+        doc = doc[p]
+    return doc
+
+
+def upstream(b):
+    """A request to a companion, the Hub (its internal API or its MCP
+    listeners) or nobody (unrouted): everything but the JWKS."""
+    return b["target"] != "jwks"
+
+
+ACCESS_FIELDS_DENY ={"decision", "upstream_status", "duration_ms"}
+ANSWER_FIELDS = {"status_line", "headers", "body", "end"}
+
+
+def pin_fits(pin, spec, g, r, step_input=None):
+    """The step's pin against both normalised sides, the pin file's
+    content deciding what Rust must have done (I2). None = fits."""
     if pin is None:
         return "pin file missing"
     if spec.get("class") and pin["class"] != spec["class"]:
         return "class %s, the pin says %s" % (spec.get("class"), pin["class"])
-    ga = spec.get("go_allows")
+    case = pin_case(pin, spec)
+    if case is None:
+        return "no case %s in the pin" % spec.get("case")
+    if spec.get("input_path"):
+        want_in = _get(pin["doc"], spec["input_path"])
+        have = _text(step_input or b"") + "\n" + spec.get("input_text", "")
+        if not isinstance(want_in, str) or want_in not in have:
+            return "the step's input isn't the pin's %s" % spec["input_path"]
+    ga = case.get("go_allows", pin["doc"].get("go_allows") if isinstance(pin["doc"], dict) else None)
     if ga is None:
-        return "the step names no go_allows"
-    if pin["go_allows"] and ga not in pin["go_allows"]:
-        return "the pin has no case with go_allows %s" % ga
+        ga = spec.get("go_allows")
+    if ga is None:
+        return "neither the pin nor the step says go_allows"
     if ga != allowed(g):
-        return "go_allows %s but Go %s" % (ga, "allowed" if allowed(g) else "refused")
-    want = spec.get("rust", {})
+        return "the pin says go_allows %s but Go %s" % (ga, "allowed" if allowed(g) else "refused")
+    want = dict(case.get("rust") or (pin["doc"].get("rust") if isinstance(pin["doc"], dict) else None) or {})
+    if not want:
+        want = dict(spec.get("rust", {}))
     errs = _rpc_errors(r)
     if "code" in want and not any(e.get("code") == want["code"] for e in errs):
         return "Rust's JSON-RPC code isn't %s" % want["code"]
     if "message_prefix" in want and not any(str(e.get("message", "")).startswith(want["message_prefix"]) for e in errs):
         return "Rust's message doesn't start %r" % want["message_prefix"]
-    if "decision" in want and want["decision"] not in decisions(r):
-        return "Rust logged no %s" % want["decision"]
-    if "status" in want and not r.get("status_line", "").startswith("HTTP/1.1 %d " % want["status"]):
+    if "message" in want and not any(e.get("message") == want["message"] for e in errs):
+        return "Rust's message isn't %r" % want["message"]
+    if "status" in want and status_of(r) != want["status"]:
         return "Rust's status isn't %d" % want["status"]
-    if want.get("nothing_sent") and any(b["target"].startswith("companion:") or b["target"] == "hub" for b in r["backend"]):
-        return "Rust sent something upstream"
+    if "text" in want and not any(want["text"] in ln for ln in r.get("stderr", [])):
+        return "Rust's stderr lacks the pin's text"
+    rl = [_line(ln) for ln in r.get("access", [])]
+    if "decision" in want and want["decision"] not in [x.get("decision") for x in rl]:
+        return "Rust logged no %s" % want["decision"]
+    named = set()
+    for k in ("upstream_status", "via", "resource"):
+        if k in want:
+            named.add(k)
+            if not any(x.get(k) == want[k] for x in rl):
+                return "Rust's line has no %s %r" % (k, want[k])
+    nothing = want.get("upstream_status") == 0 or want.get("upstream_requests") == 0 or \
+        want.get("upstream_lists") == 0 or spec.get("nothing_sent")
+    # What else may differ (I2): nothing but the answer and the lines'
+    # deny-side fields.
+    if want.get("kind") == "start_refused":
+        return None  # Go serves, Rust doesn't start: the whole start-up differs
+    left = [backend_key(b) for b in g["backend"]]
+    for b in r["backend"]:
+        k = backend_key(b)
+        if k not in left:
+            return "Rust sent a request Go didn't"
+        left.remove(k)
+    if nothing and any(upstream(b) for b in r["backend"]):
+        return "the pin says nothing goes upstream and Rust sent a request there"
+    if not nothing and left:
+        return "Rust sent fewer upstream requests and the pin doesn't say nothing goes upstream"
+    gl = [_line(ln) for ln in g.get("access", [])]
+    if len(gl) != len(rl):
+        return "access line counts differ (%d / %d)" % (len(gl), len(rl))
+    for x, y in zip(gl, rl):
+        if not str(y.get("decision", "")).startswith("deny:"):
+            return "Rust's line isn't a deny"
+        free = ACCESS_FIELDS_DENY | named
+        if {k: v for k, v in x.items() if k not in free} != {k: v for k, v in y.items() if k not in free}:
+            return "access lines differ outside decision / upstream_status / duration"
+    for k in diff_fields(g, r):
+        if k not in ANSWER_FIELDS | {"backend", "access"}:
+            return "%s differs, which no pin may accept" % k
     return None
 
 
 def split_write_timeout(g, r):
     """Class 14: Rust's access lines = Go's (same order) + trailing
-    deny:write_timeout lines. Returns (rust lines without them, extras)."""
+    deny:write_timeout lines, each `"after":"allow"` exactly when the
+    request's own (last Go) line is an allow. → (Rust lines without them,
+    extras, a shape problem or None)."""
     ga, ra = g["access"], r["access"]
     extra = []
     while len(ra) > len(ga):
-        try:
-            d = json.loads(ra[-1]).get("decision")
-        except ValueError:
-            break
-        if d != WT:
+        if _line(ra[-1]).get("decision") != WT:
             break
         extra.insert(0, ra[-1])
         ra = ra[:-1]
-    return ra, extra
+    bad = None
+    if extra:
+        own = _line(ga[-1]).get("decision") if ga else None
+        for x in extra:
+            after = _line(x).get("after")
+            if (own == "allow") != (after == "allow"):
+                bad = "deny:write_timeout's after %r with the own line %r" % (after, own)
+    return ra, extra, bad
 
 
 def classify(step, g, r, pins):
-    """→ (outcome, detail). Outcomes: equal, accepted:<pin>, allow-side,
-    deny-side-new, pin-now-allows, pin-mismatch."""
+    """→ (outcome, detail). step: {"pin", "expect", "fanout", "input"}.
+    Outcomes: equal, accepted:<pin>, coverage, allow-side, deny-side-new,
+    pin-now-allows, pin-mismatch."""
     spec = step.get("pin")
+    if step.get("expect") == "allow" and not allowed(g):
+        return "coverage", "the scenario says Go allows this step and Go refused (status %d, lines %s)" % (
+            status_of(g), decisions(g))
+    if step.get("fanout"):
+        g, r = fanout_view(g), fanout_view(r)
     notes = []
-    ra, extra = split_write_timeout(g, r)
+    ra, extra, bad = split_write_timeout(g, r)
     if extra:
         if WT_PIN not in pins:
             return "deny-side-new", "Rust-only deny:write_timeout lines and no %s" % WT_PIN
+        if bad:
+            return "pin-mismatch", "%s: %s" % (WT_PIN, bad)
         r = dict(r, access=ra)
         notes.append("class 14: %d Rust-only deny:write_timeout line(s) (%s)" % (len(extra), WT_PIN))
     diffs = diff_fields(g, r)
     if not diffs:
-        if spec and spec.get("go_allows") and allowed(r):
+        if spec and allowed(r) and allowed(g) and pin_case(pins.get(spec["file"]) or {"doc": {}}, spec) is not None:
             return "pin-now-allows", "the pinned case %s no longer differs: Rust allows it" % spec["file"]
         return ("accepted:" + WT_PIN, "; ".join(notes)) if extra else ("equal", "")
     more = rust_sent_more(g, r)
@@ -352,13 +544,13 @@ def classify(step, g, r, pins):
         return "allow-side", "Rust allowed and differs in %s" % ", ".join(diffs)
     if not spec:
         return "deny-side-new", "both refuse (or Go allows, Rust refuses) and differ in %s" % ", ".join(diffs)
-    why = pin_fits(pins.get(spec["file"]), spec, g, r)
+    why = pin_fits(pins.get(spec["file"]), spec, g, r, step.get("input"))
     if why:
         return "pin-mismatch", "%s: %s; differs in %s" % (spec["file"], why, ", ".join(diffs))
     return "accepted:" + spec["file"], "; ".join(notes + ["differs in " + ", ".join(diffs)])
 
 
-FAILING = ("allow-side", "deny-side-new", "pin-now-allows", "pin-mismatch")
+FAILING = ("allow-side", "deny-side-new", "pin-now-allows", "pin-mismatch", "coverage")
 
 
 def failing(outcome):
@@ -366,33 +558,45 @@ def failing(outcome):
 
 
 def digest(v):
-    return hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(v, sort_keys=True, default=str).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 # --- the secret scan ----------------------------------------------------------------------------
 
-def scan(text, where, literals, allow_identity=False):
-    """Findings: (where, label) for every literal in text. allow_identity:
-    a backend transcript, where the identity header legitimately carries
-    the credential (removed by the caller before the scan)."""
+def scan(text, where, literals):
+    """Findings: (where, label) for every literal in text."""
     if isinstance(text, bytes):
         text = text.decode("utf-8", "replace")
-    found = []
-    for label, lit in literals:
-        if lit and lit in text:
-            found.append((where, label))
-    return found
+    return [(where, label) for label, lit in literals if lit and lit in text]
 
 
-IDENTITY_HEADERS = ("authorization", "x-portcullis-mcp-secret")
+def expected_identity(rec):
+    """The credential value the one identity header of this upstream
+    request legitimately carries (I4): an app_token companion's
+    `Authorization: token <credential>`, the identity_headers companion's
+    caller secret, the gate's Hub secret to the Hub. Anything else in
+    those headers is scanned."""
+    t = rec["target"]
+    allowed_values = set()
+    if t == "gitea/gitea":
+        allowed_values |= {"token " + v for k, v in fixtures.CREDENTIALS.items() if k[0] == "gitea"}
+    if t == "grafana/grafana":
+        allowed_values.add("Bearer " + fixtures.CALLER_SECRET)  # the contract's "Bearer {secret}"
+    if t == "hub" or t.startswith("hub/"):
+        allowed_values.add(fixtures.hub_secret())
+    return allowed_values
+
+
+IDENTITY_HEADERS = ("authorization", "x-portcullis-mcp-secret", "x-portcullis-ai-secret")
 
 
 def transcript_scan_text(records):
-    """A side's backend requests with the identity header's value removed
-    (the one place the credential belongs)."""
+    """A side's backend requests, the identity header blanked only where
+    it holds exactly its expected credential."""
     out = []
     for r in records:
+        ok = expected_identity(r)
         for k, v in r["headers"]:
-            out.append("%s: %s" % (k, "<identity>" if k.lower() in IDENTITY_HEADERS else v))
-        out.append(r["body"].decode("utf-8", "replace") if isinstance(r["body"], bytes) else str(r["body"]))
+            out.append("%s: %s" % (k, "<identity>" if k.lower() in IDENTITY_HEADERS and v.strip() in ok else v))
+        out.append(_text(r["body"]))
     return "\n".join(out)

@@ -126,7 +126,7 @@ class Ctx:
         a = self.answers.get(name)
         if a is None:
             return None
-        texts = [a.body] if a.body else [e["data"] for e in a.events if e["data"]]
+        texts = [a.body] if a.body and not a.sse else [e["data"] for e in a.events if e["data"]]
         for t in reversed(texts):
             try:
                 v = json.loads(t)
@@ -162,7 +162,9 @@ def settle(net, tree, fakes, before_lines, quiet=0.25, cap=4.0):
             break
         time.sleep(0.05)
     raw = net.read_data(tree, "access.jsonl") or b""
-    lines = raw.decode("utf-8", "replace").splitlines()
+    lines = raw.decode("utf-8", "surrogateescape").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     return lines[before_lines:], len(lines), raw
 
 
@@ -323,7 +325,9 @@ def compare_scenario(sc, recs, pins):
         if st is not None and st.stream:
             gn["streamed"] = not g.get("late")
             rn["streamed"] = not r.get("late")
-        spec = {"pin": st.pin} if st is not None and st.pin else {}
+        spec = {"pin": st.pin if st is not None else None,
+                "expect": getattr(st, "expect", None), "fanout": getattr(st, "fanout", False),
+                "input": g.get("input") if isinstance(g.get("input"), bytes) else None}
         outcome, detail = compare.classify(spec, gn, rn, pins)
         e = {"step": name, "outcome": outcome, "detail": detail,
              "go": compare.digest(gn), "rust": compare.digest(rn)}

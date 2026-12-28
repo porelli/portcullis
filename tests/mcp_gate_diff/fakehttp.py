@@ -80,21 +80,24 @@ class _Handler(BaseHTTPRequestHandler):
         elif (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
             body = self._read_chunked()
         if fake is None:
-            self.send_error(404)
-            return
-        rec = srv.recorder.add(fake.name_for(host), self.command, self.path, hdrs, body)
-        try:
-            ans = fake.answer(rec)
-        except Exception as e:  # a fake's bug: a 599 the comparison shows on both sides
-            ans = Answer(599, [("Content-Type", "text/plain")], ("fake error: %s" % type(e).__name__).encode())
+            # Recorded too: a request nobody routes is still one the gate sent.
+            rec = srv.recorder.add("unrouted:%s" % host, self.command, self.path, hdrs, body)
+            ans = Answer(404, [("Content-Type", "text/plain")], b"not routed\n")
+        else:
+            rec = srv.recorder.add(fake.name_for(host), self.command, self.path, hdrs, body)
+            try:
+                ans = fake.answer(rec)
+            except Exception as e:  # a fake's bug: a 599 the comparison shows on both sides
+                ans = Answer(599, [("Content-Type", "text/plain")], ("fake error: %s" % type(e).__name__).encode())
         if ans is RESET:
+            rec["answer"] = {"reset": True}
             self.close_connection = True
             try:
                 self.connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
             return
-        self._send(ans)
+        self._send(ans, rec)
 
     def _read_chunked(self):
         out = b""
@@ -107,7 +110,12 @@ class _Handler(BaseHTTPRequestHandler):
             out += self.rfile.read(size)
             self.rfile.readline()
 
-    def _send(self, ans):
+    def _send(self, ans, rec):
+        # What the fake answered (the export's replay data, I10): status,
+        # headers, then the body or each chunk as it went out; `end` how
+        # the answer ended (done, reset, a write error).
+        out = {"status": ans.status, "reason": ans.reason, "headers": list(ans.headers), "chunks": [], "end": "done"}
+        rec["answer"] = out
         self.send_response_only(ans.status, ans.reason)
         names = {k.lower() for k, _ in ans.headers}
         for k, v in ans.headers:
@@ -121,6 +129,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             if not stream:
+                out["body"] = bytes(ans.body)
                 self.wfile.write(ans.body)
                 self.wfile.flush()
                 return
@@ -128,15 +137,18 @@ class _Handler(BaseHTTPRequestHandler):
                 if callable(chunk):
                     chunk = chunk()
                 if chunk is RESET:
+                    out["end"] = "reset"
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     return
                 if chunk:
+                    out["chunks"].append(bytes(chunk))
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         except OSError:
+            out["end"] = "write_error"
             self.close_connection = True
 
     def do_GET(self):
