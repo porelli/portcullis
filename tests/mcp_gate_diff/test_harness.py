@@ -24,6 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import clients  # noqa: E402
 import compare  # noqa: E402
 import fixtures  # noqa: E402
 import run  # noqa: E402
@@ -226,6 +227,8 @@ class FakeGates(unittest.TestCase):
         for sc in scenarios.load():
             if sc.expect != "serve" or sc.group == "g28":
                 continue
+            if sc.needs_mcpclient and not run.mcpclient_binary():
+                continue  # MCP_GATE_DIFF_MCPCLIENT names the built tests/e2e/mcpclient
             _, recs, res = self.run_sc(sc)
             # A pinned step on two equal gates: a pin that no longer
             # differs (an allow), or equal (both refuse alike).
@@ -416,6 +419,44 @@ class Units(unittest.TestCase):
             self.assertEqual(stub["scenarios"], [])
             self.assertTrue(stub["secret_finding"])
             self.assertFalse((d / "e.json").exists())
+        finally:
+            shutil.rmtree(d)
+
+    def test_mcpclient_runner(self):
+        """clients.mcpclient: the token in a 0600 file (never argv) that is
+        gone afterwards, --dial at the gate, the exit mapped to a status."""
+        d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+        try:
+            fake = d / "mcpclient"
+            fake.write_text(
+                "#!%s -I\nimport json, os, stat, sys\na = sys.argv[1:]\n"
+                "tf = a[a.index('--token-file') + 1]\n"
+                "mode = stat.S_IMODE(os.stat(tf).st_mode)\n"
+                "json.dump({'argv': a, 'mode': mode, 'tok': json.load(open(tf))['access_token']},"
+                " open(os.path.join(%r, 'seen.json'), 'w'))\n"
+                "code = int(os.environ.get('FAKE_RC', '0'))\n"
+                "print(json.dumps({'http_status': 401} if code == 2 else {'result': {'tools': []}}))\n"
+                "sys.exit(code)\n" % (sys.executable, str(d)))
+            fake.chmod(0o755)
+            spec = {"host": "gitea.example.com", "token": "alice_gitea", "method": "tools/call",
+                    "protocol": "2025-11-25", "tool": "list_issues", "args": {"b": 1}}
+            a = clients.mcpclient(str(fake), ("127.0.0.1", 8123), spec, "TOKVALUE")
+            self.assertEqual(a.status, 200)
+            self.assertEqual(json.loads(a.body), {"result": {"tools": []}})
+            seen = json.loads((d / "seen.json").read_text())
+            self.assertEqual(seen["mode"], 0o600)
+            self.assertEqual(seen["tok"], "TOKVALUE")
+            self.assertNotIn("TOKVALUE", " ".join(seen["argv"]))
+            self.assertIn("127.0.0.1:8123", seen["argv"])
+            self.assertIn("http://gitea.example.com/mcp", seen["argv"])
+            self.assertFalse(Path(seen["argv"][seen["argv"].index("--token-file") + 1]).exists())
+            os.environ["FAKE_RC"] = "2"
+            try:
+                self.assertEqual(clients.mcpclient(str(fake), ("127.0.0.1", 8123), spec, "T").status, 401)
+                os.environ["FAKE_RC"] = "1"
+                self.assertEqual(clients.mcpclient(str(fake), ("127.0.0.1", 8123), spec, "T").status, 599)
+            finally:
+                del os.environ["FAKE_RC"]
         finally:
             shutil.rmtree(d)
 

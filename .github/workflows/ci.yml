@@ -1270,13 +1270,21 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Harness self-test, Go and Rust images
+      # tests/e2e/mcpclient (its --dial unit tests, then the binary the
+      # SDK-flow scenarios drive).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Harness self-test, mcpclient, Go and Rust images
         timeout-minutes: 35
         run: bash .github/ci/mcp-gate-diff.sh images
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcpgd-images
-          path: ${{ runner.temp }}/mcp-gate-diff-images.tar
+          path: |
+            ${{ runner.temp }}/mcp-gate-diff-images.tar
+            ${{ runner.temp }}/mcpclient
           retention-days: 1
   mcp-gate-diff:
     needs: [jobs-input, mcp-gate-diff-images]

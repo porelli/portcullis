@@ -195,6 +195,12 @@ def tree_snapshot(tree, skip_data=False):
     return out
 
 
+def mcpclient_binary():
+    """tests/e2e/mcpclient built (CI: the images job builds and tests
+    it); "" when not given, and then its scenarios are unsupported."""
+    return os.environ.get("MCP_GATE_DIFF_MCPCLIENT", "")
+
+
 def run_side(side, sc, net, fakes, root):
     tree = fixtures.Tree(Path(root) / side)
     rec = {"side": side, "steps": [], "startup": {}, "end": {}}
@@ -261,7 +267,14 @@ def run_side(side, sc, net, fakes, root):
             if changes:
                 s["tree_changes"] = changes
             last_tree = now_tree
-            if st.request is not None:
+            if st.client:
+                s["input"] = json.dumps(clients.mcpclient_argv(st.client) + ["--token", st.client["token"]]).encode()
+                a = clients.mcpclient(mcpclient_binary(), gate.addr, st.client,
+                                      fixtures.token(st.client["token"]), timeout=st.timeout)
+                ctx.answers[st.name] = a
+                s["answer"] = a.to_dict()
+                s["t_first_event"] = None
+            elif st.request is not None:
                 raw = st.request(ctx) if callable(st.request) else st.request
                 s["input"] = raw
                 comp = fakes.companions.get(st.stream) if st.stream else None
@@ -547,10 +560,12 @@ def run(args):
     try:
         for sc in scs:
             if sc.needs_companions and not net.can_companions() or (
-                    sc.expect == "serve" and not net.can_log_group()):
+                    sc.expect == "serve" and not net.can_log_group()) or (
+                    sc.needs_mcpclient and not mcpclient_binary()):
                 report["scenarios"].append({"name": sc.name, "group": sc.group, "results": [
                     {"step": "<mode>", "outcome": "unsupported",
-                     "detail": "%s mode can't run it (companion names / group 10001)" % net.mode}]})
+                     "detail": "%s mode can't run it (companion names / group 10001 / "
+                               "MCP_GATE_DIFF_MCPCLIENT)" % net.mode}]})
                 continue
             root = base / sc.name
             recs = {}
@@ -594,7 +609,7 @@ def tally(report):
 # fails (`coverage`) unless the mode couldn't run it (`unsupported`, itself
 # a failure in container mode). The floors are today's marks: dropping a
 # mark, or a run where the fakes were unreachable, fails.
-MIN_ALLOWED = {"companions": 61, "aggregate": 22, "portcullis": 10, "confirmations": 24, "g28": 4}
+MIN_ALLOWED = {"companions": 67, "aggregate": 25, "portcullis": 10, "confirmations": 24, "g28": 4}
 
 
 def proven(report):

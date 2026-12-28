@@ -22,8 +22,13 @@ ACCEPT = "application/json, text/event-stream"
 
 class Step:
     def __init__(self, name, request=None, before=None, pin=None, timeout=20.0, stream=None,
-                 linger=0.5, wait=0.0, target="main", expect=None, fanout=False):
+                 linger=0.5, wait=0.0, target="main", expect=None, fanout=False, client=None):
         self.target = target      # "main" | "log" (the log port)
+        # A whole tests/e2e/mcpclient flow instead of one request (the
+        # official SDK client, as Claude Code would drive the gate):
+        # {"host", "token", "method", "protocol"?, "tool"?, "args"?,
+        # "elicitation"?, "elicit_answer"?}; clients.mcpclient runs it.
+        self.client = client
         # "allow": Go must allow this step (a flow step); a Go deny there is
         # a harness failure, never a pass with both sides refusing.
         self.expect = expect
@@ -60,6 +65,10 @@ class Scenario:
         self.hub = hub            # callable(fake_hub)
         self.setup = setup        # callable(ctx) after the files, before the start
         self.needs_companions = needs_companions
+
+    @property
+    def needs_mcpclient(self):
+        return any(st.client for st in self.steps)
 
     def gate_doc(self):
         g = self.gate
@@ -175,10 +184,10 @@ def in_session(host, token, init_step, msg, version=V2025, **kw):
 
 def load(groups=None):
     from scenarios import (aggregate, companions, confirmations, g28, logport, pipeline, portcullis,
-                           protocol, reloads, startup)
+                           protocol, reloads, sdk, startup)
     out = []
     for mod in (startup, pipeline, protocol, companions, confirmations, aggregate, portcullis, g28,
-                reloads, logport):
+                reloads, logport, sdk):
         out.extend(mod.scenarios())
     names = [s.name for s in out]
     dup = {n for n in names if names.count(n) > 1}

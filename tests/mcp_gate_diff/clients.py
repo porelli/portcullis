@@ -7,11 +7,19 @@ the next upstream event from it) and the stream's end class: "closed"
 (the server ended it), "open" (still open when the read stopped: idle
 after the answer, or the step's wait ran out) or "reset".
 
-tests/e2e/mcpclient (the go-sdk client) needs every resource host to
-resolve to the gate; it isn't driven here (see the report's concerns).
+mcpclient() drives a whole tests/e2e/mcpclient flow (the go-sdk client)
+with `--dial` at the gate: the resource's production host stays the
+Host header. Its answer is one JSON document; the status line is
+"MCPCLIENT <n>": 200 on exit 0 (a result or a JSON-RPC error, which the
+body shows), the HTTP refusal's status on exit 2, 599 on any other
+failure (whose stderr, naming addresses, isn't compared).
 """
 
+import json
+import os
 import socket
+import subprocess
+import tempfile
 import time
 
 CRLF = b"\r\n"
@@ -48,6 +56,57 @@ class Answer:
                 # Lossless (surrogateescape): the comparison is on these bytes.
                 "body": self.body.decode("utf-8", "surrogateescape"),
                 "body_len": len(self.body), "events": self.events, "end": self.end}
+
+
+def mcpclient_argv(spec, url_host=None):
+    """The flow's arguments, the token file and --dial aside (those are
+    added per run): also the step's recorded input."""
+    a = ["call", "--url", "http://%s%s" % (url_host or spec["host"], spec.get("path", "/mcp")),
+         "--method", spec.get("method", "tools/list")]
+    for k, flag in (("protocol", "--protocol"), ("tool", "--tool"), ("elicitation", "--elicitation"),
+                    ("elicit_answer", "--elicit-answer")):
+        if spec.get(k):
+            a += [flag, spec[k]]
+    if "args" in spec:
+        a += ["--args", json.dumps(spec["args"], separators=(",", ":"), sort_keys=True)]
+    return a
+
+
+def mcpclient(binary, addr, spec, token, timeout=60.0):
+    """One mcpclient flow against the gate at addr. The token goes into
+    a 0600 file of its own (never argv) that is removed afterwards."""
+    a = Answer()
+    d = tempfile.mkdtemp(prefix="mcpclient-")
+    tf = os.path.join(d, "token.json")
+    try:
+        fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"access_token": token, "token_type": "Bearer"}, f)
+        argv = [binary] + mcpclient_argv(spec) + ["--token-file", tf, "--dial", "%s:%d" % tuple(addr)]
+        t0 = time.monotonic()
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+            rc, out = p.returncode, p.stdout
+        except subprocess.TimeoutExpired as e:
+            rc, out = -1, e.stdout or b""
+        a.t_head = time.monotonic() - t0
+        code = 200 if rc == 0 else 599
+        if rc == 2:
+            try:
+                code = int(json.loads(out)["http_status"])
+            except (ValueError, KeyError, TypeError):
+                code = 599
+        a.status_line = b"MCPCLIENT %d" % code
+        a.headers = [("Content-Type", "application/json")]
+        a.body = out
+        a.end = "closed" if rc >= 0 else "timeout"
+        return a
+    finally:
+        try:
+            os.unlink(tf)
+        except OSError:
+            pass
+        os.rmdir(d)
 
 
 def build(method, path, headers, body=b""):

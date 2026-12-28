@@ -25,6 +25,8 @@ set -euo pipefail
 GO_IMG=mcp-gate-diff-go:ci
 RUST_IMG=mcp-gate-diff-rust:ci
 TAR="${RUNNER_TEMP:?}/mcp-gate-diff-images.tar"
+# Built by `images`, shipped with the images: the SDK-flow scenarios.
+MCPCLIENT="$RUNNER_TEMP/mcpclient"
 OUT=mcp-gate-diff-out
 export PYTHONDONTWRITEBYTECODE=1
 export TMPDIR="$RUNNER_TEMP/mcp-gate-diff-tmp"
@@ -57,6 +59,15 @@ case "${1:-}" in
     echo "::group::harness self-test (fake gates)"
     scanned python3 -I tests/mcp_gate_diff/test_harness.py
     echo "::endgroup::"
+    echo "::group::tests/e2e/mcpclient (go-sdk pinned in go.mod / go.sum)"
+    (
+      cd tests/e2e/mcpclient
+      go mod verify
+      go vet ./...
+      go test ./...
+      CGO_ENABLED=0 go build -trimpath -o "$MCPCLIENT" .
+    )
+    echo "::endgroup::"
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Go.Dockerfile -t "$GO_IMG" mcp-gate
     DOCKER_BUILDKIT=1 docker build -f mcp-gate/Dockerfile.rust -t "$RUST_IMG" mcp-gate
     docker save -o "$TAR" "$GO_IMG" "$RUST_IMG"
@@ -65,6 +76,8 @@ case "${1:-}" in
     group="${2:?usage: mcp-gate-diff.sh run <group>}"
     : "${MCP_GATE_DIFF_SEED:?}"
     docker load -i "$TAR"
+    chmod 0755 "$MCPCLIENT"  # artifacts drop the mode
+    export MCP_GATE_DIFF_MCPCLIENT="$MCPCLIENT"
     mkdir -p "$OUT"
     if [ "$group" = perf ]; then
       scanned python3 -I tests/mcp_gate_diff/perf.py --go "$GO_IMG" --rust "$RUST_IMG" --report "$OUT/perf.json"
