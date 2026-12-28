@@ -734,17 +734,22 @@ class PinCascade:
                     new[side].add((b["target"], s))
         if not outcome.startswith("accepted:"):
             return
+        rust_targets = {t for t, _ in new["rust"]}
+        self.go_only |= {"%s|%s" % (t, s) for t, s in new["go"] if t not in rust_targets}
+        # Review minor: a session Go alone opened (its initialize, sent
+        # without a session id, and its own requests) owes nothing to a
+        # later session on that target. A 2026-07-28 companion's requests
+        # never carry a session id and still count (c_empty_cursor).
         count = {}
         for side, n in (("go", g), ("rust", r)):
             for b in n.get("backend", []):
-                if _rpc_id(b):
-                    k = _session_of(b)
-                    count[k] = count.get(k, 0) + (1 if side == "go" else -1)
+                k = _session_of(b)
+                if not _rpc_id(b) or _json_method(b) == "initialize" or k in self.go_only:
+                    continue
+                count[k] = count.get(k, 0) + (1 if side == "go" else -1)
         for k, d in count.items():
             if d > 0:
                 self.debt[k] = self.debt.get(k, 0) + d
-        rust_targets = {t for t, _ in new["rust"]}
-        self.go_only |= {"%s|%s" % (t, s) for t, s in new["go"] if t not in rust_targets}
 
 
 # --- outcomes -----------------------------------------------------------------------------

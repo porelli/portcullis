@@ -627,6 +627,15 @@ class Units(unittest.TestCase):
         for why, (gb, rb) in bad.items():
             g, r = c.view(self.side(backend=gb), self.side(backend=rb))
             self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal", why)
+        # Review minor: a Go-only session's initialize (no session id yet)
+        # owes nothing to a later, identical initialize on that target.
+        c3 = compare.PinCascade()
+        c3.record("accepted:bridge_r8_cursor.json",
+                  self.side(backend=[rq(1, "initialize", target="grafana/grafana"),
+                                     rq(2, target="grafana/grafana", sid="S")]), self.side())
+        g, r = c3.view(self.side(backend=[rq(1, "initialize", target="grafana/grafana")]),
+                       self.side(backend=[rq(1, "initialize", target="grafana/grafana")]))
+        self.assertEqual(compare.classify({}, g, r, {})[0], "equal")
         # Only accepted steps count.
         c2 = compare.PinCascade()
         c2.record("allow-side", self.side(backend=[rq(6)]), self.side())
