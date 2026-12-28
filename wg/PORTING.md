@@ -3486,6 +3486,18 @@ harness needs is refused in an optimised build without them).
   device's randomness (ephemerals, indices) makes `tunnel_inbound` not
   fully deterministic; the netstack's seed is fixed (`SEED`), so its
   sequence numbers replay.
+- **The expected panic.** libfuzzer-sys's panic hook aborts on every
+  panic, a caught one too, so `people_http`'s test-hooks Host (D24: the
+  handler's `catch_unwind` answers 500) was a "deadly signal" under
+  libFuzzer (CI run 52211744960). The harness wraps that hook once, on
+  the first input (`QUIET_TEST_HOOK_PANIC`): exactly the `&'static str`
+  payload `people::PANIC_MESSAGE` raised in `src/people.rs` is ignored,
+  every other panic goes to libFuzzer's hook and aborts. Once, never
+  swapped per input: the hook is process-wide and cargo test runs the
+  targets on parallel threads. `tests/fuzz_panic_hook.rs` (a binary of
+  its own) installs a recording hook first, as libFuzzer does, and
+  requires no people_http seed or regression to reach it, and any other
+  panic to.
 - **Reach.** `tests/fuzz_regressions.rs` `seeds_reach_every_path` requires
   the seeds together to reach fragments fed to smoltcp, UDP reads,
   accepts, dials, aborted-connection RSTs, handshake responses, cookie
