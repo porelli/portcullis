@@ -912,7 +912,10 @@ jobs:
       # CARGO_HOME (the step above fetched everything).
       - name: Owner checks as root (tests/run_e2e.rs)
         working-directory: hostcare
-        run: sudo -E env "PATH=$PATH" CARGO_TARGET_DIR="$RUNNER_TEMP/hostcare-root-target" cargo test --offline --locked --features test-hooks --test run_e2e
+        # Never sudo -E: Ubuntu 26.04's sudo ignores it, and root then had no
+        # toolchain or crate cache (rustup auto-installed, --offline failed).
+        # The runner's cargo / rustup homes are named explicitly instead.
+        run: sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" CARGO_TARGET_DIR="$RUNNER_TEMP/hostcare-root-target" cargo test --offline --locked --features test-hooks --test run_e2e
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

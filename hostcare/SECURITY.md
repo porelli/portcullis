@@ -458,6 +458,6 @@ it and copies the host's binary out. The `ENTRYPOINT` exists only so
 | Strict inputs | malformed / hostile documents acting | `tests/vectors.rs` (the shared vectors), `safefs` / `state` unit tests |
 | Clean commands, process groups | env leaks, hangs, pgid reuse, endless output | `exec.rs` unit tests |
 | Classifier | forged or hidden kernel events | `kernel.rs` unit tests (spoof forms per category, nf_log forms, ext4 corroboration) |
-| Owner / mode checks and the CLI lock as root | skipped owner checks | CI `hostcare-rust` "Owner checks as root" (`sudo -E … cargo test --features test-hooks --test run_e2e`) |
+| Owner / mode checks and the CLI lock as root | skipped owner checks | CI `hostcare-rust` "Owner checks as root" (`sudo env PATH=… CARGO_HOME=… RUSTUP_HOME=… cargo test --features test-hooks --test run_e2e`) |
 | Release build without test hooks | a hook in the shipped binary | `compile_error!` in `src/lib.rs`; CI `hostcare-rust` release clippy and image build |
 | Image | anything but the two binaries; a writable or dynamically linked one; missing RELRO / NX stack; the wrong arch | CI `hostcare-rust`: `.github/ci/hostcare-image.sh` (both files) |
