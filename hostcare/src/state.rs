@@ -9,7 +9,9 @@
 //! announcement (`announced_at` with the mode it was made under, and
 //! `scheduled_at`), the last [`REQUEST_IDS_MAX`] request ids and the last
 //! request's outcome, the pending CLI request, the reboot marker (with the
-//! recorded containers, ≤ [`CONTAINERS_MAX`]), the hold, `reboot.last`,
+//! recorded containers, ≤ [`CONTAINERS_MAX`]), the containers still to be
+//! started after a runtime install (ruling C48, the same bound), the
+//! drop-ins' `updates` value (C44), the hold, `reboot.last`,
 //! the time of the last reboot `hostcare` started (the 24 h limit), the
 //! last backup (kubernetes' 2 h rule) and the last safe fixes (their own
 //! 24 h limit).
@@ -452,6 +454,13 @@ pub struct State {
     /// writes them again.
     #[serde(deserialize_with = "required")]
     pub drop_ins_updates: Option<Updates>,
+    /// Ruling C48: step 6's recorded containers still to be started after
+    /// a runtime install that no reboot followed (an op was running, the
+    /// ops file was stale, or a start failed). Each later run with no op
+    /// running starts the ones that are down, then clears it; a reboot
+    /// clears it (post-boot starts the marker's). At most
+    /// [`CONTAINERS_MAX`], checked like the marker's.
+    pub restart_pending: Vec<Container>,
 }
 
 /// The last CLI request taken ([`State::last_cli_request`]).
@@ -504,8 +513,21 @@ impl Default for State {
             stuck_files: Vec::new(),
             last_clear_hold_applied: None,
             drop_ins_updates: None,
+            restart_pending: Vec::new(),
         }
     }
+}
+
+/// A recorded container list as the marker holds it: at most
+/// [`CONTAINERS_MAX`], full ids, printable names.
+fn containers_ok(list: &[Container]) -> bool {
+    list.len() <= CONTAINERS_MAX
+        && list.iter().all(|c| {
+            lower_hex(&c.id, 64)
+                && !c.name.is_empty()
+                && c.name.len() <= CONTAINER_NAME_MAX
+                && c.name.bytes().all(|b| b.is_ascii_graphic())
+        })
 }
 
 fn lower_hex(s: &str, len: usize) -> bool {
@@ -590,16 +612,12 @@ impl State {
             return Err("stuck_files");
         }
         if let Some(m) = &self.marker {
-            let containers_ok = m.containers.len() <= CONTAINERS_MAX
-                && m.containers.iter().all(|c| {
-                    lower_hex(&c.id, 64)
-                        && !c.name.is_empty()
-                        && c.name.len() <= CONTAINER_NAME_MAX
-                        && c.name.bytes().all(|b| b.is_ascii_graphic())
-                });
-            if !lower_hex(&m.boot_id_before, 32) || !containers_ok {
+            if !lower_hex(&m.boot_id_before, 32) || !containers_ok(&m.containers) {
                 return Err("marker");
             }
+        }
+        if !containers_ok(&self.restart_pending) {
+            return Err("restart_pending");
         }
         if self.hold.as_ref().is_some_and(|h| !text_ok(&h.why)) {
             return Err("hold");
@@ -1497,6 +1515,10 @@ mod tests {
                 at: Time(t("2026-12-21T00:00:00Z")),
             }),
             drop_ins_updates: Some(Updates::Security),
+            restart_pending: vec![Container {
+                id: "5a3d9f2b0c8e7d6f4a2b1c3d5e7f9a0b2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f".to_owned(),
+                name: "portcullis-traefik-1".to_owned(),
+            }],
         }
     }
 
@@ -2656,6 +2678,7 @@ mod tests {
             "\"cli_floor\":",
             "\"stuck_files\":",
             "\"drop_ins_updates\":",
+            "\"restart_pending\":",
             "\"cursor\":",
             "\"container_id\":",
             "\"last_error_time\":",
@@ -2716,6 +2739,21 @@ mod tests {
             })
             .collect();
         assert_eq!(s.check(), Err("marker"));
+        // C48: restart_pending is bounded and checked like the marker's.
+        let mut s = full();
+        s.restart_pending = (0..513)
+            .map(|i| Container {
+                id: format!("{i:064x}"),
+                name: format!("c{i}"),
+            })
+            .collect();
+        assert_eq!(s.check(), Err("restart_pending"));
+        let mut s = full();
+        s.restart_pending[0].id = "not-hex".to_owned();
+        assert_eq!(s.check(), Err("restart_pending"));
+        let mut s = full();
+        s.restart_pending[0].name = "a b".to_owned();
+        assert_eq!(s.check(), Err("restart_pending"));
         let mut s = full();
         s.hold.as_mut().unwrap().why = "x".repeat(201);
         assert_eq!(s.check(), Err("hold"));

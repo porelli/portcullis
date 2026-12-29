@@ -465,8 +465,10 @@ const MANAGED_CAP: usize = 64 * 1024;
 /// didn't exist), and the error says what failed and whether putting back
 /// failed too. Only `prior.json`'s recorded paths are ever written
 /// (`managed_files()`, the same list enable recorded); a missing parent
-/// directory, or anything there but a regular file, is refused with
-/// nothing changed (never created or replaced by a run).
+/// directory, anything there but a regular file, or a file with a mode
+/// above `0o777` (setuid / setgid / sticky: it couldn't be put back,
+/// ruling C48) is refused with nothing changed (never created or replaced
+/// by a run).
 pub(crate) fn rewrite_drop_ins(
     sys: &dyn Sys,
     a: &dyn Adapter,
@@ -477,6 +479,14 @@ pub(crate) fn rewrite_drop_ins(
         let (parent, name) = prior::split(m.path).map_err(|e| e.0)?;
         let old = match safefs::open_dir(sys, parent) {
             Ok(dir) => match safefs::read_regular(&dir, name, MANAGED_CAP) {
+                // C48 (N3): setuid / setgid / sticky can't be put back
+                // (write_atomic takes 0o777 at most): refused up front.
+                Ok((_, meta)) if meta.mode > 0o777 => {
+                    return Err(format!(
+                        "{} has mode {:o} (special bits): nothing was changed",
+                        m.path, meta.mode
+                    ))
+                }
                 Ok(x) => Some(x),
                 Err(FsError::Missing) => None,
                 Err(e) => return Err(format!("{}: {e}; nothing was changed", m.path)),

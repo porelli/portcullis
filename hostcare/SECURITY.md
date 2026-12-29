@@ -130,8 +130,20 @@ Package changes are bounded:
   After a step-7 install that no reboot follows (the step-8 re-check
   postponed it, or the install failed), the containers step 6 recorded are
   started again if they exist but don't run, through the same operator call
-  as post-boot (`start <id>`, ruling C45). No other container is started; a
-  failed start is the failed step `containers`.
+  as post-boot (`start <id>`, rulings C45 and C48). No other container is
+  ever started.
+  - `running-ops.json` is read again right before. If an op runs, or the
+    file is stale, unreadable or missing, nothing is started: a Hub op may
+    have stopped them on purpose.
+  - Containers that weren't started wait in the state's `restart_pending`.
+    This list is bounded to 512 and checked like the marker's. The step
+    `containers` fails.
+  - Each later run with no op running starts the listed ones that are down,
+    then clears the list. A failed start, or a container that can't be
+    found, stays listed and fails the step again.
+  - A reboot clears the list and adds its containers to the marker, so
+    post-boot starts them.
+  - A rebuilt state has no list, so nothing is started: fail closed.
 - Kernels are removed only within the running flavour (C15). A version
   comparison error removes nothing (C16).
 - A safe fix that fails (old kernels, the package cache) is recorded only in
@@ -149,9 +161,12 @@ written again; ruling C44). The run uses `enable`'s own write path
 (`write_managed`: `O_NOFOLLOW` walk, `0644`, root's) and then `enable`'s check
 of the effective values (`apt-config dump`). It:
 
-- writes only `managed_files()`, the paths `prior.json` records. A missing
-  parent directory or anything but a regular file there refuses with
-  nothing changed; a run never creates a directory;
+- writes only `managed_files()`, the paths `prior.json` records. These
+  refuse with nothing changed:
+  - a missing parent directory (a run never creates a directory);
+  - anything but a regular file at the path;
+  - a file whose mode is above `0o777` (setuid, setgid or sticky: it
+    couldn't be put back exactly, ruling C48);
 - reads every file first. On any failure (a write, the check, a key another
   file overrides), each file is put back with its old bytes, mode and owner,
   or unlinked if it didn't exist. The step `updates setting` fails, the old

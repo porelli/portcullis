@@ -2138,11 +2138,32 @@ fn op_starts_hook(h: &H) -> String {
     )
 }
 
+/// The status's check `run` names the failed step `containers`.
+fn containers_step_failed(h: &H) {
+    let s = h.status();
+    assert_eq!(s.checks[0].id, docs::CheckId::Run);
+    assert!(
+        s.checks[0].text.contains("containers"),
+        "{}",
+        s.checks[0].text
+    );
+}
+
+fn pending_ids(h: &H) -> Vec<String> {
+    h.state()
+        .restart_pending
+        .iter()
+        .map(|c| c.id.clone())
+        .collect()
+}
+
 /// Step 8 after the install: an op started meanwhile postpones the
-/// reboot, and (ruling C45) the recorded container the install stopped is
-/// started again in the same run; an unrecorded one never is.
+/// reboot, and (ruling C48) nothing is started while it runs: the
+/// recorded container waits in `restart_pending` (the step `containers`
+/// failed). The next run with no op starts it and clears the slot; an
+/// unrecorded container is never started.
 #[test]
-fn ops_start_during_install_postpones_and_restarts() {
+fn ops_start_during_install_defers_the_restart() {
     let h = due_primary();
     let hook = op_starts_hook(&h);
     let a = install_stops_hub(&h, &hook);
@@ -2152,41 +2173,157 @@ fn ops_start_during_install_postpones_and_restarts() {
     list.push_str(&format!("{b} /scratch no running\n"));
     h.set_ctl("containers", &list);
     let o = h.run();
-    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(code(&o), 1, "{}", err(&o));
     assert_eq!(
         postponed(&h.status()).unwrap().0,
         docs::PostponeReason::OperationRunning
     );
+    containers_step_failed(&h);
     assert_eq!(h.reboots(), 0);
     assert!(h.state().marker.is_none());
+    assert!(h.read_ctl("started").is_empty());
+    assert_eq!(pending_ids(&h), vec![a.clone()]);
+    // The op ended, nothing due any more: the next run starts hub only.
+    fs::remove_file(h.p("/run/reboot-required")).unwrap();
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
     assert_eq!(h.read_ctl("started").trim(), a);
+    assert!(h.state().restart_pending.is_empty());
     assert!(h
         .read_ctl("containers")
         .contains(&format!("{a} /hub unless-stopped running")));
+    assert!(h
+        .read_ctl("containers")
+        .contains(&format!("{b} /scratch no exited")));
+    assert_eq!(h.reboots(), 0);
 }
 
-/// C45: the start fails: the step `containers` failed (exit 1), still no
-/// reboot.
+/// C48: an op that starts after the last re-check (here during a failed
+/// install, the path with no step-8 re-check) is seen by the read right
+/// before the restart: nothing starts, the container waits.
+#[test]
+fn op_started_before_the_restart_defers_it() {
+    let h = due_primary();
+    let hook = op_starts_hook(&h);
+    let a = install_stops_hub(&h, &hook);
+    h.set_ctl("install_exit", "100");
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::RuntimeInstallFailed
+    );
+    containers_step_failed(&h);
+    assert!(h.read_ctl("started").is_empty());
+    assert_eq!(pending_ids(&h), vec![a]);
+    assert_eq!(h.reboots(), 0);
+}
+
+/// C45/C48: the start fails: the step `containers` failed (exit 1), the
+/// container stays pending, still no reboot.
 #[test]
 fn restart_after_install_failure_fails_a_step() {
     let h = due_primary();
-    let hook = op_starts_hook(&h);
-    install_stops_hub(&h, &hook);
+    let a = install_stops_hub(&h, "");
+    h.set_ctl("install_exit", "100");
     h.set_ctl("start_exit", "1");
     let o = h.run();
     assert_eq!(code(&o), 1, "{}", err(&o));
-    let s = h.status();
-    assert_eq!(s.checks[0].id, docs::CheckId::Run);
-    assert!(
-        s.checks[0].text.contains("containers"),
-        "{}",
-        s.checks[0].text
-    );
-    assert_eq!(
-        postponed(&s).unwrap().0,
-        docs::PostponeReason::OperationRunning
-    );
+    containers_step_failed(&h);
+    assert_eq!(h.read_ctl("started").trim(), a);
+    assert_eq!(pending_ids(&h), vec![a]);
     assert_eq!(h.reboots(), 0);
+}
+
+/// C48 (N2): a pending container that can't be found counts as failed:
+/// it stays pending and the step fails, until it can be started.
+#[test]
+fn restart_pending_missing_stays_pending() {
+    let h = H::new(Carrier::Primary);
+    let a = cid('a');
+    let mut st = with_settings(docs::Mode::B);
+    st.restart_pending = vec![Container {
+        id: a.clone(),
+        name: "hub".to_owned(),
+    }];
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    containers_step_failed(&h);
+    assert_eq!(pending_ids(&h), vec![a.clone()]);
+    // It exists again (stopped): started, the slot cleared.
+    h.set_ctl("containers", &format!("{a} /hub unless-stopped exited\n"));
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.read_ctl("started").trim(), a);
+    assert!(h.state().restart_pending.is_empty());
+}
+
+/// C48: a stale ops file starts nothing either.
+#[test]
+fn restart_pending_waits_for_a_fresh_ops_file() {
+    let h = H::new(Carrier::Primary);
+    let a = cid('a');
+    h.set_ctl("containers", &format!("{a} /hub unless-stopped exited\n"));
+    let mut st = with_settings(docs::Mode::B);
+    st.restart_pending = vec![Container {
+        id: a.clone(),
+        name: "hub".to_owned(),
+    }];
+    h.put_state(&st);
+    // No running-ops.json at all.
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    containers_step_failed(&h);
+    assert!(h.read_ctl("started").is_empty());
+    assert_eq!(pending_ids(&h), vec![a]);
+}
+
+/// C48: a reboot clears the slot; its containers go into the marker, so
+/// post-boot starts them.
+#[test]
+fn reboot_moves_restart_pending_into_the_marker() {
+    let h = due_primary();
+    let b = cid('b');
+    h.set_ctl("containers", &format!("{b} /hub unless-stopped exited\n"));
+    h.set_ctl("start_exit", "1");
+    let mut st = due_c();
+    st.restart_pending = vec![Container {
+        id: b.clone(),
+        name: "hub".to_owned(),
+    }];
+    h.put_state(&st);
+    let o = h.run();
+    // The start failed (a step), the reboot still goes ahead.
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    let st = h.state();
+    assert!(st.restart_pending.is_empty());
+    let m = st.marker.unwrap();
+    assert!(m.containers.iter().any(|c| c.id == b), "{:?}", m.containers);
+}
+
+/// C48 (N3): a managed drop-in with special mode bits is refused before
+/// anything is written (it couldn't be put back).
+#[test]
+fn updates_setting_special_mode_refused() {
+    let h = updates_changed();
+    h.write_mode(DROP_IN, "// the old drop-in\n", 0o644);
+    fs::set_permissions(h.p(DROP_IN), fs::Permissions::from_mode(0o1644)).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(err(&o).contains("special bits"), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(h.p(DROP_IN)).unwrap(),
+        "// the old drop-in\n"
+    );
+    let mode = fs::metadata(h.p(DROP_IN)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o1644);
+    assert!(!h.p(NEEDRESTART_DROP_IN).exists());
+    assert_eq!(h.state().drop_ins_updates, Some(docs::Updates::Security));
 }
 
 /// m1: with settings but the host's facts unknown, a pending request says

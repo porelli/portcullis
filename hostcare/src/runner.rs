@@ -839,8 +839,9 @@ fn act(
                             sys.now(),
                         );
                         // C45 (a failed install may have restarted the
-                        // engine too): no reboot follows.
-                        restart = start_recorded(sys, cfg, &containers).err();
+                        // engine too): no reboot follows. C48: only with
+                        // no op running, else pending.
+                        restart = restart_recorded(sys, cfg, input, st, containers);
                         break;
                     }
                 }
@@ -858,9 +859,10 @@ fn act(
                 }
                 // Ruling C45: the install may have stopped the recorded
                 // containers (the engine restarted) and no reboot follows
-                // to bring them back: started now, §21.13's start path.
+                // to bring them back: §21.13's start path, but (C48) only
+                // with no op running (re-read just before), else pending.
                 if install {
-                    restart = start_recorded(sys, cfg, &containers).err();
+                    restart = restart_recorded(sys, cfg, input, st, containers);
                 }
                 plan = again;
                 break;
@@ -883,28 +885,80 @@ fn act(
     }
 }
 
-/// Ruling C45: after a step-7 install that isn't followed by a reboot,
-/// every recorded container (step 6's list) that exists but doesn't run is
-/// started once, as the operator (§21.13's start path; no other container
-/// is ever started). `Err` names the ones whose start failed.
-fn start_recorded(sys: &dyn Sys, cfg: &Config, containers: &[Container]) -> Result<(), String> {
-    let mut bad: Vec<String> = Vec::new();
-    for c in containers {
-        if operator::container_state(sys, cfg, &c.id) == CState::Down {
-            if let Err(e) = operator::start_container(sys, cfg, &c.id) {
-                warn(&format!("starting {}: {e}", c.name));
-                bad.push(c.name.clone());
+/// Ruling C48: the failed step `containers` while the recorded containers
+/// wait for no op running.
+const RESTART_WAITS: &str = "the containers stopped by the runtime install wait to be started: an operation is running or the operations file isn't fresh";
+
+/// Rulings C45 + C48: starts `list` (step 6's recorded containers, or
+/// [`State::restart_pending`]) after a runtime install that no reboot
+/// followed. `running-ops.json` is read again right before: anything
+/// running, or the file stale or unreadable, starts nothing and keeps the
+/// whole list pending. Otherwise the ones that are down are started; the
+/// ones whose start failed or that are missing stay pending. `Some` is the
+/// failed step `containers`' text.
+fn restart_recorded(
+    sys: &dyn Sys,
+    cfg: &Config,
+    input: &Dir,
+    st: &mut State,
+    list: Vec<Container>,
+) -> Option<String> {
+    let (ops, busy) = read_ops(cfg, input, sys.now());
+    let mut pending = std::mem::take(&mut st.restart_pending);
+    for c in list {
+        if !pending.iter().any(|p| p.id == c.id) {
+            pending.push(c);
+        }
+    }
+    pending.truncate(state::CONTAINERS_MAX);
+    if ops != OpsState::None || busy {
+        st.restart_pending = pending;
+        return Some(RESTART_WAITS.to_owned());
+    }
+    match start_recorded(sys, cfg, pending) {
+        Ok(()) => None,
+        Err((left, why)) => {
+            st.restart_pending = left;
+            Some(why)
+        }
+    }
+}
+
+/// Every container of `list` that exists but doesn't run is started once,
+/// as the operator (§21.13's start path; no other container is ever
+/// started). `Err` keeps the ones whose start failed and the missing ones
+/// (an inspect that found nothing or failed), with the text naming them.
+fn start_recorded(
+    sys: &dyn Sys,
+    cfg: &Config,
+    list: Vec<Container>,
+) -> Result<(), (Vec<Container>, String)> {
+    let mut left: Vec<Container> = Vec::new();
+    for c in list {
+        match operator::container_state(sys, cfg, &c.id) {
+            CState::Up | CState::Unhealthy => {}
+            CState::Down => {
+                if let Err(e) = operator::start_container(sys, cfg, &c.id) {
+                    warn(&format!("starting {}: {e}", c.name));
+                    left.push(c);
+                }
+            }
+            CState::Missing => {
+                warn(&format!("{} can't be found to start it", c.name));
+                left.push(c);
             }
         }
     }
-    if bad.is_empty() {
+    if left.is_empty() {
         Ok(())
     } else {
-        Err(names_fit(
-            "after the runtime install, starting failed: ",
-            &bad,
+        let names: Vec<String> = left.iter().map(|c| c.name.clone()).collect();
+        let why = names_fit(
+            "after the runtime install, not started (the start failed or it can't be found): ",
+            &names,
             "",
-        ))
+        );
+        Err((left, why))
     }
 }
 
@@ -1459,6 +1513,14 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     };
     let mut plan = decider.decide(&facts, now);
 
+    // Ruling C48: containers an earlier run's install stopped, started
+    // once no op runs (the ops file read again inside).
+    if mode == Mode::Run && !st.restart_pending.is_empty() {
+        if let Some(e) = restart_recorded(sys, cfg, &d.input, &mut st, Vec::new()) {
+            failed.step("containers", &e);
+        }
+    }
+
     // 7. Act.
     let may_act = mode == Mode::Run && matches!(follow, Follow::Nothing | Follow::Checked);
     let mut reboot: Option<Vec<Container>> = None;
@@ -1503,11 +1565,20 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     let mut rebooting = reboot.is_some();
     if let (Some(containers), Some(s)) = (&reboot, plan_scheduled(&plan)) {
         let at = Time::at(now);
+        // C48: the containers still pending go into the marker, so
+        // post-boot starts them with the others.
+        let mut recorded = containers.clone();
+        for c in &st.restart_pending {
+            if !recorded.iter().any(|r| r.id == c.id) {
+                recorded.push(c.clone());
+            }
+        }
+        recorded.truncate(state::CONTAINERS_MAX);
         st.marker = Some(Marker {
             boot_id_before: boot_id.clone(),
             at,
             kind: s.kind,
-            containers: containers.clone(),
+            containers: recorded,
         });
         st.last = Some(StoredLast {
             at,
@@ -1518,6 +1589,8 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         st.last_reboot_at = Some(at);
         st.announced_at = None;
         st.announced_mode = None;
+        // C48: the reboot covers them (post-boot, the marker's list).
+        st.restart_pending.clear();
     }
     let settle = |st: &mut State, plan: &Plan, rebooting: bool| {
         settle_request(st, &mem, decided_or, &tz, plan, rebooting, now);
