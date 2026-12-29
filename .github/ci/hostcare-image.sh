@@ -6,7 +6,8 @@
 # static, non-executable stack, full RELRO (rust-image-files.py, runtime
 # `none`, on `docker save`); each file is built for the machine its name says.
 # Then the builder's own binary runs with no network: `version` exits 0 with
-# `hostcare <semver>`, no argument exits 2 with the usage line.
+# `hostcare <semver>`, no argument exits 2 with "a subcommand is required"
+# and the usage (every subcommand listed) on stderr, nothing on stdout.
 # The files the host gets are the ones `docker create` + `docker cp` copy out.
 # Fail closed: an unreadable save, layer or copy is a failure.
 # CI hostcare-rust, after the image build.
@@ -49,7 +50,12 @@ code=0
 out="$(run 2>"$tmp/err")" || code=$?
 [ "$code" = 2 ] || fail "no argument: exit $code, want 2"
 [ -z "$out" ] || fail "no argument: stdout not empty"
-usage='usage: hostcare <version|check-host|enable|disable|run|post-boot|request|clear-hold|status> [--config PATH]'
-[ "$(cat "$tmp/err")" = "$usage" ] || fail "no argument: stderr is '$(cat "$tmp/err")'"
+# main.rs: the error line, then USAGE (its first line, then one line per
+# subcommand).
+[ "$(sed -n 1p "$tmp/err")" = 'hostcare: a subcommand is required' ] || fail "no argument: stderr is '$(cat "$tmp/err")'"
+[ "$(sed -n 2p "$tmp/err")" = 'usage: hostcare <subcommand> [--config PATH]' ] || fail "no argument: no usage line in '$(cat "$tmp/err")'"
+for sub in version check-host enable disable run post-boot request clear-hold status; do
+  grep -Eq "^  $sub( |\$)" "$tmp/err" || fail "no argument: the usage doesn't list $sub"
+done
 
 echo "hostcare image ok: /hostcare-linux-amd64 /hostcare-linux-arm64"

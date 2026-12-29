@@ -129,6 +129,7 @@ case "$prog" in
         exit 0 ;;
       start)
         echo "$2" >> "$CTL/started"
+        if [ -f "$CTL/start_exit" ]; then exit "$(cat "$CTL/start_exit")"; fi
         sed -i "s/^$2 \(.*\) exited$/$2 \1 running/" "$CTL/containers"
         exit 0 ;;
     esac
@@ -140,15 +141,50 @@ exit 97
 const APT_GET: &str = r#"#!/bin/sh
 echo "apt-get $*" >> "$CTL/calls.log"
 case " $* " in
-  *" -s "*) [ -f "$CTL/apt_pending" ] && cat "$CTL/apt_pending"; exit 0 ;;
+  *" -s "*)
+    if [ -f "$CTL/sim_exit" ]; then exit "$(cat "$CTL/sim_exit")"; fi
+    [ -f "$CTL/apt_pending" ] && cat "$CTL/apt_pending"; exit 0 ;;
   *" clean "*) exit 0 ;;
 esac
 if [ -f "$CTL/install_bump" ]; then
   o=$(cat "$CTL/offset"); echo $((o + $(cat "$CTL/install_bump"))) > "$CTL/offset"
 fi
+[ -f "$CTL/install_hook" ] && sh "$CTL/install_hook"
+if [ -f "$CTL/install_exit" ]; then exit "$(cat "$CTL/install_exit")"; fi
 rm -f "$CTL/apt_pending"
 exit 0
 "#;
+
+/// The fake `apt-config dump`: what the managed drop-in says (its
+/// `Origins-Pattern` lines, so a rewrite shows), the other managed values
+/// as the drop-ins set them (`ctl/apt_dump_rest`), then `ctl/apt_override`
+/// (another file's later value: the last one wins).
+const APT_CONFIG: &str = r#"#!/bin/sh
+echo "apt-config $*" >> "$CTL/calls.log"
+[ "$*" = dump ] || exit 100
+f="$CTL/../root/etc/apt/apt.conf.d/52portcullis-hostcare"
+echo 'Unattended-Upgrade::Origins-Pattern "";'
+[ -f "$f" ] && sed -n 's/^ *"\(origin=[^"]*\)";$/Unattended-Upgrade::Origins-Pattern:: "\1";/p' "$f"
+cat "$CTL/apt_dump_rest"
+[ -f "$CTL/apt_override" ] && cat "$CTL/apt_override"
+exit 0
+"#;
+
+/// [`APT_CONFIG`]'s fixed part: the drop-ins' scalars and blacklist.
+fn apt_dump_rest() -> String {
+    let mut t = String::from("APT::Periodic::Update-Package-Lists \"1\";\n");
+    t.push_str("APT::Periodic::Unattended-Upgrade \"1\";\n");
+    t.push_str("Unattended-Upgrade::Package-Blacklist \"\";\n");
+    for p in hostcare::adapter::RUNTIME_PACKAGES {
+        t.push_str(&format!(
+            "Unattended-Upgrade::Package-Blacklist:: \"^{}$\";\n",
+            p.replace('.', "[.]")
+        ));
+    }
+    t.push_str("Unattended-Upgrade::Automatic-Reboot \"false\";\n");
+    t.push_str("Unattended-Upgrade::Remove-Unused-Kernel-Packages \"false\";\n");
+    t
+}
 
 impl H {
     fn new(carrier: Carrier) -> H {
@@ -179,6 +215,8 @@ impl H {
             "run",
             "var/lib",
             "etc/portcullis-hostcare",
+            "etc/apt/apt.conf.d",
+            "etc/needrestart/conf.d",
             "usr/bin",
             "usr/sbin",
             "proc/sys/kernel/random",
@@ -206,6 +244,8 @@ impl H {
         h.write_mode("/etc/portcullis-hostcare/config.json", &cfg, 0o644);
         h.fake("/usr/sbin/runuser", RUNUSER);
         h.fake("/usr/bin/apt-get", APT_GET);
+        h.fake("/usr/bin/apt-config", APT_CONFIG);
+        h.set_ctl("apt_dump_rest", &apt_dump_rest());
         h.fake("/usr/bin/dpkg-query", "#!/bin/sh\nexit 1\n");
         h.fake(
             "/usr/sbin/needrestart",
@@ -461,6 +501,8 @@ fn with_settings(mode: docs::Mode) -> State {
         },
     });
     s.enabled_at = Some(Time::at(t("2026-12-01T00:00:00Z")));
+    // The drop-ins say what the settings say (enable wrote them).
+    s.drop_ins_updates = s.settings.as_ref().map(|x| x.content.updates);
     s
 }
 
@@ -1905,4 +1947,288 @@ fn panic_writes_a_stopped_status() {
     assert_eq!(s.checks[0].id, docs::CheckId::Run);
     assert_eq!(s.checks[0].text, "hostcare stopped unexpectedly");
     assert_eq!(h.reboots(), 0);
+}
+
+// ---- final review: C44, C45, step 7, C46 ------------------------------------------
+
+const DROP_IN: &str = "/etc/apt/apt.conf.d/52portcullis-hostcare";
+const NEEDRESTART_DROP_IN: &str = "/etc/needrestart/conf.d/50-portcullis-hostcare.conf";
+const DOCKER_CE_PENDING: &str = "Inst docker-ce [5:29.10.0-1~debian.13~trixie] (5:29.10.2-1~debian.13~trixie Docker CE:trixie [amd64])\n";
+
+/// Settings stored with `updates: all` while the drop-ins were written
+/// for `security`; nothing due.
+fn updates_changed() -> H {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::B);
+    if let Some(s) = st.settings.as_mut() {
+        s.content.updates = docs::Updates::All;
+    }
+    st.drop_ins_updates = Some(docs::Updates::Security);
+    h.put_state(&st);
+    h.ops_empty();
+    h
+}
+
+fn effective_updates(h: &H) -> docs::Updates {
+    h.status().settings.effective.unwrap().updates
+}
+
+/// Ruling C44: a changed `updates` setting reaches the distro tool: the
+/// drop-ins are rewritten (the "all" patterns), checked with apt-config,
+/// and the new value recorded; the next run writes nothing.
+#[test]
+fn updates_setting_change_rewrites_drop_ins() {
+    let h = updates_changed();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let conf = fs::read_to_string(h.p(DROP_IN)).unwrap();
+    assert!(
+        conf.contains("\"origin=Debian,codename=${distro_codename}-updates\";"),
+        "{conf}"
+    );
+    assert!(
+        conf.contains("\"origin=Debian,codename=${distro_codename},label=Debian\";"),
+        "{conf}"
+    );
+    assert!(h.p(NEEDRESTART_DROP_IN).is_file());
+    let mode = fs::metadata(h.p(DROP_IN)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o644);
+    assert!(h.read_ctl("calls.log").contains("apt-config dump"));
+    assert_eq!(h.state().drop_ins_updates, Some(docs::Updates::All));
+    assert_eq!(effective_updates(&h), docs::Updates::All);
+    // Recorded: the next run neither writes nor checks again.
+    let written = fs::metadata(h.p(DROP_IN)).unwrap().modified().unwrap();
+    h.set_ctl("calls.log", "");
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    assert!(!h.read_ctl("calls.log").contains("apt-config"));
+    assert_eq!(
+        fs::metadata(h.p(DROP_IN)).unwrap().modified().unwrap(),
+        written
+    );
+}
+
+/// C44 failing: another file overrides a managed key after the rewrite.
+/// The old files are put back exactly (one restored, one never made
+/// removed), the step failed (exit 1), the old value stays recorded and
+/// shown, and the next run tries again.
+#[test]
+fn updates_setting_overridden_keeps_old_files() {
+    let h = updates_changed();
+    h.write_mode(DROP_IN, "// the old drop-in\n", 0o644);
+    h.set_ctl("apt_override", "APT::Periodic::Unattended-Upgrade \"0\";\n");
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(err(&o).contains("overrides"), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(h.p(DROP_IN)).unwrap(),
+        "// the old drop-in\n"
+    );
+    assert!(!h.p(NEEDRESTART_DROP_IN).exists());
+    assert_eq!(h.state().drop_ins_updates, Some(docs::Updates::Security));
+    assert_eq!(effective_updates(&h), docs::Updates::Security);
+    let s = h.status();
+    assert_eq!(s.checks[0].id, docs::CheckId::Run);
+    assert!(
+        s.checks[0].text.contains("updates setting"),
+        "{}",
+        s.checks[0].text
+    );
+    // Fixed: the next run applies it.
+    fs::remove_file(h.ctl_file("apt_override")).unwrap();
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.state().drop_ins_updates, Some(docs::Updates::All));
+}
+
+/// C44: a drop-in directory enable made is gone: refused, nothing made.
+#[test]
+fn updates_setting_missing_dir_refused() {
+    let h = updates_changed();
+    fs::remove_dir(h.p("/etc/needrestart/conf.d")).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(!h.p("/etc/needrestart/conf.d").exists());
+    assert!(!h.p(DROP_IN).exists());
+    assert_eq!(h.state().drop_ins_updates, Some(docs::Updates::Security));
+}
+
+/// A rebuilt (or older) state doesn't know what the drop-ins say: the run
+/// with settings writes them for the stored value.
+#[test]
+fn unknown_drop_ins_written_for_the_settings() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::B);
+    st.drop_ins_updates = None;
+    h.put_state(&st);
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    let conf = fs::read_to_string(h.p(DROP_IN)).unwrap();
+    assert!(!conf.contains("-updates\";"), "{conf}");
+    assert_eq!(h.state().drop_ins_updates, Some(docs::Updates::Security));
+}
+
+/// A recorded container (step 6's list) that the install stops (the
+/// engine restarted): `containers` + the install hook.
+fn install_stops_hub(h: &H, extra: &str) -> String {
+    let a = cid('a');
+    h.set_ctl("containers", &format!("{a} /hub unless-stopped running\n"));
+    h.set_ctl("apt_pending", DOCKER_CE_PENDING);
+    h.set_ctl(
+        "install_hook",
+        &format!(
+            "sed -i 's/ running$/ exited/' '{}'\n{extra}",
+            h.ctl_file("containers").display()
+        ),
+    );
+    a
+}
+
+/// §21.12 step 7: the held runtime package installed, then the reboot
+/// (the marker records the container; nothing started before it).
+#[test]
+fn runtime_install_then_reboots() {
+    let h = due_primary();
+    let a = install_stops_hub(&h, "");
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let calls = h.read_ctl("calls.log");
+    let install = calls
+        .lines()
+        .find(|l| l.starts_with("apt-get") && !l.contains(" -s ") && l.contains("docker-ce"));
+    assert!(install.is_some(), "{calls}");
+    assert_eq!(h.reboots(), 1);
+    let m = h.state().marker.unwrap();
+    assert_eq!(m.containers.len(), 1);
+    assert_eq!(m.containers[0].id, a);
+    assert!(h.read_ctl("started").is_empty());
+}
+
+/// Step 7 fails: postponed `runtime_install_failed`, no reboot, and the
+/// recorded container the failed install stopped is started again.
+#[test]
+fn runtime_install_failed_postpones() {
+    let h = due_primary();
+    let a = install_stops_hub(&h, "");
+    h.set_ctl("install_exit", "100");
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::RuntimeInstallFailed
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+    assert_eq!(h.read_ctl("started").trim(), a);
+}
+
+/// The hook that writes a running op into `running-ops.json` (the
+/// writer's, 0640), as `ops_started_during_backup_postpones` does.
+fn op_starts_hook(h: &H) -> String {
+    let ops = h.p(&format!("{}/running-ops.json", h.in_dir()));
+    let chown = if is_root() {
+        format!("chown {w}:{w} '{}'\n", ops.display(), w = h.writer)
+    } else {
+        String::new()
+    };
+    format!(
+        "cat > '{p}.tmp' <<EOF\n{{\"v\": 1, \"written_at\": \"{now}\", \"ops\": [{{\"op_id\": \"a1b2c3d4e5f60718\", \"op\": \"backup\", \"key\": \"grafana\", \"started_at\": \"{now}\"}}]}}\nEOF\nchmod 0640 '{p}.tmp'\nmv '{p}.tmp' '{p}'\n{chown}",
+        p = ops.display(),
+        now = fmt(h.now()),
+    )
+}
+
+/// Step 8 after the install: an op started meanwhile postpones the
+/// reboot, and (ruling C45) the recorded container the install stopped is
+/// started again in the same run; an unrecorded one never is.
+#[test]
+fn ops_start_during_install_postpones_and_restarts() {
+    let h = due_primary();
+    let hook = op_starts_hook(&h);
+    let a = install_stops_hub(&h, &hook);
+    // An unrecorded container (no restart policy), stopped too.
+    let b = cid('b');
+    let mut list = h.read_ctl("containers");
+    list.push_str(&format!("{b} /scratch no running\n"));
+    h.set_ctl("containers", &list);
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::OperationRunning
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+    assert_eq!(h.read_ctl("started").trim(), a);
+    assert!(h
+        .read_ctl("containers")
+        .contains(&format!("{a} /hub unless-stopped running")));
+}
+
+/// C45: the start fails: the step `containers` failed (exit 1), still no
+/// reboot.
+#[test]
+fn restart_after_install_failure_fails_a_step() {
+    let h = due_primary();
+    let hook = op_starts_hook(&h);
+    install_stops_hub(&h, &hook);
+    h.set_ctl("start_exit", "1");
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    let s = h.status();
+    assert_eq!(s.checks[0].id, docs::CheckId::Run);
+    assert!(
+        s.checks[0].text.contains("containers"),
+        "{}",
+        s.checks[0].text
+    );
+    assert_eq!(
+        postponed(&s).unwrap().0,
+        docs::PostponeReason::OperationRunning
+    );
+    assert_eq!(h.reboots(), 0);
+}
+
+/// m1: with settings but the host's facts unknown, a pending request says
+/// what it waits for.
+#[test]
+fn request_waits_for_the_hosts_facts() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    h.set_ctl("sim_exit", "100");
+    h.input(
+        "request.json",
+        &format!(
+            r#"{{"v": 1, "id": "00000000000000cc", "kind": "reboot_now", "at": "{}", "actor": "alice"}}"#,
+            fmt(h.now())
+        ),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    let r = h.status().reboot.request.unwrap();
+    assert_eq!(r.state, docs::RequestState::Accepted);
+    assert_eq!(
+        r.text,
+        "accepted: waits for the host's facts (host care reports only)"
+    );
+}
+
+/// m2 / ruling C46: a pending CLI `reboot_window` request for a later
+/// window is done by an automatic reboot that comes first: never a second
+/// reboot for it.
+#[test]
+fn cli_window_request_done_by_an_automatic_reboot() {
+    let h = due_primary();
+    let o = h.hc(&["request", "--kind", "reboot_window", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    let st = h.state();
+    assert_eq!(st.marker.as_ref().unwrap().kind, docs::ScheduledKind::Auto);
+    assert!(st.cli_request.is_none());
+    let r = h.status().reboot.request.unwrap();
+    assert_eq!(r.state, docs::RequestState::Done);
+    assert!(r.text.contains("automatic reboot came first"), "{}", r.text);
 }

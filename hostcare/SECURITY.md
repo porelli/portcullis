@@ -90,9 +90,10 @@ home and runtime dir. Package names never come from `<in>`:
   `linux-image-unsigned-<v>`, `linux-image-<v>-unsigned`,
   `linux-modules[-extra]-<v>`; dnf's `kernel-core-<v>`, `kernel-modules-<v>`, …)
   around a release that the host's own package database printed
-  (`dpkg-query` / `rpm`) and that passes `adapter::is_version`. Names are
-  checked with `is_package_name`, and a database row that wasn't asked for
-  is refused.
+  (`dpkg-query` / `rpm`) and that passes `adapter::is_version`. On apt the
+  names are checked with `is_package_name`; dnf / rpm match the exact names
+  they asked for. Either way a database row that wasn't asked for is
+  refused.
 
 The full list, from `Cmd::new` in `src/` (tests and `fakesys.rs` aside):
 
@@ -126,8 +127,38 @@ Package changes are bounded:
   obsolete. That is the distro's own upgrade path, the same one
   dnf-automatic takes.
 - The runtime packages are exactly the 12 names of contract §21.12 (C3).
+  After a step-7 install that no reboot follows (the step-8 re-check
+  postponed it, or the install failed), the containers step 6 recorded are
+  started again if they exist but don't run, through the same operator call
+  as post-boot (`start <id>`, ruling C45). No other container is started; a
+  failed start is the failed step `containers`.
 - Kernels are removed only within the running flavour (C15). A version
   comparison error removes nothing (C16).
+- A safe fix that fails (old kernels, the package cache) is recorded only in
+  the status's `fixes[]` with its error (and a journal warning), not as a
+  failed run step: the run
+  goes on and its exit code doesn't change. The fix is tried again 24 h
+  later.
+
+The updater's drop-ins (apt's `52portcullis-hostcare` and needrestart's
+`50-portcullis-hostcare.conf`; dnf's `automatic.conf`) are written by
+`enable`, which records the originals in `prior.json`, and by a run whose
+valid settings' `updates` differs from the value the state says they were
+last written for (`drop_ins_updates`; unknown after a rebuilt state, so
+written again; ruling C44). The run uses `enable`'s own write path
+(`write_managed`: `O_NOFOLLOW` walk, `0644`, root's) and then `enable`'s check
+of the effective values (`apt-config dump`). It:
+
+- writes only `managed_files()`, the paths `prior.json` records. A missing
+  parent directory or anything but a regular file there refuses with
+  nothing changed; a run never creates a directory;
+- reads every file first. On any failure (a write, the check, a key another
+  file overrides), each file is put back with its old bytes, mode and owner,
+  or unlinked if it didn't exist. The step `updates setting` fails, the old
+  value stays recorded, and the status's `settings.effective.updates` keeps
+  saying what the files say. The next run tries again;
+- runs only while host care is on (a run on a host without
+  `/var/lib/portcullis-hostcare` changes nothing).
 
 ## Input files
 

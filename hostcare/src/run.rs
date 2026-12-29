@@ -29,6 +29,9 @@ pub enum EnableError {
     /// A step failed (exit 1); what this enable changed was undone, or the
     /// message says what is left.
     Failed(String),
+    /// `config.json`'s paths don't match the carrier's layout (exit 5,
+    /// the config is invalid for enable; nothing changed; ruling C46).
+    Config(String),
     /// Another `hostcare` holds the run lock (exit 6, nothing changed).
     Busy,
 }
@@ -40,6 +43,7 @@ impl EnableError {
         match self {
             EnableError::Unsupported(_) => 3,
             EnableError::Failed(_) => 1,
+            EnableError::Config(_) => 5,
             EnableError::Busy => 6,
         }
     }
@@ -49,7 +53,7 @@ impl fmt::Display for EnableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EnableError::Unsupported(why) => write!(f, "unsupported {why}"),
-            EnableError::Failed(why) => f.write_str(why),
+            EnableError::Failed(why) | EnableError::Config(why) => f.write_str(why),
             EnableError::Busy => LockError::Busy.fmt(f),
         }
     }
@@ -165,7 +169,7 @@ pub(crate) fn settings_doc(c: &SettingsContent, seq: u64, now: Timestamp) -> Set
 /// on with its first record, and the message says so.
 pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result<(), EnableError> {
     let host = check_host(sys).map_err(EnableError::Unsupported)?;
-    check_shape(cfg).map_err(|e| EnableError::Failed(format!("{e}; nothing was changed")))?;
+    check_shape(cfg).map_err(|e| EnableError::Config(format!("{e}; nothing was changed")))?;
     let a = host.adapter.as_ref();
     let _lock: RunLock = lock::take(sys).map_err(|e| match e {
         LockError::Busy => EnableError::Busy,
@@ -251,6 +255,9 @@ pub fn enable(sys: &dyn Sys, cfg: &Config, settings: Option<Settings>) -> Result
                 content: s.content(),
             });
         }
+        // What the drop-ins now say (ruling C44: a run rewrites them when
+        // the stored settings' `updates` differs).
+        st.drop_ins_updates = Some(content.updates);
         // The first enable's time (checks' `enabled_at`, ruling C26).
         if st.enabled_at.is_none() {
             st.enabled_at = Some(state::Time::at(sys.now()));
@@ -436,6 +443,111 @@ fn write_managed(
     };
     sys.fs_event(&FsEvent::Write(Path::new(path)));
     safefs::write_atomic(&dir, name, bytes, 0o644, uid, gid).map_err(|e| e.to_string())
+}
+
+/// A managed file as it was before [`rewrite_drop_ins`] wrote it.
+struct Before {
+    path: &'static str,
+    /// Its bytes, mode and owner; `None`: it didn't exist.
+    old: Option<(Vec<u8>, safefs::FileMeta)>,
+}
+
+/// The managed files' cap when they are read back (they are host care's
+/// own drop-ins and `prior.json`'s 64 KiB recorded originals).
+const MANAGED_CAP: usize = 64 * 1024;
+
+/// Ruling C44: the run's rewrite of the managed files for a changed
+/// `updates` setting, through enable's own write path ([`write_managed`],
+/// `0644`, root's), then enable's check of the effective values
+/// ([`Adapter::effective_overrides`]). Every file is read first; on any
+/// failure (a read, a write, the check, or a key another file overrides)
+/// each file is put back as it was (bytes, mode, owner; removed when it
+/// didn't exist), and the error says what failed and whether putting back
+/// failed too. Only `prior.json`'s recorded paths are ever written
+/// (`managed_files()`, the same list enable recorded); a missing parent
+/// directory, or anything there but a regular file, is refused with
+/// nothing changed (never created or replaced by a run).
+pub(crate) fn rewrite_drop_ins(
+    sys: &dyn Sys,
+    a: &dyn Adapter,
+    doc: &Settings,
+) -> Result<(), String> {
+    let mut before = Vec::new();
+    for m in a.managed_files() {
+        let (parent, name) = prior::split(m.path).map_err(|e| e.0)?;
+        let old = match safefs::open_dir(sys, parent) {
+            Ok(dir) => match safefs::read_regular(&dir, name, MANAGED_CAP) {
+                Ok(x) => Some(x),
+                Err(FsError::Missing) => None,
+                Err(e) => return Err(format!("{}: {e}; nothing was changed", m.path)),
+            },
+            // enable made it (recorded in prior.json for disable): a run
+            // never makes a directory disable wouldn't know about.
+            Err(FsError::Missing) => {
+                return Err(format!(
+                    "{} is missing: run hostcare enable again; nothing was changed",
+                    parent.display()
+                ))
+            }
+            Err(e) => return Err(format!("{}: {e}; nothing was changed", parent.display())),
+        };
+        before.push(Before { path: m.path, old });
+    }
+    let (uid, gid) = sys.own_ids();
+    let attempt = (|| -> Result<(), String> {
+        for m in a.managed_files() {
+            write_managed(sys, m.path, &(m.content)(doc), uid, gid)
+                .map_err(|e| format!("{}: {e}", m.path))?;
+        }
+        let over = a
+            .effective_overrides(sys, doc)
+            .map_err(|e| format!("checking the effective settings: {e}"))?;
+        if over.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "another configuration file overrides {}",
+                over.join(", ")
+            ))
+        }
+    })();
+    let Err(e) = attempt else {
+        return Ok(());
+    };
+    let mut left = Vec::new();
+    for b in &before {
+        let put = (|| -> Result<(), String> {
+            let (parent, name) = prior::split(b.path).map_err(|e| e.0)?;
+            let dir = match safefs::open_dir(sys, parent) {
+                Ok(d) => d,
+                // Never made: nothing to put back.
+                Err(FsError::Missing) if b.old.is_none() => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            };
+            match &b.old {
+                Some((bytes, meta)) => {
+                    sys.fs_event(&FsEvent::Write(Path::new(b.path)));
+                    safefs::write_atomic(&dir, name, bytes, meta.mode, meta.uid, meta.gid)
+                        .map_err(|e| e.to_string())
+                }
+                None => match safefs::unlink(sys, &dir, name) {
+                    Ok(()) | Err(FsError::Missing) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                },
+            }
+        })();
+        if let Err(r) = put {
+            left.push(format!("{} ({r})", b.path));
+        }
+    }
+    if left.is_empty() {
+        Err(format!("{e}; the files were put back as they were"))
+    } else {
+        Err(format!(
+            "{e}; putting back failed too for {}: run hostcare enable again",
+            left.join(", ")
+        ))
+    }
 }
 
 /// Undoes a fresh enable: the host from `record`, then `state.json`,
@@ -714,7 +826,8 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
     Ok(())
 }
 
-/// Unlinks the file at a host path (missing is fine).
+/// Unlinks the file at a host path (missing is fine; a directory there is
+/// refused, never removed with what's in it).
 fn remove_file_path(sys: &dyn Sys, path: &str) -> Result<(), String> {
     let (parent, name) = prior::split(path).map_err(|e| e.0)?;
     let dir = match safefs::open_dir(sys, parent) {
@@ -722,7 +835,7 @@ fn remove_file_path(sys: &dyn Sys, path: &str) -> Result<(), String> {
         Err(FsError::Missing) => return Ok(()),
         Err(e) => return Err(format!("{path}: {e}")),
     };
-    safefs::remove_tree(sys, &dir, name).map_err(|e| format!("{path}: {e}"))
+    safefs::unlink(sys, &dir, name).map_err(|e| format!("{path}: {e}"))
 }
 
 /// The refusal without a `prior.json`, naming the files it would touch.

@@ -62,7 +62,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::decide::{Memory, RequestOrigin};
 use crate::docs::{
     self, format_time, parse_time, FixId, FixResult, LastBy, LastResult, Mode as SettingsMode,
-    RebootReason, Request, RequestKind, RequestState, ScheduledKind, StoredSettings, V1,
+    RebootReason, Request, RequestKind, RequestState, ScheduledKind, StoredSettings, Updates, V1,
 };
 use crate::kernel::{self, Ext4Seen, Group, JournalPos};
 use crate::safefs::{self, Dir, FsError};
@@ -446,6 +446,12 @@ pub struct State {
     /// there was no `reboot.last` to note it in.
     #[serde(deserialize_with = "required")]
     pub last_clear_hold_applied: Option<ClearRecord>,
+    /// The `updates` value the managed drop-ins were last written for
+    /// (by `enable`, or by a run applying a changed setting, ruling C44).
+    /// `None`: not known (a rebuilt state), so the next run with settings
+    /// writes them again.
+    #[serde(deserialize_with = "required")]
+    pub drop_ins_updates: Option<Updates>,
 }
 
 /// The last CLI request taken ([`State::last_cli_request`]).
@@ -497,6 +503,7 @@ impl Default for State {
             cli_floor: None,
             stuck_files: Vec::new(),
             last_clear_hold_applied: None,
+            drop_ins_updates: None,
         }
     }
 }
@@ -1489,6 +1496,7 @@ mod tests {
                 actor: "alice".to_owned(),
                 at: Time(t("2026-12-21T00:00:00Z")),
             }),
+            drop_ins_updates: Some(Updates::Security),
         }
     }
 
@@ -2647,6 +2655,7 @@ mod tests {
             "\"last_cli_request\":",
             "\"cli_floor\":",
             "\"stuck_files\":",
+            "\"drop_ins_updates\":",
             "\"cursor\":",
             "\"container_id\":",
             "\"last_error_time\":",

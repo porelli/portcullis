@@ -27,7 +27,7 @@ RUN HOST="$(rustc -vV | sed -n 's/^host: //p')" && \
       *) echo "Unsupported build platform: $HOST" && exit 1 ;; \
     esac && \
     SC="$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained" && \
-    test -f "$SC/rcrt1.o" && \
+    test -f "$SC/rcrt1.o" && test -f "$SC/crti.o" && test -f "$SC/crtn.o" && \
     mkdir -p .cargo && \
     { \
       echo '[target.aarch64-unknown-linux-musl]'; \

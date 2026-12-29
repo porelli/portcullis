@@ -1081,6 +1081,27 @@ fn disable_state_dir_last_prior_last_file() {
         .any(|e| e.starts_with("rm /var/lib/portcullis-hostcare/")));
 }
 
+/// T11: `host.prom` is unlinked, never removed as a tree: a directory
+/// there stops the disable at step 6 with what's in it kept.
+#[test]
+fn disable_host_prom_directory_refused() {
+    let h = enabled_masked();
+    // enable's first run wrote the real one.
+    let _ = fs::remove_file(h.p("srv/portcullis/monitoring/textfile/host.prom"));
+    h.write(
+        "srv/portcullis/monitoring/textfile/host.prom/keep",
+        b"x\n",
+        0o644,
+    );
+    let e = failed(h.disable(&primary()).unwrap_err());
+    assert!(e.contains("disable stopped at step 6"), "{e}");
+    assert!(e.contains("host.prom"), "{e}");
+    assert!(h
+        .p("srv/portcullis/monitoring/textfile/host.prom/keep")
+        .is_file());
+    assert!(h.p(&format!("{STATE}/prior.json")).is_file());
+}
+
 #[test]
 fn prior_document_round_trip_and_strict() {
     let h = Host::debian();
@@ -1288,8 +1309,11 @@ fn shape_guard_refuses_enable_and_disable() {
         let h = Host::debian();
         let before = h.snapshot();
         let e = h.enable(&bad).unwrap_err();
-        assert_eq!(e.exit_code(), 1, "{named}");
-        let m = enable_failed(e);
+        // C46 (m3): the config is invalid, exit 5.
+        assert_eq!(e.exit_code(), 5, "{named}");
+        let EnableError::Config(m) = e else {
+            panic!("{named}: {e:?}")
+        };
         assert!(
             m.contains(named) && m.contains("nothing was changed"),
             "{named}: {m}"

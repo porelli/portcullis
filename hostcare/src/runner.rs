@@ -3,7 +3,8 @@
 //! take the run lock) and `enable`'s step 8 (which holds it already).
 //!
 //! Every run, in order: config (the caller), the state and the CLI's
-//! files, the settings, the facts (updates, reboot reasons, the kernel
+//! files, the settings (a changed `updates` rewrites the drop-ins, ruling
+//! C44), the facts (updates, reboot reasons, the kernel
 //! since the cursor), the safe fixes (settings source ≠ `none`, each at
 //! most once per 24 h), the post-boot follow-up, `decide`, the acting
 //! steps (backup, containers, runtime packages, re-check, marker, reboot)
@@ -40,7 +41,7 @@ use crate::eol;
 use crate::kernel::{self, Engine};
 use crate::metrics;
 use crate::operator::{self, CState, CliLock, CliLockError};
-use crate::run::{settings_doc, Health, RunError};
+use crate::run::{rewrite_drop_ins, settings_doc, Health, RunError};
 use crate::safefs::{self, Dir, FsError, InputError, Kind};
 use crate::state::{
     self, cap_text, Container, Marker, RequestRecord, State, StoredFix, StoredHold, StoredLast,
@@ -417,7 +418,10 @@ fn free_space(sys: &dyn Sys) -> Option<u64> {
 }
 
 /// §21.12 "Safe fixes" (settings source ≠ `none`, each at most once per
-/// 24 h): the old kernels by the keep set, then the package cache.
+/// 24 h): the old kernels by the keep set, then the package cache. A
+/// failed fix is stored only in `fixes[]` (with a journal warning), never
+/// a failed run step: the run goes on, its exit code unchanged, and the
+/// fix is tried again 24 h after this attempt.
 fn safe_fixes(
     sys: &dyn Sys,
     a: &dyn Adapter,
@@ -717,6 +721,9 @@ struct Acted {
     plan: Plan,
     /// Step 9 is next: the marker's containers.
     reboot: Option<Vec<Container>>,
+    /// Ruling C45: the recorded containers that didn't start again after
+    /// a runtime install with no reboot (a failed step `containers`).
+    restart_failed: Option<String>,
     /// The CLI lock, held until the reboot.
     _lock: Option<CliLock>,
 }
@@ -746,6 +753,7 @@ fn act(
     let needs_lock = cfg.lock_file.is_some();
     let mut lock: Option<CliLock> = None;
     let mut backup_at: Option<Timestamp> = None;
+    let mut restart: Option<String> = None;
     let refresh = |facts: &mut Facts, backup_at: Option<Timestamp>, st: &State| {
         let now = sys.now();
         let (ops, busy) = read_ops(cfg, input, now);
@@ -830,6 +838,9 @@ fn act(
                             facts,
                             sys.now(),
                         );
+                        // C45 (a failed install may have restarted the
+                        // engine too): no reboot follows.
+                        restart = start_recorded(sys, cfg, &containers).err();
                         break;
                     }
                 }
@@ -841,8 +852,15 @@ fn act(
                     return Acted {
                         plan: again,
                         reboot: Some(containers),
+                        restart_failed: None,
                         _lock: lock,
                     };
+                }
+                // Ruling C45: the install may have stopped the recorded
+                // containers (the engine restarted) and no reboot follows
+                // to bring them back: started now, §21.13's start path.
+                if install {
+                    restart = start_recorded(sys, cfg, &containers).err();
                 }
                 plan = again;
                 break;
@@ -860,7 +878,33 @@ fn act(
     Acted {
         plan,
         reboot: None,
+        restart_failed: restart,
         _lock: lock,
+    }
+}
+
+/// Ruling C45: after a step-7 install that isn't followed by a reboot,
+/// every recorded container (step 6's list) that exists but doesn't run is
+/// started once, as the operator (§21.13's start path; no other container
+/// is ever started). `Err` names the ones whose start failed.
+fn start_recorded(sys: &dyn Sys, cfg: &Config, containers: &[Container]) -> Result<(), String> {
+    let mut bad: Vec<String> = Vec::new();
+    for c in containers {
+        if operator::container_state(sys, cfg, &c.id) == CState::Down {
+            if let Err(e) = operator::start_container(sys, cfg, &c.id) {
+                warn(&format!("starting {}: {e}", c.name));
+                bad.push(c.name.clone());
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(names_fit(
+            "after the runtime install, starting failed: ",
+            &bad,
+            "",
+        ))
     }
 }
 
@@ -927,7 +971,12 @@ fn build_status(sys: &dyn Sys, cfg: &Config, v: &View<'_>) -> Status {
         Some(s) => StatusSettings {
             source: s.source,
             seq: Some(s.seq),
-            effective: Some(s.content.clone()),
+            // C44: `updates` is what the drop-ins say (the stored value
+            // until a rewrite succeeded; unknown after a rebuild).
+            effective: Some(docs::SettingsContent {
+                updates: st.drop_ins_updates.unwrap_or(s.content.updates),
+                ..s.content.clone()
+            }),
             refused: v.refused.clone(),
         },
         None => StatusSettings {
@@ -1178,13 +1227,15 @@ fn maintenance_view(
 }
 
 /// The pending request's outcome this run (the status's
-/// `reboot.request`, kept in the state): done when this run reboots for
-/// it, expired past §21.4's validity (both remembered: acted on once),
-/// else accepted.
+/// `reboot.request`, kept in the state): done when this run reboots,
+/// whatever the reboot's kind (ruling C46: the reboot it asked for
+/// happened), expired past §21.4's validity (both remembered: acted on
+/// once), else accepted. `settings` is `decide`'s, or what it waits for
+/// (report only).
 fn settle_request(
     st: &mut State,
     mem: &Memory,
-    settings: Option<&Settings>,
+    settings: Result<&Settings, &'static str>,
     tz: &TimeZone,
     plan: &Plan,
     rebooting: bool,
@@ -1202,7 +1253,7 @@ fn settle_request(
         return;
     };
     let requested = plan_scheduled(plan).is_some_and(|s| s.kind == ScheduledKind::Requested);
-    let (state, text) = match decide::request_state(mem, settings, tz, now) {
+    let (state, text) = match decide::request_state(mem, settings.ok(), tz, now) {
         None => return,
         Some(RequestState::Expired) => (
             RequestState::Expired,
@@ -1212,15 +1263,25 @@ fn settle_request(
             RequestState::Done,
             format!("rebooted at {}", docs::format_time(now)),
         ),
+        // C46: an automatic reboot came first; the request is met by it
+        // (never a second reboot for it later).
+        Some(_) if rebooting => (
+            RequestState::Done,
+            format!(
+                "rebooted at {} (an automatic reboot came first)",
+                docs::format_time(now)
+            ),
+        ),
         Some(_) => {
             let text = match plan {
                 Plan::Postpone { text, .. } if requested => format!("accepted: {text}"),
                 Plan::WantMaintenance { .. } if requested => {
                     "accepted: waits for nodeadm's maintenance window".to_owned()
                 }
-                _ if settings.is_none() => {
-                    "accepted: waits for valid settings (host care reports only)".to_owned()
-                }
+                _ if settings.is_err() => format!(
+                    "accepted: waits for {} (host care reports only)",
+                    settings.err().unwrap_or_default()
+                ),
                 _ => match plan_scheduled(plan) {
                     Some(s) if requested => {
                         format!("accepted: scheduled at {}", docs::format_time(s.at))
@@ -1285,6 +1346,22 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         }
     };
     let refused = read_settings(cfg, &d.input, &mut st, now);
+    // Ruling C44: a changed `updates` setting reaches the distro tool (the
+    // drop-ins enable wrote, rewritten through its own write path). A
+    // failure keeps the old files, and the status keeps saying what they
+    // say ([`build_status`]).
+    if mode == Mode::Run {
+        if let Some(s) = &st.settings {
+            let want = s.content.updates;
+            if st.drop_ins_updates != Some(want) {
+                let doc = settings_doc(&s.content, s.seq, now);
+                match rewrite_drop_ins(sys, a.as_ref(), &doc) {
+                    Ok(()) => st.drop_ins_updates = Some(want),
+                    Err(e) => failed.step("updates setting", &e),
+                }
+            }
+        }
+    }
 
     // 3. Facts.
     let pending = a
@@ -1335,6 +1412,14 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         .as_ref()
         .map(|s| settings_doc(&s.content, s.seq, now));
     let decided = if known && tz_ok { doc.as_ref() } else { None };
+    // What a request waits for while `decide` has nothing (m1).
+    let decided_or = decided.ok_or(if doc.is_none() {
+        "valid settings"
+    } else if !known {
+        "the host's facts"
+    } else {
+        "the server's time zone"
+    });
     let (file_request, refused_request) = match read_request(cfg, &d.input, now) {
         FileRequest::None => (None, None),
         FileRequest::Valid(r) => (Some(r), None),
@@ -1399,6 +1484,9 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
             held,
             plan,
         );
+        if let Some(e) = &acted.restart_failed {
+            failed.step("containers", e);
+        }
         plan = acted.plan;
         reboot = acted.reboot;
         _cli_lock = acted._lock;
@@ -1432,7 +1520,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         st.announced_mode = None;
     }
     let settle = |st: &mut State, plan: &Plan, rebooting: bool| {
-        settle_request(st, &mem, decided, &tz, plan, rebooting, now);
+        settle_request(st, &mem, decided_or, &tz, plan, rebooting, now);
         // C38: a refused file with a readable id, once.
         if let Some((id, kind, why)) = &refused_request {
             if !st.request_ids.contains(id) {
