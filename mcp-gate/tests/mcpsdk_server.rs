@@ -1696,3 +1696,204 @@ async fn rejected_write_is_not_a_broken_connection() {
         }
     }
 }
+
+/// Yields long enough for every ready task and socket to be served:
+/// a yield polls the I/O driver without moving the paused clock.
+async fn yield_settle() {
+    for _ in 0..1000 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A response read on paused time: its status, when its head came, and
+/// its first chunks, each with its time since the request.
+type Stepped = (u16, Duration, Vec<(Duration, String)>, Resp);
+
+/// Sends `req` and reads `n` body chunks on a task of its own while this
+/// task moves the paused clock by hand, 1 s at a time for at most `secs`
+/// seconds, settling after each step. The runtime is never idle, so the
+/// clock never jumps to the next timer by itself while a socket's bytes
+/// are still on their way (auto-advance; seen under load), and every
+/// time is the whole second the bytes were read at.
+async fn stepped(addr: std::net::SocketAddr, req: Vec<u8>, n: usize, secs: u64) -> Stepped {
+    let t0 = tokio::time::Instant::now();
+    let task = tokio::spawn(async move {
+        let mut r = send(addr, &req, "POST").await;
+        let head = t0.elapsed();
+        let mut out = Vec::new();
+        while out.len() < n {
+            let c = r.chunk().await;
+            assert!(!c.is_empty(), "the stream ended after {out:?}");
+            out.push((t0.elapsed(), String::from_utf8(c).expect("utf-8")));
+        }
+        (r.status, head, out, r)
+    });
+    yield_settle().await;
+    for _ in 0..secs {
+        if task.is_finished() {
+            break;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_settle().await;
+    }
+    assert!(task.is_finished(), "fewer than {n} chunks in {secs} s");
+    task.await.expect("reader")
+}
+
+/// Cancels the held call `id` of session `sid` and waits, without moving
+/// the clock, until the session has only its standalone stream again.
+async fn cancel_held(run: &Running, sid: &str, id: u32) {
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id}}}}}"#
+    );
+    let hdrs = [
+        ("Mcp-Session-Id", sid),
+        ("Mcp-Protocol-Version", "2025-11-25"),
+    ];
+    let mut r = send(run.addr, &post(&body, "tok-alice", &hdrs), "POST").await;
+    assert_eq!(r.status, 202);
+    r.read_all().await;
+    for _ in 0..10_000 {
+        if run.handler.open_streams(sid) == Some((1, 0)) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("call {id} still open: {:?}", run.handler.open_streams(sid));
+}
+
+/// go-sdk streamable.go:1121-1178 (`startKeepAliveLocked`, `keepAlive`;
+/// DefaultStreamKeepAlive 30 s), on paused time. A held call's stream
+/// gets ":\n\n" after 30 s of silence (that comment commits the headers)
+/// and again 30 s after it; a message written at 45 s moves the next
+/// comment to 75 s (30 s after the last write). A listen stream writes
+/// nothing before its first event (the acknowledgement, held here 40 s
+/// by a middleware), then its keepalive runs from that event. The harness
+/// keeps its held steps off this 30 s grid (CI 52399656108).
+#[tokio::test(start_paused = true)]
+async fn stream_keepalive_30s_after_the_last_write() {
+    let server = ss_server();
+    let hold: ToolHandler = Arc::new(|ctx, _req| -> BoxFuture<_> {
+        Box::pin(async move {
+            ctx.cancel.done().await;
+            Ok(result_of(r#"{"held":true}"#))
+        })
+    });
+    server
+        .add_tool(tool("keep_hold", ""), Some(hold))
+        .expect("add");
+    let note: ToolHandler = Arc::new(|ctx, req| -> BoxFuture<_> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            let p = br#"{"level":"info","data":"at 45 s"}"#.to_vec();
+            req.session
+                .notify(&ctx, "notifications/message", p)
+                .await
+                .expect("notify");
+            ctx.cancel.done().await;
+            Ok(result_of(r#"{"held":true}"#))
+        })
+    });
+    server
+        .add_tool(tool("keep_note", ""), Some(note))
+        .expect("add");
+    // No session idle timeout: on paused time the clock jumps to the next
+    // timer whenever the runtime waits on the sockets, so a 600 s idle
+    // timer would end the session between two requests.
+    let opts = HandlerOptions {
+        max_body: 8_388_608,
+        ..HandlerOptions::default()
+    };
+    let s2 = server.clone();
+    let handler = Handler::new(Arc::new(move |_| Some(s2.clone())), opts);
+    let wrapped = auth::require_bearer_token(ss_verifier(), handler.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        let _ = http_server::serve(listener, Arc::new(wrapped), HttpOptions::default()).await;
+    });
+    let run = Running {
+        addr,
+        server,
+        handler,
+        task,
+    };
+    let sid = initialize(run.addr, "tok-alice").await;
+    let call = |id: u32, name: &str| {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#
+        );
+        post(
+            &body,
+            "tok-alice",
+            &[
+                ("Mcp-Session-Id", &sid),
+                ("Mcp-Protocol-Version", "2025-11-25"),
+            ],
+        )
+    };
+    let s30 = Duration::from_secs(30);
+
+    // A held call: the first comment at 30 s, the next at 60 s.
+    let (status, head, got, r) = stepped(run.addr, call(5, "keep_hold"), 2, 70).await;
+    assert_eq!(status, 200);
+    assert_eq!(head, s30, "the headers wait for the first comment");
+    assert_eq!(
+        got,
+        vec![(s30, ":\n\n".to_string()), (2 * s30, ":\n\n".to_string())]
+    );
+    drop(r);
+    // Ended here, so its stream's timer is gone before the next case.
+    cancel_held(&run, &sid, 5).await;
+
+    // A message at 45 s: the comment after it at 75 s, not 60 s.
+    let (status, _, got, r) = stepped(run.addr, call(6, "keep_note"), 3, 85).await;
+    assert_eq!(status, 200);
+    assert_eq!(got[0], (s30, ":\n\n".to_string()));
+    assert_eq!(got[1].0, Duration::from_secs(45));
+    assert!(
+        got[1].1.starts_with("event: message\ndata: ")
+            && got[1].1.contains(r#""method":"notifications/message""#),
+        "{got:?}"
+    );
+    assert_eq!(got[2], (Duration::from_secs(75), ":\n\n".to_string()));
+    drop(r);
+    cancel_held(&run, &sid, 6).await;
+    drop(run);
+
+    // A listen stream (2026-07-28, stateless): nothing before its first
+    // event at 40 s, then a comment 30 s after it.
+    let server = ss_server();
+    let mw: Middleware = Arc::new(|ctx, method, req, next| -> BoxFuture<_> {
+        Box::pin(async move {
+            if method == "subscriptions/listen" {
+                tokio::time::sleep(Duration::from_secs(40)).await;
+            }
+            next(ctx, method, req).await
+        })
+    });
+    server.add_receiving_middleware(mw);
+    let run = start_with(server, true).await;
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{{"notifications":{{"toolsListChanged":true}},{META26}}}}}"#
+    );
+    let listen = post(
+        &body,
+        "tok-alice",
+        &[
+            ("Mcp-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "subscriptions/listen"),
+        ],
+    );
+    let (status, head, got, _r) = stepped(run.addr, listen, 2, 80).await;
+    assert_eq!(status, 200);
+    assert_eq!(head, Duration::from_secs(40), "{got:?}");
+    assert_eq!(got[0].0, Duration::from_secs(40), "{got:?}");
+    assert!(
+        got[0]
+            .1
+            .contains("notifications/subscriptions/acknowledged"),
+        "{got:?}"
+    );
+    assert_eq!(got[1], (Duration::from_secs(70), ":\n\n".to_string()));
+}
