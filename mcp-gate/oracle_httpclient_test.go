@@ -53,6 +53,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,7 +249,7 @@ func hcRun(t *testing.T, c hcCase) map[string]any {
 	}
 	var results []map[string]any
 	for i := 0; i < repeat; i++ {
-		results = append(results, hcOnce(client, c, addr, port))
+		results = append(results, hcOnce(t, client, c, addr, port))
 	}
 	tr.CloseIdleConnections()
 	ln.Close()
@@ -282,7 +283,8 @@ func hcRun(t *testing.T, c hcCase) map[string]any {
 	}
 }
 
-func hcOnce(client *http.Client, c hcCase, addr string, port func(string) string) map[string]any {
+func hcOnce(t *testing.T, client *http.Client, c hcCase, addr string, port func(string) string) map[string]any {
+	t.Helper()
 	var body io.Reader
 	switch c.bodyMode {
 	case "sized":
@@ -300,6 +302,21 @@ func hcOnce(client *http.Client, c hcCase, addr string, port func(string) string
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// A CONNECT's unknown-length body goes after the headers, flushed on
+	// their own (FlushHeaders: not a known in-memory reader), and unframed,
+	// so the server answers before it reads it; readLoop drops a CONNECT's
+	// connection once the answer is read, and roundTrip doesn't wait for
+	// the write. Waiting for WroteRequest before reading the answer keeps
+	// that close behind the body's write, so the server always records it
+	// (CI 52445740193 recorded the head alone).
+	var wrote chan struct{}
+	if c.method == "CONNECT" && c.bodyMode == "chunked" {
+		wrote = make(chan struct{})
+		var once sync.Once
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { once.Do(func() { close(wrote) }) },
+		})
+	}
 	req, err := http.NewRequestWithContext(ctx, c.method, "http://"+addr+c.path, body)
 	if err != nil {
 		return map[string]any{"new_error": port(err.Error())}
@@ -314,6 +331,14 @@ func hcOnce(client *http.Client, c hcCase, addr string, port func(string) string
 	resp, err := client.Do(req)
 	if err != nil {
 		return map[string]any{"error": port(err.Error())}
+	}
+	if wrote != nil {
+		select {
+		case <-wrote:
+		case <-time.After(5 * time.Second):
+			resp.Body.Close()
+			t.Fatalf("oracle: %s: the CONNECT body's write didn't finish (WroteRequest) within 5 s", c.name)
+		}
 	}
 	b, rerr := io.ReadAll(resp.Body)
 	resp.Body.Close()
