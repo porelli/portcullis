@@ -832,6 +832,24 @@ _kc_flow_has_step() {
       >/dev/null 2>&1
 }
 
+# _kc_idp_list — every identity provider of the realm as one JSON array,
+# paged (the list endpoint answers at most 100 by default): pages of
+# KC_IDP_PAGE until a short one. Prints nothing when a page can't be read
+# (a caller fails closed on that).
+KC_IDP_PAGE=100
+_kc_idp_list() {
+  local first=0 page all="[]" n
+  while :; do
+    page="$(kc_get "/$KC_REALM/identity-provider/instances?first=$first&max=$KC_IDP_PAGE")"
+    printf '%s' "$page" | jq -e 'type == "array"' >/dev/null 2>&1 || return 0
+    all="$(jq -c --argjson p "$page" '. + $p' <<<"$all")"
+    n="$(jq 'length' <<<"$page")"
+    [ "$n" -ge "$KC_IDP_PAGE" ] || break
+    first=$((first + KC_IDP_PAGE))
+  done
+  printf '%s' "$all"
+}
+
 # _kc_flow_alias_of <flow id> — the alias of the realm flow with that id ("" when unreadable).
 _kc_flow_alias_of() {
   kc_get "/$KC_REALM/authentication/flows/$1" | jq -r '.alias // ""' 2>/dev/null || true
@@ -841,7 +859,8 @@ _kc_flow_alias_of() {
 # only"), the last step of configure. Every way Keycloak can give a person
 # a session must run portcullis-directory-only:
 #   - the realm's browser, direct grant and reset-credentials bindings;
-#   - every identity provider's first-broker AND post-broker flow (a linked
+#   - every identity provider's first-broker AND post-broker flow (all of
+#     them: the list is paged, _kc_idp_list; a linked
 #     account's later logins run only the post-broker flow); the invite
 #     provider portcullis-invite must exist and be readable;
 #   - every client's browser override (the Hub's access flows: a copy of the
@@ -867,7 +886,7 @@ _kc_directory_only_guard() {
   done
 
   # Identity providers: each one's two flows; one that lacks the check is disabled.
-  idps="$(kc_get "/$KC_REALM/identity-provider/instances")"
+  idps="$(_kc_idp_list)"
   if ! printf '%s' "$idps" | jq -e 'type == "array"' >/dev/null 2>&1; then
     bad="$bad, the identity providers (they can't be read)"
     idps="[]"
@@ -975,7 +994,7 @@ _kc_sync_flow() {
         | (if .postBrokerLoginFlowAlias == $o then .postBrokerLoginFlowAlias = $n else . end)' \
       | kc_send PUT "/$KC_REALM/identity-provider/instances/$idp")"
     _kc_report "$top: identity provider $idp binding" "$code" 204 || return 1
-  done < <(kc_get "/$KC_REALM/identity-provider/instances" | jq -r --arg a "$top" '.[]? | select(.firstBrokerLoginFlowAlias == $a or .postBrokerLoginFlowAlias == $a) | .alias')
+  done < <(_kc_idp_list | jq -r --arg a "$top" '.[]? | select(.firstBrokerLoginFlowAlias == $a or .postBrokerLoginFlowAlias == $a) | .alias')
   old_id="$(_kc_flow_id "$top")"
   if [ -n "$old_id" ]; then
     code="$(kc_send DELETE "/$KC_REALM/authentication/flows/$old_id" < /dev/null)"

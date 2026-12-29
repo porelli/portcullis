@@ -1058,7 +1058,10 @@ idps() {
       firstBrokerLoginFlowAlias: "portcullis-invite-link", postBrokerLoginFlowAlias: "portcullis-invite-session"}]
     | if ($b | contains(",invite-post,")) then .[0].postBrokerLoginFlowAlias = null else . end
     | if ($b | contains(",no-invite,")) then [] else . end
-    | if ($b | contains(",second-idp,")) then . + [{alias: "google", enabled: true, firstBrokerLoginFlowAlias: "first broker login"}] else . end'
+    | if ($b | contains(",second-idp,")) then . + [{alias: "google", enabled: true, firstBrokerLoginFlowAlias: "first broker login"}] else . end
+    | if ($b | contains(",many-idps,")) then . + [range(1; 151) | ("idp-" + (tostring | if length < 3 then ("00" + .)[-3:] else . end)) as $a
+        | {alias: $a, enabled: true, firstBrokerLoginFlowAlias: "portcullis-invite-link",
+           postBrokerLoginFlowAlias: (if $a == "idp-120" then null else "portcullis-invite-session" end)}] else . end'
 }
 case "$p" in
   "$R/clients?max=-1") clients ;;
@@ -1067,7 +1070,14 @@ case "$p" in
   "$R/clients/ai-uuid") clients | jq -c '.[1]' ;;
   "$R/clients/dg-uuid") clients | jq -c '.[2]' ;;
   "$R/clients?max=10000") if brk clients; then echo 'upstream connect error'; else clients; fi ;;
-  "$R/identity-provider/instances") if brk idps; then echo '{"error":"unknown_error"}'; else idps; fi ;;
+  # The list is paged (first / max; Keycloak's default max is 100). idps:
+  # unreadable; idps-page2: its second page unreadable; many-idps: 151
+  # providers, the 120th's post-broker flow unset.
+  "$R/identity-provider/instances"|"$R/identity-provider/instances?"*)
+    q="${p#*\?}"; [ "$q" != "$p" ] || q=""
+    first="$(printf '%s' "$q" | sed -n 's/.*first=\([0-9]*\).*/\1/p')"; max="$(printf '%s' "$q" | sed -n 's/.*max=\([0-9]*\).*/\1/p')"
+    if brk idps || { brk idps-page2 && [ "${first:-0}" -gt 0 ]; }; then echo '{"error":"unknown_error"}'
+    else idps | jq -c --argjson f "${first:-0}" --argjson m "${max:-100}" '.[$f:$f + $m]'; fi ;;
   "$R/identity-provider/instances/"*) idps | jq -c --arg a "${p##*/}" '(.[] | select(.alias == $a)) // {}' ;;
   # The Hub's access flow (ai client's browser override: a copy of the
   # browser flow, ending with portcullis-template) and two stock flows.
@@ -1168,6 +1178,8 @@ kc_idp_puts() {
 cp "$WORK/kc/log" "$WORK/kc/log.ok"
 expect_eq "keycloak configure: no identity provider enabled or disabled on the healthy path" "$(kc_idp_puts ok)" ""
 for c in "dg|dg|the realm's directGrantFlow (direct grant)" \
+         "many-idps|many-idps|identity provider idp-120's postBrokerLoginFlowAlias (unset)" \
+         "idps-page2|idps-page2,many-idps|the identity providers (they can't be read)" \
          "browser|browser|the realm's browserFlow (browser)" \
          "reset|reset|the realm's resetCredentialsFlow (reset credentials)" \
          "invite-post|invite-post|identity provider portcullis-invite's postBrokerLoginFlowAlias (unset)" \
@@ -1190,6 +1202,8 @@ expect_eq "keycloak configure (dg broken): direct access grants still turned off
   "$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis/clients/dg-uuid") | .b | fromjson | .directAccessGrantsEnabled]' "$WORK/kc/log.dg")" '[false]'
 expect_eq "keycloak configure (invite post-broker flow unset): portcullis-invite disabled" "$(kc_idp_puts invite-post)" "portcullis-invite=false"
 expect_eq "keycloak configure (a second identity provider without the check): it is disabled, portcullis-invite kept" "$(kc_idp_puts second-idp)" "google=false"
+expect_eq "keycloak configure (151 identity providers, past the first page of 100): the 120th's flows checked, only it disabled" \
+  "$(kc_idp_puts many-idps):$(jq -sr '[.[] | select(.m == "GET" and (.p | test("/identity-provider/instances[?]")))] | length >= 2' "$WORK/kc/log.many-idps")" "idp-120=false:true"
 # A disabled portcullis-invite whose flows are verified is enabled again
 # (invite-idp.json wants it on); nothing fails.
 kc_break invite-off invite-off
