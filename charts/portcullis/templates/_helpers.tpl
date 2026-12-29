@@ -146,10 +146,12 @@ readinessProbe:
   {{- end }}
   {{- if not $h.ready }}
   timeoutSeconds: {{ $to }}
-  failureThreshold: {{ $re }}
+  {{- /* serving: 5 failures × 5 s, as before (the compose retries are
+  Docker's; a voter leaves the Service after 25 s, not sooner). */}}
+  failureThreshold: {{ if $h.serving }}5{{ else }}{{ $re }}{{ end }}
   {{- end }}
 {{- /* serving [argv] + liveGrace (seconds): readiness and liveness are that
-exec instead of the test, readiness every 5 s, liveness every 10 s for
+exec instead of the test, readiness every 5 s (5 failures), liveness every 10 s for
 liveGrace (the HA Vault voter's vault/serving.sh: Task 31 fix round 2);
 startup stays the test. */}}
 livenessProbe:

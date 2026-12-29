@@ -298,6 +298,12 @@ def check_services(comp, docs):
         hc = svc.get("healthcheck")
         if hc and not hc.get("disable"):
             handler = probe_handler(hc["test"], {int(cp["containerPort"]) for cp in c.get("ports") or []})
+            # kube-exec: a reviewed exec kept where K17 would map compose's
+            # test to an httpGet (the exec carries logic the endpoint
+            # doesn't); the cadence stays compose's.
+            sx = ((c.get("startupProbe") or c.get("readinessProbe") or {}).get("exec") or {}).get("command")
+            if "httpGet" in handler and sx and delta("kube-exec", name, " ".join(sx)):
+                handler = {"exec": {"command": sx}}
             iv, to, re_ = K.seconds(hc.get("interval", "30s")), K.seconds(hc.get("timeout", "30s")), int(hc.get("retries", 3))
             period = min(iv, PROBE_PERIOD_MAX)
             rp, lp, sp = c.get("readinessProbe"), c.get("livenessProbe"), c.get("startupProbe")

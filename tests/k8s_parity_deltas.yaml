@@ -1,7 +1,7 @@
 # Reviewed differences between charts/portcullis and docker-compose.yml
 # (tests/k8s_parity.py). Every entry needs a reason; one that no longer
 # applies fails the check. Kinds: user, caps, env-missing, env-extra, mount,
-# bind, tmpfs-mode, kube-ready, kube-live, kube-probe. Postgres has no compose-shaped form on
+# bind, tmpfs-mode, kube-ready, kube-live, kube-exec, kube-probe. Postgres has no compose-shaped form on
 # Kubernetes at all ("postgres: CNPG on Kubernetes", plan Task 23): it is the
 # CloudNativePG Cluster portcullis-pg, held to its own rules by
 # k8s_parity.py check_postgres.
@@ -104,9 +104,16 @@ kube-ready:
   # startup stay compose's): checked by ready_login_problems.
   - {service: lldap, item: "unknown-user login", reason: "Task 33b ruling: a login as portcullis-readiness-none (never exists) is answered 401 only after LLDAP's database lookup, so a pod whose Postgres pool is stuck after a failover leaves the Service; compose has no Service to leave"}
 
+kube-exec:
+  # An exec kept in place of the httpGet K17 maps compose's test to (the
+  # handler only: compose's interval, timeout, retries and start period
+  # still apply).
+  - {service: vault, item: "vault status", reason: "coordinator ruling: an exec that carries logic stays an exec — the chart keeps vault status (HA readiness / liveness are vault/serving.sh, startup vault status guards the unseal, tests/test_shell_libs.sh); compose checks sys/health with the query that answers 200 exactly when vault status exits 0"}
+
 kube-live:
   # A reviewed liveness failureThreshold instead of compose retries × 2
   # (the chart's health.liveFailures).
+  - {service: vault, item: "failureThreshold 5", reason: "liveness stays 50 s (5 × 10 s) as before (compose retries 3 × 2 would make it 60 s; tests/test_shell_libs.sh pins 50); HA voters use vault/serving.sh's 60 s instead"}
   - {service: keycloak, item: "failureThreshold 24", reason: "liveness stays 240 s (24 × 10 s) as before: /health/ready needs the database and a Postgres failover of up to a minute must not restart Keycloak, while Docker's retries are 5 (unhealthy after 150 s instead of 6 min)"}
 
 kube-probe:
