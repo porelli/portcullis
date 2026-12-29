@@ -1392,7 +1392,17 @@ jobs:
 
       - name: Start Keycloak
         run: |
-          docker compose up -d keycloak
+          # enroll too: configure creates the invite IdP only while the name
+          # enroll resolves (Keycloak checks http://enroll:8445 against
+          # sslRequired=external), and a missing invite IdP fails configure
+          # (_kc_directory_only_guard), as on a real install (init starts
+          # everything but the Hub before configure).
+          docker compose up -d keycloak enroll
+          for i in $(seq 1 40); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q enroll)")" = healthy ] && break
+            [ "$i" -eq 40 ] && { echo "FAIL: enroll not healthy"; docker compose logs --tail=40 enroll; exit 1; }
+            sleep 3
+          done
           echo "Waiting for Keycloak to start..."
           for i in $(seq 1 90); do
             if curl -sf http://localhost:9000/health/ready > /dev/null 2>&1; then

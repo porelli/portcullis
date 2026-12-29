@@ -41,6 +41,14 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 
+# testuser is an LLDAP person (Keycloak signs in only directory people:
+# contract §8.1 "Directory people only"), made through a port-forward to
+# LLDAP's API as build-and-test makes it.
+K -n "$NS" port-forward deploy/lldap 18170:17170 >/dev/null 2>&1 & PF=$!
+for _ in $(seq 1 30); do curl -s -o /dev/null --max-time 2 http://127.0.0.1:18170/ && break; sleep 1; done
+bash .github/ci/lldap-create-person.sh testuser http://127.0.0.1:18170
+kill "$PF" 2>/dev/null || true; wait "$PF" 2>/dev/null || true; PF=""
+
 # testuser's YubiKey-CA certificate (the root token on vault-0's stdin; HA: Vault
 # is the raft StatefulSet, vault-0 its first voter).
 root="$(jq -r .root_token secrets/vault-init.json)"; echo "::add-mask::$root"
