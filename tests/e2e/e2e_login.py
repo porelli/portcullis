@@ -425,19 +425,25 @@ def main() -> int:
             # Refresh tokens and concurrency (contract §8 "Connection length
             # and rotation", G51). oauth2-proxy refreshes the forward-auth
             # session once it is older than a minute
-            # (OAUTH2_PROXY_COOKIE_REFRESH=1m, cookie sessions, no lock): the
+            # (OAUTH2_PROXY_COOKIE_REFRESH=1m). Sessions live in the redis
+            # session store (`sessions`): the browser holds only a ticket
+            # cookie, a refresh rewrites the session under the same ticket
+            # id, and oauth2-proxy takes the store's lock (<ticket>.lock)
+            # around it, so concurrent requests don't refresh twice. The
             # session must survive two refreshes, each with two requests on
-            # the same old cookie at once (concurrent fetches, then two tabs),
-            # without a new sign-in. Traefik's forwardAuth doesn't pass
-            # oauth2-proxy's Set-Cookie on to the browser, so the cookie keeps
-            # the first refresh token and every request after the first minute
-            # refreshes with it again: realm-wide rotation (revokeRefreshToken)
-            # fails this at once. The workflow checks oauth2-proxy's log for
-            # the refreshes (and no refresh error) after this script.
+            # the same ticket at once (concurrent fetches, then two tabs),
+            # without a new sign-in. Refresh-token rotation stays off
+            # (revokeRefreshToken: false) until a run proves the lock makes
+            # it safe: before the store, cookie sessions refreshed without a
+            # lock and rotation sent the second concurrent request to sign
+            # in. The workflow checks oauth2-proxy's log for the refreshes
+            # (and no refresh error) after this script.
             asserted = key.asserted
             page.goto(APP + "/", wait_until="domcontentloaded")
             for rnd in (1, 2):
-                assert any(c["name"].startswith("_oauth2_proxy") for c in ctx.cookies([APP + "/"])), \
+                # Exactly the session ticket: the per-request CSRF cookies
+                # (_oauth2_proxy_<8>_csrf) share the prefix and live 15 min.
+                assert any(c["name"] == "_oauth2_proxy" for c in ctx.cookies([APP + "/"])), \
                     "no forward-auth session cookie"
                 page.wait_for_timeout(65_000)
                 if rnd == 1:
@@ -467,6 +473,47 @@ def main() -> int:
             assert key.asserted == asserted, f"{key.asserted - asserted} new passkey sign-ins during the refreshes"
         check("forward-auth session survives two refreshes with concurrent requests (no new sign-in)",
               refresh_rotation)
+
+        def parallel_starts():
+            # Two sign-in starts in one browser before either finishes (the
+            # Hub UI's pollers each got a 302 to /oauth2/start at once). With
+            # one fixed `_oauth2_proxy_csrf` cookie the second start
+            # overwrote the first one's PKCE verifier and the first callback
+            # answered 500 ("PKCE verification failed"). Per-request CSRF
+            # cookies (OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST) keep one per
+            # start, so the first flow completes. Keycloak's own session
+            # stays; only the forward-auth ticket is dropped.
+            keep = [c for c in ctx.cookies() if not c["name"].startswith("_oauth2_proxy")]
+            ctx.clear_cookies()
+            ctx.add_cookies(keep)
+            start = f"{AUTH}/oauth2/start?rd={urllib.parse.quote(APP + '/', safe='')}"
+            locs = []
+            for _ in (1, 2):
+                r = ctx.request.get(start, max_redirects=0)
+                assert r.status == 302, f"/oauth2/start: {r.status}"
+                locs.append(r.headers.get("location", ""))
+            states = [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("state", [""])[0] for u in locs]
+            assert states[0] and states[1] and states[0] != states[1], "two starts, one state"
+            csrf = sorted(c["name"] for c in ctx.cookies([AUTH + "/"])
+                          if c["name"].startswith("_oauth2_proxy_") and c["name"].endswith("_csrf"))
+            assert len(csrf) == 2, f"want one CSRF cookie per start, got {csrf}"
+            callbacks: list = []
+
+            def on_response(r):
+                if r.url.startswith(AUTH + "/oauth2/callback"):
+                    callbacks.append(r.status)
+            page.on("response", on_response)
+            try:
+                page.goto(locs[0], wait_until="domcontentloaded")  # the FIRST start's flow
+                passkey_flow(page, until=APP, label="parallel-starts", expect_stepups=0)
+            finally:
+                page.remove_listener("response", on_response)
+            shot(page, "parallel-starts")
+            assert callbacks and all(s < 400 for s in callbacks), f"callback statuses {callbacks} (500 = the old bug)"
+            assert "Hostname" in page.inner_text("body"), page.url
+            assert any(c["name"] == "_oauth2_proxy" for c in ctx.cookies([APP + "/"])), "no session after the callback"
+        check("two parallel /oauth2/start in one browser: the first callback still signs in (per-request CSRF, no 500)",
+              parallel_starts)
 
         if os.environ.get("E2E_METRICS"):
             def metrics_needs_admin():
