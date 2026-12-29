@@ -1195,7 +1195,7 @@ _kube_probe_route() {
 
 # The owner=core Middlewares of portcullis-edge (the chart's four and the
 # CLI's hub-proxy-secret): no Hub route or chain may name them.
-KUBE_EDGE_CORE_MIDDLEWARES="hub-proxy-secret hub-cli-proxy-secret portcullis-auth-console portcullis-signout-guard portal-path portal-vpn-path directory-redirect"
+KUBE_EDGE_CORE_MIDDLEWARES="hub-proxy-secret hub-cli-proxy-secret portcullis-auth-console portcullis-signout-guard portal-path portal-vpn-path directory-redirect auth-root-redirect"
 
 # The @file names apps may use (K15, contract §5): middlewares.yml's six,
 # the core middlewares and the three core services of traefik-dynamic.
@@ -1965,7 +1965,7 @@ _kube_backup_volume() {
   local pod rc=0
   pod="$(_kube_helper_pod "$(kube_pvc_name "$1")" "$(kube_volume_owner "$1" "$2" "$3")" ro "$(_kube_image_of pyhelper)" volume-backup)" \
     || { echo "could not start a backup helper for $1" >&2; return 1; }
-  kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_SNAPSHOT" || rc=$?
+  kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 "BACKUP_SKIP_DIR=$(_backup_skip_args "$1" | head -n1)" python3 -c "$_BACKUP_PY_SNAPSHOT" || rc=$?
   _kube_helper_done "$pod"
   return "$rc"
 }
@@ -2005,7 +2005,7 @@ _backup_create_kube() {
   # every runtime shares), LLDAP's as lldap.dump (no lldap_data volume here).
   printf '  %-26s' "postgres (pg_dump)"; _kube_pg_dump keycloak "$work/postgres.dump"; printf ' %sdone%s\n' "$C_GREEN" "$C_NC"
   printf '  %-26s' "lldap (pg_dump)"; _kube_pg_dump lldap "$work/lldap.dump"; printf ' %sdone%s\n' "$C_GREEN" "$C_NC"
-  for spec in $BACKUP_FILE_VOLUMES $KUBE_BACKUP_EXTRA_VOLUMES; do
+  for spec in $BACKUP_FILE_VOLUMES $(_kube_backup_extra_volumes); do
     IFS=: read -r key uid gid <<< "$spec"
     _kube_volume_exists "$key" || continue
     printf '  %-26s' "$key"
@@ -2026,7 +2026,7 @@ _backup_create_kube() {
   BACKUP_LAST_DIR="$dir"
   _backup_metrics local $(( $(date +%s) - t0 )) "$(_backup_size_bytes "$dir")"
   _backup_prune_local
-  ok "Backup saved to $dir"
+  ok "Backup saved to $dir"; _backup_app_note
   warn "It contains secrets/ (Vault root token + unseal key): protect it like the keys themselves."
 }
 
@@ -2040,9 +2040,11 @@ _kube_empty_volume() {
 }
 
 # _kube_restore_volume <dir> <key> <uid> <gid> — the archive into the
-# emptied PVC, as its owner (single-owner volumes), over exec stdin.
+# emptied PVC, as its owner (single-owner volumes), over exec stdin;
+# hub-backups is never emptied: its archive is only added (ha.sh sink).
 _kube_restore_volume() {
   local pod rc=0
+  [ "$2" != hub_backups ] || { _kube_app_backups_sink gz < "$1/$2.tar.gz"; return; }
   _kube_empty_volume "$2" "$3" "$4" || return 1
   pod="$(_kube_helper_pod "$(kube_pvc_name "$2")" "$(kube_volume_owner "$2" "$3" "$4")" rw "$PORTCULLIS_HELPER_IMAGE")" || return 1
   kube_ctl -n "$(kube_ns)" exec -i "$pod" -- tar -xzf - -C /vol < "$1/$2.tar.gz" || rc=$?
@@ -2133,6 +2135,7 @@ _backup_restore_kube() {
   fi
   [ -n "$RESTORE_RUNTIME" ] || restore_runtime_from_host
   kube_lldap_convert_preflight "$dir"  # a Docker / Podman backup's LLDAP first (lldap_convert.sh)
+  _restore_app_room "$dir"  # hub-backups' room first (backup.sh, ha.sh)
   # Every later sync of this run puts every object (never compared).
   export KUBE_SYNC_FULL=1
   info "Stopping the Hub..."
@@ -2178,7 +2181,7 @@ _backup_restore_kube() {
     [ "$key" != lldap_data ] || continue
     info "Restoring volume $key..."
     _kube_restore_volume_t26 "$dir" "$key" "$uid" "$gid" || fail "could not restore volume $key"
-  done; _kube_drop_crl_state || warn "$_RESTORE_CRL_STATE_WARN"  # group-gate's CRL order afresh (ha.sh)
+  done; _restore_app_backups; _kube_drop_crl_state || warn "$_RESTORE_CRL_STATE_WARN"  # group-gate's CRL order afresh (ha.sh)
   info "Emptying hub-secrets (a restore voids every per-person credential)..."
   _kube_empty_volume hub_secrets "$CT_UID_HUB" "$CT_UID_HUB" || fail "could not empty hub-secrets"
   _restore_lldap_guard "$allow_empty_lldap" || return 1

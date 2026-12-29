@@ -157,6 +157,10 @@ backup destination set https://s3.example.org/b --allow-rotating-addresses AKIAS
 backup destination show extra|unknown argument: extra
 restore a b|unexpected argument: b
 restore --frob|unknown option: --frob
+restore --without-app-backups backups/x|--without-app-backups goes with --from-offsite
+restore --app-backups-only backups/x|--app-backups-only goes with --from-offsite
+restore --from-offsite --app-backups-only --without-app-backups|--app-backups-only and --without-app-backups are exclusive
+backup verify --with-app-backups|unknown argument: --with-app-backups
 version --bogus|unknown argument: --bogus
 status --json --bogus|unknown argument: --bogus
 init --domain|--domain needs a value
@@ -1005,7 +1009,8 @@ mkdir -p "$WORK/kcbin" "$WORK/kc"
 cp -R "$HERE/../keycloak" "$PORTCULLIS_ROOT/keycloak"
 cat > "$WORK/kc/clients.json" <<'JSON'
 [{"id":"fwd-uuid","clientId":"portcullis-forward-auth","attributes":{}},
- {"id":"ai-uuid","clientId":"portcullis-ai-claude","attributes":{"portcullis.hub.template":"portcullis-ai"}}]
+ {"id":"ai-uuid","clientId":"portcullis-ai-claude","attributes":{"portcullis.hub.template":"portcullis-ai"},"authenticationFlowBindingOverrides":{"browser":"access-id"}},
+ {"id":"dg-uuid","clientId":"admin-cli","directAccessGrantsEnabled":true,"attributes":{}}]
 JSON
 cat > "$WORK/kc/scopes.json" <<'JSON'
 [{"id":"acr-id","name":"acr"},{"id":"groups-id","name":"groups"},
@@ -1036,11 +1041,57 @@ if [ "$m" != GET ]; then
   exit 0
 fi
 R=/admin/realms/portcullis
+# KC_BREAK: a comma list of what's broken in this Keycloak (the directory
+# check's fail-closed tests): dg / browser / reset (a realm binding left on
+# the stock flow), realm / realm-late / clients / idps (that read fails), invite-post /
+# invite-off / no-invite / second-idp (the identity providers), client-dg /
+# client-browser (a client override on a stock flow), ciba / tx (a client
+# with CIBA / standard token exchange on).
+B=",${KC_BREAK:-},"
+brk() { case "$B" in *",$1,"*) return 0 ;; esac; return 1; }
+clients() {
+  jq -c --arg b "$B" '
+    if ($b | contains(",client-dg,")) then .[2].authenticationFlowBindingOverrides.direct_grant = "stockdg-id" else . end
+    | if ($b | contains(",client-browser,")) then .[0].authenticationFlowBindingOverrides.browser = "stockbr-id" else . end
+    | if ($b | contains(",ciba,")) then .[2].attributes["oidc.ciba.grant.enabled"] = "true" else . end
+    | if ($b | contains(",tx,")) then .[2].attributes["standard.token.exchange.enabled"] = "true" else . end' "$KC_FIX/clients.json"
+}
+idps() {
+  jq -nc --arg b "$B" '
+    [{alias: "portcullis-invite", enabled: ($b | contains(",invite-off,") | not),
+      firstBrokerLoginFlowAlias: "portcullis-invite-link", postBrokerLoginFlowAlias: "portcullis-invite-session"}]
+    | if ($b | contains(",invite-post,")) then .[0].postBrokerLoginFlowAlias = null else . end
+    | if ($b | contains(",no-invite,")) then [] else . end
+    | if ($b | contains(",second-idp,")) then . + [{alias: "google", enabled: true, firstBrokerLoginFlowAlias: "first broker login"}] else . end
+    | if ($b | contains(",many-idps,")) then . + [range(1; 151) | ("idp-" + (tostring | if length < 3 then ("00" + .)[-3:] else . end)) as $a
+        | {alias: $a, enabled: true, firstBrokerLoginFlowAlias: "portcullis-invite-link",
+           postBrokerLoginFlowAlias: (if $a == "idp-120" then null else "portcullis-invite-session" end)}] else . end'
+}
 case "$p" in
-  "$R/clients?max=-1") cat "$KC_FIX/clients.json" ;;
-  "$R/clients?clientId=portcullis-forward-auth") jq -c '[.[] | select(.clientId == "portcullis-forward-auth")]' "$KC_FIX/clients.json" ;;
-  "$R/clients/fwd-uuid") jq -c '.[0]' "$KC_FIX/clients.json" ;;
-  "$R/clients/ai-uuid") jq -c '.[1]' "$KC_FIX/clients.json" ;;
+  "$R/clients?max=-1") clients ;;
+  "$R/clients?clientId=portcullis-forward-auth") clients | jq -c '[.[] | select(.clientId == "portcullis-forward-auth")]' ;;
+  "$R/clients/fwd-uuid") clients | jq -c '.[0]' ;;
+  "$R/clients/ai-uuid") clients | jq -c '.[1]' ;;
+  "$R/clients/dg-uuid") clients | jq -c '.[2]' ;;
+  "$R/clients?max=10000") if brk clients; then echo 'upstream connect error'; else clients; fi ;;
+  # The list is paged (first / max; Keycloak's default max is 100). idps:
+  # unreadable; idps-page2: its second page unreadable; many-idps: 151
+  # providers, the 120th's post-broker flow unset.
+  "$R/identity-provider/instances"|"$R/identity-provider/instances?"*)
+    q="${p#*\?}"; [ "$q" != "$p" ] || q=""
+    first="$(printf '%s' "$q" | sed -n 's/.*first=\([0-9]*\).*/\1/p')"; max="$(printf '%s' "$q" | sed -n 's/.*max=\([0-9]*\).*/\1/p')"
+    if brk idps || { brk idps-page2 && [ "${first:-0}" -gt 0 ]; }; then echo '{"error":"unknown_error"}'
+    else idps | jq -c --argjson f "${first:-0}" --argjson m "${max:-100}" '.[$f:$f + $m]'; fi ;;
+  "$R/identity-provider/instances/"*) idps | jq -c --arg a "${p##*/}" '(.[] | select(.alias == $a)) // {}' ;;
+  # The Hub's access flow (ai client's browser override: a copy of the
+  # browser flow, ending with portcullis-template) and two stock flows.
+  "$R/authentication/flows/access-id") echo '{"id":"access-id","alias":"portcullis-access-ai"}' ;;
+  "$R/authentication/flows/portcullis-access-ai/executions")
+    echo '[{"providerId":"portcullis-member","level":0,"requirement":"REQUIRED"},{"providerId":"portcullis-template","level":0,"requirement":"REQUIRED"}]' ;;
+  "$R/authentication/flows/stockdg-id") echo '{"id":"stockdg-id","alias":"direct grant"}' ;;
+  "$R/authentication/flows/stockbr-id") echo '{"id":"stockbr-id","alias":"browser"}' ;;
+  "$R/authentication/flows/portcullis-invite-link/executions"|"$R/authentication/flows/portcullis-invite-session/executions")
+    echo '[{"providerId":"idp-create-user-if-unique","level":0,"requirement":"ALTERNATIVE"},{"providerId":"portcullis-directory-only","level":0,"requirement":"REQUIRED"}]' ;;
   "$R/client-scopes") cat "$KC_FIX/scopes.json" ;;
   "$R/client-scopes/mcp-id") jq -c '.[4]' "$KC_FIX/scopes.json" ;;
   # What configure POSTed / PUT before (the Keycloak it talks to keeps it).
@@ -1063,11 +1114,31 @@ case "$p" in
   # sent are applied on top unless KC_REALM_KEEP is set (Keycloak 26.8
   # keeping the policy).
   "$R")
-    base='{"realm":"portcullis","browserFlow":"portcullis-universal","loginTheme":"portcullis","webAuthnPolicyPasswordlessAttestationConveyancePreference":"none","webAuthnPolicyPasswordlessAuthenticatorAttachment":"cross-platform","webAuthnPolicyPasswordlessRequireResidentKey":"Yes","webAuthnPolicyPasswordlessUserVerificationRequirement":"required"}'
-    if [ -n "${KC_REALM_KEEP:-}" ]; then printf '%s' "$base"
-    else jq -sc --argjson b "$base" --arg p "$p" 'reduce (.[] | select(.m == "PUT" and .p == $p) | .b | fromjson) as $x ($b; . + $x)' "$KC_LOG"; fi ;;
+    # The bindings already pinned (the flow list is empty here, so configure
+    # can't pin them); KC_BREAK dg / browser / reset: that stock flow stayed
+    # bound (a failed sync).
+    # realm: that read fails from the start; realm-late: only after the
+    # branding PUT (its body starts with displayName), configure's last
+    # step before the directory check.
+    if brk realm || { brk realm-late && grep -qF '"b":"{\n  \"displayName\":' "$KC_LOG"; }; then
+      echo 'upstream connect error'; exit 0
+    fi
+    base='{"realm":"portcullis","browserFlow":"portcullis-universal","directGrantFlow":"portcullis-direct-grant","resetCredentialsFlow":"portcullis-reset-credentials","loginTheme":"portcullis","webAuthnPolicyPasswordlessAttestationConveyancePreference":"none","webAuthnPolicyPasswordlessAuthenticatorAttachment":"cross-platform","webAuthnPolicyPasswordlessRequireResidentKey":"Yes","webAuthnPolicyPasswordlessUserVerificationRequirement":"required"}'
+    { if [ -n "${KC_REALM_KEEP:-}" ]; then printf '%s' "$base"
+      # A rebuilt flow's binding names "<alias>.<suffix>" until its rename
+      # (which the stub doesn't model): read back as the alias.
+      else jq -sc --argjson b "$base" --arg p "$p" 'reduce (.[] | select(.m == "PUT" and .p == $p) | .b | fromjson) as $x ($b; . + $x)
+          | with_entries(if (.key | test("Flow$")) and (.value | type) == "string" then .value |= sub("\\.[0-9a-z]+$"; "") else . end)' "$KC_LOG"; fi; } \
+      | jq -c --arg b "$B" '
+          if ($b | contains(",dg,")) then .directGrantFlow = "direct grant" else . end
+          | if ($b | contains(",browser,")) then .browserFlow = "browser" else . end
+          | if ($b | contains(",reset,")) then .resetCredentialsFlow = "reset credentials" else . end' ;;
   "$R/authentication/flows/portcullis-universal/executions")
-    echo '[{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509b-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509c-id"},{"providerId":"portcullis-method","level":3},{"providerId":"portcullis-template","level":0}]' ;;
+    echo '[{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509b-id"},{"providerId":"portcullis-x509","level":2,"authenticationConfig":"x509c-id"},{"providerId":"portcullis-method","level":3},{"providerId":"portcullis-directory-only","level":0,"requirement":"REQUIRED"},{"providerId":"portcullis-template","level":0}]' ;;
+  "$R/authentication/flows/portcullis-direct-grant/executions"|"$R/authentication/flows/portcullis-reset-credentials/executions")
+    echo '[{"providerId":"direct-grant-validate-username","level":0,"requirement":"REQUIRED"},{"providerId":"portcullis-directory-only","level":0,"requirement":"REQUIRED"}]' ;;
+  "$R/authentication/flows/direct%20grant/executions")
+    echo '[{"providerId":"direct-grant-validate-username","level":0,"requirement":"REQUIRED"},{"providerId":"direct-grant-validate-password","level":0,"requirement":"REQUIRED"}]' ;;
   "$R/authentication/config/x509-id") echo '{"id":"x509-id","alias":"x509-config","config":{"default.reference.value":"mtls","default.reference.maxAge":"36000"}}' ;;
   "$R/authentication/config/x509b-id") echo '{"id":"x509b-id","alias":"x509-browser-config","config":{"default.reference.value":"file","default.reference.maxAge":"36000"}}' ;;
   "$R/authentication/config/x509c-id") echo '{"id":"x509c-id","alias":"operator-x509","config":{"default.reference.value":"mtls","default.reference.maxAge":"36000"}}' ;;
@@ -1082,6 +1153,80 @@ PATH="$WORK/kcbin:$PATH" KC_LOG="$WORK/kc/log" KC_FIX="$WORK/kc" \
   "$CLI" keycloak configure >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
 expect_eq "keycloak configure (stub admin API) exits 0" "$RC" 0
 [ "$RC" = 0 ] || sed 's/^/    /' "$WORK/err" | tail -5
+expect_eq "keycloak configure: every sign-in flow checked for directory people only (the Hub's access flow override passes)" \
+  "$(grep -cx '    every sign-in flow lets only directory people in' "$WORK/out")" 1
+# The password grant is off on every client of the realm (nothing uses it).
+expect_eq "keycloak configure: direct access grants turned off on the client that had them (admin-cli), its client otherwise unchanged" \
+  "$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis/clients/dg-uuid") | .b | fromjson]' "$WORK/kc/log"):$(grep -c 'client admin-cli: direct access grants off' "$WORK/out")" \
+  '[{"id":"dg-uuid","clientId":"admin-cli","directAccessGrantsEnabled":false,"attributes":{}}]:1'
+expect_eq "keycloak configure: no other client's grants touched on the healthy path" \
+  "$(jq -sc '[.[] | select(.m == "PUT" and (.p | test("/clients/(fwd|ai)-uuid$")) and (.b | fromjson | has("directAccessGrantsEnabled")))] | length' "$WORK/kc/log")" 0
+# Fail closed (contract §8.1 "Directory people only"): each way in that
+# lacks the check fails configure (exit 1), names it, and nothing is
+# loosened: no realm binding PUT, and an identity provider whose flows lack
+# the check is disabled. kc_break <name> <KC_BREAK> runs configure so.
+kc_break() {
+  : > "$WORK/kc/log.$1"
+  RC=0
+  PATH="$WORK/kcbin:$PATH" KC_LOG="$WORK/kc/log.$1" KC_FIX="$WORK/kc" KC_BREAK="$2" \
+    "$CLI" keycloak configure >"$WORK/out.$1" 2>"$WORK/err.$1" </dev/null || RC=$?
+}
+# The directory check's identity provider PUTs, "<alias>=<enabled>": not
+# configure's invite PUT (it has a config) nor a flow sync's binding move
+# (its broker flow is "<alias>.<suffix>").
+kc_idp_puts() {
+  jq -sr '[.[] | select(.m == "PUT" and (.p | test("/identity-provider/instances/[^/]+$"))) | .b | fromjson
+    | select((has("config") | not) and ([.firstBrokerLoginFlowAlias, .postBrokerLoginFlowAlias] | all((. // "") | contains(".") | not)))
+    | "\(.alias)=\(.enabled)"] | join(" ")' "$WORK/kc/log.$1"
+}
+cp "$WORK/kc/log" "$WORK/kc/log.ok"
+expect_eq "keycloak configure: no identity provider enabled or disabled on the healthy path" "$(kc_idp_puts ok)" ""
+for c in "dg|dg|the realm's directGrantFlow (direct grant)" \
+         "many-idps|many-idps|identity provider idp-120's postBrokerLoginFlowAlias (unset)" \
+         "idps-page2|idps-page2,many-idps|the identity providers (they can't be read)" \
+         "browser|browser|the realm's browserFlow (browser)" \
+         "reset|reset|the realm's resetCredentialsFlow (reset credentials)" \
+         "invite-post|invite-post|identity provider portcullis-invite's postBrokerLoginFlowAlias (unset)" \
+         "no-invite|no-invite|the invite identity provider portcullis-invite (missing" \
+         "idps|idps|the identity providers (they can't be read)" \
+         "second-idp|second-idp|identity provider google's postBrokerLoginFlowAlias (unset)" \
+         "client-dg|client-dg|client admin-cli's direct grant flow override (direct grant)" \
+         "client-browser|client-browser|client portcullis-forward-auth's browser flow override (browser)" \
+         "ciba|ciba|client admin-cli's oidc.ciba.grant.enabled (it skips the sign-in flows)" \
+         "tx|tx|client admin-cli's standard.token.exchange.enabled (it skips the sign-in flows)"; do
+  IFS='|' read -r name brk want <<<"$c"
+  kc_break "$name" "$brk"
+  expect_eq "keycloak configure ($name broken): fails (exit 1), naming it, no all-clear" \
+    "$RC:$(grep -cF -- "$want" "$WORK/err.$name"):$(grep -cx '    every sign-in flow lets only directory people in' "$WORK/out.$name")" "1:1:0"
+  [ "$RC" = 1 ] || sed 's/^/    /' "$WORK/err.$name" | tail -5
+  expect_eq "keycloak configure ($name broken): no realm binding moved to a flow that isn't Portcullis's on the failure path" \
+    "$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis") | .b | fromjson | to_entries[] | select((.key | IN("browserFlow", "directGrantFlow", "resetCredentialsFlow")) and (.value | startswith("portcullis-") | not))] | length' "$WORK/kc/log.$name")" 0
+done
+expect_eq "keycloak configure (dg broken): direct access grants still turned off on admin-cli" \
+  "$(jq -sc '[.[] | select(.m == "PUT" and .p == "/admin/realms/portcullis/clients/dg-uuid") | .b | fromjson | .directAccessGrantsEnabled]' "$WORK/kc/log.dg")" '[false]'
+expect_eq "keycloak configure (invite post-broker flow unset): portcullis-invite disabled" "$(kc_idp_puts invite-post)" "portcullis-invite=false"
+expect_eq "keycloak configure (a second identity provider without the check): it is disabled, portcullis-invite kept" "$(kc_idp_puts second-idp)" "google=false"
+expect_eq "keycloak configure (151 identity providers, past the first page of 100): the 120th's flows checked, only it disabled" \
+  "$(kc_idp_puts many-idps):$(jq -sr '[.[] | select(.m == "GET" and (.p | test("/identity-provider/instances[?]")))] | length >= 2' "$WORK/kc/log.many-idps")" "idp-120=false:true"
+# A disabled portcullis-invite whose flows are verified is enabled again
+# (invite-idp.json wants it on); nothing fails.
+kc_break invite-off invite-off
+expect_eq "keycloak configure (portcullis-invite disabled, flows verified): enabled again, configure passes" \
+  "$RC:$(kc_idp_puts invite-off):$(grep -cx '    every sign-in flow lets only directory people in' "$WORK/out.invite-off")" "0:portcullis-invite=true:1"
+# Unreadable realm or client list: configure fails before any all-clear
+# (an unreadable realm from the start fails earlier, at its first read).
+kc_break realm realm
+expect_eq "keycloak configure (the realm can't be read at all): fails, no all-clear" \
+  "$([ "$RC" != 0 ] && echo failed):$(grep -cx '    every sign-in flow lets only directory people in' "$WORK/out.realm")" "failed:0"
+for c in "realm-late|can't read realm portcullis to check its sign-in flows" "clients|can't list the clients of realm portcullis"; do
+  IFS='|' read -r name want <<<"$c"
+  kc_break "$name" "$name"
+  expect_eq "keycloak configure (the $name read fails): fails (exit 1), no all-clear" \
+    "$RC:$(grep -cx '    every sign-in flow lets only directory people in' "$WORK/out.$name")" "1:0"
+  expect_eq "keycloak configure (the $name read fails): says what it couldn't read" \
+    "$(grep -cF -- "$want" "$WORK/err.$name")" 1
+  [ "$(grep -cF -- "$want" "$WORK/err.$name")" = 1 ] || sed 's/^/    /' "$WORK/err.$name" | tail -5
+done
 expect_eq "keycloak configure re-read the realm's passkey policy after its PUT (the drifted one fixed)" \
   "$(grep -c 'passkey policy: direct attestation' "$WORK/out")" 1
 # Authenticator-app codes (contract §8.1): the OTP policy in the realm PUT,
@@ -1335,8 +1480,36 @@ flow() { jq -c --arg a "$1" '[.authenticationFlows[] | select(.alias == $a) | .a
 # cfg <alias> <execution> — the config of an execution (authenticator or flowAlias) of a flow.
 cfg() { jq -c --arg a "$1" --arg e "$2" '.authenticatorConfig as $c | [.authenticationFlows[] | select(.alias == $a) | .authenticationExecutions[]
     | select((.authenticator // .flowAlias) == $e) | .authenticatorConfig as $n | $c[] | select(.alias == $n) | .config][0]' "$RX"; }
-expect_eq "realm export: portcullis-universal is REQUIRED portcullis-authenticate + REQUIRED portcullis-template" \
-  "$(flow portcullis-universal)" '["REQUIRED portcullis-authenticate","REQUIRED portcullis-template"]'
+expect_eq "realm export: portcullis-universal is REQUIRED portcullis-authenticate + REQUIRED portcullis-directory-only + REQUIRED portcullis-template" \
+  "$(flow portcullis-universal)" '["REQUIRED portcullis-authenticate","REQUIRED portcullis-directory-only","REQUIRED portcullis-template"]'
+# Directory people only (contract §8.1): every top-level flow that can give
+# a person a session runs the check REQUIRED right after the account is
+# known; the direct grant and reset-credentials bindings are export flows.
+expect_eq "realm export: the invite first login links an existing user, then directory people only" \
+  "$(flow portcullis-invite-link)" '["REQUIRED idp-detect-existing-broker-user","REQUIRED idp-auto-link","REQUIRED portcullis-directory-only"]'
+# The check comes after every credential step (as in the browser flow): a
+# refusal never tells a caller without the credentials which kind of
+# account (local, directory, none) a username is.
+expect_eq "realm export: portcullis-direct-grant = Keycloak's steps, then directory people only once the credentials are checked" \
+  "$(flow portcullis-direct-grant) $(flow portcullis-direct-grant-otp)" \
+  '["REQUIRED direct-grant-validate-username","REQUIRED direct-grant-validate-password","CONDITIONAL portcullis-direct-grant-otp","REQUIRED portcullis-directory-only"] ["REQUIRED conditional-user-configured","REQUIRED direct-grant-validate-otp"]'
+expect_eq "realm export: portcullis-reset-credentials = deny (the same answer for every username), then directory people only" \
+  "$(flow portcullis-reset-credentials)" '["REQUIRED deny-access-authenticator","REQUIRED portcullis-directory-only"]'
+expect_eq "realm export: in every flow portcullis-directory-only comes after all the identifying / credential steps" \
+  "$(jq -c '[.authenticationFlows[] | select(.topLevel and .alias != "portcullis-registration-flow")
+      | (.authenticationExecutions | sort_by(.priority) | map(.authenticator // .flowAlias)) as $e
+      | [.alias, ($e | index("portcullis-directory-only")), ($e | length)]]' "$RX")" \
+  '[["portcullis-universal",1,3],["portcullis-invite-link",2,3],["portcullis-invite-session",0,5],["portcullis-direct-grant",3,4],["portcullis-reset-credentials",1,2]]'
+expect_eq "realm export: the bindings (browser, direct grant, reset credentials) and reset off" \
+  "$(jq -c '[.browserFlow, .directGrantFlow, .resetCredentialsFlow, .resetPasswordAllowed, .registrationAllowed]' "$RX")" \
+  '["portcullis-universal","portcullis-direct-grant","portcullis-reset-credentials",false,false]'
+expect_eq "realm export: every top-level flow but registration runs portcullis-directory-only, REQUIRED, once" \
+  "$(jq -c '[.authenticationFlows[] | select(.topLevel and .alias != "portcullis-registration-flow")
+      | [.alias, ([.authenticationExecutions[] | select(.authenticator == "portcullis-directory-only") | .requirement])]]' "$RX")" \
+  '[["portcullis-universal",["REQUIRED"]],["portcullis-invite-link",["REQUIRED"]],["portcullis-invite-session",["REQUIRED"]],["portcullis-direct-grant",["REQUIRED"]],["portcullis-reset-credentials",["REQUIRED"]]]'
+expect_eq "keycloak configure syncs every top-level flow but registration and pins the direct grant / reset bindings" \
+  "$(PORTCULLIS_LIB="$HERE/../scripts/lib" bash -c 'source "$PORTCULLIS_LIB/keycloak.sh" 2>/dev/null; printf "%s|%s" "$KC_EXPORT_FLOWS" "$KC_PINNED_BINDINGS"')" \
+  "$(jq -r '[.authenticationFlows[] | select(.topLevel and .alias != "portcullis-registration-flow") | .alias] | join(" ")' "$RX")|directGrantFlow:portcullis-direct-grant resetCredentialsFlow:portcullis-reset-credentials"
 expect_eq "realm export: portcullis-universal is the browser flow" "$(jq -r .browserFlow "$RX")" portcullis-universal
 expect_eq "realm export: portcullis-authenticate = cookie | invite redirector | portcullis-signin" \
   "$(flow portcullis-authenticate)" '["ALTERNATIVE auth-cookie","ALTERNATIVE identity-provider-redirector","ALTERNATIVE portcullis-signin"]'
@@ -1389,8 +1562,8 @@ expect_eq "every reference config has maxAge 36000" \
   "$(jq -c '[.authenticatorConfig[].config | select(has("default.reference.value")) | .["default.reference.maxAge"]] | unique' "$RX")" '["36000"]'
 expect_eq "realm export: every amr of the browser and invite flows has a reference config" \
   "$(jq -c '[.authenticatorConfig[].config | .["default.reference.value"] // empty] | sort' "$RX")" '["dpk","file","hwk","inv","mtls","otp","pwd","spk"]'
-expect_eq "realm export: the invite post-broker flow keeps admit / deny, records inv, ends with portcullis-template" \
-  "$(flow portcullis-invite-session)" '["CONDITIONAL portcullis-invite-client","CONDITIONAL portcullis-invite-deny","REQUIRED allow-access-authenticator","REQUIRED portcullis-template"]'
+expect_eq "realm export: the invite post-broker flow: directory people only, admit / deny, records inv, ends with portcullis-template" \
+  "$(flow portcullis-invite-session)" '["REQUIRED portcullis-directory-only","CONDITIONAL portcullis-invite-client","CONDITIONAL portcullis-invite-deny","REQUIRED allow-access-authenticator","REQUIRED portcullis-template"]'
 expect_eq "invite amr configs say inv" \
   "$(jq -c '.authenticatorConfig as $c | [.authenticationFlows[] | select(.alias | startswith("portcullis-invite")) | .authenticationExecutions[]
       | .authenticatorConfig // empty | . as $n | $c[] | select(.alias == $n) | .config | .["default.reference.value"] // empty]' "$RX")" '["inv"]'
@@ -1422,7 +1595,7 @@ expect_eq 'compose keycloak image is ${KEYCLOAK_IMAGE:-ghcr.io/porelli/portculli
 expect_eq "keycloak mounts hub_data read-only at /hub-data" \
   "$(printf '%s\n' "$KC_SVC" | grep -cxF '      - hub_data:/hub-data:ro')" 1
 expect_eq "keycloak command disables the impersonation feature (and no KC_FEATURES* env could re-enable it)" \
-  "$(printf '%s\n' "$KC_SVC" | grep -cxF -- '      - --features-disabled=impersonation'):$(printf '%s\n' "$KC_SVC" | grep -cE -- '--features(-enabled)?=.*impersonation' || true):$(cat "$HERE"/../docker-compose*.yml | grep -cE '^[[:space:]]*-?[[:space:]]*KC_FEATURES' || true)" "1:0:0"
+  "$(printf '%s\n' "$KC_SVC" | grep -cxF -- '      - --features-disabled=impersonation,ciba,token-exchange-standard'):$(printf '%s\n' "$KC_SVC" | grep -cE -- '--features(-enabled)?=.*(impersonation|ciba|token-exchange)' || true):$(cat "$HERE"/../docker-compose*.yml | grep -cE '^[[:space:]]*-?[[:space:]]*KC_FEATURES' || true)" "1:0:0"
 # shellcheck disable=SC2016  # a literal ${PORTCULLIS_DOMAIN:-...}
 expect_eq "keycloak gets PORTCULLIS_PORTAL_URL = the portal" \
   "$(printf '%s\n' "$KC_SVC" | sed -n 's/^      PORTCULLIS_PORTAL_URL: //p')" 'https://${PORTCULLIS_DOMAIN:-portcullis.local}/'
@@ -1749,7 +1922,7 @@ BAD=""
 for r in $ROUTERS; do
   grep -qE "^[[:space:]]+traefik\.http\.routers\.$r\.tls\.options: default$" "$ROOT_DIR/docker-compose.yml" || BAD="$BAD $r"
 done
-expect_eq "every core router in docker-compose.yml uses default" "${BAD:-none}:$(printf '%s\n' "$ROUTERS" | grep -c .)" "none:28"
+expect_eq "every core router in docker-compose.yml uses default" "${BAD:-none}:$(printf '%s\n' "$ROUTERS" | grep -c .)" "none:29"
 expect_eq "no other tls.options in docker-compose.yml" "$(grep -E 'tls\.options:' "$ROOT_DIR/docker-compose.yml" | grep -vcE 'tls\.options: default$' || true)" 0
 # Traefik's default options are the core pages' (and the Hub's optional
 # tier's) one name: a name without a router gets them, and Traefik answers
@@ -2103,9 +2276,9 @@ expect_eq "mcp-gate's healthcheck is exactly [CMD, mcp-gate, healthcheck] in com
   "$(svc_health "$ROOT_DIR" mcp-gate mcp-gate)" ""
 expect_eq "no GOMEMLIMIT for the Rust mcp-gate in compose or the chart (mem_limit 1g stays)" \
   "$(cat "$ROOT_DIR/docker-compose.yml" "$ROOT_DIR/charts/portcullis/templates/mcp-gate.yaml" | grep -c GOMEMLIMIT || true)" 0
-# (six: the five helper pods and _kube_keygen's mcp-gate reader.)
+# (nine: main's eight helper pods and _kube_keygen's mcp-gate reader.)
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
-  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:6"
+  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:9"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \
   "$(bash -c "source '$ROOT_DIR/scripts/lib/common.sh' >/dev/null 2>&1; source '$ROOT_DIR/scripts/lib/network.sh'; case \" \$CORE_SERVICE_NAMES \" in *' pyhelper '*) echo yes ;; esac")" yes
 # VPN (contract §16, security ruling): every core router's entrypoints
@@ -2122,7 +2295,7 @@ for r in dashboard keycloak-admin hub grafana-metrics; do EP_WANT="$EP_WANT$r \$
 for r in portal people; do EP_WANT="$EP_WANT$r \${PORTCULLIS_WEB_CORE:-websecure}"$'\n'; done
 EP_WANT="${EP_WANT}people-vpn-enrol \${PORTCULLIS_WEB_ENROL:-websecure}"$'\n'
 for r in lldap mcp hub-mcp people-mcp; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ADMIN:-websecure,vpnsecure}"$'\n'; done
-for r in keycloak keycloak-resources oauth2-callback oauth2-signout signed-out enroll-invite enroll-invite-assets people-cli; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}"$'\n'; done
+for r in keycloak keycloak-resources keycloak-root oauth2-callback oauth2-signout signed-out enroll-invite enroll-invite-assets people-cli; do EP_WANT="$EP_WANT$r \${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}"$'\n'; done
 for r in dashboard keycloak-admin hub grafana-metrics portal people people-vpn-enrol; do EP_WANT="$EP_WANT$r-vpn vpnsecure"$'\n'; done
 for r in core-vpn-required keycloak-admin-vpn-required; do EP_WANT="$EP_WANT$r websecure"$'\n'; done
 EP_WANT="$(printf '%s' "$EP_WANT" | LC_ALL=C sort | tr '\n' ';')"

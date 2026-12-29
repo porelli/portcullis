@@ -51,6 +51,15 @@ Environment (all required):
   E2E_REVOKE_CMD      command (split like a shell would, no shell) that revokes E2E_CERT
   E2E_ARTIFACTS       directory for screenshots / traces (default ./e2e-artifacts)
 
+Section 5, directory people only (contract §8.1): a Keycloak-local
+testshadow (the setup step makes it before the directory person) is refused
+by its setup link, its certificate and the direct grant (error page /
+400 invalid_grant, LOGIN_ERROR not_in_directory); the enroll service account
+still gets client-credentials tokens; with the local account deleted the
+directory person testshadow signs in.
+  E2E_SHADOW_INVITE / E2E_SHADOW_PASSWORD_FILE, /tmp/shadow.crt + .key,
+  KEYCLOAK_ADMIN / KEYCLOAK_ADMIN_PASSWORD (the job's env)
+
 Run: python3 tests/e2e/e2e_login.py   (not collected by pytest: needs a live stack)
 Against a live server without certs: tests/e2e/e2e_invite.py.
 """
@@ -239,6 +248,48 @@ def passkey_flow(page: Page, *, until: str, label: str, expect_stepups: int, ste
     raise AssertionError(f"login did not reach {until} (stuck at {page.url})")
 
 
+# The extension's portcullisNotInDirectory on Keycloak's error page (the
+# text after the apostrophe: however the page escapes it).
+NOT_IN_DIRECTORY = "t in the directory; ask your administrator"
+KEYCLOAK_LOCAL = "http://127.0.0.1:8080"
+
+
+def kc_admin(method: str, path: str, body=None):
+    """The Keycloak admin API (master admin-cli, password from the env,
+    never argv): the parsed JSON answer, None for no content; `body` is
+    sent as JSON."""
+    import urllib.request
+    form = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
+                                   "username": os.environ.get("KEYCLOAK_ADMIN", "admin"),
+                                   "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"]}).encode()
+    with urllib.request.urlopen(KEYCLOAK_LOCAL + "/realms/master/protocol/openid-connect/token", form, timeout=30) as r:
+        token = json.load(r)["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(KEYCLOAK_LOCAL + path, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read()
+    return json.loads(data) if data else None
+
+
+def token_request(form: dict) -> tuple[int, dict]:
+    """POST the portcullis realm's token endpoint: (status, parsed body)."""
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(KEYCLOAK_LOCAL + "/realms/portcullis/protocol/openid-connect/token",
+                                    urllib.parse.urlencode(form).encode(), timeout=30) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+
+
 def forged_token(user: str, amr: list) -> str:
     """An unsigned JWT a client could send: header.payload.signature, the
     payload claiming `amr` for `user`."""
@@ -425,19 +476,25 @@ def main() -> int:
             # Refresh tokens and concurrency (contract §8 "Connection length
             # and rotation", G51). oauth2-proxy refreshes the forward-auth
             # session once it is older than a minute
-            # (OAUTH2_PROXY_COOKIE_REFRESH=1m, cookie sessions, no lock): the
+            # (OAUTH2_PROXY_COOKIE_REFRESH=1m). Sessions live in the redis
+            # session store (`sessions`): the browser holds only a ticket
+            # cookie, a refresh rewrites the session under the same ticket
+            # id, and oauth2-proxy takes the store's lock (<ticket>.lock)
+            # around it, so concurrent requests don't refresh twice. The
             # session must survive two refreshes, each with two requests on
-            # the same old cookie at once (concurrent fetches, then two tabs),
-            # without a new sign-in. Traefik's forwardAuth doesn't pass
-            # oauth2-proxy's Set-Cookie on to the browser, so the cookie keeps
-            # the first refresh token and every request after the first minute
-            # refreshes with it again: realm-wide rotation (revokeRefreshToken)
-            # fails this at once. The workflow checks oauth2-proxy's log for
-            # the refreshes (and no refresh error) after this script.
+            # the same ticket at once (concurrent fetches, then two tabs),
+            # without a new sign-in. Refresh-token rotation stays off
+            # (revokeRefreshToken: false) until a run proves the lock makes
+            # it safe: before the store, cookie sessions refreshed without a
+            # lock and rotation sent the second concurrent request to sign
+            # in. The workflow checks oauth2-proxy's log for the refreshes
+            # (and no refresh error) after this script.
             asserted = key.asserted
             page.goto(APP + "/", wait_until="domcontentloaded")
             for rnd in (1, 2):
-                assert any(c["name"].startswith("_oauth2_proxy") for c in ctx.cookies([APP + "/"])), \
+                # Exactly the session ticket: the per-request CSRF cookies
+                # (_oauth2_proxy_<8>_csrf) share the prefix and live 15 min.
+                assert any(c["name"] == "_oauth2_proxy" for c in ctx.cookies([APP + "/"])), \
                     "no forward-auth session cookie"
                 page.wait_for_timeout(65_000)
                 if rnd == 1:
@@ -467,6 +524,47 @@ def main() -> int:
             assert key.asserted == asserted, f"{key.asserted - asserted} new passkey sign-ins during the refreshes"
         check("forward-auth session survives two refreshes with concurrent requests (no new sign-in)",
               refresh_rotation)
+
+        def parallel_starts():
+            # Two sign-in starts in one browser before either finishes (the
+            # Hub UI's pollers each got a 302 to /oauth2/start at once). With
+            # one fixed `_oauth2_proxy_csrf` cookie the second start
+            # overwrote the first one's PKCE verifier and the first callback
+            # answered 500 ("PKCE verification failed"). Per-request CSRF
+            # cookies (OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST) keep one per
+            # start, so the first flow completes. Keycloak's own session
+            # stays; only the forward-auth ticket is dropped.
+            keep = [c for c in ctx.cookies() if not c["name"].startswith("_oauth2_proxy")]
+            ctx.clear_cookies()
+            ctx.add_cookies(keep)
+            start = f"{AUTH}/oauth2/start?rd={urllib.parse.quote(APP + '/', safe='')}"
+            locs = []
+            for _ in (1, 2):
+                r = ctx.request.get(start, max_redirects=0)
+                assert r.status == 302, f"/oauth2/start: {r.status}"
+                locs.append(r.headers.get("location", ""))
+            states = [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("state", [""])[0] for u in locs]
+            assert states[0] and states[1] and states[0] != states[1], "two starts, one state"
+            csrf = sorted(c["name"] for c in ctx.cookies([AUTH + "/"])
+                          if c["name"].startswith("_oauth2_proxy_") and c["name"].endswith("_csrf"))
+            assert len(csrf) == 2, f"want one CSRF cookie per start, got {csrf}"
+            callbacks: list = []
+
+            def on_response(r):
+                if r.url.startswith(AUTH + "/oauth2/callback"):
+                    callbacks.append(r.status)
+            page.on("response", on_response)
+            try:
+                page.goto(locs[0], wait_until="domcontentloaded")  # the FIRST start's flow
+                passkey_flow(page, until=APP, label="parallel-starts", expect_stepups=0)
+            finally:
+                page.remove_listener("response", on_response)
+            shot(page, "parallel-starts")
+            assert callbacks and all(s < 400 for s in callbacks), f"callback statuses {callbacks} (500 = the old bug)"
+            assert "Hostname" in page.inner_text("body"), page.url
+            assert any(c["name"] == "_oauth2_proxy" for c in ctx.cookies([APP + "/"])), "no session after the callback"
+        check("two parallel /oauth2/start in one browser: the first callback still signs in (per-request CSRF, no 500)",
+              parallel_starts)
 
         if os.environ.get("E2E_METRICS"):
             def metrics_needs_admin():
@@ -669,6 +767,134 @@ def main() -> int:
             raise AssertionError(f"foreign-CA cert got HTTP {resp and resp.status}")
         check("client cert from a foreign CA is rejected in the TLS handshake", foreign_cert)
         close(ctx, "foreign")
+
+        # ── 5. directory people only (contract §8.1): a Keycloak-local
+        # testshadow, made before the directory person testshadow (the setup
+        # step), is refused by every way in — setup link (the invite IdP's
+        # first-broker / post-broker flows), certificate (the browser flow's
+        # X.509 executions), direct grant — with the error page and a
+        # LOGIN_ERROR not_in_directory; the enroll service account still gets
+        # client-credentials tokens; once the shadow is gone the directory
+        # person signs in. A directory person's passkey and certificate
+        # sign-ins are sections 1–4.
+        shadow_cert = {"certPath": "/tmp/shadow.crt", "keyPath": "/tmp/shadow.key"}
+
+        def expect_not_in_directory(page: Page, start: str, label: str) -> None:
+            page.goto(start, wait_until="domcontentloaded")
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                page.wait_for_load_state("domcontentloaded")
+                if NOT_IN_DIRECTORY in page.inner_text("body"):
+                    shot(page, f"{label}-refused")
+                    assert page.url.startswith(AUTH), f"the refusal isn't Keycloak's: {page.url}"
+                    return
+                if not on_login_pages(page) and not page.url.startswith(ENROLL):
+                    shot(page, f"{label}-through")
+                    raise AssertionError(f"{label}: the Keycloak-local account got through to {page.url}")
+                if page.locator("#registerWebAuthn").count():
+                    shot(page, f"{label}-register")
+                    raise AssertionError(f"{label}: a passkey registration for the Keycloak-local account")
+                if page.locator("#invite-continue").is_visible():
+                    page.click("#invite-continue")
+                    continue
+                page.wait_for_timeout(500)
+            shot(page, f"{label}-timeout")
+            raise AssertionError(f"{label}: no 'not in the directory' page (stuck at {page.url})")
+
+        def shadow_errors() -> list:
+            evs = kc_admin("GET", "/admin/realms/portcullis/events?type=LOGIN_ERROR&max=200")
+            return [e for e in evs if e.get("error") == "not_in_directory"
+                    and (e.get("details") or {}).get("username") == "testshadow"]
+
+        ctx = new_context(trace_name="shadow-link")
+        page = ctx.new_page()
+        shadow_key = Authenticator(page)
+
+        def shadow_setup_link():
+            before = len(shadow_errors())
+            expect_not_in_directory(page, os.environ["E2E_SHADOW_INVITE"], "shadow-link")
+            assert shadow_key.registered == 0, "a passkey was registered"
+            assert len(shadow_errors()) > before, "no LOGIN_ERROR not_in_directory for the setup link"
+        check("directory_only: a setup link never signs in as a Keycloak-local account (invite broker flows)",
+              shadow_setup_link)
+        close(ctx, "shadow-link")
+
+        ctx = new_context(client_cert=shadow_cert, trace_name="shadow-cert")
+        page = ctx.new_page()
+
+        def shadow_certificate():
+            before = len(shadow_errors())
+            expect_not_in_directory(page, MTLS + "/", "shadow-cert")
+            assert len(shadow_errors()) > before, "no LOGIN_ERROR not_in_directory for the certificate"
+        check("directory_only: a certificate naming a Keycloak-local account is refused (browser flow, X.509)",
+              shadow_certificate)
+        close(ctx, "shadow-cert")
+
+        def shadow_password() -> str:
+            with open(os.environ["E2E_SHADOW_PASSWORD_FILE"]) as f:
+                return f.read()
+
+        def no_password_grant():
+            # configure turns direct access grants off on every client of the
+            # realm: admin-cli refuses the password grant before any account
+            # is looked at.
+            status, body = token_request({"grant_type": "password", "client_id": "admin-cli",
+                                          "username": "testshadow", "password": shadow_password()})
+            assert status in (400, 401) and body.get("error") == "unauthorized_client" and "access_token" not in body, \
+                f"admin-cli password grant: HTTP {status} {body.get('error')}"
+            on = [c["clientId"] for c in kc_admin("GET", "/admin/realms/portcullis/clients?max=10000")
+                  if c.get("directAccessGrantsEnabled")]
+            assert on == [], f"clients with direct access grants on: {on}"
+        check("directory_only: no client of the realm allows the password grant (configure turned it off)", no_password_grant)
+
+        def shadow_direct_grant():
+            # The flow itself, through a client made for this check (deleted
+            # after): one that someone turned direct grants on for.
+            kc_admin("POST", "/admin/realms/portcullis/clients",
+                     {"clientId": "e2e-direct-grant", "publicClient": True, "directAccessGrantsEnabled": True,
+                      "standardFlowEnabled": False})
+            try:
+                before = len(shadow_errors())
+                status, body = token_request({"grant_type": "password", "client_id": "e2e-direct-grant",
+                                              "username": "testshadow", "password": shadow_password(), "scope": "openid"})
+                assert status == 400 and body.get("error") == "invalid_grant" and "access_token" not in body, \
+                    f"direct grant: HTTP {status} {body.get('error')}"
+                assert body.get("error_description") == "This account isn't in the directory; ask your administrator", \
+                    body.get("error_description")
+                assert len(shadow_errors()) > before, "no LOGIN_ERROR not_in_directory for the direct grant"
+            finally:
+                for c in kc_admin("GET", "/admin/realms/portcullis/clients?clientId=e2e-direct-grant"):
+                    kc_admin("DELETE", f"/admin/realms/portcullis/clients/{c['id']}")
+        check("directory_only: the direct grant flow refuses a Keycloak-local account (400 invalid_grant)", shadow_direct_grant)
+
+        def service_account_tokens():
+            with open("secrets/enroll/keycloak-client-secret") as f:
+                secret = f.read().strip()
+            status, body = token_request({"grant_type": "client_credentials", "client_id": "portcullis-enroll",
+                                          "client_secret": secret})
+            assert status == 200 and body.get("access_token"), f"client credentials: HTTP {status} {body.get('error')}"
+            claims = json.loads(base64.urlsafe_b64decode(body["access_token"].split(".")[1] + "=="))
+            assert claims.get("preferred_username") == "service-account-portcullis-enroll", claims.get("preferred_username")
+        check("directory_only: the enroll service account still gets client-credentials tokens", service_account_tokens)
+
+        ctx = new_context(trace_name="shadow-gone")
+        page = ctx.new_page()
+        Authenticator(page)
+
+        def directory_person_after_shadow():
+            local = [u for u in kc_admin("GET", "/admin/realms/portcullis/users?username=testshadow&exact=true")
+                     if not u.get("federationLink")]
+            assert len(local) == 1, f"the Keycloak-local testshadow: {len(local)} found"
+            kc_admin("DELETE", f"/admin/realms/portcullis/users/{local[0]['id']}")
+            found = kc_admin("GET", "/admin/realms/portcullis/users?username=testshadow&exact=true")
+            assert len(found) == 1 and found[0].get("federationLink"), "the directory person testshadow isn't federated"
+            link = mint_setup_link("testshadow", APP + "/")
+            setup_link_signin(page, link, who="testshadow", mint=lambda: mint_setup_link("testshadow", APP + "/"),
+                              until=APP, label="shadow-gone", expect_stepups=1)
+            assert "X-Forwarded-User: testshadow" in page.inner_text("body"), "the app didn't get testshadow"
+        check("directory_only: with the local account gone the directory person testshadow signs in",
+              directory_person_after_shadow)
+        close(ctx, "shadow-gone")
         browser.close()
 
     failed = [r for r in results if not r[1]]
