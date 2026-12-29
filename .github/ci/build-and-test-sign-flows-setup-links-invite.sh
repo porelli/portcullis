@@ -5,9 +5,10 @@
 # behaviour (bash -e).
 set -e
 set -o pipefail
-# The invite IdP is created by configure once enroll runs (Keycloak
-# resolves http://enroll:8445 to accept it; it is not in the realm
-# import). Idempotent: the flows were synced by the first run.
+# The invite IdP was created by the first configure (enroll runs from
+# "Start Keycloak": Keycloak resolves http://enroll:8445 to accept it; it
+# is not in the realm import). Idempotent: the flows were synced by the
+# first run.
 # Regression (test server 2026-11-12): a realm whose passwordless
 # passkey policy drifted (conveyance none, attachment cross-platform)
 # must be put back by configure — the checks below expect direct.
