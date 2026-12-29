@@ -602,7 +602,7 @@ services:
       # the admin console's "Impersonate" and POST …/users/{id}/impersonation
       # answer "feature disabled", so no impersonation skips the fresh touch,
       # the reason or the record (the extension's portcullis-impersonate start).
-      - --features-disabled=impersonation
+      - --features-disabled=impersonation,ciba,token-exchange-standard
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -681,6 +681,23 @@ services:
       traefik.http.routers.keycloak-resources.middlewares: rate-limit@file,security-headers@file
       traefik.http.routers.keycloak-resources.priority: "5"
       traefik.http.routers.keycloak-resources.service: keycloak
+      # auth.<domain>/ itself is no page of ours: Keycloak answers it with
+      # /admin/ → the MASTER realm's username / password console login. A
+      # sign-in that ends there (oauth2-proxy's error page links
+      # /oauth2/sign_in?rd=%2F, so the callback lands on auth.<domain>/)
+      # left people on that form. Exactly Path(`/`) goes to the portal instead
+      # (fixed target: no open redirect; the query is dropped); /admin and
+      # /realms/master keep their own routers (keycloak-admin, lldap_admin).
+      # No group-gate (it only redirects), so the enrol class like keycloak;
+      # priority 20 > keycloak's 1 (no other auth.<domain> rule matches /).
+      traefik.http.routers.keycloak-root.rule: Host(`auth.${PORTCULLIS_DOMAIN:-portcullis.local}`) && Path(`/`)
+      traefik.http.routers.keycloak-root.entrypoints: ${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}
+      traefik.http.routers.keycloak-root.tls.options: default
+      traefik.http.routers.keycloak-root.middlewares: rate-limit@file,security-headers@file,auth-root-redirect@docker
+      traefik.http.routers.keycloak-root.priority: "20"
+      traefik.http.routers.keycloak-root.service: keycloak
+      traefik.http.middlewares.auth-root-redirect.redirectregex.regex: ^https?://[^/]+(/.*)?$$
+      traefik.http.middlewares.auth-root-redirect.redirectregex.replacement: https://${PORTCULLIS_DOMAIN:-portcullis.local}/
       # Admin console + master realm — protected behind forward-auth + group-gate
       # (auth=lldap_admin). /realms/master is the admin realm's login/token
       # endpoint; it has no business being public. The CLI and the Hub reach
@@ -773,6 +790,19 @@ services:
       # groups / amr reach group-gate, within about a minute instead of the
       # 168h cookie lifetime (cookie_expire, the default, must stay larger).
       OAUTH2_PROXY_COOKIE_REFRESH: 1m
+      # One CSRF cookie per sign-in start (_oauth2_proxy_<8 chars of the
+      # state hash>_csrf), not one fixed _oauth2_proxy_csrf: parallel 302s
+      # (the UI's pollers hitting an expired session next to the page
+      # load) each overwrote the fixed cookie, so the callback of the
+      # sign-in the person finished found another start's PKCE verifier,
+      # Keycloak refused the code exchange ("PKCE verification failed") and
+      # the callback answered 500. The callback finds its own cookie by
+      # the state. The limit keeps at most 8 + the new one (~380 bytes
+      # each, Max-Age 15 min, sent to every <domain> host): the default 0
+      # would let every unauthenticated poll add one until requests hit
+      # header limits (431). Same pair on forward-auth-ext (CI).
+      OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST: "true"
+      OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT: "8"
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
       OAUTH2_PROXY_REVERSE_PROXY: "true"
       # Only trust X-Forwarded-* headers from the portcullis network (traefik).
@@ -915,6 +945,11 @@ services:
       OAUTH2_PROXY_COOKIE_PATH: /
       OAUTH2_PROXY_COOKIE_SAMESITE: lax
       OAUTH2_PROXY_COOKIE_REFRESH: 1m
+      # Per-request CSRF cookies as on forward-auth
+      # (__Host-portcullis_ext_<8 chars>_csrf: the prefix stays first, and
+      # they are Secure, Path=/, host-only, so browsers still accept them).
+      OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST: "true"
+      OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT: "8"
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
       OAUTH2_PROXY_REVERSE_PROXY: "true"
       OAUTH2_PROXY_TRUSTED_PROXY_IPS: "172.16.0.0/12,127.0.0.1/32"

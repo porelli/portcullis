@@ -444,6 +444,7 @@ keycloak_configure() {
 
   info "Syncing the authentication flows from realm-export.json..."
   for flow in $KC_EXPORT_FLOWS; do _kc_sync_flow "$flow" || true; done
+  _kc_pin_bindings
   _kc_invite_idp
   _kc_enroll_client
   # The extension's registration action (contract §8.1) overrides both
@@ -572,11 +573,6 @@ keycloak_configure() {
   fi
   _kc_invite_client_scope
 
-  info "Ensuring test user..."
-  code="$(jq -n '{username: "testuser", email: "testuser@portcullis.local", enabled: true,
-      firstName: "Test", lastName: "User"}' | kc_send POST "/$KC_REALM/users")"
-  _kc_report "testuser" "$code" 201 409 || true
-
   local name="${PORTAL_DISPLAY_NAME:-Portcullis}"
   info "Applying branding: $name"
   code="$(jq -n --arg n "$name" '{displayName: $n,
@@ -584,6 +580,7 @@ keycloak_configure() {
     | kc_send PUT "/$KC_REALM")"
   _kc_report "branding" "$code" 204 || true
 
+  _kc_directory_only_guard
   ok "Keycloak configured. Admin console: https://auth.$domain/admin/master/console/"
   echo "    SAML metadata: https://auth.$domain/realms/$KC_REALM/protocol/saml/descriptor"
 }
@@ -736,7 +733,11 @@ _kc_email_unverified_scope() {
   fi
 }
 
-KC_EXPORT_FLOWS="portcullis-universal portcullis-invite-link portcullis-invite-session"
+KC_EXPORT_FLOWS="portcullis-universal portcullis-invite-link portcullis-invite-session portcullis-direct-grant portcullis-reset-credentials"
+# The realm bindings configure pins to export flows (contract §8.1
+# "Directory people only": each runs portcullis-directory-only), always —
+# a flow without the check would let a Keycloak-local account in.
+KC_PINNED_BINDINGS="directGrantFlow:portcullis-direct-grant resetCredentialsFlow:portcullis-reset-credentials"
 
 # _kc_export — realm-export.json (path) for jq.
 _kc_export() { echo "$PORTCULLIS_ROOT/keycloak/realm-export.json"; }
@@ -798,6 +799,152 @@ _kc_build_execs() {
   done < <(jq -c --arg a "$src" '[.flows[] | select(.alias == $a)][0].authenticationExecutions | sort_by(.priority)[]' <<<"$tree")
 }
 
+# _kc_pin_bindings — bind the realm's direct grant and reset-credentials
+# flows to the export's (KC_PINNED_BINDINGS), whatever they were; read back.
+_kc_pin_bindings() {
+  local b key alias cur code
+  for b in $KC_PINNED_BINDINGS; do
+    key="${b%%:*}" alias="${b#*:}"
+    cur="$(kc_get "/$KC_REALM" | jq -r --arg k "$key" '.[$k] // ""')"
+    [ "$cur" = "$alias" ] && continue
+    # A missing flow (its sync failed) isn't bound: _kc_directory_only_guard
+    # then fails configure (and turns the direct grant off).
+    [ -n "$(_kc_flow_id "$alias")" ] || continue
+    code="$(jq -nc --arg k "$key" --arg a "$alias" '{($k): $a}' | kc_send PUT "/$KC_REALM")"
+    _kc_report "$key = $alias (was ${cur:-unset})" "$code" 204 || true
+  done
+}
+
+# _kc_flow_has_directory_only <alias> — the realm flow <alias> runs
+# portcullis-directory-only REQUIRED at its top level (exactly once).
+_kc_flow_has_directory_only() {
+  _kc_flow_has_step "$1" portcullis-directory-only
+}
+
+# _kc_flow_has_step <alias> <provider>… — the realm flow <alias> runs one
+# of <provider>… REQUIRED at its top level; an unreadable flow doesn't.
+_kc_flow_has_step() {
+  local alias="$1"
+  shift
+  [ -n "$alias" ] || return 1
+  kc_get "/$KC_REALM/authentication/flows/$(jq -rn --arg a "$alias" '$a | @uri')/executions" \
+    | jq -e --args '[.[]? | select(.level == 0 and .requirement == "REQUIRED" and (.providerId as $p | $ARGS.positional | index($p)))] | length >= 1' "$@" \
+      >/dev/null 2>&1
+}
+
+# _kc_idp_list — every identity provider of the realm as one JSON array,
+# paged (the list endpoint answers at most 100 by default): pages of
+# KC_IDP_PAGE until a short one. Prints nothing when a page can't be read
+# (a caller fails closed on that).
+KC_IDP_PAGE=100
+_kc_idp_list() {
+  local first=0 page all="[]" n
+  while :; do
+    page="$(kc_get "/$KC_REALM/identity-provider/instances?first=$first&max=$KC_IDP_PAGE")"
+    printf '%s' "$page" | jq -e 'type == "array"' >/dev/null 2>&1 || return 0
+    all="$(jq -c --argjson p "$page" '. + $p' <<<"$all")"
+    n="$(jq 'length' <<<"$page")"
+    [ "$n" -ge "$KC_IDP_PAGE" ] || break
+    first=$((first + KC_IDP_PAGE))
+  done
+  printf '%s' "$all"
+}
+
+# _kc_flow_alias_of <flow id> — the alias of the realm flow with that id ("" when unreadable).
+_kc_flow_alias_of() {
+  kc_get "/$KC_REALM/authentication/flows/$1" | jq -r '.alias // ""' 2>/dev/null || true
+}
+
+# _kc_directory_only_guard — fail closed (contract §8.1 "Directory people
+# only"), the last step of configure. Every way Keycloak can give a person
+# a session must run portcullis-directory-only:
+#   - the realm's browser, direct grant and reset-credentials bindings;
+#   - every identity provider's first-broker AND post-broker flow (all of
+#     them: the list is paged, _kc_idp_list; a linked
+#     account's later logins run only the post-broker flow); the invite
+#     provider portcullis-invite must exist and be readable;
+#   - every client's browser override (the Hub's access flows: a copy of the
+#     browser flow, whose top level ends with portcullis-template, which
+#     refuses such an account too) and direct_grant override.
+# No client may have CIBA or standard token exchange on (both skip the
+# flows; core also starts Keycloak with them disabled). Direct access
+# grants (the password grant) are turned off on every client of the realm:
+# nothing in Portcullis uses them. Anything wrong fails configure, naming
+# each one. Nothing is loosened on the way: an identity provider whose
+# flows lack the check is disabled (configure enables portcullis-invite
+# again only once its flows are verified); a realm or client list that
+# can't be read fails at once. The master realm is never touched.
+_kc_directory_only_guard() {
+  info "Checking every sign-in flow lets only directory people in..."
+  local realm bad="" key alias idps idp clients uuid code cid fid ok want
+  realm="$(kc_get "/$KC_REALM")"
+  printf '%s' "$realm" | jq -e '.realm' >/dev/null 2>&1 \
+    || fail "can't read realm $KC_REALM to check its sign-in flows: Keycloak-local accounts might sign in. Check Keycloak, then run ./portcullis keycloak configure again."
+  for key in browserFlow directGrantFlow resetCredentialsFlow; do
+    alias="$(printf '%s' "$realm" | jq -r --arg k "$key" '.[$k] // ""')"
+    _kc_flow_has_directory_only "$alias" || bad="$bad, the realm's $key (${alias:-unset})"
+  done
+
+  # Identity providers: each one's two flows; one that lacks the check is disabled.
+  idps="$(_kc_idp_list)"
+  if ! printf '%s' "$idps" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    bad="$bad, the identity providers (they can't be read)"
+    idps="[]"
+  elif ! printf '%s' "$idps" | jq -e 'any(.[]; .alias == "portcullis-invite")' >/dev/null; then
+    bad="$bad, the invite identity provider portcullis-invite (missing: setup links don't work; see above)"
+  fi
+  for idp in $(printf '%s' "$idps" | jq -r '.[].alias | @base64'); do
+    idp="$(printf '%s' "$idp" | base64 -d)"
+    ok=true
+    for key in firstBrokerLoginFlowAlias postBrokerLoginFlowAlias; do
+      alias="$(printf '%s' "$idps" | jq -r --arg i "$idp" --arg k "$key" '.[] | select(.alias == $i) | .[$k] // ""')"
+      _kc_flow_has_directory_only "$alias" || { ok=false; bad="$bad, identity provider $idp's $key (${alias:-unset})"; }
+    done
+    want="$(printf '%s' "$idps" | jq -r --arg i "$idp" '.[] | select(.alias == $i) | .enabled == true')"
+    if [ "$ok" = false ] && [ "$want" = true ]; then
+      code="$(kc_get "/$KC_REALM/identity-provider/instances/$(jq -rn --arg a "$idp" '$a | @uri')" | jq -c '.enabled = false' \
+        | kc_send PUT "/$KC_REALM/identity-provider/instances/$(jq -rn --arg a "$idp" '$a | @uri')")"
+      _kc_report "identity provider $idp disabled (its flows let Keycloak-local accounts in)" "$code" 204 \
+        || bad="$bad, identity provider $idp (couldn't be disabled)"
+    elif [ "$ok" = true ] && [ "$idp" = portcullis-invite ] && [ "$want" != true ] \
+         && jq -e '.enabled == true' "$PORTCULLIS_ROOT/keycloak/invite-idp.json" >/dev/null 2>&1; then
+      code="$(kc_get "/$KC_REALM/identity-provider/instances/portcullis-invite" | jq -c '.enabled = true' \
+        | kc_send PUT "/$KC_REALM/identity-provider/instances/portcullis-invite")"
+      _kc_report "invite identity provider enabled (its flows verified)" "$code" 204 || bad="$bad, the invite identity provider (couldn't be enabled)"
+    fi
+  done
+
+  # Clients: overrides, CIBA / token exchange, and the password grant off everywhere.
+  clients="$(kc_get "/$KC_REALM/clients?max=10000")"
+  printf '%s' "$clients" | jq -e 'type == "array"' >/dev/null 2>&1 \
+    || fail "can't list the clients of realm $KC_REALM to check their sign-in flows and grants: Keycloak-local accounts might sign in. Check Keycloak, then run ./portcullis keycloak configure again."
+  for uuid in $(printf '%s' "$clients" | jq -r '.[].id'); do
+    cid="$(printf '%s' "$clients" | jq -r --arg u "$uuid" '.[] | select(.id == $u) | .clientId')"
+    fid="$(printf '%s' "$clients" | jq -r --arg u "$uuid" '.[] | select(.id == $u) | .authenticationFlowBindingOverrides.browser // ""')"
+    if [ -n "$fid" ]; then
+      alias="$(_kc_flow_alias_of "$fid")"
+      _kc_flow_has_step "$alias" portcullis-directory-only portcullis-template \
+        || bad="$bad, client $cid's browser flow override (${alias:-$fid})"
+    fi
+    fid="$(printf '%s' "$clients" | jq -r --arg u "$uuid" '.[] | select(.id == $u) | .authenticationFlowBindingOverrides.direct_grant // ""')"
+    if [ -n "$fid" ]; then
+      alias="$(_kc_flow_alias_of "$fid")"
+      _kc_flow_has_directory_only "$alias" || bad="$bad, client $cid's direct grant flow override (${alias:-$fid})"
+    fi
+    for key in oidc.ciba.grant.enabled standard.token.exchange.enabled; do
+      printf '%s' "$clients" | jq -e --arg u "$uuid" --arg k "$key" '.[] | select(.id == $u) | .attributes[$k] == "true"' >/dev/null \
+        && bad="$bad, client $cid's $key (it skips the sign-in flows)"
+    done
+    if printf '%s' "$clients" | jq -e --arg u "$uuid" '.[] | select(.id == $u) | .directAccessGrantsEnabled == true' >/dev/null; then
+      code="$(kc_get "/$KC_REALM/clients/$uuid" | jq -c '.directAccessGrantsEnabled = false' | kc_send PUT "/$KC_REALM/clients/$uuid")"
+      _kc_report "client $cid: direct access grants off (the password grant: nothing in Portcullis uses it)" "$code" 204 \
+        || bad="$bad, client $cid's direct access grants (couldn't be turned off)"
+    fi
+  done
+  [ -z "$bad" ] || fail "Keycloak-local accounts could sign in: ${bad#, } — each must run REQUIRED portcullis-directory-only (a flow sync or binding failed, see above). Fix it, then run ./portcullis keycloak configure again."
+  echo "    every sign-in flow lets only directory people in"
+}
+
 # _kc_sync_flow <top-alias> — make the realm's flow tree equal to the
 # export's. Nested flow changes cannot be applied in place reliably, so a
 # changed tree is rebuilt next to the old one ("<alias>.<hash>"), bindings
@@ -833,6 +980,13 @@ _kc_sync_flow() {
     code="$(jq -nc --arg a "$top.$sfx" '{browserFlow: $a}' | kc_send PUT "/$KC_REALM")"
     _kc_report "$top: browser flow binding" "$code" 204 || return 1
   fi
+  local key
+  for key in directGrantFlow resetCredentialsFlow; do
+    if [ "$(kc_get "/$KC_REALM" | jq -r --arg k "$key" '.[$k] // ""')" = "$top" ]; then
+      code="$(jq -nc --arg k "$key" --arg a "$top.$sfx" '{($k): $a}' | kc_send PUT "/$KC_REALM")"
+      _kc_report "$top: $key binding" "$code" 204 || return 1
+    fi
+  done
   while read -r idp; do
     [ -n "$idp" ] || continue
     code="$(kc_get "/$KC_REALM/identity-provider/instances/$idp" | jq -c --arg o "$top" --arg n "$top.$sfx" '
@@ -840,7 +994,7 @@ _kc_sync_flow() {
         | (if .postBrokerLoginFlowAlias == $o then .postBrokerLoginFlowAlias = $n else . end)' \
       | kc_send PUT "/$KC_REALM/identity-provider/instances/$idp")"
     _kc_report "$top: identity provider $idp binding" "$code" 204 || return 1
-  done < <(kc_get "/$KC_REALM/identity-provider/instances" | jq -r --arg a "$top" '.[]? | select(.firstBrokerLoginFlowAlias == $a or .postBrokerLoginFlowAlias == $a) | .alias')
+  done < <(_kc_idp_list | jq -r --arg a "$top" '.[]? | select(.firstBrokerLoginFlowAlias == $a or .postBrokerLoginFlowAlias == $a) | .alias')
   old_id="$(_kc_flow_id "$top")"
   if [ -n "$old_id" ]; then
     code="$(kc_send DELETE "/$KC_REALM/authentication/flows/$old_id" < /dev/null)"
@@ -893,7 +1047,8 @@ _kc_invite_idp() {
   [ -r "$secret_file" ] || { warn "    $secret_file missing (./portcullis up creates it) — invite login not configured"; return 0; }
   rep="$(kc_get "/$KC_REALM/identity-provider/instances/portcullis-invite")"
   if ! printf '%s' "$rep" | jq -e '.alias' >/dev/null 2>&1; then
-    rep="$(jq -c . "$PORTCULLIS_ROOT/keycloak/invite-idp.json")"
+    # Created disabled: _kc_directory_only_guard enables it once its flows are verified.
+    rep="$(jq -c '.enabled = false' "$PORTCULLIS_ROOT/keycloak/invite-idp.json")"
     code="$(printf '%s' "$rep" | kc_send POST "/$KC_REALM/identity-provider/instances")"
     _kc_report "invite identity provider" "$code" 201 || {
       warn "    Keycloak accepts the http back-channel (http://enroll:8445) only while the name enroll resolves to"
@@ -903,7 +1058,7 @@ _kc_invite_idp() {
   fi
   code="$(printf '%s' "$rep" | jq -c --arg d "$domain" --rawfile secret "$secret_file" \
       --argjson want "$(jq -c . "$PORTCULLIS_ROOT/keycloak/invite-idp.json")" '
-      . + ($want | {enabled, hideOnLogin, trustEmail, storeToken, linkOnly, firstBrokerLoginFlowAlias, postBrokerLoginFlowAlias})
+      . + ($want | {hideOnLogin, trustEmail, storeToken, linkOnly, firstBrokerLoginFlowAlias, postBrokerLoginFlowAlias})
       | .config = ((.config // {}) + $want.config + {
           clientSecret: ($secret | rtrimstr("\n")),
           authorizationUrl: ("https://enroll." + $d + "/invite/authorize"),
@@ -1025,6 +1180,9 @@ API on 127.0.0.1:8080 (override with KEYCLOAK_URL):
     users and groups deleted in LLDAP are removed from Keycloak (hourly sync,
     removeInvalidUsersEnabled, group mapper drops missing groups)
   - sets sslRequired=external, browserFlow=portcullis-universal, no ACR→LoA
+  - binds directGrantFlow=portcullis-direct-grant and
+    resetCredentialsFlow=portcullis-reset-credentials, always (each refuses
+    an account that isn't in the directory)
     map, brute-force protection (10 failures, then 60 s more per failure up
     to 15 min, never permanent) and the passkey policy (direct attestation,
     any attachment, resident key + user verification required)
@@ -1058,7 +1216,8 @@ API on 127.0.0.1:8080 (override with KEYCLOAK_URL):
   - portcullis-forward-auth: acr/groups scopes, no default acr, requires PKCE S256, the
     auth.<domain> callback (keeps the Hub's extra-domain callbacks), and the
     portcullis-invite-client scope (setup links work only through it)
-  - creates a credential-less `testuser`, applies PORTAL_DISPLAY_NAME branding
+  - applies PORTAL_DISPLAY_NAME branding (it creates no user: every person
+    comes from LLDAP)
   - never touches the Hub's AI clients (portcullis.hub.template =
     portcullis-ai) or its mcp:* client scopes
 

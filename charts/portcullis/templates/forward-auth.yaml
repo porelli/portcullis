@@ -19,6 +19,8 @@ auth.<domain> resolves to the traefik Service (hostAliases, as host-gateway). */
     (dict "name" "OAUTH2_PROXY_COOKIE_DOMAINS" "value" (printf ".%s" $d))
     (dict "name" "OAUTH2_PROXY_COOKIE_SAMESITE" "value" "lax")
     (dict "name" "OAUTH2_PROXY_COOKIE_REFRESH" "value" "1m")
+    (dict "name" "OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST" "value" "true")
+    (dict "name" "OAUTH2_PROXY_COOKIE_CSRF_PER_REQUEST_LIMIT" "value" "8")
     (dict "name" "OAUTH2_PROXY_EMAIL_DOMAINS" "value" "*")
     (dict "name" "OAUTH2_PROXY_REVERSE_PROXY" "value" "true")
     (dict "name" "OAUTH2_PROXY_TRUSTED_PROXY_IPS" "value" (printf "%s,127.0.0.1/32" .Values.podCIDR))

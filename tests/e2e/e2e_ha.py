@@ -1499,7 +1499,8 @@ def published_docs() -> None:
     DELETE. (Never LLDAP's admin: a person of its own.)"""
     from datetime import datetime, timedelta, timezone
     u, g = "e2e-ha-pub", f"e2e-ha-pub-{int(time.time()) % 100000}"
-    if hub("GET", f"/api/directory/users/{u}")[0] != 200:
+    # The Next.js cutover (Hub #144) removed GET /api/directory/users/{u}: /apps answers 200 for an existing person.
+    if hub("GET", f"/api/directory/users/{u}/apps")[0] != 200:
         hub.ok("POST", "/api/directory/users", {"username": u, "email": f"{u}@{DOMAIN}", "display_name": "HA publish"})
     hub.ok("POST", "/api/directory/groups", {"name": g})
     until = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0).isoformat().replace("+00:00", "Z")

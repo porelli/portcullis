@@ -28,6 +28,7 @@ enroll's ASSETS, never a prefix), on the general rate limit. */ -}}
   (dict "name" "lldap" "ep" $ep.ep.admin "rule" $sub.directory "mw" (list "directory-redirect" "security-headers@file") "svc" "lldap" "port" 17170)
   (dict "name" "keycloak" "ep" $ep.ep.enrol "rule" $sub.auth "prio" 1 "mw" (list "rate-limit-auth@file" "client-cert-pem@file" "security-headers@file") "svc" "keycloak" "port" 8080)
   (dict "name" "keycloak-resources" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/resources/`)" $sub.auth) "prio" 5 "mw" (list "rate-limit@file" "security-headers@file") "svc" "keycloak" "port" 8080)
+  (dict "name" "keycloak-root" "ep" $ep.ep.enrol "rule" (printf "%s && Path(`/`)" $sub.auth) "prio" 20 "mw" (list "rate-limit@file" "security-headers@file" "auth-root-redirect") "svc" "keycloak" "port" 8080)
   (dict "name" "keycloak-admin" "ep" $ep.web.admin "rule" $kcAdmin "prio" 10 "mw" (list "rate-limit-auth@file" "client-cert-pem@file" "portcullis-auth-console" "portcullis-groups@file" "security-headers@file") "svc" "keycloak" "port" 8080)
   (dict "name" "keycloak-admin-vpn" "ep" "vpnsecure" "rule" $kcAdmin "prio" 10 "mw" (list "rate-limit-auth@file" "client-cert-pem@file" "portcullis-auth-console" "portcullis-groups-vpn@file" "security-headers@file") "svc" "keycloak" "port" 8080)
   (dict "name" "oauth2-callback" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/oauth2`)" $sub.auth) "prio" 1000 "mw" (list "rate-limit-auth@file") "svc" "forward-auth" "port" 4180)
