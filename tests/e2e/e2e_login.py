@@ -254,16 +254,22 @@ NOT_IN_DIRECTORY = "t in the directory; ask your administrator"
 KEYCLOAK_LOCAL = "http://127.0.0.1:8080"
 
 
-def kc_admin(method: str, path: str):
+def kc_admin(method: str, path: str, body=None):
     """The Keycloak admin API (master admin-cli, password from the env,
-    never argv): the parsed JSON answer, None for no content."""
+    never argv): the parsed JSON answer, None for no content; `body` is
+    sent as JSON."""
     import urllib.request
     form = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
                                    "username": os.environ.get("KEYCLOAK_ADMIN", "admin"),
                                    "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"]}).encode()
     with urllib.request.urlopen(KEYCLOAK_LOCAL + "/realms/master/protocol/openid-connect/token", form, timeout=30) as r:
         token = json.load(r)["access_token"]
-    req = urllib.request.Request(KEYCLOAK_LOCAL + path, method=method, headers={"Authorization": f"Bearer {token}"})
+    headers = {"Authorization": f"Bearer {token}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(KEYCLOAK_LOCAL + path, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r:
         data = r.read()
     return json.loads(data) if data else None
@@ -777,18 +783,42 @@ def main() -> int:
               shadow_certificate)
         close(ctx, "shadow-cert")
 
-        def shadow_direct_grant():
-            before = len(shadow_errors())
+        def shadow_password() -> str:
             with open(os.environ["E2E_SHADOW_PASSWORD_FILE"]) as f:
-                pw = f.read()
+                return f.read()
+
+        def no_password_grant():
+            # configure turns direct access grants off on every client of the
+            # realm: admin-cli refuses the password grant before any account
+            # is looked at.
             status, body = token_request({"grant_type": "password", "client_id": "admin-cli",
-                                          "username": "testshadow", "password": pw, "scope": "openid"})
-            assert status == 400 and body.get("error") == "invalid_grant" and "access_token" not in body, \
-                f"direct grant: HTTP {status} {body.get('error')}"
-            assert body.get("error_description") == "This account isn't in the directory; ask your administrator", \
-                body.get("error_description")
-            assert len(shadow_errors()) > before, "no LOGIN_ERROR not_in_directory for the direct grant"
-        check("directory_only: the direct grant refuses a Keycloak-local account (400 invalid_grant)", shadow_direct_grant)
+                                          "username": "testshadow", "password": shadow_password()})
+            assert status in (400, 401) and body.get("error") == "unauthorized_client" and "access_token" not in body, \
+                f"admin-cli password grant: HTTP {status} {body.get('error')}"
+            on = [c["clientId"] for c in kc_admin("GET", "/admin/realms/portcullis/clients?max=10000")
+                  if c.get("directAccessGrantsEnabled")]
+            assert on == [], f"clients with direct access grants on: {on}"
+        check("directory_only: no client of the realm allows the password grant (configure turned it off)", no_password_grant)
+
+        def shadow_direct_grant():
+            # The flow itself, through a client made for this check (deleted
+            # after): one that someone turned direct grants on for.
+            kc_admin("POST", "/admin/realms/portcullis/clients",
+                     {"clientId": "e2e-direct-grant", "publicClient": True, "directAccessGrantsEnabled": True,
+                      "standardFlowEnabled": False})
+            try:
+                before = len(shadow_errors())
+                status, body = token_request({"grant_type": "password", "client_id": "e2e-direct-grant",
+                                              "username": "testshadow", "password": shadow_password(), "scope": "openid"})
+                assert status == 400 and body.get("error") == "invalid_grant" and "access_token" not in body, \
+                    f"direct grant: HTTP {status} {body.get('error')}"
+                assert body.get("error_description") == "This account isn't in the directory; ask your administrator", \
+                    body.get("error_description")
+                assert len(shadow_errors()) > before, "no LOGIN_ERROR not_in_directory for the direct grant"
+            finally:
+                for c in kc_admin("GET", "/admin/realms/portcullis/clients?clientId=e2e-direct-grant"):
+                    kc_admin("DELETE", f"/admin/realms/portcullis/clients/{c['id']}")
+        check("directory_only: the direct grant flow refuses a Keycloak-local account (400 invalid_grant)", shadow_direct_grant)
 
         def service_account_tokens():
             with open("secrets/enroll/keycloak-client-secret") as f:

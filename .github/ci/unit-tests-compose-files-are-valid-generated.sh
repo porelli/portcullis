@@ -215,13 +215,13 @@ echo "$CFG" | jq -e --arg d "${PORTCULLIS_DOMAIN:-ci.example.org}" '
     ([hdrs("forward-auth"; "portcullis-auth"), hdrs("forward-auth"; "portcullis-auth-console"),
       hdrs("forward-auth-ext"; "portcullis-auth-ext"), hdrs("group-gate"; "portcullis-groups")]
      | all(index("X-Forwarded-Impersonator") and index("X-Forwarded-Impersonation")))
-    and (.services.keycloak.command | index("--features-disabled=impersonation"))
-    and ([.services.keycloak.command[] | select(test("^--features(-enabled)?=.*impersonation"))] == [])
+    and (.services.keycloak.command | index("--features-disabled=impersonation,ciba,token-exchange-standard"))
+    and ([.services.keycloak.command[] | select(test("^--features(-enabled)?=.*(impersonation|ciba|token-exchange)"))] == [])
     and ((.services.keycloak.environment // {}) | keys | map(select(test("^KC_FEATURES"))) == [])
     and .services.keycloak.environment.PORTCULLIS_PORTAL_URL == "https://\($d)/"
     and .services["group-gate"].environment.GATE_IMPERSONATION_FILE == "/hub-data/impersonation.json"
     and .services.hub.environment.HUB_IMPERSONATION_MAX_MINUTES == "30"' >/dev/null \
-  || { echo "FAIL: impersonation wiring (the four middlewares' headers, --features-disabled=impersonation, PORTCULLIS_PORTAL_URL, GATE_IMPERSONATION_FILE, HUB_IMPERSONATION_MAX_MINUTES)"; exit 1; }
+  || { echo "FAIL: impersonation wiring (the four middlewares' headers, --features-disabled=impersonation,ciba,token-exchange-standard, PORTCULLIS_PORTAL_URL, GATE_IMPERSONATION_FILE, HUB_IMPERSONATION_MAX_MINUTES)"; exit 1; }
 # Expired memberships: group-gate must be able to withhold the token
 # headers, so portcullis-groups lists them (Traefik deletes unreturned ones).
 echo "$CFG" | jq -e '.services["group-gate"].labels["traefik.http.middlewares.portcullis-groups.forwardauth.authResponseHeaders"]

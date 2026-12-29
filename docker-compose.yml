@@ -569,7 +569,7 @@ services:
       # the admin console's "Impersonate" and POST …/users/{id}/impersonation
       # answer "feature disabled", so no impersonation skips the fresh touch,
       # the reason or the record (the extension's portcullis-impersonate start).
-      - --features-disabled=impersonation
+      - --features-disabled=impersonation,ciba,token-exchange-standard
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
