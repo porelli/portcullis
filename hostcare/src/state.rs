@@ -42,8 +42,10 @@
 //! state dir ([`CLI_REQUEST_NAME`], [`CLEAR_HOLD_NAME`]) atomically, and
 //! every run claims and applies them right after loading the state
 //! ([`apply_cli_inputs`], [`finish_cli_inputs`]). Neither can act twice
-//! (rulings C32, C33): a CLI request needs an `at` strictly later than the
-//! never-evicted `last_cli_request_at`, and a clear-hold names the exact
+//! (rulings C32, C33, C40): a CLI request is never taken twice (its id is
+//! remembered, the last one never evicted; no clock decides it), and one
+//! made before a rebuild or dated ahead of the clock is refused visibly;
+//! a clear-hold names the exact
 //! `since` of the hold it clears and is removed before it applies. A
 //! rebuild discards them unapplied. These files are internal (written by
 //! the `hostcare` CLI only); the writers' §21.4 `request.json` is not one
@@ -53,7 +55,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rustix::fs::Mode;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -405,15 +407,31 @@ pub struct State {
     pub last_backup_at: Option<Time>,
     /// The safe fixes' last outcomes, at most one per id.
     pub fixes: Vec<StoredFix>,
-    /// The newest CLI request `at` ever taken (never evicted, unlike
-    /// `request_ids`): a CLI request file whose `at` isn't strictly later
-    /// is never acted on (ruling C32).
+    /// The last CLI request taken, its id and `at` (never evicted, unlike
+    /// `request_ids`): a CLI request file with this id is never acted on
+    /// again (rulings C32, C40). The `at` is only reported (`hostcare
+    /// request` warns when it is ahead of the clock); it never decides.
     #[serde(deserialize_with = "required")]
-    pub last_cli_request_at: Option<Time>,
+    pub last_cli_request: Option<LastCliRequest>,
+    /// Set only by [`State::rebuilt`] (the rebuild time): a CLI request
+    /// whose `at` isn't strictly later is refused (ruling C40), so a file
+    /// older than the lost history can't act.
+    #[serde(deserialize_with = "required")]
+    pub cli_floor: Option<Time>,
     /// The last clear-hold applied (ruling C33/C34): also the record when
     /// there was no `reboot.last` to note it in.
     #[serde(deserialize_with = "required")]
     pub last_clear_hold_applied: Option<ClearRecord>,
+}
+
+/// The last CLI request taken ([`State::last_cli_request`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LastCliRequest {
+    /// Its id.
+    pub id: String,
+    /// Its `at` (reported only).
+    pub at: Time,
 }
 
 /// A clear-hold the run applied.
@@ -451,7 +469,8 @@ impl Default for State {
             last_reboot_at: None,
             last_backup_at: None,
             fixes: Vec::new(),
-            last_cli_request_at: None,
+            last_cli_request: None,
+            cli_floor: None,
             last_clear_hold_applied: None,
         }
     }
@@ -484,8 +503,8 @@ impl State {
                 why: REBUILT_WHY.to_owned(),
             }),
             last_reboot_at: Some(now),
-            // Any CLI request file made before the rebuild is refused.
-            last_cli_request_at: Some(now),
+            // A CLI request file made before the rebuild is refused.
+            cli_floor: Some(now),
             ..State::default()
         }
     }
@@ -517,6 +536,13 @@ impl State {
             if !lower_hex(&r.id, 16) || !docs::valid_actor(&r.actor) {
                 return Err("cli_request");
             }
+        }
+        if self
+            .last_cli_request
+            .as_ref()
+            .is_some_and(|l| !lower_hex(&l.id, 16))
+        {
+            return Err("last_cli_request");
         }
         if let Some(m) = &self.marker {
             let containers_ok = m.containers.len() <= CONTAINERS_MAX
@@ -877,20 +903,43 @@ pub struct CliInputs {
     /// A CLI request was taken from [`CLI_REQUEST_CLAIMED`]: remove it
     /// after the save ([`finish_cli_inputs`]).
     pub request_taken: bool,
+    /// A CLI request refused by the floor or the clock (ruling C40): the
+    /// run shows it as the status's `reboot.request` `refused` (C38) while
+    /// no request is pending. Its id is remembered already.
+    pub refused: Option<RefusedCli>,
 }
 
+/// A CLI request [`apply_cli_inputs`] refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCli {
+    /// Its id.
+    pub id: String,
+    /// Its kind.
+    pub kind: RequestKind,
+    /// The status's `text` (≤ 200 characters, ends "run the command again").
+    pub text: String,
+}
+
+/// How far ahead of the run's clock a CLI request's `at` may be (§21.4's
+/// `future` rule, ruling C40).
+pub const CLI_FUTURE_MAX: SignedDuration = SignedDuration::from_mins(5);
+
 /// Applies the CLI's files to `st`, every run right after loading it
-/// (rulings C31–C34). Each file is claimed first ([`claim`]).
+/// (rulings C31–C34, C40). Each file is claimed first ([`claim`]).
 ///
-/// **The CLI request.** Taken only when valid, its id not in
-/// `request_ids` AND its `at` strictly later than `last_cli_request_at`
-/// (never evicted): it becomes the pending CLI request (origin `cli`,
-/// U1) and `last_cli_request_at` moves to its `at`, both in the state the
-/// run saves; the claimed file is removed by [`finish_cli_inputs`] after
-/// that save. A failed claim takes nothing (no reboot from it this run).
-/// Anything else (invalid, already acted on, not newer) is removed now
-/// and does nothing. A claimed file left by a crashed run goes through
-/// the same rules: once its `at` was recorded it can't pass again.
+/// **The CLI request.** The replay key is clock-free (C40): a valid file
+/// whose id is in `request_ids` or is `last_cli_request`'s id (never
+/// evicted) was taken already and is removed silently. A claimed file left
+/// by a crashed run is always the one not yet taken or the last one taken
+/// (a claimed file is taken before any new one), so the last id is enough.
+/// Otherwise it is **refused** when its `at` isn't strictly later than
+/// `cli_floor` (set only by a rebuild) or is more than [`CLI_FUTURE_MAX`]
+/// ahead of `now`: removed, its id remembered, a journal line and
+/// [`CliInputs::refused`]. Else it is **taken**: the pending CLI request
+/// (origin `cli`, U1) and `last_cli_request`, both in the state the run
+/// saves; the claimed file is removed by [`finish_cli_inputs`] after that
+/// save. A failed claim takes nothing (no reboot from it this run). An
+/// invalid file is removed and does nothing.
 ///
 /// **The clear-hold.** Applied only when its `hold_since` is exactly the
 /// current hold's `since`; the claimed file is removed FIRST, and when
@@ -902,7 +951,7 @@ pub struct CliInputs {
 ///
 /// **After a rebuild** (`rebuilt`): every CLI file, claimed or not, is
 /// discarded unapplied.
-pub fn apply_cli_inputs(dir: &Dir, st: &mut State, rebuilt: bool) -> CliInputs {
+pub fn apply_cli_inputs(dir: &Dir, st: &mut State, rebuilt: bool, now: Timestamp) -> CliInputs {
     let mut out = CliInputs::default();
     if rebuilt {
         for name in [
@@ -926,12 +975,35 @@ pub fn apply_cli_inputs(dir: &Dir, st: &mut State, rebuilt: bool) -> CliInputs {
         }
         return out;
     }
-    apply_request(dir, st, &mut out);
+    apply_request(dir, st, &mut out, now);
     apply_clear_hold(dir, st, &mut out);
     out
 }
 
-fn apply_request(dir: &Dir, st: &mut State, out: &mut CliInputs) {
+/// Why a valid, unseen CLI request is refused (C40), if it is: the
+/// status's text.
+fn cli_refusal(st: &State, r: &CliRequest, now: Timestamp) -> Option<String> {
+    if let Some(f) = st.cli_floor.filter(|f| r.at <= *f) {
+        return Some(format!(
+            "refused: made at {}, not after state.json was rebuilt at {}; run the command again",
+            format_time(r.at.0),
+            format_time(f.0)
+        ));
+    }
+    // An overflow can't happen for a valid time; it refuses nothing.
+    let ahead = now
+        .checked_add(CLI_FUTURE_MAX)
+        .is_ok_and(|limit| r.at.0 > limit);
+    ahead.then(|| {
+        format!(
+            "refused: made at {}, more than 5 minutes ahead of the server's clock ({}); run the command again",
+            format_time(r.at.0),
+            format_time(Time::at(now).0)
+        )
+    })
+}
+
+fn apply_request(dir: &Dir, st: &mut State, out: &mut CliInputs, now: Timestamp) {
     match claim(dir, CLI_REQUEST_NAME, CLI_REQUEST_CLAIMED) {
         Ok(true) => {}
         Ok(false) => return,
@@ -945,10 +1017,25 @@ fn apply_request(dir: &Dir, st: &mut State, out: &mut CliInputs) {
         Ok(Some(r))
             if r.v == STATE_VERSION && lower_hex(&r.id, 16) && docs::valid_actor(&r.actor) =>
         {
-            let seen = st.request_ids.contains(&r.id);
-            let newer = st.last_cli_request_at.is_none_or(|last| r.at > last);
-            if !seen && newer {
-                st.last_cli_request_at = Some(r.at);
+            let seen = st.request_ids.contains(&r.id)
+                || st.last_cli_request.as_ref().is_some_and(|l| l.id == r.id);
+            if seen {
+                format!("the CLI request {} was already taken: ignored", r.id)
+            } else if let Some(text) = cli_refusal(st, &r, now) {
+                let text = cap_text(&text);
+                st.remember_request(&r.id);
+                let line = format!("the CLI request {} was {text}", r.id);
+                out.refused = Some(RefusedCli {
+                    id: r.id,
+                    kind: r.kind,
+                    text,
+                });
+                line
+            } else {
+                st.last_cli_request = Some(LastCliRequest {
+                    id: r.id.clone(),
+                    at: r.at,
+                });
                 st.cli_request = Some(StoredRequest {
                     id: r.id,
                     kind: r.kind,
@@ -959,10 +1046,6 @@ fn apply_request(dir: &Dir, st: &mut State, out: &mut CliInputs) {
                 out.request_taken = true;
                 return;
             }
-            format!(
-                "the CLI request {} was already taken or isn't newer than the last one: ignored",
-                r.id
-            )
         }
         Ok(Some(_)) => format!("{STATE_DIR}/{CLI_REQUEST_CLAIMED} is invalid: ignored"),
         Err(e) => format!("{e}: ignored"),
@@ -1028,7 +1111,7 @@ fn apply_clear_hold(dir: &Dir, st: &mut State, out: &mut CliInputs) {
 /// After `state.json` was saved: removes the claimed CLI request the run
 /// took. `Err` (a fixed line): it couldn't be removed, so the run must not
 /// reboot this time (ruling C32; the request stays pending in the state,
-/// and the file can't be taken again: its `at` is recorded).
+/// and the file can't be taken again: its id is `last_cli_request`'s).
 pub fn finish_cli_inputs(dir: &Dir, inputs: &CliInputs) -> Result<(), String> {
     if inputs.request_taken {
         unlink(dir, CLI_REQUEST_CLAIMED).map_err(|e| format!("{e}: no reboot this run"))?;
@@ -1054,6 +1137,9 @@ mod tests {
     fn t(s: &str) -> Timestamp {
         parse_time(s).unwrap()
     }
+
+    /// The fake host's clock.
+    const NOW: &str = "2026-12-28T10:00:00Z";
 
     fn host() -> (tempfile::TempDir, FakeSys) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1157,7 +1243,11 @@ mod tests {
                 detail: Some("removed 2 kernels".to_owned()),
                 freed_bytes: Some(412_090_368),
             }],
-            last_cli_request_at: Some(Time(t("2026-12-28T09:00:00Z"))),
+            last_cli_request: Some(LastCliRequest {
+                id: "00000000000000c1".to_owned(),
+                at: Time(t("2026-12-28T09:00:00Z")),
+            }),
+            cli_floor: Some(Time(t("2026-12-01T00:00:00Z"))),
             last_clear_hold_applied: Some(ClearRecord {
                 hold_since: Time(t("2026-12-20T00:00:00Z")),
                 actor: "alice".to_owned(),
@@ -1461,21 +1551,30 @@ mod tests {
         let (tmp, sys) = host();
         let (dir, _) = create(&sys).unwrap();
         let mut st = State::default();
-        assert_eq!(apply_cli_inputs(&dir, &mut st, false), CliInputs::default());
+        assert_eq!(
+            apply_cli_inputs(&dir, &mut st, false, t(NOW)),
+            CliInputs::default()
+        );
         write_cli_request(
             &sys,
             &dir,
             &cli_req("00000000000000a1", "2026-12-28T09:00:00Z"),
         )
         .unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(ci.request_taken && ci.lines.is_empty(), "{ci:?}");
         let c = st.cli_request.clone().unwrap();
         assert_eq!(
             (c.id.as_str(), c.origin),
             ("00000000000000a1", RequestOrigin::Cli)
         );
-        assert_eq!(st.last_cli_request_at, Some(c.at));
+        assert_eq!(
+            st.last_cli_request,
+            Some(LastCliRequest {
+                id: c.id.clone(),
+                at: c.at
+            })
+        );
         // Claimed, not yet removed: the state isn't saved.
         assert!(!sd(&tmp).join(CLI_REQUEST_NAME).exists());
         assert!(sd(&tmp).join(CLI_REQUEST_CLAIMED).exists());
@@ -1493,7 +1592,7 @@ mod tests {
         let mut st = State::default();
         let r = cli_req("00000000000000a1", "2026-12-28T09:00:00Z");
         write_cli_request(&sys, &dir, &r).unwrap();
-        assert!(apply_cli_inputs(&dir, &mut st, false).request_taken);
+        assert!(apply_cli_inputs(&dir, &mut st, false, t(NOW)).request_taken);
         // Acted on, then 32 other ids evict it.
         st.cli_request = None;
         st.remember_request(&r.id);
@@ -1504,14 +1603,199 @@ mod tests {
         save(&sys, &dir, &st).unwrap();
         // The claimed file is still there (the run crashed): not again.
         let mut st = load(&dir).unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(!ci.request_taken && st.cli_request.is_none(), "{ci:?}");
         assert!(!sd(&tmp).join(CLI_REQUEST_CLAIMED).exists());
         // Nor the same file written back again.
         write_cli_request(&sys, &dir, &r).unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(!ci.request_taken && st.cli_request.is_none());
         assert!(st.memory(None).pending_request.is_none());
+    }
+
+    /// C40: a last CLI `at` a year ahead (a clock that went back) never
+    /// blocks a new request: no clock decides the replay.
+    #[test]
+    fn cli_request_last_at_far_ahead_does_not_block() {
+        let (_tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let mut st = State::default();
+        st.last_cli_request = Some(LastCliRequest {
+            id: "00000000000000f0".to_owned(),
+            at: Time(t("2027-12-28T10:00:00Z")),
+        });
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000a1", "2026-12-28T09:59:00Z"),
+        )
+        .unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.request_taken && ci.refused.is_none(), "{ci:?}");
+        assert_eq!(st.cli_request.unwrap().id, "00000000000000a1");
+        assert_eq!(st.last_cli_request.unwrap().id, "00000000000000a1");
+    }
+
+    /// C40: a claimed file left by a crashed run is the untaken one (taken
+    /// now, once) or the last taken one (never again), whatever the times.
+    #[test]
+    fn cli_request_leftover_claimed_never_replays() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let claimed = sd(&tmp).join(CLI_REQUEST_CLAIMED);
+        let r = cli_req("00000000000000a1", "2026-12-28T09:00:00Z");
+        // Untaken: the crash came before the claim was applied.
+        std::fs::write(&claimed, serde_json::to_vec(&r).unwrap()).unwrap();
+        let mut st = State::default();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.request_taken, "{ci:?}");
+        // The state was saved, the run crashed before the removal; the
+        // request was acted on meanwhile (cli_request gone, not in ids).
+        st.cli_request = None;
+        save(&sys, &dir, &st).unwrap();
+        assert!(claimed.exists());
+        let mut st = load(&dir).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(!ci.request_taken && ci.refused.is_none(), "{ci:?}");
+        assert!(st.cli_request.is_none() && !claimed.exists());
+        assert!(ci.lines[0].contains("already taken"), "{ci:?}");
+        // A claimed one ahead of a fresh file: the fresh one waits.
+        std::fs::write(&claimed, serde_json::to_vec(&r).unwrap()).unwrap();
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000a2", "2026-12-28T09:30:00Z"),
+        )
+        .unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(!ci.request_taken && st.cli_request.is_none());
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.request_taken);
+        assert_eq!(st.cli_request.unwrap().id, "00000000000000a2");
+    }
+
+    /// C40: after a rebuild a file not newer than the floor is refused,
+    /// visibly, once; a newer one is taken.
+    #[test]
+    fn cli_request_floor_after_rebuild_refuses_older() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let mut st = State::rebuilt(t("2026-12-28T09:00:00Z"));
+        assert_eq!(st.cli_floor, Some(Time(t("2026-12-28T09:00:00Z"))));
+        assert!(st.last_cli_request.is_none());
+        for at in ["2026-12-28T08:00:00Z", "2026-12-28T09:00:00Z"] {
+            write_cli_request(&sys, &dir, &cli_req("00000000000000b1", at)).unwrap();
+            let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+            assert!(!ci.request_taken && st.cli_request.is_none(), "{at}");
+            assert!(!sd(&tmp).join(CLI_REQUEST_CLAIMED).exists());
+            if at.starts_with("2026-12-28T08") {
+                let r = ci.refused.unwrap();
+                assert_eq!(
+                    (r.id.as_str(), r.kind),
+                    ("00000000000000b1", RequestKind::RebootNow)
+                );
+                assert!(r.text.starts_with("refused: made at 2026-12-28T08:00:00Z, not after state.json was rebuilt at 2026-12-28T09:00:00Z"), "{}", r.text);
+                assert!(r.text.ends_with("run the command again") && r.text.chars().count() <= 200);
+                assert!(st.request_ids.contains(&r.id));
+            } else {
+                // The same id again: remembered, dropped silently.
+                assert!(ci.refused.is_none());
+            }
+        }
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000b2", "2026-12-28T09:00:00Z"),
+        )
+        .unwrap();
+        assert!(apply_cli_inputs(&dir, &mut st, false, t(NOW))
+            .refused
+            .is_some());
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000b3", "2026-12-28T09:00:01Z"),
+        )
+        .unwrap();
+        assert!(apply_cli_inputs(&dir, &mut st, false, t(NOW)).request_taken);
+    }
+
+    /// C40: more than 5 minutes ahead of the run's clock is refused.
+    #[test]
+    fn cli_request_future_refused() {
+        let (_tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let mut st = State::default();
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000d1", "2026-12-28T10:05:00Z"),
+        )
+        .unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.request_taken);
+        finish_cli_inputs(&dir, &ci).unwrap();
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000d2", "2026-12-28T10:05:01Z"),
+        )
+        .unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        let r = ci.refused.unwrap();
+        assert!(
+            r.text
+                .contains("more than 5 minutes ahead of the server's clock (2026-12-28T10:00:00Z)"),
+            "{}",
+            r.text
+        );
+        assert!(
+            ci.lines[0].starts_with("the CLI request 00000000000000d2 was refused"),
+            "{:?}",
+            ci.lines
+        );
+        // The pending one is untouched.
+        assert_eq!(st.cli_request.unwrap().id, "00000000000000d1");
+    }
+
+    /// A symlink at `cli-request.json` or `clear-hold.json.applying` is
+    /// never followed: the link is removed, its target untouched.
+    #[test]
+    fn cli_inputs_symlinks_never_followed() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let target = tmp.path().join("target.json");
+        let r = cli_req("00000000000000e1", "2026-12-28T09:00:00Z");
+        std::fs::write(&target, serde_json::to_vec(&r).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, sd(&tmp).join(CLI_REQUEST_NAME)).unwrap();
+        let mut st = full();
+        st.hold = hold("2026-12-20T00:00:00Z");
+        st.cli_request = None;
+        let c = clear("2026-12-20T00:00:00Z", "2026-12-28T09:00:00Z");
+        let ctarget = tmp.path().join("ctarget.json");
+        std::fs::write(&ctarget, serde_json::to_vec(&c).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&ctarget, sd(&tmp).join(CLEAR_HOLD_CLAIMED)).unwrap();
+        let before = st.clone();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(!ci.request_taken && ci.refused.is_none(), "{ci:?}");
+        assert_eq!(ci.lines.len(), 2, "{ci:?}");
+        assert_eq!(st, before);
+        for n in [
+            CLI_REQUEST_NAME,
+            CLI_REQUEST_CLAIMED,
+            CLEAR_HOLD_NAME,
+            CLEAR_HOLD_CLAIMED,
+        ] {
+            assert!(std::fs::symlink_metadata(sd(&tmp).join(n)).is_err(), "{n}");
+        }
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            serde_json::to_vec(&r).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(&ctarget).unwrap(),
+            serde_json::to_vec(&c).unwrap()
+        );
     }
 
     /// A `hostcare request` written after the claim survives the run and
@@ -1527,7 +1811,7 @@ mod tests {
             &cli_req("00000000000000a1", "2026-12-28T09:00:00Z"),
         )
         .unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         write_cli_request(
             &sys,
             &dir,
@@ -1537,7 +1821,7 @@ mod tests {
         save(&sys, &dir, &st).unwrap();
         finish_cli_inputs(&dir, &ci).unwrap();
         assert!(sd(&tmp).join(CLI_REQUEST_NAME).exists());
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(ci.request_taken);
         assert_eq!(st.cli_request.unwrap().id, "00000000000000a2");
     }
@@ -1555,7 +1839,7 @@ mod tests {
             &cli_req("00000000000000a1", "2026-12-28T09:00:00Z"),
         )
         .unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(ci.request_taken);
         std::fs::remove_file(sd(&tmp).join(CLI_REQUEST_CLAIMED)).unwrap();
         std::fs::create_dir(sd(&tmp).join(CLI_REQUEST_CLAIMED)).unwrap();
@@ -1572,7 +1856,7 @@ mod tests {
         let mut st = full();
         st.cli_request = None;
         let before = st.clone();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert_eq!(ci.lines.len(), 2, "{ci:?}");
         assert!(!ci.request_taken);
         assert_eq!(st, before);
@@ -1606,7 +1890,7 @@ mod tests {
             &clear("2026-12-27T02:20:00Z", "2026-12-28T09:00:00Z"),
         )
         .unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(st.hold.is_none());
         assert_eq!(
             ci.lines,
@@ -1630,7 +1914,7 @@ mod tests {
         assert!(!sd(&tmp).join(CLEAR_HOLD_CLAIMED).exists());
         // A new hold later: nothing left to clear it.
         st.hold = hold("2026-12-28T10:00:00Z");
-        apply_cli_inputs(&dir, &mut st, false);
+        apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(st.hold.is_some());
     }
 
@@ -1649,7 +1933,7 @@ mod tests {
         )
         .unwrap();
         let before = st.clone();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert_eq!(st, before);
         assert_eq!(
             ci.lines,
@@ -1667,7 +1951,7 @@ mod tests {
         st.hold = hold("2026-12-27T02:20:00Z");
         std::fs::create_dir(sd(&tmp).join(CLEAR_HOLD_CLAIMED)).unwrap();
         std::fs::write(sd(&tmp).join(CLEAR_HOLD_CLAIMED).join("x"), b"x").unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(st.hold.is_some());
         assert!(ci.lines[0].ends_with("the hold is kept"), "{ci:?}");
     }
@@ -1686,7 +1970,7 @@ mod tests {
             &clear("2026-12-28T08:00:00Z", "2026-12-28T09:00:00Z"),
         )
         .unwrap();
-        let ci = apply_cli_inputs(&dir, &mut st, false);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
         assert!(st.hold.is_none());
         assert!(st.last.is_none());
         assert_eq!(st.last_clear_hold_applied.unwrap().actor, "alice");
@@ -1716,7 +2000,7 @@ mod tests {
         write_raw(&tmp, b"garbage");
         let l = load_or_rebuild(&dir, t("2026-12-28T10:00:00Z"));
         let mut st = l.state;
-        let ci = apply_cli_inputs(&dir, &mut st, l.rebuilt.is_some());
+        let ci = apply_cli_inputs(&dir, &mut st, l.rebuilt.is_some(), t(NOW));
         assert_eq!(ci.lines.len(), 3, "{ci:?}");
         assert!(!ci.request_taken);
         assert!(st.hold.is_some());
@@ -1738,7 +2022,7 @@ mod tests {
         )
         .unwrap();
         let mut st = load(&dir).unwrap();
-        assert!(!apply_cli_inputs(&dir, &mut st, false).request_taken);
+        assert!(!apply_cli_inputs(&dir, &mut st, false, t(NOW)).request_taken);
     }
 
     /// M1, M3: a missing key (an `Option` too) and a duplicate key are
@@ -1749,7 +2033,8 @@ mod tests {
         assert!(decode(ok.as_bytes()).is_ok());
         for key in [
             "\"hold\":",
-            "\"last_cli_request_at\":",
+            "\"last_cli_request\":",
+            "\"cli_floor\":",
             "\"cursor\":",
             "\"container_id\":",
             "\"last_error_time\":",

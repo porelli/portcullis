@@ -100,34 +100,81 @@ fn check_actor(actor: &str) -> Result<(), CliError> {
     }
 }
 
-/// A new CLI request id: 16 lowercase hex from the time, the pid and the
-/// request (unique per call; not a secret).
-fn new_id(sys: &dyn Sys, kind: RequestKind, actor: &str) -> String {
-    let seed = format!(
-        "{}:{}:{kind}:{actor}",
-        sys.now().as_nanosecond(),
-        std::process::id()
-    );
-    docs::sha256_hex(seed.as_bytes()).chars().take(16).collect()
+/// A new CLI request id: 16 lowercase hex, 8 fresh bytes of the OS CSPRNG
+/// ([`Sys::random`]; never derived from the time or the request: the id is
+/// the replay key, ruling C40). `Err`: the random source can't be read.
+fn new_id(sys: &dyn Sys) -> Result<String, CliError> {
+    let mut b = [0_u8; 8];
+    sys.random(&mut b).map_err(|e| {
+        CliError::Failed(format!(
+            "the OS random source can't be read ({e}); nothing was stored"
+        ))
+    })?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// What `request` prints: `out` on stdout, each of `err` on stderr; the
+/// exit is 0 either way (§21.14 gives `request` no other code for these:
+/// a refusal it can foresee is said on stderr, ruling C40).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// The line for stdout (`None`: nothing was stored).
+    pub out: Option<String>,
+    /// Warnings for stderr.
+    pub err: Vec<String>,
 }
 
 /// `hostcare request --kind … --actor …` (§21.14, §21.4): stores a CLI
 /// request (origin `cli`: never held back by the 24 h limit, U1, but its
 /// reboot counts toward it; on kubernetes nodeadm's grant still applies,
-/// P3). The next run acts on it once. `Ok` is the line to print.
+/// P3). The next run acts on it once.
+///
+/// It reads `state.json` read-only first (ruling C40), so a refusal the
+/// run would make is said now: with this server's clock not after the
+/// state's rebuild floor, or a `state.json` the next run must rebuild
+/// (which discards every CLI file), nothing is stored and stderr says when
+/// to run the command again. A last CLI request dated ahead of the clock
+/// only warns: it no longer blocks anything.
 pub fn request(
     sys: &dyn Sys,
     cfg: &Config,
     kind: RequestKind,
     actor: &str,
-) -> Result<String, CliError> {
+) -> Result<Said, CliError> {
     check_actor(actor)?;
     let dir = state_dir(sys)?;
+    let now = Time::at(sys.now());
+    let shown = docs::format_time(now.0);
+    let mut said = Said::default();
+    match state::load(&dir) {
+        Ok(st) => {
+            if let Some(f) = st.cli_floor.filter(|f| now <= *f) {
+                let f = docs::format_time(f.0);
+                said.err.push(format!(
+                    "this request would be refused: state.json was rebuilt at {f}, and this server's clock ({shown}) isn't later; nothing was stored; run the command again after {f}"
+                ));
+                return Ok(said);
+            }
+            if let Some(l) = st.last_cli_request.filter(|l| l.at > now) {
+                said.err.push(format!(
+                    "the last CLI request ({}) is dated {}, ahead of this server's clock ({shown}): check the clock; this request is stored all the same",
+                    l.id,
+                    docs::format_time(l.at.0)
+                ));
+            }
+        }
+        Err(e) => {
+            said.err.push(format!(
+                "this request would be refused: {e}, so the next run rebuilds state.json and discards CLI requests; nothing was stored; run the command again after that run"
+            ));
+            return Ok(said);
+        }
+    }
     let r = CliRequest {
         v: STATE_VERSION,
-        id: new_id(sys, kind, actor),
+        id: new_id(sys)?,
         kind,
-        at: Time::at(sys.now()),
+        at: now,
         actor: actor.to_owned(),
     };
     state::write_cli_request(sys, &dir, &r)
@@ -137,10 +184,11 @@ pub fn request(
     } else {
         ""
     };
-    Ok(format!(
+    said.out = Some(format!(
         "request {} ({kind}) stored: the next run acts on it{grant}",
         r.id
-    ))
+    ));
+    Ok(said)
 }
 
 /// `hostcare clear-hold --actor …` (§21.14): reads `state.json`
@@ -250,6 +298,7 @@ mod tests {
         clippy::unwrap_used,
         clippy::expect_used,
         clippy::panic,
+        clippy::indexing_slicing,
         clippy::field_reassign_with_default
     )]
 
@@ -311,10 +360,12 @@ mod tests {
         assert!(state::open(&sys).unwrap().is_none());
 
         let (dir, _) = state::create(&sys).unwrap();
-        let line = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(said.err.is_empty(), "{said:?}");
+        let line = said.out.unwrap();
         assert!(line.starts_with("request "), "{line}");
         let mut st = state::State::default();
-        let ci = state::apply_cli_inputs(&dir, &mut st, false);
+        let ci = state::apply_cli_inputs(&dir, &mut st, false, sys.now());
         assert!(ci.request_taken && ci.lines.is_empty(), "{ci:?}");
         let c = st.cli_request.clone().unwrap();
         assert_eq!(c.origin, RequestOrigin::Cli);
@@ -326,6 +377,91 @@ mod tests {
         assert!(safefs::lstat(&dir, state::CLI_REQUEST_CLAIMED)
             .unwrap()
             .is_some());
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
+    }
+
+    fn stored_id(dir: &safefs::Dir) -> String {
+        let (b, _) = safefs::read_regular(dir, CLI_REQUEST_NAME, 1024).unwrap();
+        serde_json::from_slice::<CliRequest>(&b).unwrap().id
+    }
+
+    /// C40: every request gets a fresh CSPRNG id, never derived from the
+    /// time or the content: two in the same second, same kind and actor,
+    /// differ and are both taken.
+    #[test]
+    fn request_ids_random_and_both_taken() {
+        let (_tmp, sys, cfg) = host();
+        let (dir, _) = state::create(&sys).unwrap();
+        let mut st = state::State::default();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+            let id = stored_id(&dir);
+            assert!(
+                id.len() == 16 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
+                "{id}"
+            );
+            let ci = state::apply_cli_inputs(&dir, &mut st, false, sys.now());
+            assert!(ci.request_taken, "{ci:?}");
+            state::finish_cli_inputs(&dir, &ci).unwrap();
+            assert_eq!(st.cli_request.clone().unwrap().id, id);
+            ids.push(id);
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    /// C40: a refusal the run would make is said at write time (stderr,
+    /// exit 0, nothing stored); a last at ahead of the clock only warns.
+    #[test]
+    fn request_says_foreseen_refusals() {
+        let (tmp, sys, cfg) = host();
+        let (dir, _) = state::create(&sys).unwrap();
+        // The floor at the clock: not later, refused.
+        state::save(&sys, &dir, &state::State::rebuilt(sys.now())).unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(said.out.is_none(), "{said:?}");
+        assert_eq!(said.err.len(), 1);
+        assert!(
+            said.err[0].starts_with(
+                "this request would be refused: state.json was rebuilt at 2026-12-28T10:00:00Z"
+            ),
+            "{}",
+            said.err[0]
+        );
+        assert!(said.err[0].ends_with("run the command again after 2026-12-28T10:00:00Z"));
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
+        // A last request a year ahead: stored, with a warning.
+        let mut st = state::State::default();
+        st.last_cli_request = Some(state::LastCliRequest {
+            id: "00000000000000f0".to_owned(),
+            at: Time(parse_time("2027-12-28T10:00:00Z").unwrap()),
+        });
+        state::save(&sys, &dir, &st).unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(said.out.is_some(), "{said:?}");
+        assert!(
+            said.err[0].contains("ahead of this server's clock"),
+            "{:?}",
+            said.err
+        );
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_some());
+        std::fs::remove_file(
+            tmp.path()
+                .join("var/lib/portcullis-hostcare")
+                .join(CLI_REQUEST_NAME),
+        )
+        .unwrap();
+        // An invalid state.json: the next run discards it, so nothing is stored.
+        std::fs::write(
+            tmp.path().join("var/lib/portcullis-hostcare/state.json"),
+            b"{",
+        )
+        .unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(
+            said.out.is_none() && said.err[0].contains("run the command again after that run"),
+            "{said:?}"
+        );
         assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
     }
 
@@ -363,7 +499,7 @@ mod tests {
             "{line}"
         );
         assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_some());
-        state::apply_cli_inputs(&dir, &mut st, false);
+        state::apply_cli_inputs(&dir, &mut st, false, sys.now());
         assert!(st.hold.is_none());
         assert_eq!(
             st.last.unwrap().detail,

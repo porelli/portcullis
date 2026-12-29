@@ -277,7 +277,14 @@ fn real_main(args: Vec<OsString>) -> u8 {
             Err(e) => fail(e.exit_code(), &e.to_string()),
         },
         Sub::Request { kind, actor } => match cli::request(&sys, &cfg, kind, &actor) {
-            Ok(line) => say(&line),
+            // Exit 0 with or without the stderr lines (§21.14 allows
+            // `request` 0, 2, 4, 5 only; ruling C40).
+            Ok(said) => {
+                for w in &said.err {
+                    fail(0, w);
+                }
+                said.out.map_or(0, |line| say(&line))
+            }
             Err(e) => fail(e.exit_code(), &e.to_string()),
         },
         Sub::ClearHold { actor } => match cli::clear_hold(&sys, &cfg, &actor) {

@@ -847,6 +847,48 @@ fn cli_request_file_never_replays() {
     assert!(!dir.join("cli-request.json.applying").exists());
 }
 
+/// C40: a CLI request dated more than 5 min ahead of the run's clock is
+/// refused, shown as the status's `reboot.request` refused (C38), and its
+/// file removed; a fresh request afterwards is taken and reboots.
+#[test]
+fn cli_request_from_the_future_refused_in_status() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    let dir = h.state_path().parent().unwrap().to_path_buf();
+    let at = h
+        .now()
+        .checked_add(jiff::SignedDuration::from_mins(10))
+        .unwrap();
+    std::fs::write(
+        dir.join("cli-request.json"),
+        format!(
+            r#"{{"v":1,"id":"00000000000000fa","kind":"reboot_now","at":"{}","actor":"cli:pc"}}"#,
+            docs::format_time(at)
+        ),
+    )
+    .unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    assert!(
+        err(&o).contains("the CLI request 00000000000000fa was refused"),
+        "{}",
+        err(&o)
+    );
+    let r = h.status().reboot.request.unwrap();
+    assert_eq!(r.id, "00000000000000fa");
+    assert_eq!(r.state, docs::RequestState::Refused);
+    assert!(r.text.contains("more than 5 minutes ahead"), "{}", r.text);
+    assert!(r.text.ends_with("run the command again"), "{}", r.text);
+    assert!(!dir.join("cli-request.json").exists());
+    assert!(!dir.join("cli-request.json.applying").exists());
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+}
+
 /// A rebuilt state discards a stale CLI request and clear-hold: no reboot.
 #[test]
 fn rebuilt_state_discards_cli_files() {

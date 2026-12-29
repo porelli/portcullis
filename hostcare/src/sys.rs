@@ -97,6 +97,41 @@ pub trait Sys {
     /// `test-hooks` build with `HOSTCARE_TEST_PANIC` set panics here, so a
     /// test can check the stopped status (§21.12).
     fn panic_point(&self) {}
+    /// Fills `buf` from the OS CSPRNG ([`os_random`]; a `FakeSys` reads it
+    /// too, so ids made in tests are random as on a host).
+    fn random(&self, buf: &mut [u8]) -> io::Result<()> {
+        os_random(buf)
+    }
+}
+
+/// The OS random device (never rerooted: under `test-hooks` too).
+pub const URANDOM: &str = "/dev/urandom";
+
+/// Fills `buf` from [`URANDOM`]: opened without following a symlink and
+/// read only when it is a character device; a short read is retried, an
+/// end of file is an error. Never a fallback to anything weaker.
+pub fn os_random(buf: &mut [u8]) -> io::Result<()> {
+    use rustix::fs::{self, FileType, Mode, OFlags};
+    let fd = fs::open(
+        URANDOM,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    if FileType::from_raw_mode(fs::fstat(&fd)?.st_mode) != FileType::CharacterDevice {
+        return Err(io::Error::other(format!(
+            "{URANDOM} isn't a character device"
+        )));
+    }
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let n = rustix::io::read(&fd, &mut *rest)?;
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        let all = std::mem::take(&mut rest);
+        rest = all.get_mut(n..).unwrap_or_default();
+    }
+    Ok(())
 }
 
 /// A filesystem change [`Sys::fs_event`] is told about.
@@ -439,6 +474,16 @@ mod tests {
             None
         );
         assert_eq!(normalize_boot_id("short"), None);
+    }
+
+    #[test]
+    fn sys_os_random_fills_and_differs() {
+        let (mut a, mut b) = ([0_u8; 32], [0_u8; 32]);
+        os_random(&mut a).unwrap();
+        os_random(&mut b).unwrap();
+        assert_ne!(a, b);
+        assert_ne!(a, [0_u8; 32]);
+        os_random(&mut []).unwrap();
     }
 
     #[test]

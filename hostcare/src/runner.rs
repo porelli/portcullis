@@ -1267,7 +1267,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     }
     let mut st = loaded.state;
     sys.panic_point();
-    let cli_inputs = state::apply_cli_inputs(&d.state, &mut st, loaded.rebuilt.is_some());
+    let cli_inputs = state::apply_cli_inputs(&d.state, &mut st, loaded.rebuilt.is_some(), now);
     for w in &cli_inputs.lines {
         warn(w);
     }
@@ -1441,6 +1441,18 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
                         text: cap_text(&format!("refused: {REQUEST_NAME} is invalid ({why})")),
                     });
                 }
+            }
+        }
+        // C40 + C38: a CLI request refused by the floor or the clock (its id
+        // is remembered already, the file gone: once).
+        if let Some(r) = &cli_inputs.refused {
+            if mem.pending_request.is_none() {
+                st.request = Some(RequestRecord {
+                    id: r.id.clone(),
+                    kind: r.kind,
+                    state: RequestState::Refused,
+                    text: r.text.clone(),
+                });
             }
         }
     };
