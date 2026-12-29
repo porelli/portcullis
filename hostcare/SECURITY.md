@@ -325,13 +325,24 @@ applies it (C31).
   - `hostcare request` / `clear-hold` store nothing and print the path on
     stderr (exit 0).
 
-  Once the file is gone, the next run clears the listing.
+  The status keeps only the first failed step, so another step that failed
+  first (for a file that got stuck only after the save, any step of the
+  run, such as `updates`) can hide the stuck one there; the journal always
+  has its line. Once the file is gone, the next run clears the listing, and a
+  `cli-request.json` / `clear-hold.json` queued behind it is taken in that
+  same run. A request already taken before its file got stuck stays pending
+  and acts once (C43): that is the one take, not a replay.
 - **Rebuilds (C42).** A rebuilt (invalid) `state.json` first claims every
   CLI request file, records its id as refused (never acted on) and removes
-  it. Clear-hold files are removed unapplied. One that can't be removed is
-  stuck (C41). A `cli_floor` more than 5 min ahead of the run's clock (a
-  rebuild made while the clock ran ahead) is set to now, logged once. The
-  leftovers it guarded were already claimed at the rebuild.
+  it. Clear-hold files are removed unapplied. A file that can't be claimed
+  is removed unread under its own name; one that can't be removed is stuck
+  (C41), listed under that name (`cli-request.json` / `clear-hold.json`
+  then), so no later run takes a file made before the rebuild. A `cli_floor`
+  more than 5 min ahead of the run's clock (a rebuild made while the clock
+  ran ahead) is set to now, logged once. The leftovers it guarded were
+  already claimed at the rebuild. `hostcare request` foresees that reset:
+  with the floor that far ahead it stores nothing and says to run the
+  command again after the next run.
 
 ## Test hooks
 

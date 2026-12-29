@@ -148,8 +148,26 @@ pub fn request(
     let mut said = Said::default();
     match state::load(&dir) {
         Ok(st) => {
-            if let Some(m) = stuck_refusal(&dir, &st, state::CLI_REQUEST_CLAIMED) {
+            if let Some(m) = stuck_refusal(
+                &dir,
+                &st,
+                [state::CLI_REQUEST_CLAIMED, state::CLI_REQUEST_NAME],
+            ) {
                 said.err.push(m);
+                return Ok(said);
+            }
+            // C42: the next run sets a floor this far ahead back to its own
+            // now, which is later than this request's `at`: it would be
+            // refused there.
+            let ahead = now.0.checked_add(state::CLI_FUTURE_MAX).ok();
+            if let Some(f) = st
+                .cli_floor
+                .filter(|f| ahead.is_some_and(|limit| f.0 > limit))
+            {
+                said.err.push(format!(
+                    "this request would be refused: state.json was rebuilt at {}, ahead of this server's clock ({shown}); the next run resets that time to its own; nothing was stored; run the command again after the next run",
+                    docs::format_time(f.0)
+                ));
                 return Ok(said);
             }
             if let Some(f) = st.cli_floor.filter(|f| now <= *f) {
@@ -195,16 +213,17 @@ pub fn request(
     Ok(said)
 }
 
-/// C41: while the state lists `claimed` as stuck and it is still there
+/// C41: while the state lists either name of a kind (the claimed one, or
+/// the unclaimed one a rebuild couldn't claim, C42) as stuck and it is still there
 /// (or can't be checked), nothing of its kind is stored: the message names
 /// the path to remove. Once it is gone the next run clears the listing, so
 /// storing is safe again.
-fn stuck_refusal(dir: &safefs::Dir, st: &state::State, claimed: &str) -> Option<String> {
-    if !st.is_stuck(claimed) || matches!(safefs::lstat(dir, claimed), Ok(None)) {
-        return None;
-    }
+fn stuck_refusal(dir: &safefs::Dir, st: &state::State, names: [&str; 2]) -> Option<String> {
+    let name = names
+        .into_iter()
+        .find(|n| st.is_stuck(n) && !matches!(safefs::lstat(dir, n), Ok(None)))?;
     Some(format!(
-        "this would be refused: hostcare can't remove {}/{claimed}, and nothing of its kind is taken while it is there; nothing was stored; remove it by hand (sudo rm {}/{claimed}), then run the command again",
+        "this would be refused: hostcare can't remove {}/{name}, and nothing of its kind is taken while it is there; nothing was stored; remove it by hand (sudo rm {}/{name}), then run the command again",
         state::STATE_DIR,
         state::STATE_DIR
     ))
@@ -225,7 +244,11 @@ pub fn clear_hold(sys: &dyn Sys, _cfg: &Config, actor: &str) -> Result<Said, Cli
             "{e}: the hold can't be read; nothing was stored (the next run rebuilds the state)"
         ))
     })?;
-    if let Some(m) = stuck_refusal(&dir, &st, state::CLEAR_HOLD_CLAIMED) {
+    if let Some(m) = stuck_refusal(
+        &dir,
+        &st,
+        [state::CLEAR_HOLD_CLAIMED, state::CLEAR_HOLD_NAME],
+    ) {
         return Ok(Said {
             out: None,
             err: vec![m],
@@ -462,6 +485,32 @@ mod tests {
         );
         assert!(said.err[0].ends_with("run the command again after 2026-12-28T10:00:00Z"));
         assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
+        // C42: a floor more than 5 minutes ahead of the clock is set back to
+        // the next run's own now, so this request would be refused there:
+        // nothing is stored, run again after the next run.
+        let ahead = parse_time("2027-12-28T10:00:00Z").unwrap();
+        state::save(&sys, &dir, &state::State::rebuilt(ahead)).unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(said.out.is_none(), "{said:?}");
+        assert_eq!(
+            said.err,
+            vec![
+                "this request would be refused: state.json was rebuilt at 2027-12-28T10:00:00Z, ahead of this server's clock (2026-12-28T10:00:00Z); the next run resets that time to its own; nothing was stored; run the command again after the next run"
+                    .to_owned()
+            ]
+        );
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
+        // Exactly 5 minutes ahead isn't reset: the plain floor refusal.
+        let edge = parse_time("2026-12-28T10:05:00Z").unwrap();
+        state::save(&sys, &dir, &state::State::rebuilt(edge)).unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(said.out.is_none(), "{said:?}");
+        assert!(
+            said.err[0].ends_with("run the command again after 2026-12-28T10:05:00Z"),
+            "{:?}",
+            said.err
+        );
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
         // A last request a year ahead: stored, with a warning.
         let mut st = state::State::default();
         st.last_cli_request = Some(state::LastCliRequest {
@@ -539,6 +588,28 @@ mod tests {
             .out
             .is_some());
         assert!(clear_hold(&sys, &cfg, "alice").unwrap().out.is_some());
+        // C42: an unclaimed name a rebuild couldn't remove is stuck too.
+        std::fs::remove_file(sd.join(CLI_REQUEST_NAME)).unwrap();
+        std::fs::remove_file(sd.join(CLEAR_HOLD_NAME)).unwrap();
+        let mut st = state::load(&dir).unwrap();
+        st.stuck_files.clear();
+        st.mark_stuck(CLI_REQUEST_NAME);
+        st.mark_stuck(CLEAR_HOLD_NAME);
+        state::save(&sys, &dir, &st).unwrap();
+        std::fs::create_dir(sd.join(CLI_REQUEST_NAME)).unwrap();
+        std::fs::create_dir(sd.join(CLEAR_HOLD_NAME)).unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(
+            said.out.is_none()
+                && said.err[0].contains("(sudo rm /var/lib/portcullis-hostcare/cli-request.json)"),
+            "{said:?}"
+        );
+        let said = clear_hold(&sys, &cfg, "alice").unwrap();
+        assert!(
+            said.out.is_none()
+                && said.err[0].contains("(sudo rm /var/lib/portcullis-hostcare/clear-hold.json)"),
+            "{said:?}"
+        );
     }
 
     #[test]

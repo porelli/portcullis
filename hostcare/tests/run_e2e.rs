@@ -941,6 +941,69 @@ fn stuck_cli_request_file_blocks_until_removed() {
     assert!(!h.state().is_stuck(state::CLI_REQUEST_CLAIMED));
 }
 
+/// C41 on the taken path, through the runner: the request is taken, then
+/// its claimed file becomes unremovable before the save (the fake apt-get,
+/// which the run calls after the claim, swaps it for a directory). The run
+/// doesn't reboot, fails the step naming the path and lists the file; the
+/// taken request stays pending and acts once (ruling C43), the file is
+/// never read again, and `hostcare request` stores nothing meanwhile.
+#[test]
+fn cli_request_taken_then_unremovable_fails_closed() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    let dir = h.state_path().parent().unwrap().to_path_buf();
+    let claimed = dir.join("cli-request.json.applying");
+    let swap = format!(
+        "#!/bin/sh\nif [ -f '{0}' ]; then rm -f '{0}'; mkdir '{0}'; echo swapped >> \"$CTL/swap.log\"; fi\n",
+        claimed.display()
+    );
+    h.fake(
+        "/usr/bin/apt-get",
+        &APT_GET.replacen("#!/bin/sh\n", &swap, 1),
+    );
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let o = h.run();
+    // The swap happened after the claim, inside this run.
+    assert_eq!(h.read_ctl("swap.log"), "swapped\n");
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    assert!(err(&o).contains("no reboot this run"), "{}", err(&o));
+    let run = h
+        .status()
+        .checks
+        .into_iter()
+        .find(|c| c.id == docs::CheckId::Run)
+        .unwrap();
+    assert_eq!(
+        run.text,
+        format!("the step {} failed", state::STUCK_CLI_STEP)
+    );
+    let st = h.state();
+    assert!(st.is_stuck(state::CLI_REQUEST_CLAIMED));
+    assert!(st.marker.is_none());
+    assert!(st.cli_request.is_some(), "C43: still pending");
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(
+        err(&o).contains("sudo rm /var/lib/portcullis-hostcare/cli-request.json.applying"),
+        "{}",
+        err(&o)
+    );
+    assert!(!dir.join("cli-request.json").exists());
+    // The next run: the pending request acts once; the stuck file is
+    // never read, and its step still fails.
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    let st = h.state();
+    assert!(st.is_stuck(state::CLI_REQUEST_CLAIMED));
+    assert!(st.cli_request.is_none());
+    assert!(claimed.is_dir());
+    assert_eq!(h.read_ctl("swap.log"), "swapped\n");
+}
+
 /// A rebuilt state discards a stale CLI request and clear-hold: no reboot.
 #[test]
 fn rebuilt_state_discards_cli_files() {
