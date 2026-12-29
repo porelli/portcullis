@@ -36,7 +36,11 @@ curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$PRE_TOKEN") http://127.0.0.
   || { echo "FAIL: the OTP drift didn't take (the check would prove nothing)"; exit 1; }
 unset PRE_TOKEN
 OUT=$(./portcullis keycloak configure)
-echo "$OUT" | grep -c "up to date" | grep -x 3 >/dev/null || { echo "FAIL: flows rebuilt on a second configure"; echo "$OUT"; exit 1; }
+# Every flow of KC_EXPORT_FLOWS (scripts/lib/keycloak.sh), and only those.
+for f in portcullis-universal portcullis-invite-link portcullis-invite-session portcullis-direct-grant portcullis-reset-credentials; do
+  grep -qx "    $f: up to date" <<<"$OUT" || { echo "FAIL: flow $f rebuilt on a second configure"; echo "$OUT"; exit 1; }
+done
+echo "$OUT" | grep -c ": up to date$" | grep -x 5 >/dev/null || { echo "FAIL: flows rebuilt on a second configure"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep "invite identity provider (URLs, client secret): ok" >/dev/null || { echo "FAIL: invite IdP not configured"; echo "$OUT"; exit 1; }
 KC_TOKEN=$(printf '%s' "$KEYCLOAK_ADMIN_PASSWORD" | curl -sf http://127.0.0.1:8080/realms/master/protocol/openid-connect/token \
   --data-urlencode client_id=admin-cli --data-urlencode "username=${KEYCLOAK_ADMIN:-admin}" \
