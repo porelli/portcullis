@@ -889,6 +889,58 @@ fn cli_request_from_the_future_refused_in_status() {
     assert_eq!(h.reboots(), 1);
 }
 
+/// C41: a claimed CLI request hostcare can't remove (here a directory at
+/// its path) blocks every CLI request: the run's step fails naming the
+/// path, `hostcare request` stores nothing and says what to remove; once it
+/// is removed, a request is taken and reboots.
+#[test]
+fn stuck_cli_request_file_blocks_until_removed() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    let dir = h.state_path().parent().unwrap().to_path_buf();
+    let claimed = dir.join("cli-request.json.applying");
+    std::fs::create_dir(&claimed).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    let s = h.status();
+    let run = s
+        .checks
+        .iter()
+        .find(|c| c.id == docs::CheckId::Run)
+        .unwrap();
+    assert_eq!(
+        run.text,
+        format!("the step {} failed", state::STUCK_CLI_STEP),
+        "{}",
+        run.text
+    );
+    assert!(run
+        .text
+        .contains("/var/lib/portcullis-hostcare/cli-request.json.applying"));
+    assert!(h.state().is_stuck(state::CLI_REQUEST_CLAIMED));
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(
+        err(&o).contains("sudo rm /var/lib/portcullis-hostcare/cli-request.json.applying"),
+        "{}",
+        err(&o)
+    );
+    assert!(!dir.join("cli-request.json").exists());
+    // A second run: still blocked, never read.
+    assert_eq!(code(&h.run()), 1);
+    assert_eq!(h.reboots(), 0);
+    std::fs::remove_dir(&claimed).unwrap();
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(dir.join("cli-request.json").exists());
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    assert!(!h.state().is_stuck(state::CLI_REQUEST_CLAIMED));
+}
+
 /// A rebuilt state discards a stale CLI request and clear-hold: no reboot.
 #[test]
 fn rebuilt_state_discards_cli_files() {

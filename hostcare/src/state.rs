@@ -95,6 +95,11 @@ pub const CLI_REQUEST_CLAIMED: &str = "cli-request.json.applying";
 pub const CLEAR_HOLD_CLAIMED: &str = "clear-hold.json.applying";
 /// The cap of either CLI file.
 pub const CLI_FILE_CAP: usize = 1024;
+/// The failed step (§21.6 check `run`) while [`CLI_REQUEST_CLAIMED`] can't
+/// be removed (ruling C41): fixed text naming the path.
+pub const STUCK_CLI_STEP: &str = "CLI request (hostcare can't remove /var/lib/portcullis-hostcare/cli-request.json.applying: remove it by hand)";
+/// The same for [`CLEAR_HOLD_CLAIMED`].
+pub const STUCK_CLEAR_STEP: &str = "clear-hold (hostcare can't remove /var/lib/portcullis-hostcare/clear-hold.json.applying: remove it by hand)";
 /// §21.6: every status text (`why`, `detail`, `text`) is ≤ 200 characters.
 const TEXT_MAX: usize = 200;
 /// A container name's bound in the marker (Docker and Podman names are
@@ -418,6 +423,13 @@ pub struct State {
     /// older than the lost history can't act.
     #[serde(deserialize_with = "required")]
     pub cli_floor: Option<Time>,
+    /// The claimed side files ([`CLI_REQUEST_CLAIMED`],
+    /// [`CLEAR_HOLD_CLAIMED`]) hostcare acted on or refused but couldn't
+    /// remove (ruling C41): while one is listed, a run never reads it again,
+    /// only retries the removal, and takes no new file of its kind; the
+    /// status names it ([`STUCK_CLI_STEP`], [`STUCK_CLEAR_STEP`]) and the
+    /// CLI stores nothing of that kind.
+    pub stuck_files: Vec<String>,
     /// The last clear-hold applied (ruling C33/C34): also the record when
     /// there was no `reboot.last` to note it in.
     #[serde(deserialize_with = "required")]
@@ -471,6 +483,7 @@ impl Default for State {
             fixes: Vec::new(),
             last_cli_request: None,
             cli_floor: None,
+            stuck_files: Vec::new(),
             last_clear_hold_applied: None,
         }
     }
@@ -544,6 +557,13 @@ impl State {
         {
             return Err("last_cli_request");
         }
+        let stuck_ok = self.stuck_files.iter().enumerate().all(|(i, n)| {
+            (n == CLI_REQUEST_CLAIMED || n == CLEAR_HOLD_CLAIMED)
+                && !self.stuck_files.iter().take(i).any(|m| m == n)
+        });
+        if !stuck_ok {
+            return Err("stuck_files");
+        }
         if let Some(m) = &self.marker {
             let containers_ok = m.containers.len() <= CONTAINERS_MAX
                 && m.containers.iter().all(|c| {
@@ -571,6 +591,19 @@ impl State {
             return Err("fixes");
         }
         Ok(())
+    }
+
+    /// Lists a claimed side file that couldn't be removed (ruling C41).
+    pub fn mark_stuck(&mut self, claimed: &str) {
+        if !self.stuck_files.iter().any(|n| n == claimed) {
+            self.stuck_files.push(claimed.to_owned());
+        }
+    }
+
+    /// Whether `claimed` is listed as stuck ([`State::mark_stuck`]).
+    #[must_use]
+    pub fn is_stuck(&self, claimed: &str) -> bool {
+        self.stuck_files.iter().any(|n| n == claimed)
     }
 
     /// Records a request id as acted on: kept once, the last
@@ -907,6 +940,56 @@ pub struct CliInputs {
     /// run shows it as the status's `reboot.request` `refused` (C38) while
     /// no request is pending. Its id is remembered already.
     pub refused: Option<RefusedCli>,
+    /// The failed steps for the status (ruling C41): a claimed side file
+    /// that can't be removed ([`STUCK_CLI_STEP`], [`STUCK_CLEAR_STEP`]).
+    pub stuck: Vec<&'static str>,
+}
+
+fn stuck_step(claimed: &str) -> &'static str {
+    if claimed == CLI_REQUEST_CLAIMED {
+        STUCK_CLI_STEP
+    } else {
+        STUCK_CLEAR_STEP
+    }
+}
+
+/// Removes a claimed file that couldn't be removed before (C41), without
+/// reading it. `true`: it is still there, so nothing of its kind is taken
+/// this run (the step is failed); `false`: it is gone (or was never
+/// stuck), and the run goes on.
+fn retry_stuck(dir: &Dir, st: &mut State, claimed: &str, out: &mut CliInputs) -> bool {
+    if !st.is_stuck(claimed) {
+        return false;
+    }
+    let gone = match safefs::lstat(dir, claimed) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => unlink(dir, claimed),
+        Err(e) => Err(format!("{STATE_DIR}/{claimed}: {e}")),
+    };
+    match gone {
+        Ok(()) => {
+            st.stuck_files.retain(|n| n != claimed);
+            out.lines.push(format!(
+                "{STATE_DIR}/{claimed} is gone (never read again): its kind is taken again"
+            ));
+            false
+        }
+        Err(e) => {
+            out.lines.push(format!(
+                "{e}: never read again; nothing of its kind is taken"
+            ));
+            out.stuck.push(stuck_step(claimed));
+            true
+        }
+    }
+}
+
+/// A claimed file couldn't be removed after it was acted on or refused:
+/// listed (C41) and its step failed.
+fn stuck(st: &mut State, claimed: &str, out: &mut CliInputs, e: String) {
+    st.mark_stuck(claimed);
+    out.lines.push(e);
+    out.stuck.push(stuck_step(claimed));
 }
 
 /// A CLI request [`apply_cli_inputs`] refused.
@@ -949,35 +1032,107 @@ pub const CLI_FUTURE_MAX: SignedDuration = SignedDuration::from_mins(5);
 /// `reboot.last.detail` when there is a `reboot.last` (C34), and always
 /// gives a journal line.
 ///
-/// **After a rebuild** (`rebuilt`): every CLI file, claimed or not, is
-/// discarded unapplied.
+/// **Stuck files** (C41): a claimed file acted on or refused that can't be
+/// removed is listed in `stuck_files`; later runs never read it, only retry
+/// its removal, and take nothing of its kind until it is gone
+/// ([`CliInputs::stuck`] fails the status step naming the path).
+///
+/// **After a rebuild** (`rebuilt`, C42): every CLI request file is claimed,
+/// its id recorded as refused and the file removed; clear-hold files are
+/// removed unapplied; one that can't be removed is stuck. Otherwise a
+/// `cli_floor` more than [`CLI_FUTURE_MAX`] ahead of `now` is set to now
+/// (once: the saved floor is no longer ahead).
 pub fn apply_cli_inputs(dir: &Dir, st: &mut State, rebuilt: bool, now: Timestamp) -> CliInputs {
     let mut out = CliInputs::default();
     if rebuilt {
-        for name in [
-            CLI_REQUEST_NAME,
-            CLI_REQUEST_CLAIMED,
-            CLEAR_HOLD_NAME,
-            CLEAR_HOLD_CLAIMED,
-        ] {
-            match safefs::lstat(dir, name) {
-                Ok(None) => {}
-                Ok(Some(_)) => out.lines.push(match unlink(dir, name) {
-                    Ok(()) => {
-                        format!("{STATE_DIR}/{name} discarded unapplied: state.json was rebuilt")
-                    }
-                    Err(e) => format!("{e}; not applied: state.json was rebuilt"),
-                }),
-                Err(e) => out
-                    .lines
-                    .push(format!("{STATE_DIR}/{name}: {e}; not applied")),
-            }
-        }
+        rebuild_claim(dir, st, &mut out);
         return out;
+    }
+    // C42: a floor set while the clock ran ahead (a rebuild a year in the
+    // future) is brought back to now once; the leftovers it guarded were
+    // claimed and removed at that rebuild.
+    if let Ok(limit) = now.checked_add(CLI_FUTURE_MAX) {
+        if let Some(f) = st.cli_floor.filter(|f| f.0 > limit) {
+            st.cli_floor = Some(Time::at(now));
+            out.lines.push(format!(
+                "the CLI request floor {} was more than 5 minutes ahead of the clock ({}): set to now",
+                format_time(f.0),
+                format_time(Time::at(now).0)
+            ));
+        }
     }
     apply_request(dir, st, &mut out, now);
     apply_clear_hold(dir, st, &mut out);
     out
+}
+
+/// After a rebuild (C42): every CLI request file there is claimed, its id
+/// recorded as refused (never acted on) and removed; every clear-hold file
+/// is removed unapplied. One that can't be removed is listed as stuck
+/// (C41) and the claiming stops there.
+fn rebuild_claim(dir: &Dir, st: &mut State, out: &mut CliInputs) {
+    // At most twice: a claimed file left over, then the fresh one.
+    for _ in 0..2 {
+        match claim(dir, CLI_REQUEST_NAME, CLI_REQUEST_CLAIMED) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                out.lines
+                    .push(format!("{e}: not applied: state.json was rebuilt"));
+                break;
+            }
+        }
+        if let Ok(Some(r)) = read_small::<CliRequest>(dir, CLI_REQUEST_CLAIMED) {
+            if lower_hex(&r.id, 16) {
+                st.remember_request(&r.id);
+                out.refused = Some(RefusedCli {
+                    id: r.id,
+                    kind: r.kind,
+                    text: "refused: made before state.json was rebuilt; run the command again"
+                        .to_owned(),
+                });
+            }
+        }
+        match unlink(dir, CLI_REQUEST_CLAIMED) {
+            Ok(()) => out.lines.push(format!(
+                "{STATE_DIR}/{CLI_REQUEST_NAME} refused unapplied: state.json was rebuilt"
+            )),
+            Err(e) => {
+                stuck(
+                    st,
+                    CLI_REQUEST_CLAIMED,
+                    out,
+                    format!("{e}; not applied: state.json was rebuilt"),
+                );
+                break;
+            }
+        }
+    }
+    for _ in 0..2 {
+        match claim(dir, CLEAR_HOLD_NAME, CLEAR_HOLD_CLAIMED) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                out.lines
+                    .push(format!("{e}: not applied: state.json was rebuilt"));
+                break;
+            }
+        }
+        match unlink(dir, CLEAR_HOLD_CLAIMED) {
+            Ok(()) => out.lines.push(format!(
+                "{STATE_DIR}/{CLEAR_HOLD_NAME} discarded unapplied: state.json was rebuilt"
+            )),
+            Err(e) => {
+                stuck(
+                    st,
+                    CLEAR_HOLD_CLAIMED,
+                    out,
+                    format!("{e}; not applied: state.json was rebuilt"),
+                );
+                break;
+            }
+        }
+    }
 }
 
 /// Why a valid, unseen CLI request is refused (C40), if it is: the
@@ -1004,6 +1159,9 @@ fn cli_refusal(st: &State, r: &CliRequest, now: Timestamp) -> Option<String> {
 }
 
 fn apply_request(dir: &Dir, st: &mut State, out: &mut CliInputs, now: Timestamp) {
+    if retry_stuck(dir, st, CLI_REQUEST_CLAIMED, out) {
+        return;
+    }
     match claim(dir, CLI_REQUEST_NAME, CLI_REQUEST_CLAIMED) {
         Ok(true) => {}
         Ok(false) => return,
@@ -1052,11 +1210,14 @@ fn apply_request(dir: &Dir, st: &mut State, out: &mut CliInputs, now: Timestamp)
     };
     out.lines.push(why);
     if let Err(e) = unlink(dir, CLI_REQUEST_CLAIMED) {
-        out.lines.push(e);
+        stuck(st, CLI_REQUEST_CLAIMED, out, e);
     }
 }
 
 fn apply_clear_hold(dir: &Dir, st: &mut State, out: &mut CliInputs) {
+    if retry_stuck(dir, st, CLEAR_HOLD_CLAIMED, out) {
+        return;
+    }
     match claim(dir, CLEAR_HOLD_NAME, CLEAR_HOLD_CLAIMED) {
         Ok(true) => {}
         Ok(false) => return,
@@ -1068,7 +1229,12 @@ fn apply_clear_hold(dir: &Dir, st: &mut State, out: &mut CliInputs) {
     let read = read_small::<ClearHold>(dir, CLEAR_HOLD_CLAIMED);
     // Removed before anything is cleared: a clear-hold acts at most once.
     if let Err(e) = unlink(dir, CLEAR_HOLD_CLAIMED) {
-        out.lines.push(format!("{e}: the hold is kept"));
+        stuck(
+            st,
+            CLEAR_HOLD_CLAIMED,
+            out,
+            format!("{e}: the hold is kept"),
+        );
         return;
     }
     let c = match read {
@@ -1111,7 +1277,9 @@ fn apply_clear_hold(dir: &Dir, st: &mut State, out: &mut CliInputs) {
 /// After `state.json` was saved: removes the claimed CLI request the run
 /// took. `Err` (a fixed line): it couldn't be removed, so the run must not
 /// reboot this time (ruling C32; the request stays pending in the state,
-/// and the file can't be taken again: its id is `last_cli_request`'s).
+/// and the file can't be taken again: its id is `last_cli_request`'s); the
+/// caller lists it as stuck ([`State::mark_stuck`], C41), fails the step
+/// [`STUCK_CLI_STEP`] and saves again.
 pub fn finish_cli_inputs(dir: &Dir, inputs: &CliInputs) -> Result<(), String> {
     if inputs.request_taken {
         unlink(dir, CLI_REQUEST_CLAIMED).map_err(|e| format!("{e}: no reboot this run"))?;
@@ -1248,6 +1416,7 @@ mod tests {
                 at: Time(t("2026-12-28T09:00:00Z")),
             }),
             cli_floor: Some(Time(t("2026-12-01T00:00:00Z"))),
+            stuck_files: Vec::new(),
             last_clear_hold_applied: Some(ClearRecord {
                 hold_since: Time(t("2026-12-20T00:00:00Z")),
                 actor: "alice".to_owned(),
@@ -1980,6 +2149,188 @@ mod tests {
 
     /// A rebuild discards every CLI file unapplied: no reboot from a
     /// stale request, no clear of the rebuild's hold.
+    /// Makes `name` in the state dir unremovable by `unlinkat` (a
+    /// directory: EISDIR / EPERM, also as root).
+    fn unremovable(tmp: &tempfile::TempDir, name: &str) {
+        let p = sd(tmp).join(name);
+        let _ = std::fs::remove_file(&p);
+        std::fs::create_dir(&p).unwrap();
+    }
+
+    /// C41: a claimed CLI request that can't be removed after it was
+    /// refused is stuck: never read again, nothing new taken while it is
+    /// there, the step names the path; once gone, requests are taken again.
+    #[test]
+    fn c41_stuck_cli_request_blocks_until_removed() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        assert!(STUCK_CLI_STEP.contains(&format!("{STATE_DIR}/{CLI_REQUEST_CLAIMED}")));
+        assert!(STUCK_CLEAR_STEP.contains(&format!("{STATE_DIR}/{CLEAR_HOLD_CLAIMED}")));
+        assert!(format!("the step {STUCK_CLI_STEP} failed").chars().count() <= 200);
+        unremovable(&tmp, CLI_REQUEST_CLAIMED);
+        let mut st = State::default();
+        let fresh = cli_req("00000000000000a1", "2026-12-28T09:00:00Z");
+        write_cli_request(&sys, &dir, &fresh).unwrap();
+        for round in 0..3 {
+            let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+            assert!(!ci.request_taken, "{round}: {ci:?}");
+            assert_eq!(ci.stuck, vec![STUCK_CLI_STEP], "{round}");
+            assert!(st.is_stuck(CLI_REQUEST_CLAIMED));
+            assert!(st.cli_request.is_none());
+            // The fresh file waits, untouched.
+            assert!(sd(&tmp).join(CLI_REQUEST_NAME).exists(), "{round}");
+            save(&sys, &dir, &st).unwrap();
+            st = load(&dir).unwrap();
+        }
+        std::fs::remove_dir(sd(&tmp).join(CLI_REQUEST_CLAIMED)).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.request_taken && ci.stuck.is_empty(), "{ci:?}");
+        assert!(!st.is_stuck(CLI_REQUEST_CLAIMED));
+        assert_eq!(st.cli_request.as_ref().unwrap().id, "00000000000000a1");
+    }
+
+    /// C41 on the taken path: the claimed file can't be removed after the
+    /// save; listed stuck, it is never read again (even once its id leaves
+    /// every list) and blocks new requests until removed.
+    #[test]
+    fn c41_taken_then_unremovable_never_replays() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let mut st = State::default();
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000a1", "2026-12-28T09:00:00Z"),
+        )
+        .unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.request_taken);
+        // The file is replaced by something unremovable that would read as a
+        // new request if it were ever read.
+        let claimed = sd(&tmp).join(CLI_REQUEST_CLAIMED);
+        std::fs::remove_file(&claimed).unwrap();
+        std::fs::create_dir(&claimed).unwrap();
+        assert!(finish_cli_inputs(&dir, &ci).is_err());
+        st.mark_stuck(CLI_REQUEST_CLAIMED);
+        st.cli_request = None;
+        st.last_cli_request = None;
+        st.request_ids.clear();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(
+            !ci.request_taken && ci.refused.is_none() && st.cli_request.is_none(),
+            "{ci:?}"
+        );
+        assert_eq!(ci.stuck, vec![STUCK_CLI_STEP]);
+    }
+
+    /// C41 for clear-hold: a claimed clear-hold that can't be removed keeps
+    /// the hold, is never read again, blocks new clear-holds until removed.
+    #[test]
+    fn c41_stuck_clear_hold_blocks_until_removed() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        unremovable(&tmp, CLEAR_HOLD_CLAIMED);
+        let mut st = State::default();
+        st.hold = hold("2026-12-20T00:00:00Z");
+        write_clear_hold(
+            &sys,
+            &dir,
+            &clear("2026-12-20T00:00:00Z", "2026-12-28T09:00:00Z"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+            assert_eq!(ci.stuck, vec![STUCK_CLEAR_STEP], "{ci:?}");
+            assert!(st.hold.is_some() && st.is_stuck(CLEAR_HOLD_CLAIMED));
+            assert!(sd(&tmp).join(CLEAR_HOLD_NAME).exists());
+        }
+        std::fs::remove_dir(sd(&tmp).join(CLEAR_HOLD_CLAIMED)).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.stuck.is_empty(), "{ci:?}");
+        assert!(st.hold.is_none() && !st.is_stuck(CLEAR_HOLD_CLAIMED));
+    }
+
+    /// C42: a rebuild with the clock a year ahead claims the leftovers
+    /// (ids refused), sets the floor a year ahead; once the clock is
+    /// corrected the floor is brought back to now once, a new request is
+    /// taken, and a leftover from before the rebuild never acts.
+    #[test]
+    fn c42_rebuild_clock_ahead_then_corrected() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let before = cli_req("00000000000000a1", "2026-12-28T09:00:00Z");
+        write_cli_request(&sys, &dir, &before).unwrap();
+        std::fs::write(
+            sd(&tmp).join(CLI_REQUEST_CLAIMED),
+            serde_json::to_vec(&cli_req("00000000000000a0", "2026-12-28T08:00:00Z")).unwrap(),
+        )
+        .unwrap();
+        write_raw(&tmp, b"garbage");
+        let ahead = t("2027-12-28T10:00:00Z");
+        let l = load_or_rebuild(&dir, ahead);
+        let mut st = l.state;
+        let ci = apply_cli_inputs(&dir, &mut st, true, ahead);
+        assert!(!ci.request_taken && st.cli_request.is_none(), "{ci:?}");
+        assert!(st.request_ids.contains(&"00000000000000a0".to_owned()));
+        assert!(st.request_ids.contains(&"00000000000000a1".to_owned()));
+        assert_eq!(ci.refused.unwrap().id, "00000000000000a1");
+        assert!(!sd(&tmp).join(CLI_REQUEST_NAME).exists());
+        assert!(!sd(&tmp).join(CLI_REQUEST_CLAIMED).exists());
+        assert_eq!(st.cli_floor, Some(Time(ahead)));
+        save(&sys, &dir, &st).unwrap();
+        // The clock is corrected: the floor comes back to now, logged once.
+        let now = t("2026-12-28T10:01:00Z");
+        let mut st = load(&dir).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, now);
+        assert_eq!(st.cli_floor, Some(Time(now)));
+        assert!(ci.lines.iter().any(|l| l.contains("floor")), "{ci:?}");
+        save(&sys, &dir, &st).unwrap();
+        let mut st = load(&dir).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, now);
+        assert!(ci.lines.is_empty(), "{ci:?}");
+        // The leftover from before the rebuild, written back: never acts.
+        write_cli_request(&sys, &dir, &before).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, now);
+        assert!(!ci.request_taken && st.cli_request.is_none(), "{ci:?}");
+        // A new request is taken.
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000b1", "2026-12-28T10:02:00Z"),
+        )
+        .unwrap();
+        assert!(apply_cli_inputs(&dir, &mut st, false, now).request_taken);
+        assert_eq!(st.cli_request.unwrap().id, "00000000000000b1");
+    }
+
+    /// C42 + C41: a leftover that can't be removed at the rebuild is stuck
+    /// (never read again), and the fresh one behind it is never claimed.
+    #[test]
+    fn c42_rebuild_unremovable_leftover_is_stuck() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        write_cli_request(
+            &sys,
+            &dir,
+            &cli_req("00000000000000a1", "2026-12-28T09:00:00Z"),
+        )
+        .unwrap();
+        unremovable(&tmp, CLI_REQUEST_CLAIMED);
+        let l = load_or_rebuild(&dir, t("2027-12-28T10:00:00Z"));
+        let mut st = l.state;
+        let ci = apply_cli_inputs(&dir, &mut st, true, t("2027-12-28T10:00:00Z"));
+        assert_eq!(ci.stuck, vec![STUCK_CLI_STEP], "{ci:?}");
+        assert!(st.is_stuck(CLI_REQUEST_CLAIMED));
+        assert!(sd(&tmp).join(CLI_REQUEST_NAME).exists());
+        save(&sys, &dir, &st).unwrap();
+        let mut st = load(&dir).unwrap();
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(
+            !ci.request_taken && ci.stuck == vec![STUCK_CLI_STEP],
+            "{ci:?}"
+        );
+    }
+
     #[test]
     fn rebuild_discards_cli_files() {
         let (tmp, sys) = host();
@@ -2003,6 +2354,7 @@ mod tests {
         let ci = apply_cli_inputs(&dir, &mut st, l.rebuilt.is_some(), t(NOW));
         assert_eq!(ci.lines.len(), 3, "{ci:?}");
         assert!(!ci.request_taken);
+        assert!(st.request_ids.contains(&"00000000000000a1".to_owned()));
         assert!(st.hold.is_some());
         assert!(st.memory(None).pending_request.is_none());
         for n in [
@@ -2035,6 +2387,7 @@ mod tests {
             "\"hold\":",
             "\"last_cli_request\":",
             "\"cli_floor\":",
+            "\"stuck_files\":",
             "\"cursor\":",
             "\"container_id\":",
             "\"last_error_time\":",
@@ -2104,6 +2457,16 @@ mod tests {
         let mut s = full();
         s.v = 2;
         assert_eq!(s.check(), Err("v"));
+        let mut s = full();
+        s.stuck_files = vec!["state.json".to_owned()];
+        assert_eq!(s.check(), Err("stuck_files"));
+        s.stuck_files = vec![CLI_REQUEST_CLAIMED.to_owned(); 2];
+        assert_eq!(s.check(), Err("stuck_files"));
+        s.stuck_files = vec![
+            CLI_REQUEST_CLAIMED.to_owned(),
+            CLEAR_HOLD_CLAIMED.to_owned(),
+        ];
+        assert!(s.check().is_ok());
         assert!(full().check().is_ok());
     }
 

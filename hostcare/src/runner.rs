@@ -1271,6 +1271,10 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     for w in &cli_inputs.lines {
         warn(w);
     }
+    // C41: a side file that can't be removed is a failed step naming it.
+    for &step in &cli_inputs.stuck {
+        failed.step(step, "nothing of its kind is taken until it is removed");
+    }
 
     // 2. Settings.
     let (tz_name, tz, tz_ok) = match server_tz(sys) {
@@ -1469,7 +1473,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         Err(_) => Ok(()),
     };
     if let Err(e) = &cli_done {
-        warn(e);
+        failed.step(state::STUCK_CLI_STEP, e);
     }
     if rebooting && (saved.is_err() || cli_done.is_err()) {
         // Never reboot without the marker on disk, nor while a taken CLI
@@ -1483,6 +1487,12 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         settle(&mut st, &plan, false);
         // Best effort: the step `state` is failed already, or this is the
         // CLI request's file (its warning above).
+        let _ = state::save(sys, &d.state, &st);
+    }
+    if cli_done.is_err() {
+        // C41: listed, so no later run reads the file again (best effort:
+        // its id is the never-evicted last one meanwhile).
+        st.mark_stuck(state::CLI_REQUEST_CLAIMED);
         let _ = state::save(sys, &d.state, &st);
     }
     let window_next = doc

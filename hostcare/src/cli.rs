@@ -148,6 +148,10 @@ pub fn request(
     let mut said = Said::default();
     match state::load(&dir) {
         Ok(st) => {
+            if let Some(m) = stuck_refusal(&dir, &st, state::CLI_REQUEST_CLAIMED) {
+                said.err.push(m);
+                return Ok(said);
+            }
             if let Some(f) = st.cli_floor.filter(|f| now <= *f) {
                 let f = docs::format_time(f.0);
                 said.err.push(format!(
@@ -191,13 +195,29 @@ pub fn request(
     Ok(said)
 }
 
+/// C41: while the state lists `claimed` as stuck and it is still there
+/// (or can't be checked), nothing of its kind is stored: the message names
+/// the path to remove. Once it is gone the next run clears the listing, so
+/// storing is safe again.
+fn stuck_refusal(dir: &safefs::Dir, st: &state::State, claimed: &str) -> Option<String> {
+    if !st.is_stuck(claimed) || matches!(safefs::lstat(dir, claimed), Ok(None)) {
+        return None;
+    }
+    Some(format!(
+        "this would be refused: hostcare can't remove {}/{claimed}, and nothing of its kind is taken while it is there; nothing was stored; remove it by hand (sudo rm {}/{claimed}), then run the command again",
+        state::STATE_DIR,
+        state::STATE_DIR
+    ))
+}
+
 /// `hostcare clear-hold --actor …` (§21.14): reads `state.json`
 /// read-only and stores a clear-hold bound to the current hold's exact
 /// `since` (ruling C33); the next run clears that hold, and only that one,
 /// and records the actor (in `reboot.last.detail` when there is one, and
 /// always in the state and the journal, C34). Without a hold it stores
-/// nothing. `Ok` is the line to print.
-pub fn clear_hold(sys: &dyn Sys, _cfg: &Config, actor: &str) -> Result<String, CliError> {
+/// nothing. While a clear-hold file is stuck (C41) it stores nothing and
+/// says so on stderr (exit 0: §21.14 gives `clear-hold` 0, 4, 5).
+pub fn clear_hold(sys: &dyn Sys, _cfg: &Config, actor: &str) -> Result<Said, CliError> {
     check_actor(actor)?;
     let dir = state_dir(sys)?;
     let st = state::load(&dir).map_err(|e| {
@@ -205,8 +225,17 @@ pub fn clear_hold(sys: &dyn Sys, _cfg: &Config, actor: &str) -> Result<String, C
             "{e}: the hold can't be read; nothing was stored (the next run rebuilds the state)"
         ))
     })?;
+    if let Some(m) = stuck_refusal(&dir, &st, state::CLEAR_HOLD_CLAIMED) {
+        return Ok(Said {
+            out: None,
+            err: vec![m],
+        });
+    }
     let Some(hold) = st.hold else {
-        return Ok("no hold is set".to_owned());
+        return Ok(Said {
+            out: Some("no hold is set".to_owned()),
+            err: Vec::new(),
+        });
     };
     let c = ClearHold {
         v: STATE_VERSION,
@@ -216,10 +245,13 @@ pub fn clear_hold(sys: &dyn Sys, _cfg: &Config, actor: &str) -> Result<String, C
     };
     state::write_clear_hold(sys, &dir, &c)
         .map_err(|e| CliError::Failed(format!("{e}; nothing was stored")))?;
-    Ok(format!(
-        "clear-hold by {actor} stored for the hold since {}: the next run clears it",
-        docs::format_time(hold.since.0)
-    ))
+    Ok(Said {
+        out: Some(format!(
+            "clear-hold by {actor} stored for the hold since {}: the next run clears it",
+            docs::format_time(hold.since.0)
+        )),
+        err: Vec::new(),
+    })
 }
 
 /// `hostcare status`'s read (§21.14): `<out>/status.json`'s bytes and the
@@ -465,6 +497,50 @@ mod tests {
         assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
     }
 
+    /// C41: while a side file is stuck and still there, the CLI stores
+    /// nothing of its kind and names the path (exit 0); once removed it
+    /// stores again.
+    #[test]
+    fn stuck_side_files_refused_at_write_time() {
+        let (tmp, sys, cfg) = host();
+        let (dir, _) = state::create(&sys).unwrap();
+        let sd = tmp.path().join("var/lib/portcullis-hostcare");
+        let mut st = state::State::default();
+        st.hold = Some(StoredHold {
+            since: Time(parse_time("2026-12-27T02:20:00Z").unwrap()),
+            why: "unhealthy".to_owned(),
+        });
+        st.mark_stuck(state::CLI_REQUEST_CLAIMED);
+        st.mark_stuck(state::CLEAR_HOLD_CLAIMED);
+        state::save(&sys, &dir, &st).unwrap();
+        std::fs::create_dir(sd.join(state::CLI_REQUEST_CLAIMED)).unwrap();
+        std::fs::create_dir(sd.join(state::CLEAR_HOLD_CLAIMED)).unwrap();
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(said.out.is_none(), "{said:?}");
+        assert!(
+            said.err[0].contains("sudo rm /var/lib/portcullis-hostcare/cli-request.json.applying"),
+            "{:?}",
+            said.err
+        );
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
+        let said = clear_hold(&sys, &cfg, "alice").unwrap();
+        assert!(said.out.is_none(), "{said:?}");
+        assert!(
+            said.err[0].contains("clear-hold.json.applying"),
+            "{:?}",
+            said.err
+        );
+        assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_none());
+        // Removed by hand: storing is safe again (the run clears the list).
+        std::fs::remove_dir(sd.join(state::CLI_REQUEST_CLAIMED)).unwrap();
+        std::fs::remove_dir(sd.join(state::CLEAR_HOLD_CLAIMED)).unwrap();
+        assert!(request(&sys, &cfg, RequestKind::RebootNow, "cli:pc")
+            .unwrap()
+            .out
+            .is_some());
+        assert!(clear_hold(&sys, &cfg, "alice").unwrap().out.is_some());
+    }
+
     #[test]
     fn request_refuses_bad_actor() {
         let (_tmp, sys, cfg) = host();
@@ -493,7 +569,7 @@ mod tests {
             detail: "./portcullis status --json exited 1".to_owned(),
         });
         state::save(&sys, &dir, &st).unwrap();
-        let line = clear_hold(&sys, &cfg, "alice").unwrap();
+        let line = clear_hold(&sys, &cfg, "alice").unwrap().out.unwrap();
         assert!(
             line.contains("for the hold since 2026-12-27T02:20:00Z"),
             "{line}"
@@ -512,10 +588,16 @@ mod tests {
     fn clear_hold_without_hold_writes_nothing() {
         let (_tmp, sys, cfg) = host();
         let (dir, _) = state::create(&sys).unwrap();
-        assert_eq!(clear_hold(&sys, &cfg, "alice").unwrap(), "no hold is set");
+        assert_eq!(
+            clear_hold(&sys, &cfg, "alice").unwrap().out.as_deref(),
+            Some("no hold is set")
+        );
         assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_none());
         state::save(&sys, &dir, &state::State::default()).unwrap();
-        assert_eq!(clear_hold(&sys, &cfg, "alice").unwrap(), "no hold is set");
+        assert_eq!(
+            clear_hold(&sys, &cfg, "alice").unwrap().out.as_deref(),
+            Some("no hold is set")
+        );
         assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_none());
     }
 

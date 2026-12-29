@@ -286,7 +286,22 @@ applies it (C31).
   current hold, read from `state.json`. It clears only that hold, so an old
   file can't clear a newer one. A file that doesn't match does nothing and is
   removed. With no hold set, `clear-hold` writes nothing.
-- **Rebuilds.** A rebuilt (invalid) `state.json` discards every side file.
+- **Unremovable side files (C41).** If hostcare acts on or refuses a
+  claimed side file and then can't remove it, `state.json` lists it in
+  `stuck_files`. While it is listed and present:
+  - no run reads it again; each run only retries the removal;
+  - no new file of its kind is taken;
+  - the status's `run` check names the path to remove;
+  - `hostcare request` / `clear-hold` store nothing and print the path on
+    stderr (exit 0).
+
+  Once the file is gone, the next run clears the listing.
+- **Rebuilds (C42).** A rebuilt (invalid) `state.json` first claims every
+  CLI request file, records its id as refused (never acted on) and removes
+  it. Clear-hold files are removed unapplied. One that can't be removed is
+  stuck (C41). A `cli_floor` more than 5 min ahead of the run's clock (a
+  rebuild made while the clock ran ahead) is set to now, logged once. The
+  leftovers it guarded were already claimed at the rebuild.
 
 ## Test hooks
 

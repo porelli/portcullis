@@ -170,6 +170,15 @@ fn fail(code: u8, text: &str) -> u8 {
     code
 }
 
+/// `request` / `clear-hold`'s answer: stderr lines, then stdout's; exit 0
+/// (§21.14 gives them no other code for these; rulings C40, C41).
+fn said_out(said: cli::Said) -> u8 {
+    for w in &said.err {
+        fail(0, w);
+    }
+    said.out.map_or(0, |line| say(&line))
+}
+
 fn needs_root(sub: &Sub) -> bool {
     matches!(
         sub,
@@ -279,16 +288,11 @@ fn real_main(args: Vec<OsString>) -> u8 {
         Sub::Request { kind, actor } => match cli::request(&sys, &cfg, kind, &actor) {
             // Exit 0 with or without the stderr lines (§21.14 allows
             // `request` 0, 2, 4, 5 only; ruling C40).
-            Ok(said) => {
-                for w in &said.err {
-                    fail(0, w);
-                }
-                said.out.map_or(0, |line| say(&line))
-            }
+            Ok(said) => said_out(said),
             Err(e) => fail(e.exit_code(), &e.to_string()),
         },
         Sub::ClearHold { actor } => match cli::clear_hold(&sys, &cfg, &actor) {
-            Ok(line) => say(&line),
+            Ok(said) => said_out(said),
             Err(e) => fail(e.exit_code(), &e.to_string()),
         },
         Sub::Status { json } => match cli::read_status(&sys, &cfg) {
