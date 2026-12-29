@@ -143,21 +143,34 @@ pub fn request(
     ))
 }
 
-/// `hostcare clear-hold --actor …` (§21.14): stores the clear-hold; the
-/// next run clears a hold set at or before now and records the actor in
-/// `reboot.last.detail`. `Ok` is the line to print.
+/// `hostcare clear-hold --actor …` (§21.14): reads `state.json`
+/// read-only and stores a clear-hold bound to the current hold's exact
+/// `since` (ruling C33); the next run clears that hold, and only that one,
+/// and records the actor (in `reboot.last.detail` when there is one, and
+/// always in the state and the journal, C34). Without a hold it stores
+/// nothing. `Ok` is the line to print.
 pub fn clear_hold(sys: &dyn Sys, _cfg: &Config, actor: &str) -> Result<String, CliError> {
     check_actor(actor)?;
     let dir = state_dir(sys)?;
+    let st = state::load(&dir).map_err(|e| {
+        CliError::Failed(format!(
+            "{e}: the hold can't be read; nothing was stored (the next run rebuilds the state)"
+        ))
+    })?;
+    let Some(hold) = st.hold else {
+        return Ok("no hold is set".to_owned());
+    };
     let c = ClearHold {
         v: STATE_VERSION,
+        hold_since: hold.since,
         at: Time::at(sys.now()),
         actor: actor.to_owned(),
     };
     state::write_clear_hold(sys, &dir, &c)
         .map_err(|e| CliError::Failed(format!("{e}; nothing was stored")))?;
     Ok(format!(
-        "clear-hold by {actor} stored: the next run clears the hold"
+        "clear-hold by {actor} stored for the hold since {}: the next run clears it",
+        docs::format_time(hold.since.0)
     ))
 }
 
@@ -301,7 +314,8 @@ mod tests {
         let line = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
         assert!(line.starts_with("request "), "{line}");
         let mut st = state::State::default();
-        assert!(state::apply_cli_inputs(&dir, &mut st).is_empty());
+        let ci = state::apply_cli_inputs(&dir, &mut st, false);
+        assert!(ci.request_taken && ci.lines.is_empty(), "{ci:?}");
         let c = st.cli_request.clone().unwrap();
         assert_eq!(c.origin, RequestOrigin::Cli);
         assert_eq!(c.kind, RequestKind::RebootNow);
@@ -309,7 +323,10 @@ mod tests {
         assert_eq!(c.id.len(), 16);
         let m = st.memory(None);
         assert_eq!(m.pending_request.unwrap().1, RequestOrigin::Cli);
-        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_some());
+        assert!(safefs::lstat(&dir, state::CLI_REQUEST_CLAIMED)
+            .unwrap()
+            .is_some());
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
     }
 
     #[test]
@@ -339,14 +356,31 @@ mod tests {
             result: LastResult::Unhealthy,
             detail: "./portcullis status --json exited 1".to_owned(),
         });
-        clear_hold(&sys, &cfg, "alice").unwrap();
+        state::save(&sys, &dir, &st).unwrap();
+        let line = clear_hold(&sys, &cfg, "alice").unwrap();
+        assert!(
+            line.contains("for the hold since 2026-12-27T02:20:00Z"),
+            "{line}"
+        );
         assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_some());
-        state::apply_cli_inputs(&dir, &mut st);
+        state::apply_cli_inputs(&dir, &mut st, false);
         assert!(st.hold.is_none());
         assert_eq!(
             st.last.unwrap().detail,
             "hold cleared by alice at 2026-12-28T10:00:00Z; ./portcullis status --json exited 1"
         );
+    }
+
+    /// C33: no hold → "no hold is set", nothing written.
+    #[test]
+    fn clear_hold_without_hold_writes_nothing() {
+        let (_tmp, sys, cfg) = host();
+        let (dir, _) = state::create(&sys).unwrap();
+        assert_eq!(clear_hold(&sys, &cfg, "alice").unwrap(), "no hold is set");
+        assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_none());
+        state::save(&sys, &dir, &state::State::default()).unwrap();
+        assert_eq!(clear_hold(&sys, &cfg, "alice").unwrap(), "no hold is set");
+        assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_none());
     }
 
     #[test]

@@ -1198,8 +1198,9 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         warn(w);
     }
     let mut st = loaded.state;
-    for w in state::apply_cli_inputs(&d.state, &mut st) {
-        warn(&w);
+    let cli_inputs = state::apply_cli_inputs(&d.state, &mut st, loaded.rebuilt.is_some());
+    for w in &cli_inputs.lines {
+        warn(w);
     }
 
     // 2. Settings.
@@ -1365,6 +1366,14 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     if let Err(e) = &saved {
         failed.step("state", &e.to_string());
     }
+    // The claimed CLI request goes only once the state holds it (C32).
+    let cli_done = match &saved {
+        Ok(()) => state::finish_cli_inputs(&d.state, &cli_inputs),
+        Err(_) => Ok(()),
+    };
+    if let Err(e) = &cli_done {
+        warn(e);
+    }
     let mut view = View {
         distro: &distro,
         tz_name: &tz_name,
@@ -1390,8 +1399,9 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     if !rebooting {
         return Ok(failed.outcome());
     }
-    if saved.is_err() || written.is_err() {
-        // Never reboot without the marker and the status on disk.
+    if saved.is_err() || written.is_err() || cli_done.is_err() {
+        // Never reboot without the marker and the status on disk, nor
+        // while a taken CLI request's file is still there (C32).
         let _ = state::save(sys, &d.state, &before);
         return Ok(failed.outcome());
     }

@@ -217,11 +217,40 @@ fn request_and_clear_hold_store_their_files() {
     );
     assert_eq!(code(&o), 2, "{}", stderr(&o));
 
+    // No hold: "no hold is set", nothing written (ruling C33).
+    let o = h.run("0", &["clear-hold", "--actor", "alice"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "no hold is set\n");
+    assert!(!d.join("clear-hold.json").exists());
+
+    // A hold: the file names its exact `since`.
+    let st = hostcare::state::State::rebuilt("2026-12-28T08:00:00Z".parse().unwrap());
+    fs::write(d.join("state.json"), serde_json::to_vec(&st).unwrap()).unwrap();
+    fs::set_permissions(d.join("state.json"), fs::Permissions::from_mode(0o600)).unwrap();
     let o = h.run("0", &["clear-hold", "--actor", "alice"]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let c: serde_json::Value =
         serde_json::from_slice(&fs::read(d.join("clear-hold.json")).unwrap()).unwrap();
     assert_eq!(c["actor"], "alice");
+    assert_eq!(c["hold_since"], "2026-12-28T08:00:00Z");
+}
+
+/// I2: a bad `--actor` is a usage error (2) before root (4) and config (5).
+#[test]
+fn bad_actor_is_2_before_root_and_config() {
+    let h = Host::new();
+    let bad: [&[&str]; 2] = [
+        &["request", "--kind", "reboot_now", "--actor", "Not Valid"],
+        &["clear-hold", "--actor", "Not Valid"],
+    ];
+    for args in bad {
+        assert_eq!(code(&h.run("1000", args)), 2, "{args:?}");
+    }
+    fs::write(h.p("/etc/portcullis-hostcare/config.json"), "{}").unwrap();
+    for args in bad {
+        let o = h.run("0", args);
+        assert_eq!(code(&o), 2, "{args:?}: {}", stderr(&o));
+    }
 }
 
 /// The full status vector's document.

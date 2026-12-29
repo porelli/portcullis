@@ -744,6 +744,64 @@ fn cli_request_reboots_within_24h() {
     assert_eq!(st.marker.unwrap().kind, docs::ScheduledKind::Requested);
 }
 
+/// C32: a CLI request acts once; its file is gone after the run, and the
+/// same file put back (or left by a crash) never reboots again, even once
+/// its id has left the last 32.
+#[test]
+fn cli_request_file_never_replays() {
+    let h = H::new(Carrier::Primary);
+    let st = with_settings(docs::Mode::B);
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let dir = h.state_path().parent().unwrap().to_path_buf();
+    let file = std::fs::read(dir.join("cli-request.json")).unwrap();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    assert!(!dir.join("cli-request.json").exists());
+    assert!(!dir.join("cli-request.json.applying").exists());
+    // A later run, the marker settled by hand, 32 other ids, the same file
+    // left over: no second reboot.
+    let mut st = h.state();
+    st.marker = None;
+    st.last_reboot_at = None;
+    for i in 0..32_u32 {
+        st.remember_request(&format!("{i:016x}"));
+    }
+    h.put_state(&st);
+    std::fs::write(dir.join("cli-request.json.applying"), &file).unwrap();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.reboots(), 1);
+    assert!(!dir.join("cli-request.json.applying").exists());
+}
+
+/// A rebuilt state discards a stale CLI request and clear-hold: no reboot.
+#[test]
+fn rebuilt_state_discards_cli_files() {
+    let h = H::new(Carrier::Primary);
+    let mut st = with_settings(docs::Mode::B);
+    st.hold = Some(StoredHold {
+        since: Time::at(h.now()),
+        why: "unhealthy".to_owned(),
+    });
+    h.put_state(&st);
+    h.ops_empty();
+    assert_eq!(code(&h.hc(&["clear-hold", "--actor", "alice"])), 0);
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    std::fs::write(h.state_path(), b"not json").unwrap();
+    let o = h.run();
+    assert_eq!(h.reboots(), 0, "{}", err(&o));
+    assert!(err(&o).contains("discarded unapplied"), "{}", err(&o));
+    let st = h.state();
+    assert!(st.hold.is_some());
+    assert!(st.cli_request.is_none());
+    let dir = h.state_path().parent().unwrap().to_path_buf();
+    assert!(!dir.join("cli-request.json").exists());
+    assert!(!dir.join("clear-hold.json").exists());
+}
+
 #[test]
 fn status_never_exceeds_64k() {
     let h = H::new(Carrier::Primary);

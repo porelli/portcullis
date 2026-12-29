@@ -136,11 +136,14 @@ pub struct Event {
 
 /// Where the last read stopped (kept in the state, §21.8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalPos {
     /// The last entry's cursor.
+    #[serde(deserialize_with = "crate::state::required")]
     pub cursor: Option<String>,
     /// The newest entry's `__REALTIME_TIMESTAMP` (the retry's start when
     /// the cursor is refused).
+    #[serde(deserialize_with = "crate::state::required")]
     pub last_realtime_us: Option<u64>,
 }
 
@@ -167,18 +170,22 @@ pub struct Ext4Counters {
 
 /// One device's record: what the last run read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ext4Record {
     /// `errors_count`.
     pub errors_count: u64,
     /// `last_error_time`, `None` when it wasn't readable.
+    #[serde(deserialize_with = "crate::state::required")]
     pub last_error_time: Option<u64>,
 }
 
 /// The recorded counters (kept in the state, §21.8, like [`JournalPos`];
 /// Task 12 persists it): device → what the last run read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ext4Seen {
     /// Device → its record.
+    #[serde(deserialize_with = "crate::state::unique_map")]
     pub devices: BTreeMap<String, Ext4Record>,
 }
 
@@ -411,6 +418,7 @@ fn lower_hex(s: &str, len: usize) -> bool {
 
 /// One group (the state's form; [`status_kernel`] makes the status's).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Group {
     /// [`group_id`].
     pub id: String,
@@ -419,6 +427,7 @@ pub struct Group {
     /// The subject.
     pub subject: String,
     /// The container id (OOM kills only).
+    #[serde(deserialize_with = "crate::state::required")]
     pub container_id: Option<String>,
     /// How many lines.
     pub count: u64,
@@ -430,16 +439,13 @@ pub struct Group {
     pub sample: String,
     /// Segfaults only: the newest times (Unix seconds, ascending, at most
     /// [`SEGFAULT_WARNING`]) within 24 h of the newest.
-    #[serde(default)]
     pub recent: Vec<i64>,
     /// Segfaults only: the most lines seen within 24 h (capped at
     /// [`SEGFAULT_WARNING`]).
-    #[serde(default)]
     pub peak: u64,
     /// fs_readonly only: the group holds only ext4 first-reading events
     /// (ruling C25), a warning; any other line or rise makes it critical
     /// for good.
-    #[serde(default)]
     pub first_reading: bool,
 }
 

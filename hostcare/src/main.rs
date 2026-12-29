@@ -113,7 +113,14 @@ fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     if !config.is_absolute() {
         return Err("--config must be an absolute path".to_owned());
     }
-    let need_actor = |a: Option<String>| a.ok_or_else(|| "--actor is required".to_owned());
+    let need_actor = |a: Option<String>| match a {
+        None => Err("--actor is required".to_owned()),
+        Some(a) if docs::valid_actor(&a) => Ok(a),
+        Some(_) => Err(
+            "--actor must be an LLDAP username (^[a-z0-9._-]+$, at most 64 bytes) or cli:<user>"
+                .to_owned(),
+        ),
+    };
     let sub = match sub.as_str() {
         "help" => Sub::Help,
         "version" => Sub::Version,
