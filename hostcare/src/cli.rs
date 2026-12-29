@@ -214,19 +214,29 @@ pub fn request(
 }
 
 /// C41: while the state lists either name of a kind (the claimed one, or
-/// the unclaimed one a rebuild couldn't claim, C42) as stuck and it is still there
-/// (or can't be checked), nothing of its kind is stored: the message names
-/// the path to remove. Once it is gone the next run clears the listing, so
-/// storing is safe again.
+/// the unclaimed one a rebuild couldn't claim, C42) as stuck and it is
+/// still there (or can't be checked), nothing of its kind is stored: the
+/// message names the path to remove. A listed claimed name that is gone is
+/// fine (the next run clears the listing, then takes the new file). A
+/// listed plain name refuses even when it is gone: the next run removes
+/// whatever is at that name unread, so a file stored now would be lost.
 fn stuck_refusal(dir: &safefs::Dir, st: &state::State, names: [&str; 2]) -> Option<String> {
-    let name = names
+    let [claimed, plain] = names;
+    let present = |n: &str| !matches!(safefs::lstat(dir, n), Ok(None));
+    let d = state::STATE_DIR;
+    if let Some(name) = [claimed, plain]
         .into_iter()
-        .find(|n| st.is_stuck(n) && !matches!(safefs::lstat(dir, n), Ok(None)))?;
-    Some(format!(
-        "this would be refused: hostcare can't remove {}/{name}, and nothing of its kind is taken while it is there; nothing was stored; remove it by hand (sudo rm {}/{name}), then run the command again",
-        state::STATE_DIR,
-        state::STATE_DIR
-    ))
+        .find(|n| st.is_stuck(n) && present(n))
+    {
+        return Some(format!(
+            "this would be refused: hostcare can't remove {d}/{name}, and nothing of its kind is taken while it is there; nothing was stored; remove it by hand (sudo rm {d}/{name}), then run the command again"
+        ));
+    }
+    st.is_stuck(plain).then(|| {
+        format!(
+            "this would be refused: {d}/{plain} from before state.json was rebuilt is still listed, and the next run removes anything there unread; the next run clears it; nothing was stored; run the command again after the next run"
+        )
+    })
 }
 
 /// `hostcare clear-hold --actor …` (§21.14): reads `state.json`
@@ -610,6 +620,24 @@ mod tests {
                 && said.err[0].contains("(sudo rm /var/lib/portcullis-hostcare/clear-hold.json)"),
             "{said:?}"
         );
+        // Listed and gone (the admin removed it): still refused, since the
+        // next run removes anything at that name unread; nothing stored.
+        std::fs::remove_dir(sd.join(CLI_REQUEST_NAME)).unwrap();
+        std::fs::remove_dir(sd.join(CLEAR_HOLD_NAME)).unwrap();
+        let next =
+            "the next run clears it; nothing was stored; run the command again after the next run";
+        let said = request(&sys, &cfg, RequestKind::RebootNow, "cli:pc").unwrap();
+        assert!(
+            said.out.is_none() && said.err.len() == 1 && said.err[0].ends_with(next),
+            "{said:?}"
+        );
+        assert!(safefs::lstat(&dir, CLI_REQUEST_NAME).unwrap().is_none());
+        let said = clear_hold(&sys, &cfg, "alice").unwrap();
+        assert!(
+            said.out.is_none() && said.err.len() == 1 && said.err[0].ends_with(next),
+            "{said:?}"
+        );
+        assert!(safefs::lstat(&dir, CLEAR_HOLD_NAME).unwrap().is_none());
     }
 
     #[test]

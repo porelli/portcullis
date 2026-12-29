@@ -436,8 +436,11 @@ pub struct State {
     /// removal, and takes no new file of its kind; the status names it
     /// ([`STUCK_CLI_STEP`], [`STUCK_CLEAR_STEP`], [`STUCK_CLI_NAME_STEP`],
     /// [`STUCK_CLEAR_NAME_STEP`]) and the CLI stores nothing of that kind.
-    /// Once it is gone, a `cli-request.json` / `clear-hold.json` written
-    /// meanwhile (before the listing) is taken by the next run as usual.
+    /// Once a claimed name is gone, a `cli-request.json` /
+    /// `clear-hold.json` written meanwhile (before the listing) is taken by
+    /// the next run as usual. A listed plain name is removed unread by the
+    /// next run whatever is there, so the CLI refuses while it is listed,
+    /// even when it is gone.
     pub stuck_files: Vec<String>,
     /// The last clear-hold applied (ruling C33/C34): also the record when
     /// there was no `reboot.last` to note it in.
@@ -988,15 +991,15 @@ fn retry_stuck(dir: &Dir, st: &mut State, claimed: &str, out: &mut CliInputs) ->
         return false;
     }
     let gone = match safefs::lstat(dir, claimed) {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => unlink(dir, claimed),
+        Ok(None) => Ok("is gone"),
+        Ok(Some(_)) => unlink(dir, claimed).map(|()| "was removed unread"),
         Err(e) => Err(format!("{STATE_DIR}/{claimed}: {e}")),
     };
     match gone {
-        Ok(()) => {
+        Ok(how) => {
             st.stuck_files.retain(|n| n != claimed);
             out.lines.push(format!(
-                "{STATE_DIR}/{claimed} is gone (never read again): its kind is taken again"
+                "{STATE_DIR}/{claimed} {how} (never read again): its kind is taken again"
             ));
             false
         }
@@ -1068,7 +1071,8 @@ pub const CLI_FUTURE_MAX: SignedDuration = SignedDuration::from_mins(5);
 /// **After a rebuild** (`rebuilt`, C42): every CLI request file is claimed,
 /// its id recorded as refused and the file removed; clear-hold files are
 /// removed unapplied; a file that can't be claimed is removed unread; one
-/// that can't be removed is stuck. Otherwise a
+/// that can't be removed is stuck, and so is its claimed name when that
+/// can't be checked (the claim failed on its lstat). Otherwise a
 /// `cli_floor` more than [`CLI_FUTURE_MAX`] ahead of `now` is set to now
 /// (once: the saved floor is no longer ahead).
 pub fn apply_cli_inputs(dir: &Dir, st: &mut State, rebuilt: bool, now: Timestamp) -> CliInputs {
@@ -1095,10 +1099,28 @@ pub fn apply_cli_inputs(dir: &Dir, st: &mut State, rebuilt: bool, now: Timestamp
     out
 }
 
-/// A rebuild couldn't claim `name` (C42): it is removed unread instead,
-/// so no later run takes a file made before the rebuild; one that can't
-/// be removed either is listed as stuck (C41) and its step failed.
-fn unclaimed_away(dir: &Dir, st: &mut State, name: &str, out: &mut CliInputs, e: &str) {
+/// A rebuild couldn't claim `name` as `claimed` (C42): it is removed
+/// unread instead, so no later run takes a file made before the rebuild;
+/// one that can't be removed either is listed as stuck (C41) and its step
+/// failed. A `claimed` that isn't known to be absent is listed as well.
+fn unclaimed_away(
+    dir: &Dir,
+    st: &mut State,
+    [name, claimed]: [&str; 2],
+    out: &mut CliInputs,
+    e: &str,
+) {
+    // The claim may have failed on `claimed` itself (its lstat): one from
+    // before the rebuild that can't be checked is listed too, so no later
+    // run reads it (C41; a later run retries its removal).
+    if !matches!(safefs::lstat(dir, claimed), Ok(None)) {
+        stuck(
+            st,
+            claimed,
+            out,
+            format!("{STATE_DIR}/{claimed} can't be checked or claimed; never read: state.json was rebuilt"),
+        );
+    }
     match unlink(dir, name) {
         Ok(()) => out.lines.push(format!(
             "{e}: {STATE_DIR}/{name} removed unread: state.json was rebuilt"
@@ -1124,7 +1146,7 @@ fn rebuild_claim(dir: &Dir, st: &mut State, out: &mut CliInputs) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
-                unclaimed_away(dir, st, CLI_REQUEST_NAME, out, &e);
+                unclaimed_away(dir, st, [CLI_REQUEST_NAME, CLI_REQUEST_CLAIMED], out, &e);
                 break;
             }
         }
@@ -1159,7 +1181,7 @@ fn rebuild_claim(dir: &Dir, st: &mut State, out: &mut CliInputs) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
-                unclaimed_away(dir, st, CLEAR_HOLD_NAME, out, &e);
+                unclaimed_away(dir, st, [CLEAR_HOLD_NAME, CLEAR_HOLD_CLAIMED], out, &e);
                 break;
             }
         }
@@ -2208,12 +2230,17 @@ mod tests {
 
     impl Locked {
         fn new(tmp: &tempfile::TempDir) -> Option<Locked> {
+            Locked::with_mode(tmp, 0o500)
+        }
+
+        /// The same with `mode` (0600: not even an lstat in it works).
+        fn with_mode(tmp: &tempfile::TempDir, mode: u32) -> Option<Locked> {
             if rustix::process::geteuid().is_root() {
-                eprintln!("skipped as root: the 0500 state dir doesn't stop root");
+                eprintln!("skipped as root: the state dir's mode doesn't stop root");
                 return None;
             }
             let p = sd(tmp);
-            set_mode(&p, 0o500);
+            set_mode(&p, mode);
             Some(Locked(p))
         }
     }
@@ -2416,6 +2443,68 @@ mod tests {
         assert!(st.hold.is_some() && st.last_clear_hold_applied.is_none());
         assert!(!sd(&tmp).join(CLI_REQUEST_NAME).exists());
         assert!(!sd(&tmp).join(CLEAR_HOLD_NAME).exists());
+    }
+
+    /// C42: a rebuild whose claim fails on the claimed name itself (its
+    /// lstat: the dir can't be searched) lists that name too, so the
+    /// pre-rebuild `.applying` is never read; once the dir is readable
+    /// again, both names of each kind are removed unread and nothing acts.
+    #[test]
+    fn c42_rebuild_claim_failing_on_lstat_lists_the_claimed_name() {
+        let (tmp, sys) = host();
+        let (dir, _) = create(&sys).unwrap();
+        let r = cli_req("00000000000000a1", "2026-12-28T09:00:00Z");
+        write_cli_request(&sys, &dir, &r).unwrap();
+        rewrite(&tmp, CLI_REQUEST_CLAIMED, &r);
+        let c = clear("2026-12-28T10:00:00Z", "2026-12-28T09:00:00Z");
+        write_clear_hold(&sys, &dir, &c).unwrap();
+        rewrite(&tmp, CLEAR_HOLD_CLAIMED, &c);
+        let Some(lock) = Locked::with_mode(&tmp, 0o600) else {
+            return;
+        };
+        let mut st = State::rebuilt(t(NOW));
+        let ci = apply_cli_inputs(&dir, &mut st, true, t(NOW));
+        assert_eq!(
+            ci.stuck,
+            vec![
+                STUCK_CLI_STEP,
+                STUCK_CLI_NAME_STEP,
+                STUCK_CLEAR_STEP,
+                STUCK_CLEAR_NAME_STEP
+            ],
+            "{ci:?}"
+        );
+        for n in [
+            CLI_REQUEST_CLAIMED,
+            CLI_REQUEST_NAME,
+            CLEAR_HOLD_CLAIMED,
+            CLEAR_HOLD_NAME,
+        ] {
+            assert!(st.is_stuck(n), "{n}");
+        }
+        assert!(st.check().is_ok());
+        assert!(ci.refused.is_none() && st.request_ids.is_empty());
+        drop(lock);
+        let ci = apply_cli_inputs(&dir, &mut st, false, t(NOW));
+        assert!(ci.stuck.is_empty() && st.stuck_files.is_empty(), "{ci:?}");
+        assert!(!ci.request_taken && st.cli_request.is_none(), "{ci:?}");
+        assert!(st.hold.is_some() && st.last_clear_hold_applied.is_none());
+        assert_eq!(
+            ci.lines
+                .iter()
+                .filter(|l| l.contains("was removed unread (never read again)"))
+                .count(),
+            4,
+            "{ci:?}"
+        );
+        for n in [
+            CLI_REQUEST_CLAIMED,
+            CLI_REQUEST_NAME,
+            CLEAR_HOLD_CLAIMED,
+            CLEAR_HOLD_NAME,
+        ] {
+            assert!(!sd(&tmp).join(n).exists(), "{n}");
+        }
     }
 
     /// C42: a rebuild with the clock a year ahead claims the leftovers

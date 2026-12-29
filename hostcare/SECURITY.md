@@ -337,7 +337,12 @@ applies it (C31).
   it. Clear-hold files are removed unapplied. A file that can't be claimed
   is removed unread under its own name; one that can't be removed is stuck
   (C41), listed under that name (`cli-request.json` / `clear-hold.json`
-  then), so no later run takes a file made before the rebuild. A `cli_floor`
+  then), so no later run takes a file made before the rebuild. When the
+  claim failed on the `.applying` name itself (it can't even be checked),
+  that name is listed as well. The next run removes whatever is at a listed
+  plain name unread, so while one is listed `hostcare request` /
+  `clear-hold` store nothing, even when the file is already gone: they say
+  the next run clears it and to run the command again after it. A `cli_floor`
   more than 5 min ahead of the run's clock (a rebuild made while the clock
   ran ahead) is set to now, logged once. The leftovers it guarded were
   already claimed at the rebuild. `hostcare request` foresees that reset:
