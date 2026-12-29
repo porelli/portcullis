@@ -16,11 +16,12 @@ It runs as root because only root can do the job:
 - read the kernel journal;
 - reboot.
 
-It also reads and writes its own root-only files:
+It reads its config, `/etc/portcullis-hostcare/config.json` (`0:0 0644`,
+written by the carrier's installer; hostcare only reads it). It also reads
+and writes its own root-only files:
 
 | File | Mode |
 |---|---|
-| `/etc/portcullis-hostcare/config.json` | read only |
 | `/var/lib/portcullis-hostcare/` | `0700` |
 | `state.json`, `prior.json`, the CLI side files in that dir | `0600` |
 | `/run/portcullis-hostcare.lock` | `0600` |
@@ -47,7 +48,9 @@ Those calls are:
   CLI lock;
 - `./portcullis status --json`, or `./portcullis worker status --json`;
 - `docker` / `podman` `ps -q --no-trunc`, `inspect --format …` and
-  `start <id>`.
+  `start <id>`. The engine is the bare name `docker` or `podman` (from
+  `config.runtime`), which `env` resolves as the operator through the fixed
+  `PATH` above, the same command the operator's own CLI runs.
 
 Only ids that are 64 lowercase hex reach argv. The output goes to the
 journal, never into the status. Of the root binary, only the copy at
@@ -58,7 +61,9 @@ checkout is never run as root.
 
 Every external command goes through `exec.rs` `Cmd`. Each one:
 
-- runs by absolute path (a relative `prog` is refused before spawning);
+- runs by absolute path (a relative `prog` is refused before spawning). The
+  operator's engine is the one bare name, run as the operator by
+  `/usr/bin/env` (above), never as root;
 - gets an emptied environment plus `PATH=/usr/sbin:/usr/bin:/sbin:/bin`,
   `LC_ALL=C`, `LANG=C`. The only extra variable is
   `DEBIAN_FRONTEND=noninteractive` for apt. An `env_extra` may not override
@@ -78,9 +83,16 @@ being drained.
 
 No command line is ever built from a string that an input file supplied.
 Arguments come from constants, enums, and the config's operator, checkout,
-home and runtime dir. Package and kernel names come from the host's own
-package database (`dpkg-query` / `rpm`), are checked against fixed name
-lists, and never come from `<in>`.
+home and runtime dir. Package names never come from `<in>`:
+
+- the tooling and runtime packages are fixed lists (C3, C11);
+- kernel packages are built from fixed shapes (`linux-image-<v>`,
+  `linux-image-unsigned-<v>`, `linux-image-<v>-unsigned`,
+  `linux-modules[-extra]-<v>`; dnf's `kernel-core-<v>`, `kernel-modules-<v>`, …)
+  around a release that the host's own package database printed
+  (`dpkg-query` / `rpm`) and that passes `adapter::is_version`. Names are
+  checked with `is_package_name`, and a database row that wasn't asked for
+  is refused.
 
 The full list, from `Cmd::new` in `src/` (tests and `fakesys.rs` aside):
 
@@ -88,11 +100,11 @@ The full list, from `Cmd::new` in `src/` (tests and `fakesys.rs` aside):
 |---|---|---|---|
 | `/usr/bin/apt-get` | `-s -o Debug::NoLocking=1 dist-upgrade` / `purge <names>` (dry runs); `install -y -q --no-remove [--no-install-recommends] -o Dpkg::Options::=--force-confold -o …confdef -o <lock wait> <names>`; `purge -y -q -o <lock wait> <names>`; `-q -o <lock wait> clean` | 600 s query, 1800 s install / purge | 4 MiB lists |
 | `/usr/bin/apt-config` | `dump` | 600 s | 4 MiB |
-| `/usr/bin/dpkg-query` | `-W -f=<fmt> <tooling names>` / `linux-image-*` / `<kernel module packages>` | 600 s | 4 MiB |
+| `/usr/bin/dpkg-query` | `-W -f=<fmt> <tooling names>` (64 KiB); `-W -f=<fmt> linux-image-*` / `<kernel module packages>` (4 MiB) | 600 s | as given |
 | `/usr/sbin/needrestart` | `-b -r l` (list only) | 300 s | 64 KiB |
-| `/usr/bin/dnf5`, `/usr/bin/dnf` (dnf4) | `-q check-update`; `-q advisory\|updateinfo list --updates --security`; `needs-restarting -r`; `-y -q install\|upgrade <names>`; `-y -q --setopt=clean_requirements_on_remove=False remove <names>`; `-q clean packages` | 600 s / 1800 s | 4 MiB lists |
+| `/usr/bin/dnf5`, `/usr/bin/dnf` (dnf4) | `-q check-update`; `-q advisory\|updateinfo list --updates --security`; `needs-restarting -r` (300 s, 64 KiB); `-y -q install\|upgrade <names>` (never `--allowerasing`); `-y -q --setopt=clean_requirements_on_remove=False remove <names>`; `-q clean packages` | 600 s query, 1800 s install / upgrade / remove | 4 MiB lists |
 | `/usr/bin/rpm` | `-q <name>`; `-q kernel-core --qf …`; `-q --qf … <names>`; `-e --test <names>` (dry run before any removal) | 600 s | 4 MiB |
-| `/usr/bin/systemctl` | `show --timestamp=utc -p Result -p ExecMainExitTimestamp <svc>` (60 s); `--failed --plain --no-legend` (30 s); `is-enabled\|is-active\|enable\|disable\|start\|stop <unit>`, unit names from the adapter's constants only (120 s); `reboot` (60 s) | as given | 64 KiB |
+| `/usr/bin/systemctl` | `show --timestamp=utc -p Result -p ExecMainExitTimestamp <svc>` (60 s); `--failed --plain --no-legend` (30 s); `is-enabled\|is-active\|enable\|disable\|mask\|unmask\|start\|stop <unit>` and `enable --now <unit>` (enable step 6), unit names from the adapter's constants only, recorded in `prior.json` and restored to them (120 s); `reboot` (60 s) | as given | 64 KiB |
 | `/usr/bin/timedatectl` | `show -p NTPSynchronized` | 10 s | 64 KiB |
 | `/usr/bin/chronyc` | `-n tracking` | 10 s | 64 KiB |
 | `/usr/bin/journalctl` | `_TRANSPORT=kernel --priority=info --output=json --output-fields=MESSAGE,PRIORITY,SYSLOG_FACILITY,_KERNEL_SUBSYSTEM,_KERNEL_DEVICE --no-pager --quiet` + one of `--after-cursor=<c>` / `--since=@<s>` / `--since=-24h` | 30 s | 4 MiB, stop-at-cap |
@@ -105,8 +117,14 @@ no cursor (C17).
 Package changes are bounded:
 
 - Every removal is first dry-run (`apt-get -s purge`, `rpm -e --test`). It is
-  refused if anything beyond the named packages would go.
-- Installs never remove anything (`--no-remove`).
+  refused if anything beyond the named packages would go. On dnf, removals go
+  only through `remove_exact`: `rpm -e --test` first, then `dnf remove` with
+  `clean_requirements_on_remove=False`, so unused dependencies stay.
+- apt installs never remove anything (`--no-remove`). dnf never runs with
+  `--allowerasing`, so it can't erase a package to resolve a conflict, but a
+  `dnf upgrade` / `install` still replaces the packages the new ones
+  obsolete. That is the distro's own upgrade path, the same one
+  dnf-automatic takes.
 - The runtime packages are exactly the 12 names of contract §21.12 (C3).
 - Kernels are removed only within the running flavour (C15). A version
   comparison error removes nothing (C16).
@@ -151,11 +169,22 @@ admin clears the hold.
 
 ## Never a daemon, never the network
 
-One run, then exit. No socket of any kind is opened: `std::net`, Unix
-sockets and HTTP crates are never used, and rustix is built without its
-`net` feature. `tests/no_network.rs` greps `src/` and `Cargo.toml` and fails
-on any hit. The release build reads no environment at all; config comes
-from argv and the fixed config path.
+One run, then exit. hostcare's own process opens no socket of any kind:
+`std::net`, Unix sockets and HTTP crates are never used, and rustix is built
+without its `net` feature. `tests/no_network.rs` fails on any of them in
+`src/`, `Cargo.toml` or `Cargo.lock` (transitive dependencies included).
+
+The commands it runs are another matter. The package managers reach the
+host's configured repositories: `dnf check-update` and the security list
+(metadata) on every run, and `apt-get install` / `dnf install|upgrade`
+(packages). `apt-get -s dist-upgrade` reads only apt's local lists; their
+refresh is the distro updater's own timer, not hostcare. That traffic goes
+to the repositories the admin configured, with the package manager's own
+signature checks. hostcare adds no source and no URL, and nothing from
+`<in>` reaches those command lines.
+
+The release build reads no environment at all; config comes from argv and
+the fixed config path.
 
 ## Filesystem safety
 
@@ -244,7 +273,8 @@ Defences, in the order they apply:
    Any other shape gives `container_id: null`, and the event is still
    counted.
 8. **Samples.** A sample is redacted: hex runs of 8 or more become `…`, and
-   non-printables are dropped. It is cut to 200 characters. Subjects are
+   every character outside printable ASCII becomes `?`
+   (`docs::redact_sample`). It is cut to 200 characters. Subjects are
    ≤ 64 printable ASCII (C18).
 
 Residual risks, known and accepted:
