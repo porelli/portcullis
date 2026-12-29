@@ -135,12 +135,28 @@ Package changes are bounded:
   - `running-ops.json` is read again right before. If an op runs, or the
     file is stale, unreadable or missing, nothing is started: a Hub op may
     have stopped them on purpose.
-  - Containers that weren't started wait in the state's `restart_pending`.
-    This list is bounded to 512 and checked like the marker's. The step
-    `containers` fails.
+  - Containers that weren't started wait in the state's `restart_pending`,
+    each with its install's end time (rounded up to the second). The list
+    is bounded to 512 and checked like the marker's. The step `containers`
+    fails. If a merge goes over 512, the extra entries are never started
+    and the step fails with "N containers over the 512 bound are not
+    started" (ruling C50). The same applies when pending containers are
+    merged into a reboot's marker.
   - Each later run with no op running starts the listed ones that are down,
-    then clears the list. A failed start, or a container that can't be
-    found, stays listed and fails the step again.
+    then clears the list. It does this only while holding the operator's
+    CLI lock (ruling C50; §21.5 counts the lock as running). A busy or
+    failed take starts nothing; the list stays and the step fails ("the CLI
+    lock is held"). The restart inside the acting steps already holds the
+    lock taken for the reboot plan.
+  - A down container is started only if its `State.FinishedAt` (asked as
+    the operator, `inspect --format '{{.State.FinishedAt}}'`, Docker's
+    RFC 3339 or Podman's Go form) is at or before its install's end. One
+    that stopped later was stopped by someone else: it is left stopped
+    and dropped from the list, with a journal line. A stop time that
+    can't be read or parsed, or the zero time, starts nothing; the entry
+    stays and the step fails.
+  - A failed start, or a container that can't be found, stays listed and
+    fails the step again.
   - A reboot clears the list and adds its containers to the marker, so
     post-boot starts them.
   - A rebuilt state has no list, so nothing is started: fail closed.

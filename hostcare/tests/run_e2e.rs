@@ -28,7 +28,7 @@ use std::process::{Command, Output, Stdio};
 
 use hostcare::docs::{self, Status};
 use hostcare::kernel::{group_id, Group};
-use hostcare::state::{self, Container, Marker, State, StoredHold, StoredLast, Time};
+use hostcare::state::{self, Container, Marker, PendingStart, State, StoredHold, StoredLast, Time};
 
 /// A Sunday, 03:30 UTC: inside the window sun 03:00 + 120 min.
 const T0: &str = "2027-01-03T03:30:00Z";
@@ -117,6 +117,11 @@ case "$prog" in
       inspect)
         fmt="$3"; shift 3
         case "$fmt" in
+          *FinishedAt*)
+            line=$(grep "^$1 " "$CTL/containers") || exit 1
+            f=$(echo "$line" | cut -d' ' -f5)
+            [ -n "$f" ] || exit 1
+            echo "$f" ;;
           *RestartPolicy*)
             for id in "$@"; do grep "^$id " "$CTL/containers" | cut -d' ' -f1-3; done ;;
           *State*)
@@ -130,7 +135,7 @@ case "$prog" in
       start)
         echo "$2" >> "$CTL/started"
         if [ -f "$CTL/start_exit" ]; then exit "$(cat "$CTL/start_exit")"; fi
-        sed -i "s/^$2 \(.*\) exited$/$2 \1 running/" "$CTL/containers"
+        sed -i "s/^$2 \(.*\) exited\( [^ ]*\)\{0,1\}$/$2 \1 running/" "$CTL/containers"
         exit 0 ;;
     esac
     exit 98 ;;
@@ -2077,7 +2082,7 @@ fn install_stops_hub(h: &H, extra: &str) -> String {
     h.set_ctl(
         "install_hook",
         &format!(
-            "sed -i 's/ running$/ exited/' '{}'\n{extra}",
+            "sed -i 's/ running$/ exited {T0}/' '{}'\n{extra}",
             h.ctl_file("containers").display()
         ),
     );
@@ -2243,18 +2248,18 @@ fn restart_pending_missing_stays_pending() {
     let h = H::new(Carrier::Primary);
     let a = cid('a');
     let mut st = with_settings(docs::Mode::B);
-    st.restart_pending = vec![Container {
-        id: a.clone(),
-        name: "hub".to_owned(),
-    }];
+    st.restart_pending = vec![pending_start(&h, &a)];
     h.put_state(&st);
     h.ops_empty();
     let o = h.run();
     assert_eq!(code(&o), 1, "{}", err(&o));
     containers_step_failed(&h);
     assert_eq!(pending_ids(&h), vec![a.clone()]);
-    // It exists again (stopped): started, the slot cleared.
-    h.set_ctl("containers", &format!("{a} /hub unless-stopped exited\n"));
+    // It exists again (stopped by the install): started, the slot cleared.
+    h.set_ctl(
+        "containers",
+        &format!("{a} /hub unless-stopped exited {T0}\n"),
+    );
     h.ops_empty();
     let o = h.run();
     assert_eq!(code(&o), 0, "{}", err(&o));
@@ -2262,17 +2267,26 @@ fn restart_pending_missing_stays_pending() {
     assert!(h.state().restart_pending.is_empty());
 }
 
+/// A pending entry for `id` whose install ended now.
+fn pending_start(h: &H, id: &str) -> PendingStart {
+    PendingStart {
+        id: id.to_owned(),
+        name: "hub".to_owned(),
+        install_end: Time::at(h.now()),
+    }
+}
+
 /// C48: a stale ops file starts nothing either.
 #[test]
 fn restart_pending_waits_for_a_fresh_ops_file() {
     let h = H::new(Carrier::Primary);
     let a = cid('a');
-    h.set_ctl("containers", &format!("{a} /hub unless-stopped exited\n"));
+    h.set_ctl(
+        "containers",
+        &format!("{a} /hub unless-stopped exited {T0}\n"),
+    );
     let mut st = with_settings(docs::Mode::B);
-    st.restart_pending = vec![Container {
-        id: a.clone(),
-        name: "hub".to_owned(),
-    }];
+    st.restart_pending = vec![pending_start(&h, &a)];
     h.put_state(&st);
     // No running-ops.json at all.
     let o = h.run();
@@ -2288,13 +2302,13 @@ fn restart_pending_waits_for_a_fresh_ops_file() {
 fn reboot_moves_restart_pending_into_the_marker() {
     let h = due_primary();
     let b = cid('b');
-    h.set_ctl("containers", &format!("{b} /hub unless-stopped exited\n"));
+    h.set_ctl(
+        "containers",
+        &format!("{b} /hub unless-stopped exited {T0}\n"),
+    );
     h.set_ctl("start_exit", "1");
     let mut st = due_c();
-    st.restart_pending = vec![Container {
-        id: b.clone(),
-        name: "hub".to_owned(),
-    }];
+    st.restart_pending = vec![pending_start(&h, &b)];
     h.put_state(&st);
     let o = h.run();
     // The start failed (a step), the reboot still goes ahead.
@@ -2304,6 +2318,112 @@ fn reboot_moves_restart_pending_into_the_marker() {
     assert!(st.restart_pending.is_empty());
     let m = st.marker.unwrap();
     assert!(m.containers.iter().any(|c| c.id == b), "{:?}", m.containers);
+}
+
+/// C50 (N4): a later run starts nothing while someone holds the CLI lock
+/// (a `./portcullis down`, `update` or `backup`): the container stays
+/// pending, the step `containers` fails; once the lock is free it starts.
+#[test]
+fn restart_pending_waits_for_the_cli_lock() {
+    let h = H::new(Carrier::Primary);
+    let a = cid('a');
+    h.set_ctl(
+        "containers",
+        &format!("{a} /hub unless-stopped exited {T0}\n"),
+    );
+    let mut st = with_settings(docs::Mode::B);
+    st.restart_pending = vec![pending_start(&h, &a)];
+    h.put_state(&st);
+    h.ops_empty();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(h.p("/srv/portcullis/.portcullis.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(err(&o).contains("the CLI lock is held"), "{}", err(&o));
+    containers_step_failed(&h);
+    assert!(h.read_ctl("started").is_empty());
+    assert_eq!(pending_ids(&h), vec![a.clone()]);
+    drop(lock);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.read_ctl("started").trim(), a);
+    assert!(h.state().restart_pending.is_empty());
+}
+
+/// C50: a container stopped after the install (an admin's stop) is never
+/// started: dropped from the slot, no failed step. One whose stop time
+/// can't be read isn't started either: it stays pending, the step fails.
+#[test]
+fn restart_pending_never_starts_a_later_stop() {
+    let h = H::new(Carrier::Primary);
+    let (a, b) = (cid('a'), cid('b'));
+    let later = fmt(h
+        .now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap());
+    h.set_ctl(
+        "containers",
+        &format!("{a} /hub unless-stopped exited {later}\n{b} /web unless-stopped exited\n"),
+    );
+    let mut st = with_settings(docs::Mode::B);
+    st.restart_pending = vec![pending_start(&h, &a), pending_start(&h, &b)];
+    h.put_state(&st);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(
+        err(&o).contains("stopped after the runtime install"),
+        "{}",
+        err(&o)
+    );
+    containers_step_failed(&h);
+    assert!(h.read_ctl("started").is_empty());
+    assert_eq!(pending_ids(&h), vec![b.clone()]);
+    // b's stop time readable now, before the install's end: started.
+    h.set_ctl(
+        "containers",
+        &format!("{a} /hub unless-stopped exited {later}\n{b} /web unless-stopped exited {T0}\n"),
+    );
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.read_ctl("started").trim(), b);
+    assert!(h.state().restart_pending.is_empty());
+    assert!(h
+        .read_ctl("containers")
+        .contains(&format!("{a} /hub unless-stopped exited")));
+}
+
+/// C50: merging step 6's list into a full slot drops what's over the 512
+/// bound, and says so: the step `containers` fails naming the count.
+#[test]
+fn restart_pending_over_the_bound_fails_a_step() {
+    let h = due_primary();
+    let hook = op_starts_hook(&h);
+    let a = install_stops_hub(&h, &hook);
+    let mut st = due_c();
+    st.restart_pending = (1..=512)
+        .map(|i| pending_start(&h, &format!("{i:064x}")))
+        .collect();
+    h.put_state(&st);
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(
+        err(&o).contains("1 containers over the 512 bound are not started"),
+        "{}",
+        err(&o)
+    );
+    containers_step_failed(&h);
+    let ids = pending_ids(&h);
+    assert_eq!(ids.len(), 512);
+    assert!(!ids.contains(&a));
 }
 
 /// C48 (N3): a managed drop-in with special mode bits is refused before

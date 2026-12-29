@@ -257,6 +257,32 @@ pub struct Container {
     pub name: String,
 }
 
+/// A recorded container still to be started after a runtime install
+/// (rulings C48, C50: [`State::restart_pending`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingStart {
+    /// The full id (64 lowercase hex).
+    pub id: String,
+    /// The name, without a leading `/`.
+    pub name: String,
+    /// When the install that may have stopped it ended (rounded up to the
+    /// second): a container that stopped later was stopped by someone
+    /// else and is never started (C50).
+    pub install_end: Time,
+}
+
+impl PendingStart {
+    /// The container part.
+    #[must_use]
+    pub fn container(&self) -> Container {
+        Container {
+            id: self.id.clone(),
+            name: self.name.clone(),
+        }
+    }
+}
+
 /// The reboot marker (§21.8, §21.12 step 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -456,11 +482,12 @@ pub struct State {
     pub drop_ins_updates: Option<Updates>,
     /// Ruling C48: step 6's recorded containers still to be started after
     /// a runtime install that no reboot followed (an op was running, the
-    /// ops file was stale, or a start failed). Each later run with no op
-    /// running starts the ones that are down, then clears it; a reboot
-    /// clears it (post-boot starts the marker's). At most
-    /// [`CONTAINERS_MAX`], checked like the marker's.
-    pub restart_pending: Vec<Container>,
+    /// ops file was stale, the CLI lock was held, or a start failed). Each
+    /// later run with no op running, under the CLI lock (C50), starts the
+    /// ones that are down and stopped no later than their install, then
+    /// clears it; a reboot clears it (post-boot starts the marker's). At
+    /// most [`CONTAINERS_MAX`], checked like the marker's.
+    pub restart_pending: Vec<PendingStart>,
 }
 
 /// The last CLI request taken ([`State::last_cli_request`]).
@@ -520,13 +547,13 @@ impl Default for State {
 
 /// A recorded container list as the marker holds it: at most
 /// [`CONTAINERS_MAX`], full ids, printable names.
-fn containers_ok(list: &[Container]) -> bool {
+fn containers_ok<'a>(list: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> bool {
     list.len() <= CONTAINERS_MAX
-        && list.iter().all(|c| {
-            lower_hex(&c.id, 64)
-                && !c.name.is_empty()
-                && c.name.len() <= CONTAINER_NAME_MAX
-                && c.name.bytes().all(|b| b.is_ascii_graphic())
+        && list.into_iter().all(|(id, name)| {
+            lower_hex(id, 64)
+                && !name.is_empty()
+                && name.len() <= CONTAINER_NAME_MAX
+                && name.bytes().all(|b| b.is_ascii_graphic())
         })
 }
 
@@ -612,11 +639,19 @@ impl State {
             return Err("stuck_files");
         }
         if let Some(m) = &self.marker {
-            if !lower_hex(&m.boot_id_before, 32) || !containers_ok(&m.containers) {
+            let list = m
+                .containers
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()));
+            if !lower_hex(&m.boot_id_before, 32) || !containers_ok(list) {
                 return Err("marker");
             }
         }
-        if !containers_ok(&self.restart_pending) {
+        let pending = self
+            .restart_pending
+            .iter()
+            .map(|c| (c.id.as_str(), c.name.as_str()));
+        if !containers_ok(pending) {
             return Err("restart_pending");
         }
         if self.hold.as_ref().is_some_and(|h| !text_ok(&h.why)) {
@@ -1515,9 +1550,10 @@ mod tests {
                 at: Time(t("2026-12-21T00:00:00Z")),
             }),
             drop_ins_updates: Some(Updates::Security),
-            restart_pending: vec![Container {
+            restart_pending: vec![PendingStart {
                 id: "5a3d9f2b0c8e7d6f4a2b1c3d5e7f9a0b2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f".to_owned(),
                 name: "portcullis-traefik-1".to_owned(),
+                install_end: Time(t("2026-12-27T01:55:00Z")),
             }],
         }
     }
@@ -2742,9 +2778,10 @@ mod tests {
         // C48: restart_pending is bounded and checked like the marker's.
         let mut s = full();
         s.restart_pending = (0..513)
-            .map(|i| Container {
+            .map(|i| PendingStart {
                 id: format!("{i:064x}"),
                 name: format!("c{i}"),
+                install_end: Time(t("2026-12-27T01:55:00Z")),
             })
             .collect();
         assert_eq!(s.check(), Err("restart_pending"));

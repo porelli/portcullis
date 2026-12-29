@@ -432,6 +432,46 @@ pub fn container_state(sys: &dyn Sys, cfg: &Config, id: &str) -> CState {
     }
 }
 
+/// `inspect --format '{{.State.FinishedAt}}'`'s line (ruling C50): Docker
+/// prints RFC 3339 (`2027-01-03T03:30:00.123456789Z`), Podman Go's time
+/// format (`2027-01-03 03:30:00.123456789 +0000 UTC`). `None`: anything
+/// else, or the zero time (never stopped): never a reason to start.
+#[must_use]
+pub fn parse_finished_at(stdout: &[u8]) -> Option<jiff::Timestamp> {
+    let text = std::str::from_utf8(stdout).ok()?.trim_end_matches('\n');
+    if text.contains('\n') {
+        return None;
+    }
+    let mut it = text.split(' ');
+    let t = match (it.next(), it.next(), it.next(), it.next(), it.next()) {
+        (Some(one), None, None, None, None) => one.parse::<jiff::Timestamp>().ok()?,
+        (Some(date), Some(time), Some(off), Some(_zone), None) => {
+            let (sign, hh, mm) = (off.get(..1)?, off.get(1..3)?, off.get(3..5)?);
+            if off.len() != 5 || !matches!(sign, "+" | "-") {
+                return None;
+            }
+            format!("{date}T{time}{sign}{hh}:{mm}")
+                .parse::<jiff::Timestamp>()
+                .ok()?
+        }
+        _ => return None,
+    };
+    (t.as_second() > 0).then_some(t)
+}
+
+/// When one recorded container last stopped, asked as the operator
+/// ([`parse_finished_at`]; `None` when the inspect fails).
+pub fn container_finished_at(sys: &dyn Sys, cfg: &Config, id: &str) -> Option<jiff::Timestamp> {
+    if !is_container_id(id) {
+        return None;
+    }
+    let cmd = engine_cmd(cfg, &["inspect", "--format", "{{.State.FinishedAt}}", id]).ok()?;
+    match sys.run(&cmd) {
+        Ok(out) if out.success() && !out.truncated => parse_finished_at(&out.stdout),
+        _ => None,
+    }
+}
+
 /// Starts one recorded container as the operator (`<engine> start <id>`).
 pub fn start_container(sys: &dyn Sys, cfg: &Config, id: &str) -> Result<(), String> {
     if !is_container_id(id) {
@@ -449,6 +489,37 @@ mod tests {
 
     fn id(c: char) -> String {
         std::iter::repeat_n(c, 64).collect()
+    }
+
+    /// C50: Docker's and Podman's FinishedAt; anything else, or the zero
+    /// time, is unknown.
+    #[test]
+    fn finished_at_both_engines() {
+        let want: jiff::Timestamp = "2027-01-03T03:30:00.123456789Z".parse().unwrap();
+        assert_eq!(
+            parse_finished_at(b"2027-01-03T03:30:00.123456789Z\n"),
+            Some(want)
+        );
+        assert_eq!(
+            parse_finished_at(b"2027-01-03 03:30:00.123456789 +0000 UTC\n"),
+            Some(want)
+        );
+        assert_eq!(
+            parse_finished_at(b"2027-01-03 04:30:00.123456789 +0100 CET\n"),
+            Some(want)
+        );
+        for bad in [
+            &b""[..],
+            b"0001-01-01T00:00:00Z\n",
+            b"0001-01-01 00:00:00 +0000 UTC\n",
+            b"yesterday\n",
+            b"2027-01-03 03:30:00 +00 UTC\n",
+            b"2027-01-03 03:30:00 x0000 UTC\n",
+            b"2027-01-03T03:30:00Z\n2027-01-03T03:30:00Z\n",
+            b"\xff\n",
+        ] {
+            assert_eq!(parse_finished_at(bad), None, "{bad:?}");
+        }
     }
 
     /// A lock file whose chown fails (the operator isn't us, and we aren't

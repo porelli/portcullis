@@ -44,8 +44,8 @@ use crate::operator::{self, CState, CliLock, CliLockError};
 use crate::run::{rewrite_drop_ins, settings_doc, Health, RunError};
 use crate::safefs::{self, Dir, FsError, InputError, Kind};
 use crate::state::{
-    self, cap_text, Container, Marker, RequestRecord, State, StoredFix, StoredHold, StoredLast,
-    Time,
+    self, cap_text, Container, Marker, PendingStart, RequestRecord, State, StoredFix, StoredHold,
+    StoredLast, Time,
 };
 use crate::sys::{FsEvent, Sys};
 use crate::window::{first_starting_after, next_window};
@@ -723,7 +723,7 @@ struct Acted {
     reboot: Option<Vec<Container>>,
     /// Ruling C45: the recorded containers that didn't start again after
     /// a runtime install with no reboot (a failed step `containers`).
-    restart_failed: Option<String>,
+    restart_failed: Vec<String>,
     /// The CLI lock, held until the reboot.
     _lock: Option<CliLock>,
 }
@@ -753,7 +753,7 @@ fn act(
     let needs_lock = cfg.lock_file.is_some();
     let mut lock: Option<CliLock> = None;
     let mut backup_at: Option<Timestamp> = None;
-    let mut restart: Option<String> = None;
+    let mut restart: Vec<String> = Vec::new();
     let refresh = |facts: &mut Facts, backup_at: Option<Timestamp>, st: &State| {
         let now = sys.now();
         let (ops, busy) = read_ops(cfg, input, now);
@@ -829,8 +829,11 @@ fn act(
                     }
                 };
                 // 7.
+                let mut end = install_end(sys.now());
                 if install {
-                    if let Err(e) = a.install_runtime(sys, held) {
+                    let installed = a.install_runtime(sys, held);
+                    end = install_end(sys.now());
+                    if let Err(e) = installed {
                         warn(&format!("installing the runtime packages: {e}"));
                         plan = d.postpone(
                             &scheduled,
@@ -840,8 +843,9 @@ fn act(
                         );
                         // C45 (a failed install may have restarted the
                         // engine too): no reboot follows. C48: only with
-                        // no op running, else pending.
-                        restart = restart_recorded(sys, cfg, input, st, containers);
+                        // no op running, else pending. The CLI lock is
+                        // held (taken for the reboot plan).
+                        restart = restart_recorded(sys, cfg, input, st, containers, end);
                         break;
                     }
                 }
@@ -853,7 +857,7 @@ fn act(
                     return Acted {
                         plan: again,
                         reboot: Some(containers),
-                        restart_failed: None,
+                        restart_failed: Vec::new(),
                         _lock: lock,
                     };
                 }
@@ -862,7 +866,7 @@ fn act(
                 // to bring them back: §21.13's start path, but (C48) only
                 // with no op running (re-read just before), else pending.
                 if install {
-                    restart = restart_recorded(sys, cfg, input, st, containers);
+                    restart = restart_recorded(sys, cfg, input, st, containers, end);
                 }
                 plan = again;
                 break;
@@ -889,60 +893,104 @@ fn act(
 /// wait for no op running.
 const RESTART_WAITS: &str = "the containers stopped by the runtime install wait to be started: an operation is running or the operations file isn't fresh";
 
-/// Rulings C45 + C48: starts `list` (step 6's recorded containers, or
-/// [`State::restart_pending`]) after a runtime install that no reboot
-/// followed. `running-ops.json` is read again right before: anything
-/// running, or the file stale or unreadable, starts nothing and keeps the
-/// whole list pending. Otherwise the ones that are down are started; the
-/// ones whose start failed or that are missing stay pending. `Some` is the
-/// failed step `containers`' text.
+/// Ruling C50: the same while the CLI lock can't be taken.
+const RESTART_LOCKED: &str =
+    "the containers stopped by the runtime install wait to be started: the CLI lock is held";
+
+/// The install's end, rounded up to the second (the state keeps whole
+/// seconds): a container stopped by the install stopped at or before it.
+fn install_end(now: Timestamp) -> Time {
+    Time::at(now.checked_add(SignedDuration::from_secs(1)).unwrap_or(now))
+}
+
+/// Ruling C50: cuts `list` to [`state::CONTAINERS_MAX`]; the text of the
+/// failed step `containers` when anything was cut (never started).
+fn over_bound<T>(list: &mut Vec<T>) -> Option<String> {
+    let over = list.len().saturating_sub(state::CONTAINERS_MAX);
+    list.truncate(state::CONTAINERS_MAX);
+    (over > 0).then(|| {
+        format!(
+            "{over} containers over the {} bound are not started",
+            state::CONTAINERS_MAX
+        )
+    })
+}
+
+/// Rulings C45, C48, C50: starts `list` (step 6's recorded containers,
+/// stopped by the install that ended at `end`) and
+/// [`State::restart_pending`] after a runtime install that no reboot
+/// followed. The caller holds the CLI lock. `running-ops.json` is read
+/// again right before: anything running, or the file stale or unreadable,
+/// starts nothing and keeps the whole list pending. Otherwise
+/// [`start_recorded`]. The texts are the failed step `containers`' (none:
+/// all done).
 fn restart_recorded(
     sys: &dyn Sys,
     cfg: &Config,
     input: &Dir,
     st: &mut State,
     list: Vec<Container>,
-) -> Option<String> {
+    end: Time,
+) -> Vec<String> {
+    let mut errs = Vec::new();
     let (ops, busy) = read_ops(cfg, input, sys.now());
     let mut pending = std::mem::take(&mut st.restart_pending);
     for c in list {
-        if !pending.iter().any(|p| p.id == c.id) {
-            pending.push(c);
+        match pending.iter_mut().find(|p| p.id == c.id) {
+            // Stopped again by this later install: its end counts.
+            Some(p) => p.install_end = p.install_end.max(end),
+            None => pending.push(PendingStart {
+                id: c.id,
+                name: c.name,
+                install_end: end,
+            }),
         }
     }
-    pending.truncate(state::CONTAINERS_MAX);
+    errs.extend(over_bound(&mut pending));
     if ops != OpsState::None || busy {
         st.restart_pending = pending;
-        return Some(RESTART_WAITS.to_owned());
+        errs.push(RESTART_WAITS.to_owned());
+        return errs;
     }
-    match start_recorded(sys, cfg, pending) {
-        Ok(()) => None,
-        Err((left, why)) => {
-            st.restart_pending = left;
-            Some(why)
-        }
+    if let Err((left, why)) = start_recorded(sys, cfg, pending) {
+        st.restart_pending = left;
+        errs.push(why);
     }
+    errs
 }
 
-/// Every container of `list` that exists but doesn't run is started once,
-/// as the operator (§21.13's start path; no other container is ever
-/// started). `Err` keeps the ones whose start failed and the missing ones
-/// (an inspect that found nothing or failed), with the text naming them.
+/// Every container of `list` that exists, doesn't run and stopped at or
+/// before its install's end is started once, as the operator (§21.13's
+/// start path; no other container is ever started). One that stopped
+/// later was stopped by someone else: left stopped and dropped (ruling
+/// C50). `Err` keeps the ones whose start failed, the missing ones (an
+/// inspect that found nothing or failed) and the ones whose stop time
+/// can't be read, with the text naming them.
 fn start_recorded(
     sys: &dyn Sys,
     cfg: &Config,
-    list: Vec<Container>,
-) -> Result<(), (Vec<Container>, String)> {
-    let mut left: Vec<Container> = Vec::new();
+    list: Vec<PendingStart>,
+) -> Result<(), (Vec<PendingStart>, String)> {
+    let mut left: Vec<PendingStart> = Vec::new();
     for c in list {
         match operator::container_state(sys, cfg, &c.id) {
             CState::Up | CState::Unhealthy => {}
-            CState::Down => {
-                if let Err(e) = operator::start_container(sys, cfg, &c.id) {
-                    warn(&format!("starting {}: {e}", c.name));
+            CState::Down => match operator::container_finished_at(sys, cfg, &c.id) {
+                None => {
+                    warn(&format!("{}: its stop time can't be read", c.name));
                     left.push(c);
                 }
-            }
+                Some(t) if t > c.install_end.0 => warn(&format!(
+                    "{} was stopped after the runtime install: left stopped",
+                    c.name
+                )),
+                Some(_) => {
+                    if let Err(e) = operator::start_container(sys, cfg, &c.id) {
+                        warn(&format!("starting {}: {e}", c.name));
+                        left.push(c);
+                    }
+                }
+            },
             CState::Missing => {
                 warn(&format!("{} can't be found to start it", c.name));
                 left.push(c);
@@ -954,7 +1002,7 @@ fn start_recorded(
     } else {
         let names: Vec<String> = left.iter().map(|c| c.name.clone()).collect();
         let why = names_fit(
-            "after the runtime install, not started (the start failed or it can't be found): ",
+            "after the runtime install, not started (the start failed, it can't be found, or its stop time can't be read): ",
             &names,
             "",
         );
@@ -1514,10 +1562,28 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     let mut plan = decider.decide(&facts, now);
 
     // Ruling C48: containers an earlier run's install stopped, started
-    // once no op runs (the ops file read again inside).
+    // once no op runs (the ops file read again inside), and (C50) only
+    // under the CLI lock (§21.5 counts it as running): a `./portcullis
+    // down`, `update` or `backup` keeps them pending. The lock goes before
+    // step 7, which takes it again for itself.
     if mode == Mode::Run && !st.restart_pending.is_empty() {
-        if let Some(e) = restart_recorded(sys, cfg, &d.input, &mut st, Vec::new()) {
-            failed.step("containers", &e);
+        let lock = match cfg.lock_file {
+            Some(_) => operator::take_cli_lock(sys, cfg).map(Some),
+            None => Ok(None),
+        };
+        match lock {
+            Ok(_lock) => {
+                let end = Time::at(now);
+                for e in restart_recorded(sys, cfg, &d.input, &mut st, Vec::new(), end) {
+                    failed.step("containers", &e);
+                }
+            }
+            Err(e) => {
+                if e != CliLockError::Busy {
+                    warn(&format!("{e}: counted as held"));
+                }
+                failed.step("containers", RESTART_LOCKED);
+            }
         }
     }
 
@@ -1546,7 +1612,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
             held,
             plan,
         );
-        if let Some(e) = &acted.restart_failed {
+        for e in &acted.restart_failed {
             failed.step("containers", e);
         }
         plan = acted.plan;
@@ -1570,10 +1636,12 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         let mut recorded = containers.clone();
         for c in &st.restart_pending {
             if !recorded.iter().any(|r| r.id == c.id) {
-                recorded.push(c.clone());
+                recorded.push(c.container());
             }
         }
-        recorded.truncate(state::CONTAINERS_MAX);
+        if let Some(e) = over_bound(&mut recorded) {
+            failed.step("containers", &e);
+        }
         st.marker = Some(Marker {
             boot_id_before: boot_id.clone(),
             at,
