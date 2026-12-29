@@ -220,6 +220,18 @@ pub fn read_input<T: Doc>(
     writer_uid: u32,
     now: Timestamp,
 ) -> Result<T, InputError> {
+    let bytes = read_input_bytes(dir, name, writer_uid, T::CAP)?;
+    docs::decode::<T>(&bytes, now).map_err(InputError::Doc)
+}
+
+/// [`read_input`]'s checks without the decoding: the file's bytes (at most
+/// `cap`).
+pub fn read_input_bytes(
+    dir: &Dir,
+    name: &str,
+    writer_uid: u32,
+    cap: usize,
+) -> Result<Vec<u8>, InputError> {
     check_name(name).map_err(|_| InputError::Unreadable)?;
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
@@ -239,19 +251,19 @@ pub fn read_input<T: Doc>(
     if meta.mode() & 0o022 != 0 {
         return Err(InputError::Mode);
     }
-    let cap = u64::try_from(T::CAP).map_err(|_| InputError::TooLarge)?;
-    if meta.len() > cap {
+    let cap64 = u64::try_from(cap).map_err(|_| InputError::TooLarge)?;
+    if meta.len() > cap64 {
         return Err(InputError::TooLarge);
     }
     let mut bytes = Vec::new();
-    file.take(cap.saturating_add(1))
+    file.take(cap64.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| InputError::Unreadable)?;
-    if bytes.len() > T::CAP {
+    if bytes.len() > cap {
         // It grew after the fstat.
         return Err(InputError::TooLarge);
     }
-    docs::decode::<T>(&bytes, now).map_err(InputError::Doc)
+    Ok(bytes)
 }
 
 /// Writes `name` in `dir` atomically (§21.1): a temp `.<name>.tmp-<pid>`

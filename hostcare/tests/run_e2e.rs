@@ -57,6 +57,9 @@ enum Carrier {
     Primary,
     Worker,
     Kube,
+    /// The kubernetes install host: `holds_core`, an operator, a checkout
+    /// and its CLI lock (C36).
+    KubeInstall,
 }
 
 struct H {
@@ -67,24 +70,50 @@ struct H {
     op_gid: u32,
 }
 
+/// The fake `runuser`: the exact §21.12 prefix (`-u pc -- /usr/bin/env -i
+/// PATH=… HOME=/home/pc`), then `PORTCULLIS_LOCKED=1` (the backup only),
+/// then `XDG_RUNTIME_DIR` exactly when `ctl/xdg` names one, then the
+/// program. Anything else is recorded in `ctl/runuser_bad` (every test
+/// fails on it) and exits 120. During a backup it records whether
+/// `ctl/lock_path` is locked by someone (`held` / `free`).
 const RUNUSER: &str = r#"#!/bin/sh
 echo "runuser $*" >> "$CTL/runuser.log"
-shift 3
-shift
-while [ $# -gt 0 ]; do case "$1" in -i|*=*) shift ;; *) break ;; esac; done
+bad() { echo "$*" >> "$CTL/runuser_bad"; exit 120; }
+[ "$1|$2|$3|$4|$5|$6|$7" = "-u|pc|--|/usr/bin/env|-i|PATH=/usr/sbin:/usr/bin:/sbin:/bin|HOME=/home/pc" ] || bad "prefix: $*"
+shift 7
+locked=
+if [ "$1" = PORTCULLIS_LOCKED=1 ]; then locked=1; shift; fi
+want_xdg=$(cat "$CTL/xdg" 2>/dev/null)
+if [ -n "$want_xdg" ]; then
+  [ "$1" = "XDG_RUNTIME_DIR=$want_xdg" ] || bad "xdg: $*"
+  shift
+fi
+case "$1" in *=*) bad "env: $*" ;; esac
 prog="$1"; shift
 code() { cat "$CTL/$1" 2>/dev/null || echo 0; }
+case "$prog $1" in
+  "/srv/portcullis/portcullis backup") [ -n "$locked" ] || bad "backup without PORTCULLIS_LOCKED: $*" ;;
+  *) [ -z "$locked" ] || bad "PORTCULLIS_LOCKED outside the backup: $*" ;;
+esac
 case "$prog" in
   */portcullis)
     case "$1" in
-      backup) [ -f "$CTL/backup_hook" ] && sh "$CTL/backup_hook"; exit "$(code backup_exit)" ;;
+      backup)
+        if [ -f "$CTL/lock_path" ]; then
+          if flock -n "$(cat "$CTL/lock_path")" true; then echo free >> "$CTL/lock_during_backup"; else echo held >> "$CTL/lock_during_backup"; fi
+        fi
+        [ -f "$CTL/backup_hook" ] && sh "$CTL/backup_hook"; exit "$(code backup_exit)" ;;
       status) exit "$(code status_exit)" ;;
       worker) cat "$CTL/worker_status" 2>/dev/null; exit "$(code status_exit)" ;;
     esac
     exit 99 ;;
   docker|podman)
+    [ "$prog" = "$(cat "$CTL/engine" 2>/dev/null || echo docker)" ] || bad "engine: $prog"
     case "$1" in
-      ps) [ -f "$CTL/containers" ] && awk '$4 == "running" { print $1 }' "$CTL/containers"; exit "$(code ps_exit)" ;;
+      ps)
+        if [ -f "$CTL/ps_out" ]; then cat "$CTL/ps_out";
+        elif [ -f "$CTL/containers" ]; then awk '$4 == "running" { print $1 }' "$CTL/containers"; fi
+        exit "$(code ps_exit)" ;;
       inspect)
         fmt="$3"; shift 3
         case "$fmt" in
@@ -125,7 +154,15 @@ impl H {
     fn new(carrier: Carrier) -> H {
         let tmp = tempfile::tempdir().unwrap();
         let (writer, op_uid, op_gid) = if is_root() {
-            (if carrier == Carrier::Kube { 0 } else { 10001 }, 1000, 1000)
+            (
+                if matches!(carrier, Carrier::Kube | Carrier::KubeInstall) {
+                    0
+                } else {
+                    10001
+                },
+                1000,
+                1000,
+            )
         } else {
             let me = rustix::process::geteuid().as_raw();
             (me, me, rustix::process::getegid().as_raw())
@@ -215,7 +252,7 @@ impl H {
         match self.carrier {
             Carrier::Primary => "/srv/portcullis/hostcare-data/hub",
             Carrier::Worker => "/srv/portcullis/worker-data/hostcare",
-            Carrier::Kube => "/var/lib/portcullis/nodeagent/hostcare",
+            Carrier::Kube | Carrier::KubeInstall => "/var/lib/portcullis/nodeagent/hostcare",
         }
     }
 
@@ -223,7 +260,7 @@ impl H {
         match self.carrier {
             Carrier::Primary => "/srv/portcullis/hostcare-data/host",
             Carrier::Worker => "/srv/portcullis/worker-data/hostcare",
-            Carrier::Kube => "/var/lib/portcullis/nodeagent/hostcare",
+            Carrier::Kube | Carrier::KubeInstall => "/var/lib/portcullis/nodeagent/hostcare",
         }
     }
 
@@ -267,7 +304,38 @@ impl H {
                 self.in_dir(),
                 self.out_dir()
             ),
+            Carrier::KubeInstall => format!(
+                r#"{{"v": 1, "carrier": "kubernetes", "server": "node-1", "holds_core": true,
+ "in_dir": "{}", "out_dir": "{}", "textfile_dir": null,
+ "writer_uid": 0, "operator": {op}, "checkout": "/srv/portcullis",
+ "lock_file": "/srv/portcullis/.portcullis.lock", "runtime": "kubernetes"}}"#,
+                self.in_dir(),
+                self.out_dir()
+            ),
         }
+    }
+
+    /// Rootless Podman: the runtime and the operator's `XDG_RUNTIME_DIR`
+    /// (which the fake runuser then requires).
+    fn use_podman(&self) {
+        let cfg = self
+            .config()
+            .replace(
+                r#""runtime_dir": null"#,
+                r#""runtime_dir": "/run/user/1000""#,
+            )
+            .replace(r#""runtime": "docker""#, r#""runtime": "podman""#);
+        self.write_mode("/etc/portcullis-hostcare/config.json", &cfg, 0o644);
+        self.set_ctl("xdg", "/run/user/1000");
+        self.set_ctl("engine", "podman");
+    }
+
+    /// The CLI lock file's real path (the fake runuser checks it during a
+    /// backup: `ctl/lock_during_backup`).
+    fn watch_lock(&self) -> PathBuf {
+        let p = self.p("/srv/portcullis/.portcullis.lock");
+        self.set_ctl("lock_path", &p.display().to_string());
+        p
     }
 
     fn fake(&self, host: &str, script: &str) {
@@ -334,7 +402,10 @@ impl H {
     }
 
     fn hc(&self, args: &[&str]) -> Output {
-        self.cmd(args).output().unwrap()
+        let o = self.cmd(args).output().unwrap();
+        let bad = self.read_ctl("runuser_bad");
+        assert!(bad.is_empty(), "runuser called wrongly: {bad}");
+        o
     }
 
     fn run(&self) -> Output {
@@ -1211,7 +1282,11 @@ fn lock_file_existing_never_chowned() {
 
 /// A kubernetes node due under mode A (announced two days ago).
 fn due_kube() -> H {
-    let h = H::new(Carrier::Kube);
+    due_kube_on(Carrier::Kube)
+}
+
+fn due_kube_on(carrier: Carrier) -> H {
+    let h = H::new(carrier);
     let mut st = with_settings(docs::Mode::A);
     let ago = Time::at(t("2027-01-01T00:00:00Z"));
     st.announced_at = Some(ago);
@@ -1337,4 +1412,340 @@ fn paths_are_rooted() {
     let h = H::new(Carrier::Primary);
     assert!(h.p("/usr/sbin/runuser").starts_with(h.tmp.path()));
     assert!(Path::new(env!("CARGO_BIN_EXE_hostcare")).is_file());
+}
+
+// ---- fix round 1 -------------------------------------------------------------------------
+
+fn lock_free(p: &Path) -> bool {
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(p)
+        .unwrap();
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok()
+}
+
+/// The primary's backup runs under the CLI lock (§21.12 step 3).
+#[test]
+fn primary_backup_holds_cli_lock() {
+    let h = due_primary();
+    let lock = h.watch_lock();
+    assert_eq!(code(&h.run()), 0);
+    assert_eq!(h.read_ctl("lock_during_backup").trim(), "held");
+    assert_eq!(h.reboots(), 1);
+    assert!(lock_free(&lock));
+}
+
+/// C36: the kubernetes install host (`holds_core`) takes the CLI lock
+/// before its backup, and a run that ends waiting for the grant leaves it
+/// free; with the grant it takes it again before the reboot.
+#[test]
+fn kubernetes_install_host_backs_up_under_cli_lock() {
+    root_only!();
+    let h = due_kube_on(Carrier::KubeInstall);
+    let lock = h.watch_lock();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let log = h.read_ctl("runuser.log");
+    assert_eq!(
+        log.lines()
+            .filter(|l| l.ends_with("portcullis backup"))
+            .count(),
+        1,
+        "{log}"
+    );
+    assert_eq!(h.read_ctl("lock_during_backup").trim(), "held");
+    assert_eq!(
+        h.status().maintenance.unwrap().state,
+        docs::MaintenanceState::Wanted
+    );
+    assert_eq!(h.reboots(), 0);
+    // Waiting for the window: the lock is free again.
+    assert!(lock_free(&lock));
+    let meta = fs::metadata(&lock).unwrap();
+    assert_eq!((meta.uid(), meta.gid()), (1000, 1000));
+    // Granted: the backup is fresh, the reboot goes on (no second backup).
+    grant(&h, 60);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    assert_eq!(
+        h.read_ctl("runuser.log")
+            .lines()
+            .filter(|l| l.ends_with("portcullis backup"))
+            .count(),
+        1
+    );
+    assert!(h.state().marker.unwrap().containers.is_empty());
+}
+
+/// C36: a held CLI lock on the kubernetes install host postpones
+/// (`cli_lock_held`) and nothing runs.
+#[test]
+fn kubernetes_install_host_cli_lock_held_postpones() {
+    root_only!();
+    let h = due_kube_on(Carrier::KubeInstall);
+    let p = h.watch_lock();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&p)
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    grant(&h, 60);
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::CliLockHeld
+    );
+    assert!(h.read_ctl("runuser.log").is_empty());
+    assert_eq!(h.reboots(), 0);
+    drop(lock);
+}
+
+/// The status can't be written: no reboot, no marker, exit 1.
+#[test]
+fn status_write_failure_never_reboots() {
+    let h = due_primary();
+    fs::create_dir(h.p(&format!("{}/status.json", h.out_dir()))).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(err(&o).contains("status"), "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+}
+
+/// The state can't be saved (state.json turned into a directory during
+/// the backup): no reboot, exit 1, the status names the step.
+#[test]
+fn state_save_failure_never_reboots() {
+    let h = due_primary();
+    let st = h.state_path();
+    h.set_ctl(
+        "backup_hook",
+        &format!("rm -f '{p}'\nmkdir '{p}'\n", p = st.display()),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    assert!(st.is_dir());
+    let s = h.status();
+    assert_eq!(s.checks[0].text, "the step state failed");
+    assert!(s.reboot.last.is_none());
+}
+
+/// C37: host.prom can't be written: the step `metrics` failed (exit 1, the
+/// run check a warning), and the reboot still goes on.
+#[test]
+fn metrics_failure_is_a_step_and_reboots() {
+    let h = due_primary();
+    fs::create_dir(h.p("/srv/portcullis/monitoring/textfile/host.prom")).unwrap();
+    let o = h.run();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    let s = h.status();
+    assert_eq!(s.checks[0].text, "the step metrics failed");
+    assert_eq!(s.checks[0].severity, docs::Severity::Warning);
+    assert!(h.state().marker.is_some());
+}
+
+/// C38: a request file with a readable id that the rules refuse is shown
+/// `refused` and remembered; one without a readable id is dropped.
+#[test]
+fn request_file_refused_or_dropped() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    let later = h
+        .now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    h.input(
+        "request.json",
+        &format!(
+            r#"{{"v": 1, "id": "00000000000000cc", "kind": "reboot_now", "at": "{}", "actor": "alice"}}"#,
+            fmt(later)
+        ),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    let r = h.status().reboot.request.unwrap();
+    assert_eq!(r.id, "00000000000000cc");
+    assert_eq!(r.kind, docs::RequestKind::RebootNow);
+    assert_eq!(r.state, docs::RequestState::Refused);
+    assert!(r.text.contains("future"), "{}", r.text);
+    assert!(h
+        .state()
+        .request_ids
+        .contains(&"00000000000000cc".to_owned()));
+    // A bad actor: refused too.
+    h.input(
+        "request.json",
+        &format!(
+            r#"{{"v": 1, "id": "00000000000000dd", "kind": "reboot_window", "at": "{}", "actor": "Alice"}}"#,
+            fmt(h.now())
+        ),
+    );
+    h.ops_empty();
+    assert_eq!(code(&h.run()), 0);
+    let r = h.status().reboot.request.unwrap();
+    assert_eq!(
+        (r.id.as_str(), r.kind, r.state),
+        (
+            "00000000000000dd",
+            docs::RequestKind::RebootWindow,
+            docs::RequestState::Refused
+        )
+    );
+    assert!(r.text.contains("bad_actor"), "{}", r.text);
+    assert_eq!(h.reboots(), 0);
+    // Not JSON: dropped with a line, the status's request unchanged.
+    h.input("request.json", "not json");
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(
+        err(&o).contains("request.json was refused and dropped"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(h.status().reboot.request.unwrap().id, "00000000000000dd");
+    assert_eq!(h.reboots(), 0);
+}
+
+/// The fake runuser's exact argv under rootless Podman: `XDG_RUNTIME_DIR`
+/// after `PORTCULLIS_LOCKED=1`, the engine `podman`.
+#[test]
+fn podman_runuser_argv_exact() {
+    let h = due_primary();
+    h.use_podman();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    let log = h.read_ctl("runuser.log");
+    let pre = "runuser -u pc -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pc";
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            format!("{pre} PORTCULLIS_LOCKED=1 XDG_RUNTIME_DIR=/run/user/1000 /srv/portcullis/portcullis backup"),
+            format!("{pre} XDG_RUNTIME_DIR=/run/user/1000 podman ps -q --no-trunc"),
+        ]
+    );
+}
+
+/// C7: a `reboot_now` file outside the window still waits for running
+/// operations.
+#[test]
+fn reboot_now_file_waits_for_running_ops() {
+    let h = H::new(Carrier::Primary);
+    h.put_state(&with_settings(docs::Mode::C));
+    h.set_time(t("2027-01-03T08:30:00Z"));
+    h.input(
+        "running-ops.json",
+        &format!(
+            r#"{{"v": 1, "written_at": "{now}", "ops": [{{"op_id": "a1b2c3d4e5f60718", "op": "backup", "key": "grafana", "started_at": "{now}"}}]}}"#,
+            now = fmt(h.now())
+        ),
+    );
+    h.input(
+        "request.json",
+        &format!(
+            r#"{{"v": 1, "id": "00000000000000ee", "kind": "reboot_now", "at": "{}", "actor": "alice"}}"#,
+            fmt(h.now())
+        ),
+    );
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let s = h.status();
+    assert_eq!(
+        postponed(&s).unwrap().0,
+        docs::PostponeReason::OperationRunning
+    );
+    assert_eq!(
+        s.reboot.request.unwrap().state,
+        docs::RequestState::Accepted
+    );
+    assert!(h.read_ctl("runuser.log").is_empty());
+    assert_eq!(h.reboots(), 0);
+}
+
+/// P3 / §21.4: a CLI request on kubernetes waits for nodeadm's grant.
+#[test]
+fn kubernetes_cli_request_waits_for_grant() {
+    root_only!();
+    let h = H::new(Carrier::Kube);
+    h.put_state(&with_settings(docs::Mode::B));
+    h.ops_empty();
+    let o = h.hc(&["request", "--kind", "reboot_now", "--actor", "cli:pc"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 0);
+    let s = h.status();
+    assert_eq!(s.maintenance.unwrap().state, docs::MaintenanceState::Wanted);
+    let r = s.reboot.request.unwrap();
+    assert_eq!(r.state, docs::RequestState::Accepted);
+    assert!(r.text.contains("maintenance window"), "{}", r.text);
+    grant(&h, 60);
+    h.ops_empty();
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(h.reboots(), 1);
+    assert_eq!(
+        h.state().marker.unwrap().kind,
+        docs::ScheduledKind::Requested
+    );
+}
+
+/// §21.12 step 6: more than 512 restart-policy containers, or an id `ps`
+/// shouldn't print, postpone with `container_list_failed`.
+#[test]
+fn container_list_cap_and_bad_id_postpone() {
+    let h = due_primary();
+    let list: String = (0..513)
+        .map(|i| format!("{i:064x} /c{i} unless-stopped running\n"))
+        .collect();
+    h.set_ctl("containers", &list);
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(err(&o).contains("at most 512"), "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::ContainerListFailed
+    );
+    assert_eq!(h.reboots(), 0);
+    let h = due_primary();
+    h.set_ctl("ps_out", "not-an-id\n");
+    let o = h.run();
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert_eq!(
+        postponed(&h.status()).unwrap().0,
+        docs::PostponeReason::ContainerListFailed
+    );
+    assert_eq!(h.reboots(), 0);
+    assert!(h.state().marker.is_none());
+}
+
+/// A panic inside the run (test-hooks `HOSTCARE_TEST_PANIC`): a valid
+/// status whose check `run` says so, exit 1, never a reboot.
+#[test]
+fn panic_writes_a_stopped_status() {
+    let h = due_primary();
+    let o = h
+        .cmd(&["run"])
+        .env("HOSTCARE_TEST_PANIC", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(err(&o).contains("stopped unexpectedly"), "{}", err(&o));
+    let s = h.status();
+    assert_eq!(s.checks[0].id, docs::CheckId::Run);
+    assert_eq!(s.checks[0].text, "hostcare stopped unexpectedly");
+    assert_eq!(h.reboots(), 0);
 }

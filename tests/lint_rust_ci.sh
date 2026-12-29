@@ -117,7 +117,7 @@ need hostcare-rust "rust-hardening.sh deny hostcare"
 need hostcare-rust "docker build -t portcullis-hostcare:test ."
 need hostcare-rust "hostcare-image.sh portcullis-hostcare:test"
 need hostcare-rust 'sudo -E env "PATH=$PATH"'
-need hostcare-rust "cargo test --locked --features test-hooks --test run_e2e"
+need hostcare-rust "cargo test --offline --locked --features test-hooks --test run_e2e"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need wg-fuzz "rust-hardening.sh install-fuzz"

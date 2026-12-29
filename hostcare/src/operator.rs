@@ -17,7 +17,9 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::Duration;
 
-use rustix::fs::{fchmod, flock, fstat, openat, FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{
+    fchmod, flock, fstat, openat, unlinkat, AtFlags, FileType, FlockOperation, Mode, OFlags,
+};
 use rustix::io::Errno;
 
 use crate::docs::{Config, Operator, Runtime};
@@ -121,9 +123,18 @@ fn lock_open(sys: &dyn Sys, cfg: &Config, create: bool) -> Result<Option<CliLock
     let fd = match first {
         Ok(fd) => {
             // Ours: created just now. The umask may have cut the mode.
-            fchmod(&fd, mode).map_err(|e| fs(format!("{path}: chmod: {}", errno_text(e))))?;
-            std::os::unix::fs::fchown(&fd, Some(op.uid), Some(op.gid))
-                .map_err(|e| fs(format!("{path}: chown: {e}")))?;
+            let owned = fchmod(&fd, mode)
+                .map_err(|e| format!("{path}: chmod: {}", errno_text(e)))
+                .and_then(|()| {
+                    std::os::unix::fs::fchown(&fd, Some(op.uid), Some(op.gid))
+                        .map_err(|e| format!("{path}: chown: {e}"))
+                });
+            if let Err(e) = owned {
+                // Never left behind with root's owner: the file just made
+                // goes again.
+                let _ = unlinkat(dir.fd(), name, AtFlags::empty());
+                return Err(fs(e));
+            }
             fd
         }
         Err(Errno::EXIST) => match openat(dir.fd(), name, base, Mode::empty()) {
@@ -438,6 +449,39 @@ mod tests {
 
     fn id(c: char) -> String {
         std::iter::repeat_n(c, 64).collect()
+    }
+
+    /// A lock file whose chown fails (the operator isn't us, and we aren't
+    /// root) is removed again: never left behind with our owner.
+    #[test]
+    fn lock_file_unlinked_when_chown_fails() {
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root's chown never fails here");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("srv/pc")).unwrap();
+        let sys = crate::fakesys::FakeSys::new(tmp.path(), jiff::Timestamp::UNIX_EPOCH);
+        let me = rustix::process::geteuid().as_raw();
+        let other = if me == 4242 { 4343 } else { 4242 };
+        let cfg = crate::docs::decode::<Config>(
+            format!(
+                r#"{{"v": 1, "carrier": "worker", "server": "w1", "holds_core": false,
+ "in_dir": "/srv/pc/worker-data/hostcare", "out_dir": "/srv/pc/worker-data/hostcare",
+ "textfile_dir": null, "writer_uid": 10001,
+ "operator": {{"user": "pc", "uid": {other}, "gid": {other}, "home": "/home/pc", "runtime_dir": null}},
+ "checkout": "/srv/pc", "lock_file": "/srv/pc/.portcullis.lock", "runtime": "docker"}}"#
+            )
+            .as_bytes(),
+            jiff::Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let e = take_cli_lock(&sys, &cfg).err().unwrap();
+        assert!(e.to_string().contains("chown"), "{e}");
+        assert!(!tmp.path().join("srv/pc/.portcullis.lock").exists());
+        // The probe never creates it either.
+        assert_eq!(probe_cli_lock(&sys, &cfg), Ok(false));
+        assert!(!tmp.path().join("srv/pc/.portcullis.lock").exists());
     }
 
     #[test]

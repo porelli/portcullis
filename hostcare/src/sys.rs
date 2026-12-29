@@ -5,8 +5,8 @@
 //!
 //! A release build reads no environment at all (§21.14). Under the
 //! `test-hooks` feature only, [`RealSys::new`] reads `HOSTCARE_TEST_ROOT`,
-//! `HOSTCARE_TEST_CLOCK_OFFSET_FILE`, `HOSTCARE_TEST_REBOOT_FILE` and
-//! `HOSTCARE_TEST_EUID`. With a temp root, commands run from below it
+//! `HOSTCARE_TEST_CLOCK_OFFSET_FILE`, `HOSTCARE_TEST_REBOOT_FILE`,
+//! `HOSTCARE_TEST_EUID` and `HOSTCARE_TEST_PANIC`. With a temp root, commands run from below it
 //! ([`RealSys`]'s `rooted`) and, with a clock offset file, [`Sys::sleep`]
 //! moves the fake clock instead of waiting.
 
@@ -93,6 +93,10 @@ pub trait Sys {
     /// octal-escaped): `disable` refuses a mount at or under what it
     /// removes.
     fn mountinfo(&self) -> io::Result<String>;
+    /// Called once inside every run's guarded part: nothing on a host. A
+    /// `test-hooks` build with `HOSTCARE_TEST_PANIC` set panics here, so a
+    /// test can check the stopped status (§21.12).
+    fn panic_point(&self) {}
 }
 
 /// A filesystem change [`Sys::fs_event`] is told about.
@@ -143,6 +147,7 @@ struct Hooks {
     clock_offset_file: Option<PathBuf>,
     reboot_file: Option<PathBuf>,
     euid: Option<u32>,
+    panic: bool,
 }
 
 impl RealSys {
@@ -201,6 +206,7 @@ impl RealSys {
                 clock_offset_file: path_var("HOSTCARE_TEST_CLOCK_OFFSET_FILE")?,
                 reboot_file: path_var("HOSTCARE_TEST_REBOOT_FILE")?,
                 euid,
+                panic: get("HOSTCARE_TEST_PANIC").is_some(),
             },
         })
     }
@@ -381,6 +387,14 @@ impl Sys for RealSys {
             );
         }
         (0, 0)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[allow(clippy::panic)]
+    fn panic_point(&self) {
+        if self.hooks.panic {
+            panic!("HOSTCARE_TEST_PANIC");
+        }
     }
 
     fn mountinfo(&self) -> io::Result<String> {

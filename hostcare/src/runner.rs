@@ -30,11 +30,11 @@ use crate::cli::STATUS_NAME;
 use crate::decide::{self, Facts, Memory, OpsState, Plan, RequestOrigin};
 use crate::distro::{self, Distro};
 use crate::docs::{
-    self, AutoResult, Carrier, Config, EolState, FixId, FixResult, LastBy, LastResult, Maintenance,
-    MaintenanceGrant, MaintenanceState, PostponeReason, RebootReason, Refused, RefusedWhy, Request,
-    RequestRef, RequestState, RunningOps, Scheduled, ScheduledKind, Settings, SettingsSource,
-    Status, StatusMaintenance, StatusOs, StatusReboot, StatusSettings, StatusUpdates,
-    StoredSettings, WindowNext, V1,
+    self, AutoResult, Carrier, Config, Doc, EolState, FixId, FixResult, LastBy, LastResult,
+    Maintenance, MaintenanceGrant, MaintenanceState, PostponeReason, RebootReason, Refused,
+    RefusedWhy, Request, RequestKind, RequestRef, RequestState, RunningOps, Scheduled,
+    ScheduledKind, Settings, SettingsSource, Status, StatusMaintenance, StatusOs, StatusReboot,
+    StatusSettings, StatusUpdates, StoredSettings, WindowNext, V1,
 };
 use crate::eol;
 use crate::kernel::{self, Engine};
@@ -287,6 +287,61 @@ fn read_maintenance(cfg: &Config, input: &Dir, now: Timestamp) -> Option<Mainten
         return None;
     }
     safefs::read_input::<Maintenance>(input, MAINTENANCE_NAME, cfg.writer_uid, now).ok()
+}
+
+/// What `<in>/request.json` gave this run (§21.4, ruling C38).
+enum FileRequest {
+    /// None, or one dropped (no readable id).
+    None,
+    Valid(Request),
+    /// Read, with a readable `id` and `kind`, but refused by §21.4's rules
+    /// (`why` = the reader id).
+    Refused {
+        id: String,
+        kind: RequestKind,
+        why: &'static str,
+    },
+}
+
+/// The `id` and `kind` of a request file that doesn't decode, when both
+/// are readable (an object with a 16-hex `id` and a known `kind`).
+fn request_id_kind(bytes: &[u8]) -> Option<(String, RequestKind)> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let id = v.get("id")?.as_str()?;
+    if id.len() != 16 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let kind = match v.get("kind")?.as_str()? {
+        "reboot_now" => RequestKind::RebootNow,
+        "reboot_window" => RequestKind::RebootWindow,
+        _ => return None,
+    };
+    Some((id.to_owned(), kind))
+}
+
+fn read_request(cfg: &Config, input: &Dir, now: Timestamp) -> FileRequest {
+    let dropped = |why: &str| {
+        warn(&format!(
+            "{REQUEST_NAME} was refused and dropped ({why}): it has no readable id"
+        ));
+        FileRequest::None
+    };
+    let bytes = match safefs::read_input_bytes(input, REQUEST_NAME, cfg.writer_uid, Request::CAP) {
+        Ok(b) => b,
+        Err(InputError::Missing) => return FileRequest::None,
+        Err(e) => return dropped(&e.to_string()),
+    };
+    match docs::decode::<Request>(&bytes, now) {
+        Ok(r) => FileRequest::Valid(r),
+        Err(e) => match request_id_kind(&bytes) {
+            Some((id, kind)) => FileRequest::Refused {
+                id,
+                kind,
+                why: e.id(),
+            },
+            None => dropped(e.id()),
+        },
+    }
 }
 
 /// Whether someone else holds the operator's CLI lock (§21.5): tried and
@@ -685,7 +740,10 @@ fn act(
     held: &[docs::Held],
     mut plan: Plan,
 ) -> Acted {
-    let needs_lock = matches!(cfg.carrier, Carrier::Primary | Carrier::Worker);
+    // C36: every host with a CLI lock (a primary, a worker, the kubernetes
+    // install host), for this run only: a run that ends waiting (for the
+    // grant, say) lets it go, the next one takes it again.
+    let needs_lock = cfg.lock_file.is_some();
     let mut lock: Option<CliLock> = None;
     let mut backup_at: Option<Timestamp> = None;
     let refresh = |facts: &mut Facts, backup_at: Option<Timestamp>, st: &State| {
@@ -984,24 +1042,30 @@ fn status_bytes(s: &mut Status) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Writes `<out>/status.json` (`0644`) and, on a primary,
-/// `<textfile_dir>/host.prom` (`0644`, `server="primary"`).
+/// Writes `<out>/status.json` (`0644`).
 fn write_status(sys: &dyn Sys, cfg: &Config, out: &Dir, mut s: Status) -> Result<(), String> {
     let bytes = status_bytes(&mut s)?;
     let (uid, gid) = sys.own_ids();
     sys.fs_event(&FsEvent::Write(&out.path().join(STATUS_NAME)));
     safefs::write_atomic(out, STATUS_NAME, &bytes, 0o644, uid, gid)
-        .map_err(|e| format!("{}/{STATUS_NAME}: {e}", cfg.out_dir))?;
-    if cfg.carrier == Carrier::Primary {
-        if let Some(dir) = &cfg.textfile_dir {
-            let text = metrics::render_metrics(&s, true);
-            let d = safefs::open_dir(sys, Path::new(dir)).map_err(|e| format!("{dir}: {e}"))?;
-            sys.fs_event(&FsEvent::Write(&d.path().join(PROM_NAME)));
-            safefs::write_atomic(&d, PROM_NAME, text.as_bytes(), 0o644, uid, gid)
-                .map_err(|e| format!("{dir}/{PROM_NAME}: {e}"))?;
-        }
+        .map_err(|e| format!("{}/{STATUS_NAME}: {e}", cfg.out_dir))
+}
+
+/// On a primary, `<textfile_dir>/host.prom` (`0644`, `server="primary"`,
+/// §21.10); nothing elsewhere.
+fn write_metrics(sys: &dyn Sys, cfg: &Config, s: &Status) -> Result<(), String> {
+    if cfg.carrier != Carrier::Primary {
+        return Ok(());
     }
-    Ok(())
+    let Some(dir) = &cfg.textfile_dir else {
+        return Ok(());
+    };
+    let (uid, gid) = sys.own_ids();
+    let text = metrics::render_metrics(s, true);
+    let d = safefs::open_dir(sys, Path::new(dir)).map_err(|e| format!("{dir}: {e}"))?;
+    sys.fs_event(&FsEvent::Write(&d.path().join(PROM_NAME)));
+    safefs::write_atomic(&d, PROM_NAME, text.as_bytes(), 0o644, uid, gid)
+        .map_err(|e| format!("{dir}/{PROM_NAME}: {e}"))
 }
 
 /// After a panic: a status whose check `run` says "hostcare stopped
@@ -1035,7 +1099,11 @@ fn write_stopped_status(sys: &dyn Sys, cfg: &Config, d: &Dirs) {
             }),
             outcome: RunOutcome::Stopped,
         };
-        write_status(sys, cfg, &d.out, build_status(sys, cfg, &v))
+        let status = build_status(sys, cfg, &v);
+        if let Err(e) = write_metrics(sys, cfg, &status) {
+            warn(&format!("the metrics after the stop: {e}"));
+        }
+        write_status(sys, cfg, &d.out, status)
     }));
     match attempt {
         Ok(Ok(())) => {}
@@ -1198,6 +1266,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         warn(w);
     }
     let mut st = loaded.state;
+    sys.panic_point();
     let cli_inputs = state::apply_cli_inputs(&d.state, &mut st, loaded.rebuilt.is_some());
     for w in &cli_inputs.lines {
         warn(w);
@@ -1262,8 +1331,11 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         .as_ref()
         .map(|s| settings_doc(&s.content, s.seq, now));
     let decided = if known && tz_ok { doc.as_ref() } else { None };
-    let file_request =
-        safefs::read_input::<Request>(&d.input, REQUEST_NAME, cfg.writer_uid, now).ok();
+    let (file_request, refused_request) = match read_request(cfg, &d.input, now) {
+        FileRequest::None => (None, None),
+        FileRequest::Valid(r) => (Some(r), None),
+        FileRequest::Refused { id, kind, why } => (None, Some((id, kind, why))),
+    };
     let mem = st.memory(file_request.as_ref());
     let (ops, nodeadm_busy) = read_ops(cfg, &d.input, now);
     let mut facts = Facts {
@@ -1336,7 +1408,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
 
     // 9 (state side): the marker.
     let before = st.clone();
-    let rebooting = reboot.is_some();
+    let mut rebooting = reboot.is_some();
     if let (Some(containers), Some(s)) = (&reboot, plan_scheduled(&plan)) {
         let at = Time::at(now);
         st.marker = Some(Marker {
@@ -1355,13 +1427,26 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         st.announced_at = None;
         st.announced_mode = None;
     }
-    settle_request(&mut st, &mem, decided, &tz, &plan, rebooting, now);
+    let settle = |st: &mut State, plan: &Plan, rebooting: bool| {
+        settle_request(st, &mem, decided, &tz, plan, rebooting, now);
+        // C38: a refused file with a readable id, once.
+        if let Some((id, kind, why)) = &refused_request {
+            if !st.request_ids.contains(id) {
+                st.remember_request(id);
+                if mem.pending_request.is_none() {
+                    st.request = Some(RequestRecord {
+                        id: id.clone(),
+                        kind: *kind,
+                        state: RequestState::Refused,
+                        text: cap_text(&format!("refused: {REQUEST_NAME} is invalid ({why})")),
+                    });
+                }
+            }
+        }
+    };
+    settle(&mut st, &plan, rebooting);
 
-    // 8. State, status and metrics.
-    let window_next = doc
-        .as_ref()
-        .and_then(|s| next_window(&s.content().window, &tz, now));
-    let maintenance = maintenance_view(cfg, &plan, &facts, rebooting, now);
+    // State, status and metrics.
     let saved = state::save(sys, &d.state, &st);
     if let Err(e) = &saved {
         failed.step("state", &e.to_string());
@@ -1374,6 +1459,24 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     if let Err(e) = &cli_done {
         warn(e);
     }
+    if rebooting && (saved.is_err() || cli_done.is_err()) {
+        // Never reboot without the marker on disk, nor while a taken CLI
+        // request's file is still there (C32): this run didn't reboot, and
+        // its state and status say so.
+        rebooting = false;
+        st = before.clone();
+        plan = Plan::Nothing {
+            scheduled: plan_scheduled(&plan).cloned(),
+        };
+        settle(&mut st, &plan, false);
+        // Best effort: the step `state` is failed already, or this is the
+        // CLI request's file (its warning above).
+        let _ = state::save(sys, &d.state, &st);
+    }
+    let window_next = doc
+        .as_ref()
+        .and_then(|s| next_window(&s.content().window, &tz, now));
+    let maintenance = maintenance_view(cfg, &plan, &facts, rebooting, now);
     let mut view = View {
         distro: &distro,
         tz_name: &tz_name,
@@ -1392,16 +1495,23 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         maintenance,
         outcome: failed.outcome(),
     };
-    let written = write_status(sys, cfg, &d.out, build_status(sys, cfg, &view));
+    let mut status = build_status(sys, cfg, &view);
+    // C37: host.prom is a step of its own and never blocks the reboot
+    // (it can't show its own failure; the status does).
+    if let Err(e) = write_metrics(sys, cfg, &status) {
+        failed.step("metrics", &e);
+        view.outcome = failed.outcome();
+        status = build_status(sys, cfg, &view);
+    }
+    let written = write_status(sys, cfg, &d.out, status);
     if let Err(e) = &written {
         failed.step("status", e);
     }
     if !rebooting {
         return Ok(failed.outcome());
     }
-    if saved.is_err() || written.is_err() || cli_done.is_err() {
-        // Never reboot without the marker and the status on disk, nor
-        // while a taken CLI request's file is still there (C32).
+    if written.is_err() {
+        // Never reboot without the status on disk: the marker goes again.
         let _ = state::save(sys, &d.state, &before);
         return Ok(failed.outcome());
     }
