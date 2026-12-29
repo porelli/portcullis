@@ -726,6 +726,45 @@ def e10_decoder_view(g, r):
     return dict(r, stderr=[gl if e10_decoder_line(gl, rl) else rl for gl, rl in zip(gs, rs)])
 
 
+INIT_CLOSED = 'connection closed: calling "initialize": '
+DISCOVER_SENDING = 'sending "server/discover": '
+
+
+def init_race_line(go, rust):
+    """CI 52445740193 (companion_fault_html f_list): go-sdk's Connect sends
+    server/discover first. Its Write fails without ErrRejected (here
+    "unsupported content type"), which sets jsonrpc2's writeErr. The
+    retired call then closes the connection, and the reader's EOF sets
+    readErr. The fallback initialize's shuttingDown checks connClosing,
+    then readErr, then writeErr (jsonrpc2 conn.go ~140-152), so Go logs
+    either `…calling "initialize": EOF` or `…calling "initialize": sending
+    "server/discover": <write error>`, depending on whether the reader has
+    exited yet. Rust (mcpsdk client.rs shutting_down, the same order) logs
+    the second. True only when Go's tail is exactly `EOF` and Rust's is
+    the discover write error on one line, with the same prefix byte for
+    byte, holding `upstream error: `. Never in the reverse direction."""
+    if not go.endswith(INIT_CLOSED + "EOF"):
+        return False
+    p = go[:-len("EOF")]
+    if "upstream error: " not in p or not rust.startswith(p + DISCOVER_SENDING):
+        return False
+    tail = rust[len(p) + len(DISCOVER_SENDING):]
+    return bool(tail) and "\n" not in tail
+
+
+def init_race_view(g, r):
+    """Rust's stderr with each init_race_line of Go's line at the same
+    position replaced by Go's. Only when both sides refuse, have the same
+    number of stderr lines and are equal in everything but stderr (answer,
+    access lines, backend transcripts); otherwise r as it is."""
+    gs, rs = g.get("stderr") or [], r.get("stderr") or []
+    if not rs or len(gs) != len(rs) or allowed(g) or allowed(r):
+        return r
+    if diff_fields(dict(g, stderr=None), dict(r, stderr=None)):
+        return r
+    return dict(r, stderr=[gl if init_race_line(gl, rl) else rl for gl, rl in zip(gs, rs)])
+
+
 def _shift_id(b, by):
     """A companion request (_rpc_id) with its JSON-RPC id + by; as it is
     otherwise."""
@@ -1202,6 +1241,8 @@ def classify(step, g, r, pins):
     g, r = list_changed_view(step, g, r)
     # Round 5: the E10 warnDropped quoting (PORTING class 11), Rust's side.
     r = e10_decoder_view(g, e10_view(r))
+    # go-sdk's readErr / writeErr race on a failed server/discover (CI 52445740193).
+    r = init_race_view(g, r)
     # The backend requests as a flat multiset: what Rust sent more and the
     # pins' checks (round 2); the fan-out view only for the diff.
     flat = {"go": g.get("backend", []) + g.get("backend_listen", []),

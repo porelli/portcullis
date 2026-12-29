@@ -720,6 +720,57 @@ class Units(unittest.TestCase):
         g2 = self.side(*deny, stderr=(pre + "unexpected EOF", "other"))
         self.assertNotEqual(compare.classify({}, g2, self.side(*deny, stderr=("other", pre + W)), {})[0], "equal")
 
+    def test_init_race_texts(self):
+        """CI 52445740193 (companion_fault_html f_list): go-sdk's shuttingDown
+        picks readErr (EOF) or writeErr (the failed server/discover) by
+        timing; Go's EOF equals Rust's discover text only, deny-side, with
+        everything else equal."""
+        pre = ('<ts> mcp-gate: tools/list "https://gitea.example.com/mcp" user="alice": upstream error: '
+               'connection closed: calling "initialize": ')
+        disc = pre + 'sending "server/discover": unsupported content type "text/html"'
+        eof = pre + "EOF"
+        deny = ("HTTP/1.1 200 OK", '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"x"}}', ())
+        disc_req = [{"target": "gitea/gitea", "method": "POST", "path": "/mcp", "headers": [],
+                     "body": '{"jsonrpc":"2.0","id":1,"method":"server/discover"}'}]
+        g = self.side(*deny, backend=disc_req, stderr=(eof,))
+        self.assertEqual(compare.classify({}, g, self.side(*deny, backend=disc_req, stderr=(disc,)), {})[0], "equal")
+        bad = {
+            "another Go tail": (pre + "unexpected EOF", disc),
+            "another Rust tail": (eof, pre + 'sending "initialize": unsupported content type "text/html"'),
+            "an empty Rust tail": (eof, pre + 'sending "server/discover": '),
+            "a two-line Rust tail": (eof, disc + "\nmore"),
+            "reversed (Go discover, Rust EOF)": (disc, eof),
+            "a prefix mismatch": (eof, disc.replace("tools/list", "tools/call", 1)),
+            "not after upstream error": (eof.replace("upstream error: ", ""),
+                                         disc.replace("upstream error: ", "")),
+        }
+        for why, (gl, rl) in bad.items():
+            out = compare.classify({}, self.side(*deny, backend=disc_req, stderr=(gl,)),
+                                   self.side(*deny, backend=disc_req, stderr=(rl,)), {})[0]
+            self.assertEqual(out, "deny-side-new", why)
+        # A differing transcript: the rule doesn't apply, stderr still differs.
+        other = [dict(disc_req[0], body='{"jsonrpc":"2.0","id":1,"method":"initialize"}')]
+        r = self.side(*deny, backend=other, stderr=(disc,))
+        self.assertEqual(compare.init_race_view(g, r), r)
+        self.assertNotEqual(compare.classify({}, g, r, {})[0], "equal")
+        # A differing answer or access line: likewise.
+        for why, rs in {
+            "answer": self.side("HTTP/1.1 502 Bad Gateway", deny[1], (), backend=disc_req, stderr=(disc,)),
+            "access": self.side(deny[0], deny[1], ('{"decision":"deny:upstream"}',), backend=disc_req,
+                                stderr=(disc,)),
+        }.items():
+            self.assertEqual(compare.init_race_view(g, rs), rs, why)
+        # Allowed on either side: never.
+        ok = self.side(backend=disc_req, stderr=(eof,))
+        rok = self.side(backend=disc_req, stderr=(disc,))
+        self.assertEqual(compare.init_race_view(ok, rok), rok)
+        # Only at the same position, with the same line count.
+        g2 = self.side(*deny, backend=disc_req, stderr=(eof, "other"))
+        self.assertNotEqual(compare.classify({}, g2, self.side(*deny, backend=disc_req, stderr=("other", disc)),
+                                             {})[0], "equal")
+        self.assertNotEqual(compare.classify({}, g2, self.side(*deny, backend=disc_req, stderr=(disc,)), {})[0],
+                            "equal")
+
     def test_pin_cascade(self):
         """Round 5 (CI 52241503506: c_empty_cursor, companion_r8_replayed
         <end>): after an accepted pin where Go forwarded N requests Rust
