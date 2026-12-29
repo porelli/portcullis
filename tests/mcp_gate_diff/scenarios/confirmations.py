@@ -58,7 +58,14 @@ def scenarios():
     ]
     out = [Scenario("confirm_text_2025", "confirmations", steps, needs_companions=True)]
     el = session("u_", caps={"elicitation": {"url": {}}})
-    el += [Step("url_elicitation", in_session(G, "alice_gitea", "u_initialize", call("delete_repo")), timeout=30)]
+    # 45 s, off the stream keepalive's 30 s grid (CI 52399656108's
+    # companion_tool_unknown_id): the client never answers the
+    # elicitation, so the stream is held to the timeout (CI 52241503506:
+    # end open, 30 s), and at 30 s the first keepalive, due 30 s after the
+    # elicitation/create write, raced the cut. At 45 s both gates write one
+    # comment at about 30 s; the gate's 60 s elicitation wait (elicitWait)
+    # stays 15 s past the cut.
+    el += [Step("url_elicitation", in_session(G, "alice_gitea", "u_initialize", call("delete_repo")), timeout=45)]
     out.append(Scenario("confirm_url_elicitation_2025", "confirmations", el, needs_companions=True))
     # Mints: carol has no credential (her entry is revoking), each Hub answer.
     for kind in ("ok", "no_account", "mint_failed", "status403", "status404", "reset", "oversize", "slow_write"):

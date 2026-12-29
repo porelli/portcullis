@@ -160,7 +160,12 @@ def scenarios():
                         ("malformed_sse", {}), ("big", {"bytes": (16 << 20) + 1}), ("big_ok", {"bytes": 1 << 20})):
         beh = dict(extra, kind="big" if kind.startswith("big") else kind)
         fs = handshake(G, "alice_gitea", prefix="t_")
-        fs.append(Step("t_call", in_session(G, "alice_gitea", "t_initialize", call("list_issues")), timeout=60))
+        # 45 s, off the stream keepalive's 30 s grid (go-sdk
+        # DefaultStreamKeepAlive; CI 52399656108): unknown_id holds the
+        # call to the client's timeout, and at 60 s the second ":\n\n" fell
+        # within milliseconds of the cut, on either gate. At 45 s both write
+        # one comment, at 30 s, 15 s from the cut and from the next one.
+        fs.append(Step("t_call", in_session(G, "alice_gitea", "t_initialize", call("list_issues")), timeout=45))
         out.append(Scenario("companion_tool_" + kind, "companions", fs, needs_companions=True,
                             companions={C: {"behaviour": {"list_issues": beh}}}))
     # The standalone GET stream (2025-11-25) and DELETE.
