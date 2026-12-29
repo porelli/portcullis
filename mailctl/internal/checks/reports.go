@@ -32,7 +32,7 @@ func reportChecks(ctx context.Context, d Deps, doc *state.Doc) []Check {
 		return []Check{dm, tl}
 	}
 	rs, err := d.M.Reports(ctx)
-	if err != nil {
+	if d.note(err) != nil {
 		dm.Severity, dm.Detail = Info, "the reports couldn't be read"
 		tl.Severity, tl.Detail = Info, "the reports couldn't be read"
 		return []Check{dm, tl}

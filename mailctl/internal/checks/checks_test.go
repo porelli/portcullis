@@ -9,15 +9,18 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -758,6 +761,341 @@ func TestCheckIDsInCatalog(t *testing.T) {
 	for _, bad := range []string{"spam_rules", "external_lookups", "x-", "x-Upper", "dkim_stuck:", "records", "tlsa", "x-" + strings.Repeat("a", 41)} {
 		if InCatalog(bad) {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// downStalwart is newEnv with Stalwart's management listener refusing
+// connections (the adapter starting before it after a host reboot) until
+// up; dials to mail's listeners refuse while dialsDown. dials counts them
+// by address.
+type downStalwart struct {
+	*env
+	t         *testing.T
+	addr      string
+	srv       *http.Server
+	dialsDown atomic.Bool
+	mu        sync.Mutex
+	dials     map[string]int
+}
+
+func downEnv(t *testing.T) *downStalwart {
+	t.Helper()
+	e := &downStalwart{env: newEnv(t), t: t, dials: map[string]int{}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.addr = ln.Addr().String()
+	ln.Close()
+	c := stalwart.New("http://"+e.addr, stalwart.Bearer("API_k"))
+	e.m.C, e.d.C = c, c
+	e.dialsDown.Store(true)
+	e.d.Dial = func(ctx context.Context, network, a string) (net.Conn, error) {
+		if strings.HasSuffix(a, ":25") {
+			t.Fatalf("dialled port 25: %s", a)
+		}
+		e.mu.Lock()
+		e.dials[a]++
+		e.mu.Unlock()
+		if e.dialsDown.Load() {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return nil, errors.New("no listener in this test") // connected, then a handshake error
+	}
+	t.Cleanup(e.down)
+	return e
+}
+
+// up starts the management listener on the same address (and the dials).
+func (e *downStalwart) up() {
+	ln, err := net.Listen("tcp", e.addr)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.srv = &http.Server{Handler: e.f}
+	go e.srv.Serve(ln)
+	e.dialsDown.Store(false)
+}
+
+// down stops it again.
+func (e *downStalwart) down() {
+	if e.srv != nil {
+		e.srv.Close()
+		e.srv = nil
+	}
+}
+
+func (e *downStalwart) dialled(addr string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.dials[addr]
+}
+
+// A run that couldn't reach Stalwart says so, also when only its JMAP
+// listener refuses (dials to mail's listeners connect); one that reached
+// it and got an error (HTTP 500) doesn't: that failure is real.
+func TestRunNotesStalwartUnreached(t *testing.T) {
+	e := downEnv(t)
+	if res := Run(context.Background(), e.d); !res.unreached {
+		t.Fatalf("Stalwart down: not noted\n%+v", res.Checks)
+	}
+	e.dialsDown.Store(false)
+	if res := Run(context.Background(), e.d); !res.unreached {
+		t.Fatalf("JMAP refused, dials connecting: not noted\n%+v", res.Checks)
+	}
+	e.up()
+	if res := Run(context.Background(), e.d); res.unreached {
+		t.Fatalf("Stalwart up: noted\n%+v", res.Checks)
+	}
+	e.f.Fail("x:QueuedMessage", 100)
+	e.f.Fail("x:DmarcExternalReport", 100)
+	res := Run(context.Background(), e.d)
+	if res.unreached {
+		t.Fatal("a refused call counted as Stalwart unreached")
+	}
+	if c := find(t, res.Checks, "port25"); c.Severity == OK {
+		t.Fatalf("port25 %+v", c)
+	}
+}
+
+// Every Stalwart read or write the checks make notes a refused JMAP
+// listener (dials connecting): the queue, DANE's switch on / off and its
+// read, the reports (through the machines' client) and the DKIM
+// self-test; against a running Stalwart none does.
+func TestUnreachedNoteSites(t *testing.T) {
+	valid := func(e *env) {
+		e.dns[loc+"||DNSKEY"] = func(m *dns.Msg) { m.AuthenticatedData = true; rr(". 300 IN DNSKEY 257 3 8 AwEAAa==")(m) }
+		e.dns[loc+"|fail01.dnssec.works|A"] = func(m *dns.Msg) { m.Rcode = dns.RcodeServerFailure }
+	}
+	invalidDue := func(e *env) { // the 3rd definite not-validating verdict over 30 min
+		e.dns[loc+"||DNSKEY"] = rr(". 300 IN DNSKEY 257 3 8 AwEAAa==")
+		e.dns[loc+"|fail01.dnssec.works|A"] = rr("fail01.dnssec.works. 300 IN A 192.0.2.1")
+		first := e.now.Add(-time.Hour)
+		e.st.Update(func(p *state.Persistent) error {
+			b, _ := json.Marshal(daneStreak{First: &first, Count: DANEOffAfter - 1})
+			p.Ext[extDANE] = b
+			return nil
+		})
+	}
+	key := dkim.State{Keys: []dkim.Key{{Domain: "example.com", Selector: "s1", Stage: dkim.Active, ID: "k1"}}}
+	for _, tc := range []struct {
+		name string
+		run  func(e *env, d Deps) string
+	}{
+		{"queue", func(e *env, d Deps) string { _, err := readQueue(context.Background(), d); return fmt.Sprint(err) }},
+		{"dane on", func(e *env, d Deps) string { valid(e); return dane(context.Background(), d).Detail }},
+		{"dane off", func(e *env, d Deps) string { invalidDue(e); return dane(context.Background(), d).Detail }},
+		{"dane read", func(e *env, d Deps) string { return dane(context.Background(), d).Detail }},
+		{"reports", func(e *env, d Deps) string { return reportChecks(context.Background(), d, e.st.Get().Doc)[0].Detail }},
+		{"dkim selftest", func(e *env, d Deps) string { return selftest(context.Background(), d, key, "example.com").Detail }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := downEnv(t)
+			e.dialsDown.Store(false)
+			d := e.d.watched()
+			if detail := tc.run(e.env, d); !d.unreached.Load() {
+				t.Fatalf("JMAP refused: not noted (%s)", detail)
+			}
+			e.up()
+			d = e.d.watched()
+			if detail := tc.run(e.env, d); d.unreached.Load() {
+				t.Fatalf("Stalwart up: noted (%s)", detail)
+			}
+		})
+	}
+}
+
+// loopHarness drives Runner.Loop with an injected timer: wait() is the
+// next wait the loop asked for, fire() ends it.
+type loopHarness struct {
+	t     *testing.T
+	ctx   context.Context
+	waits chan time.Duration
+	tick  chan time.Time
+}
+
+func startLoop(t *testing.T, r *Runner, every time.Duration) *loopHarness {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &loopHarness{t: t, ctx: ctx, waits: make(chan time.Duration), tick: make(chan time.Time)}
+	r.after = func(d time.Duration) <-chan time.Time {
+		select {
+		case h.waits <- d:
+		case <-ctx.Done():
+		}
+		return h.tick
+	}
+	done := make(chan struct{})
+	go func() { r.Loop(ctx, every); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return h
+}
+
+func (h *loopHarness) wait() time.Duration {
+	h.t.Helper()
+	select {
+	case d := <-h.waits:
+		return d
+	case <-time.After(30 * time.Second):
+		h.t.Fatal("the loop didn't wait")
+		return 0
+	}
+}
+
+func (h *loopHarness) fire() {
+	h.t.Helper()
+	select {
+	case h.tick <- time.Time{}:
+	case <-time.After(30 * time.Second):
+		h.t.Fatal("the loop isn't waiting")
+	}
+}
+
+// Boot order: checks that failed only because Stalwart wasn't reachable
+// are retried soon (RetryFirst, doubling up to RetryMax, RetryCount
+// times), then every RetrySlow while it stays unreachable, until a run
+// reaches it: then every period, and a run that reached it keeps its
+// failures. The sender RCPT probe isn't asked by the retries while
+// Stalwart is unreachable (abuseBanRate), only by the one that reaches it.
+func TestLoopRetriesUntilStalwartReached(t *testing.T) {
+	e := downEnv(t)
+	sendersDocFor(t, e.env)
+	e.dialsDown.Store(false) // a firewalled JMAP listener: mail's listeners connect
+	var runs atomic.Int32
+	r := &Runner{D: e.d, OnResult: func(Result) { runs.Add(1) }}
+	h := startLoop(t, r, 6*time.Hour)
+	want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, RetrySlow, RetrySlow, RetrySlow}
+	for i, w := range want {
+		if d := h.wait(); d != w {
+			t.Fatalf("retry %d: waited %v, want %v", i, d, w)
+		}
+		// The retry runs even within RefreshWithin of the last run.
+		h.fire()
+	}
+	// mail's 10025: the cert check's STARTTLS once a run, the probe only
+	// in the first run.
+	const mx = "172.31.255.2:10025"
+	n := len(want)
+	if got := e.dialled(mx); got != n+1 {
+		t.Fatalf("10025 dialled %d times in %d runs, want %d (the probe once)", got, n, n+1)
+	}
+	if c, _ := r.Last("port25"); !strings.Contains(c.Detail, "couldn't be read") {
+		t.Fatalf("port25 while down %+v", c)
+	}
+	e.up()
+	e.f.Fail("x:QueuedMessage", 100) // reached, and a real failure
+	if d := h.wait(); d != 6*time.Hour {
+		t.Fatalf("after Stalwart came up: waited %v", d)
+	}
+	if c, _ := r.Last("port25"); c.Severity == OK {
+		t.Fatalf("a real failure was cleared: %+v", c)
+	}
+	if got := e.dialled(mx); got != n+1+2 {
+		t.Fatalf("the run that reached Stalwart didn't ask the probe: 10025 dialled %d times", got)
+	}
+	if got := runs.Load(); got != int32(n+1) {
+		t.Fatalf("%d runs, want %d", got, n+1)
+	}
+}
+
+// A refresh that finds Stalwart unreachable starts the loop's retries; one
+// that reaches it ends them.
+func TestRefreshWakesLoop(t *testing.T) {
+	e := downEnv(t)
+	e.up()
+	r := &Runner{D: e.d}
+	h := startLoop(t, r, 6*time.Hour)
+	if d := h.wait(); d != 6*time.Hour {
+		t.Fatalf("up: waited %v", d)
+	}
+	e.down()
+	e.now = e.now.Add(RefreshWithin)
+	r.Get(context.Background(), true)
+	if d := h.wait(); d != RetryFirst {
+		t.Fatalf("after an unreached refresh: waited %v", d)
+	}
+	e.up()
+	e.now = e.now.Add(RefreshWithin)
+	r.Get(context.Background(), true)
+	if d := h.wait(); d != 6*time.Hour {
+		t.Fatalf("after a refresh that reached Stalwart: waited %v", d)
+	}
+}
+
+// However often checks run, certFails holds the first and the latest
+// failure, and CertState is unchanged: confirmed once they are ≥ 15 min
+// apart.
+func TestCertFailsBounded(t *testing.T) {
+	r := &Runner{}
+	fail := func(at time.Time) {
+		r.noteCert(Result{CheckedAt: at, Checks: []Check{{ID: "cert", outcome: "fail"}}})
+	}
+	for i := 0; i < 100; i++ {
+		fail(t0.Add(time.Duration(i) * 5 * time.Second))
+		if len(r.certFails) > 2 {
+			t.Fatalf("%d entries", len(r.certFails))
+		}
+	}
+	if _, known := r.CertState(); known {
+		t.Fatal("confirmed within 15 min")
+	}
+	fail(t0.Add(CertDowngradeGap))
+	if ok, known := r.CertState(); ok || !known {
+		t.Fatal("not confirmed 15 min after the first")
+	}
+}
+
+// DANE's rule holds at the retries' pace: definite not-validating verdicts
+// at the retry times switch DANE off only once they span DANEOffSpan.
+func TestDANEOffAtRetryPace(t *testing.T) {
+	e := newEnv(t)
+	id := e.f.Put("MtaTlsStrategy", "", map[string]any{"name": "default", "dane": "optional"})
+	e.dns[loc+"||DNSKEY"] = rr(". 300 IN DNSKEY 257 3 8 AwEAAa==")
+	e.dns[loc+"|fail01.dnssec.works|A"] = rr("fail01.dnssec.works. 300 IN A 192.0.2.1")
+	start := e.now
+	for n := 0; ; n++ {
+		dane(context.Background(), e.d)
+		off := e.f.Get("MtaTlsStrategy", "", id)["dane"] == "disable"
+		if span := e.now.Sub(start); off != (span >= DANEOffSpan) {
+			t.Fatalf("run %d, %v after the first: off %v", n, span, off)
+		} else if off {
+			return
+		}
+		e.now = e.now.Add(retryWait(n+1, 6*time.Hour))
+	}
+}
+
+// While retries stay unreached, the sender RCPT probe is still asked once
+// every SenderProbeEvery (its last result mustn't stand for ever), never
+// more often.
+func TestSenderProbeEveryWhileUnreached(t *testing.T) {
+	e := downEnv(t)
+	sendersDocFor(t, e.env)
+	e.dialsDown.Store(false) // JMAP refused, mail's listeners connect
+	const mx = "172.31.255.2:10025"
+	r := &Runner{D: e.d}
+	runs := 0
+	probes := func() int { return e.dialled(mx) - runs } // the cert check dials 10025 once a run
+	run := func(retry bool) {
+		t.Helper()
+		if !r.get(context.Background(), true, retry).unreached {
+			t.Fatal("reached")
+		}
+		runs++
+	}
+	run(false)
+	if probes() != 1 {
+		t.Fatalf("first run: %d probes", probes())
+	}
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{RetrySlow, 1}, {SenderProbeEvery - RetrySlow - time.Second, 1}, {time.Second, 2}, {RetrySlow, 2}, {SenderProbeEvery - RetrySlow, 3}} {
+		e.now = e.now.Add(step.after)
+		run(true)
+		if probes() != step.want {
+			t.Fatalf("%v after the first: %d probes, want %d", e.now.Sub(t0), probes(), step.want)
 		}
 	}
 }

@@ -1,0 +1,8 @@
+GET /a HTTP/1.1
+Host: bne.example
+
+GET /b HTTP/1.1
+Host:wg-test-hook-panic.invalid 
+
+GET /c HTTP/1.1
+Host: two.exampleŠ

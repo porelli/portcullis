@@ -496,9 +496,12 @@ def no_portcullis_cookie_reaches_app():
     needs("se1")  # echo_on_worker_signed_in
     st, body, _ = echo(state["alice_page"], "se1")
     line = [ln for ln in body.splitlines() if ln.startswith("COOKIE=")][0]
-    for bad in ("_oauth2_proxy", "__Host-portcullis_ext", "_oauth2_proxy_csrf"):
-        names = [c.split("=", 1)[0].strip() for c in line[len("COOKIE="):].split(";") if c.strip()]
-        assert bad not in line, f"the app on w1 saw {bad} (cookie names: {names})"  # never the values
+    names = [c.split("=", 1)[0].strip() for c in line[len("COOKIE="):].split(";") if c.strip()]
+    # The session cookies and the per-request CSRF cookies
+    # (<cookie name>_<8 chars>_csrf) of both oauth2-proxies.
+    for bad in ("_oauth2_proxy", "__Host-portcullis_ext"):
+        seen = [n for n in names if n == bad or n.startswith(bad + "_")]
+        assert not seen and bad not in line, f"the app on w1 saw {bad} (cookie names: {names})"  # never the values
 
 
 def parent_domain_set_cookie_stripped():
