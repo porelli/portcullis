@@ -213,11 +213,13 @@ docker)
     lldap_gql http://127.0.0.1:17170 "mutation { addUserToGroup(userId: \"${m#*:}\", groupId: $gid) { ok } }" | jq -e '.data.addUserToGroup.ok' >/dev/null || fail "could not add ${m#*:} to ${m%%:*}"
   done
   # An instance backup inside hub_data (Docker keeps them there; Kubernetes
-  # on hub-backups: the restore moves them, Task 26 queued item).
+  # on hub-backups: the restore moves them, Task 26 queued item), carried by
+  # --with-app-backups (a plain backup leaves them out); the same shape as a
+  # backup made before they were left out.
   docker run --rm --network none -u 10001:10001 -v portcullis_hub_data:/vol "$ALPINE" sh -c 'mkdir -p /vol/backups/rt-inst && umask 077 && printf rt-instance-backup > /vol/backups/rt-inst/20261121T000000Z.tar'
-  COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml ./portcullis backup
+  COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml ./portcullis backup --with-app-backups
   B="$(find backups -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | tail -n1)"
-  jq -e '.runtime.name == "docker"' "$B/MANIFEST.json" >/dev/null || fail "the Docker backup's MANIFEST.json"
+  jq -e '.runtime.name == "docker" and .app_backups == true' "$B/MANIFEST.json" >/dev/null || fail "the Docker backup's MANIFEST.json"
   (umask 077 && cp -R --preserve=mode,timestamps "$B" "$RUNNER_TEMP/rt-backup")
   chmod 700 "$RUNNER_TEMP/rt-backup"
   # The source's uuids, hashes (sha256 of each) and memberships, from the
@@ -488,6 +490,19 @@ dest)
   [ -s "$t/data/e2e-bucket/k3s/core/config" ] || fail "no restic repository at <url>/core"
   K -n portcullis get configmap portcullis-backup-status -o jsonpath='{.data.last_success}' | grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T' >/dev/null || fail "no portcullis-backup-status record for the Hub"
   echo "PASS: the core offsite went to <url>/core (restic), recorded for the Hub's backup_stale"
+  # Review M3: hub-backups went up as its own snapshot, paired with every
+  # core one by backup= and domain= (the repository read on the bucket's
+  # disk by the host restic, --no-lock: the bucket's directory has no
+  # locks/ until the S3 side makes one; the password by environment, masked).
+  rpw="$(sed -n 's/^BACKUP_PASSWORD=//p' .env)"; echo "::add-mask::$rpw"
+  snaps="$(RESTIC_PASSWORD="$rpw" restic -r "$t/data/e2e-bucket/k3s/core" snapshots --no-lock --no-cache --json --host portcullis)" || fail "restic can't list <url>/core"
+  unset rpw
+  jq -e 'def key: [.tags[] | select(startswith("backup=") or startswith("domain="))] | sort;
+    [.[] | select(.tags | index("portcullis"))] as $c | [.[] | select(.tags | index("portcullis-app-backups"))] as $a
+    | ($c | length) >= 1 and ($a | all(.paths == ["/app-backups.tar"]))
+      and ($c | all(key as $k | ($k | length) == 2 and any($a[]; key == $k)))' <<<"$snaps" >/dev/null \
+    || fail "the Kubernetes offsite has no paired app-backups snapshot per core one: $(jq -c '[.[] | {id: .short_id, tags, paths}]' <<<"$snaps")"
+  echo "PASS: the Kubernetes offsite uploaded hub-backups as its own snapshot (app-backups.tar), paired with its core one by backup= and domain="
   # Longhorn's node prerequisites (the CLI's own check stays the judge):
   # provided here only on a GitHub-hosted runner (a throwaway VM, never a
   # shared host) — open-iscsi and nfs-common from apt, iscsi_tcp, and
