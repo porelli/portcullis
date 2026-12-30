@@ -1160,7 +1160,7 @@ tests:
             exp_annotations:
               summary: "primary: automatic reboots are on hold"
               description: >-
-                primary came back unhealthy after a host-care reboot; no more automatic reboots until you run sudo ./portcullis host clear-hold on it (Kubernetes node: sudo /usr/local/lib/portcullis/hostcare clear-hold --actor <you>).
+                primary came back unhealthy after a host-care reboot; no more automatic reboots until you run ./portcullis host clear-hold on it (Kubernetes node: sudo /usr/local/lib/portcullis/hostcare clear-hold --actor <you>).
 
   # Checks by severity: each alert fires at its own level after its own `for`,
   # not one level below.

@@ -249,6 +249,19 @@ class VmJobGroup(unittest.TestCase):
         self.assertEqual(len(aws), 1)
         self.assertIn("steps.putback.outputs.golden == 'needed'", aws[0]["if"])
 
+    def test_hostcare_local_never_on_the_builder(self):
+        # It preps, pins and enables host care on its own machine (prep isn't
+        # put back): a throwaway GitHub-hosted runner only, whatever the inputs.
+        job = CI["jobs"]["e2e-hostcare-local"]
+        ro = job["runs-on"]
+        self.assertEqual(ro, "ubuntu-24.04", f"e2e-hostcare-local runs-on {ro!r}")
+        for word in ("pc-builder", "self-hosted", "inputs.runner"):
+            self.assertNotIn(word, str(ro))
+        for c in (dispatch("all", runner="builder"), dispatch("e2e-hostcare-local", runner="builder")):
+            self.assertEqual(interpolate(str(ro), c), "ubuntu-24.04")
+        steps = " ".join(s.get("run", "") for s in job["steps"])
+        self.assertIn("e2e-hostcare-vm.sh local prep", steps)
+
 
 class KeepInputs(unittest.TestCase):
     def test_fail_fast_env(self):

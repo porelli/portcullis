@@ -540,7 +540,7 @@ groups:
           summary: "{{ $labels.server }}: automatic reboots are on hold"
           description: >-
             {{ $labels.server }} came back unhealthy after a host-care reboot; no more automatic
-            reboots until you run sudo ./portcullis host clear-hold on it (Kubernetes node: sudo
+            reboots until you run ./portcullis host clear-hold on it (Kubernetes node: sudo
             /usr/local/lib/portcullis/hostcare clear-hold --actor <you>).
 
       - alert: PortcullisHostBootSpaceLow

@@ -26,10 +26,12 @@
 #             putback leaves the VM refused by e2e-ha-vm-setup.sh access);
 #             (vm1, only when hc_old_kernels is selected) the older
 #             kernels' .debs it installs (apt-get download, before the
-#             pin); every Ubuntu archive site
-#             of ubuntu.sources pinned at -1; the fixture repo
-#             (tests/e2e/hostcare/fixture-repo.sh) and pc-hc-e2e 1.0 from
-#             it (it offers 1.1); then the snapshot `frozen`
+#             pin); every site of every apt source pinned at -1 (PIN_BODY);
+#             the fixture repo (tests/e2e/hostcare/fixture-repo.sh) and
+#             pc-hc-e2e 1.0 from it (it offers 1.1); the pin's effect (a
+#             simulated dist-upgrade changes only pc-hc-e2e); then the
+#             snapshot `frozen`. Local: only with
+#             RUNNER_ENVIRONMENT=github-hosted (every local phase)
 #   install   ./portcullis init --runtime docker (vm1: this commit's files
 #             at ~/portcullis, Pebble as the ACME CA as e2e-ha-vm does, the
 #             test-hooks hostcare binary staged in ~/e2e-hostcare), then a
@@ -37,7 +39,9 @@
 #   run       tests/e2e/e2e_hostcare.py (E2E_SCENARIOS picks a subset)
 #   putback   (always) per host: the harness's own extras gone, then
 #             1. ./portcullis host disable (hostcare disable and the
-#                carrier's step 6 when the CLI is gone);
+#                carrier's step 6 when the CLI is gone, only after that
+#                hostcare disable succeeded: a failed one keeps every file
+#                and fails the host);
 #             2. pc-hc-e2e purged, the fixture source, its key and the pin
 #                removed;
 #             3. every kernel package not in `before` purged;
@@ -140,41 +144,62 @@ snapshot() {
 }
 
 # ── freeze ───────────────────────────────────────────────
-# The pin: every site of the configured Ubuntu archives at -1 (file: and
-# other repositories are not Ubuntu's sites and stay as they are).
+# The pin: EVERY site of every apt source present before the fixture repo
+# at -1 (Ubuntu's archives and anything else: nothing real may upgrade, so
+# pinning a non-Ubuntu site too is harmless). The fixture's own file: repo
+# is added after the pin and is the one source left unpinned. After the
+# fixture install, the effect check (EFFECT_BODY) proves it: a simulated
+# dist-upgrade would change pc-hc-e2e and nothing else.
 #
 # Each body below goes to `bash -s` on stdin: one brace group (bash has read
 # all of it before anything runs) whose first command takes stdin away from
 # every command in it (a command reading stdin would eat the script).
 #
-# The pin's sources: every URI of <apt>/sources.list.d/ubuntu.sources (deb822
-# URIs:) and <apt>/sources.list (deb / deb-src lines), <apt> = its $1
-# (default /etc/apt; E2E_HC_APT: tests/test_hostcare_vm.sh's fixtures only).
-# http(s)://<host>[:port][/…] pins <host>; mirror+file:<path> (GitHub's
-# hosted runners: mirror+file:/etc/apt/apt-mirrors.txt) pins every http(s)
-# mirror host its list names (one URI per line, tab-separated metadata
-# after it, # comments). Anything else — a remote mirror list (mirror:,
-# mirror+http(s):, never fetched here), file:, cdrom:, an unreadable or
-# empty list, a mirror that isn't http(s) — fails the freeze closed, naming
-# it and printing every URIs / deb line read.
+# The pin's sources, <apt> = its $1 (default /etc/apt; E2E_HC_APT:
+# tests/test_hostcare_vm.sh's fixtures only): every URIs field of every
+# <apt>/sources.list.d/*.sources (deb822, the field name in any case,
+# folded continuation lines included; e2e-hostcare.sources — the fixture —
+# skipped) and every deb / deb-src line of <apt>/sources.list and
+# <apt>/sources.list.d/*.list. http(s)://<host>[:port][/…] pins <host>;
+# mirror+file:<path> (GitHub's hosted runners:
+# mirror+file:/etc/apt/apt-mirrors.txt) pins every http(s) mirror host its
+# list names (one URI per line, tab-separated metadata after it, #
+# comments). Anything else — a remote mirror list (mirror:, mirror+http(s):,
+# never fetched here), file:, cdrom:, an unreadable or empty list, a mirror
+# that isn't http(s) — fails the freeze closed, naming it and printing every
+# URIs / deb line read.
 PIN_BODY='{
 exec </dev/null
 set -euo pipefail
 export LC_ALL=C
 a="${1:-/etc/apt}"
 [[ "$a" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "pin: a bad apt root $a" >&2; exit 2; }
-lines="$( { grep -h -E "^[[:space:]]*URIs:" "$a/sources.list.d/ubuntu.sources" 2>/dev/null || true
-            grep -h -E "^[[:space:]]*deb(-src)?[[:space:]]" "$a/sources.list" 2>/dev/null || true; } )"
+d822=(); lists=()
+for f in "$a"/sources.list.d/*.sources; do
+  [ -f "$f" ] || continue
+  case "${f##*/}" in e2e-hostcare.sources) continue ;; esac
+  d822+=("$f")
+done
+for f in "$a/sources.list" "$a"/sources.list.d/*.list; do [ -f "$f" ] && lists+=("$f"); done
+read_from="${d822[*]:-} ${lists[*]:-}"
+lines="$( { for f in ${d822[@]+"${d822[@]}"}; do
+              awk "tolower(\$0) ~ /^uris:/ {on = 1; print; next}
+                   on && /^[ \t]+[^ \t]/ {print; next}
+                   /^#/ {next}
+                   {on = 0}" "$f"
+            done
+            for f in ${lists[@]+"${lists[@]}"}; do grep -h -E "^[[:space:]]*deb(-src)?[[:space:]]" "$f" || true; done; } )"
 refuse() {
   echo "pin: $1: nothing pinned" >&2
-  echo "pin: the URIs / deb lines read from $a/sources.list.d/ubuntu.sources and $a/sources.list:" >&2
+  echo "pin: the URIs / deb lines read from: ${read_from:-(no source file)}" >&2
   if [ -n "$lines" ]; then printf "%s\n" "$lines" | sed "s/^/pin:   /" >&2; else echo "pin:   (none)" >&2; fi
   exit 1
 }
 host_of() { printf "%s\n" "$1" | sed -n -E "s#^https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?\$#\1#p"; }
-uris="$(printf "%s\n" "$lines" | sed -E -e "s/^[[:space:]]*URIs://" \
+uris="$(printf "%s\n" "$lines" | sed -E -e "s/^[Uu][Rr][Ii][Ss]://" \
   -e "s/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?([^[:space:]]+).*/\3/" | tr "\t" " ")"
 sites=""
+set -f  # the words below are URIs, never globs
 for u in $uris; do
   case "$u" in
     mirror+file:*)
@@ -198,9 +223,9 @@ for u in $uris; do
   esac
 done
 sites="$(printf "%s\n" $sites | sed "/^\$/d" | sort -u)"
-[ -n "$sites" ] || refuse "no Ubuntu archive site in ubuntu.sources / sources.list"
+[ -n "$sites" ] || refuse "no archive site in any apt source"
 t="$(mktemp)"
-{ echo "# e2e-hostcare freeze (.github/ci/e2e-hostcare-vm.sh): no Ubuntu archive version is ever a candidate"
+{ echo "# e2e-hostcare freeze (.github/ci/e2e-hostcare-vm.sh): no version from these sites is ever a candidate"
   for s in $sites; do printf "\nPackage: *\nPin: origin \"%s\"\nPin-Priority: -1\n" "$s"; done; } > "$t"
 sudo install -m 0644 "$t" "$a/preferences.d/90-e2e-hostcare"
 rm -f "$t"
@@ -241,6 +266,17 @@ ls -1 "$d"/*.deb | wc -l | grep -qx 6 || { echo "the six kernel .debs did not al
 echo "kernel debs for hc_old_kernels: $(echo $older) ($fl)"
 }'
 
+# The pin's effect, after the fixture install: what a simulated
+# dist-upgrade would install or remove, one "Inst|Remv <package>" line each
+# (freeze_one requires exactly "Inst pc-hc-e2e").
+EFFECT_BODY='{
+exec </dev/null
+set -euo pipefail
+export LC_ALL=C
+o="$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>&1)" || { printf "%s\n" "$o" | tail -n 20 >&2; echo "apt-get -s dist-upgrade failed" >&2; exit 1; }
+printf "%s\n" "$o" | awk "\$1 == \"Inst\" || \$1 == \"Remv\" {print \$1, \$2}"
+}'
+
 # old_kernels_wanted — E2E_SCENARIOS empty (everything) or naming
 # hc_old_kernels (commas and / or spaces, as scenarios.py splits them).
 old_kernels_wanted() {
@@ -278,6 +314,12 @@ freeze_one() {
     [ "$(dpkg-query -W -f "\${Version}" pc-hc-e2e)" = 1.0 ]
     apt-cache policy pc-hc-e2e | grep -q -E "^[[:space:]]+Candidate: 1\.1$"' </dev/null \
     || fail "$h: pc-hc-e2e 1.0 isn't installed with 1.1 its candidate"
+  # The pin's effect: nothing real may upgrade, only the fixture.
+  local eff
+  eff="$(on "$h" "bash -s" <<<"$EFFECT_BODY")" || fail "$h: the effect check (apt-get -s dist-upgrade) failed"
+  [ "$eff" = "Inst pc-hc-e2e" ] \
+    || fail "$h: with the pin a dist-upgrade would change more than pc-hc-e2e (or not it): $(printf '%s\n' "$eff" | head -n 40 | xargs)"
+  echo "$h: the pin holds: a dist-upgrade would change only pc-hc-e2e"
   bash "$PRIOR" snapshot "$h" frozen
   echo "$h: frozen (pc-hc-e2e 1.0, the archive pinned, the fixture repo offers 1.1)"
 }
@@ -519,6 +561,9 @@ exec </dev/null
 set -uo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 ck="$1"; rc=0
+# The apt root the pin was written under (freeze: the same E2E_HC_APT).
+apt="${2:-/etc/apt}"
+[[ "$apt" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "putback: a bad apt root $apt"; exit 0; }
 say() { echo "putback: $*"; }
 step() { local what="$1"; shift; if "$@"; then say "$what"; else say "FAILED: $what"; rc=1; fi; }
 ev="$HOME/e2e-hostcare/evidence"; mkdir -p "$ev"
@@ -546,22 +591,29 @@ sudo rm -rf /run/e2e-hostcare
 if [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
   step "1. ./portcullis host disable" "$HOME/e2e-hostcare/pc" host disable
 elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcullis-hostcare/prior.json; then
-  step "1. hostcare disable (no CLI)" sudo /usr/local/lib/portcullis/hostcare disable
-  for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
-    [ -e "/etc/systemd/system/$u" ] || continue
-    sudo systemctl disable --now "$u" >/dev/null 2>&1; sudo systemctl disable --runtime "$u" >/dev/null 2>&1
-    sudo rm -f "/etc/systemd/system/$u"
-  done
-  sudo systemctl daemon-reload
-  sudo rm -rf /etc/portcullis-hostcare; sudo rm -f /usr/local/lib/portcullis/hostcare
-  sudo rmdir /usr/local/lib/portcullis 2>/dev/null || true
+  # Its units, config and binary go only after hostcare disable put the
+  # host back; a failed one keeps everything (prior.json included) for the
+  # marker / golden fallback, never a half-removed host care.
+  if sudo /usr/local/lib/portcullis/hostcare disable; then
+    say "1. hostcare disable (no CLI)"
+    for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
+      [ -e "/etc/systemd/system/$u" ] || continue
+      sudo systemctl disable --now "$u" >/dev/null 2>&1; sudo systemctl disable --runtime "$u" >/dev/null 2>&1
+      sudo rm -f "/etc/systemd/system/$u"
+    done
+    sudo systemctl daemon-reload
+    sudo rm -rf /etc/portcullis-hostcare; sudo rm -f /usr/local/lib/portcullis/hostcare
+    sudo rmdir /usr/local/lib/portcullis 2>/dev/null || true
+  else
+    say "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"; rc=1
+  fi
 else
   say "1. host care was off"
 fi
 # 2. the fixture package, repo, key and pin.
 if dpkg -s pc-hc-e2e >/dev/null 2>&1; then step "2. pc-hc-e2e purged" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq pc-hc-e2e; fi
 step "2. the fixture repo removed" sudo bash -c "$(cat "$HOME/e2e-hostcare/fixture-repo.sh")" fixture-repo.sh remove
-step "2. the pin removed" sudo rm -f /etc/apt/preferences.d/90-e2e-hostcare
+step "2. the pin removed" sudo rm -f "$apt/preferences.d/90-e2e-hostcare"
 step "2. the package lists refreshed" sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
 # 3. every kernel package not in before.
 b="$HOME/e2e-hostcare/before/packages"
@@ -581,7 +633,7 @@ rm -rf "$HOME/e2e-hostcare/debs"
 putback_one() { # putback_one <host> — steps 1–4; 0 when all succeeded
   local h="$1" out k b
   on "$h" 'mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/fixture-repo.sh' < "$FIXTURE" || return 1
-  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi)" <<<"$PUTBACK_BODY" 2>&1)" || true
+  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT" <<<"$PUTBACK_BODY" 2>&1)" || true
   printf '%s\n' "$out" | sed "s/^/$h: /" | redact
   [ "${out##*$'\n'}" = putback-ok ] || return 1
   # 4. the kernel before's (a reboot on a VM; never on the runner).
@@ -730,13 +782,24 @@ collect() {
   else env -u E2E_HA_VM_DIR "$py" .github/ci/redact_artifacts.py --mark "$ART"; fi
 }
 
+# local_guard — the local target changes this machine's apt, host care and
+# kernels, and its prep is never put back: only on a throwaway GitHub-hosted
+# runner (ci.yml pins e2e-hostcare-local to ubuntu-24.04; this is the second
+# guard, so the dev builder or a workstation is refused even by hand).
+local_guard() {
+  [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && return 0
+  echo "FAIL: the local target runs only on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted; here: '${RUNNER_ENVIRONMENT:-unset}'): it changes this machine's apt and host care and its prep isn't put back" >&2
+  exit 1
+}
+
 case "${1:-}" in
   exec)
     [ $# -ge 3 ] || { echo "usage: $0 exec <vm1|vm2|local> <command>" >&2; exit 2; }
-    case "$2" in local) TARGET=local ;; vm1|vm2) TARGET=vm ;; *) echo "FAIL: exec: $2 isn't vm1, vm2 or local" >&2; exit 2 ;; esac
+    case "$2" in local) TARGET=local; local_guard ;; vm1|vm2) TARGET=vm ;; *) echo "FAIL: exec: $2 isn't vm1, vm2 or local" >&2; exit 2 ;; esac
     h="$2"; shift 2; on "$h" "$*" ;;
   vm|local)
     TARGET="$1"
+    [ "$TARGET" != local ] || local_guard
     case "${2:-}" in
       prep|snapshot|freeze|install|run|putback|golden|collect) "$2" ;;
       *) echo "usage: $0 <vm|local> prep|snapshot|freeze|install|run|putback|golden|collect" >&2; exit 2 ;;

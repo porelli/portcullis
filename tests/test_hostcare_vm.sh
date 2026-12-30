@@ -8,10 +8,14 @@
 # `compare before putback` was identical — taken before the harness's reset
 # and prep, which would hide drift —, then the reset of exactly those; a
 # difference, a failed down -v, reset or prep marks the VM again and asks for
-# the golden fallback: never a VM left unmarked), that the local target never
-# writes a marker, the kernel .debs only when hc_old_kernels runs, the domain
-# check, and the pin built from ubuntu.sources (when this host has one). Run
-# by CI unit-tests; needs jq.
+# the golden fallback: never a VM left unmarked; a failed no-CLI hostcare
+# disable keeps its files), that the local target never writes a marker and
+# runs only with RUNNER_ENVIRONMENT=github-hosted, the kernel .debs only when
+# hc_old_kernels runs, the domain check, and the pin built from fixture apt
+# roots written here (every .sources / .list, mirror+file lists, the
+# refusals; never this host's /etc/apt) plus its effect check (a simulated
+# dist-upgrade changes only pc-hc-e2e). dpkg, dpkg-query and uname are faked
+# for the local putback. Run by CI unit-tests; needs jq.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 H=.github/ci/e2e-hostcare-vm.sh
@@ -58,6 +62,7 @@ case "$cmd" in
         echo putback-ok; exit 0 ;;
       *Pin-Priority*) echo "PINBODY $h $arg" >> "$L"; PATH="$FAKE_SUDO_DIR:$PATH" bash -c "$body" pin "$arg"; exit $? ;;
       *"apt-get download"*) echo "DEBS $h" >> "$L"; exit 0 ;;
+      *"dist-upgrade"*) echo "EFFECT $h" >> "$L"; printf '%s\n' "${FAKE_UPGRADE-Inst pc-hc-e2e}"; exit "${FAKE_UPGRADE_RC:-0}" ;;
     esac; exit 0 ;;
   "[ -x "*) [ -n "${FAKE_CHECKOUT:-}" ] ;;
   *"pc down -v"*) echo "DOWN $h" >> "$L"; exit "${FAKE_DOWN_RC:-0}" ;;
@@ -83,7 +88,8 @@ cat > "$W/sudo/sudo" <<'EOF'
 echo "SUDO $*" >> "${FAKE_LOG:?}"
 case "$1" in
   install) for a in "$@"; do last="$a"; done; case "$last" in */preferences.d/90-e2e-hostcare) cp "${@: -2:1}" "$FAKE_PIN"; echo "PIN-TO $last" >> "$FAKE_LOG" ;; esac; exit 0 ;;
-  test) exit 1 ;;
+  test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *) exit 1 ;; esac ;;
+  /usr/local/lib/portcullis/hostcare) exit "${FAKE_HC_DISABLE_RC:-0}" ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
 exit 0
@@ -120,6 +126,27 @@ A_NOLIST="$(apt_root nolist)"
 printf '%s\n' 'Types: deb' "URIs: mirror+file:$W/no-such-mirrors.txt" 'Suites: noble' 'Components: main' \
   > "$A_NOLIST/sources.list.d/ubuntu.sources"
 A_EMPTY="$(apt_root empty)"
+# Every *.sources (deb822: a lowercase field name, folded continuation
+# lines, a comment inside the field) and *.list under sources.list.d, a
+# glob-shaped URI; the fixture's own e2e-hostcare.sources (file:) skipped.
+A_MANY="$(apt_root many)"
+printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/' 'Suites: noble' 'Components: main' \
+  > "$A_MANY/sources.list.d/ubuntu.sources"
+printf '%s\n' 'Types: deb' 'uris: https://download.docker.com/linux/ubuntu' '  https://mirror.docker.example.com/linux/ubuntu' \
+  '# a comment in the field' '	http://tab.docker.example.com/x' 'Suites: noble' 'Components: stable' '' \
+  'Types: deb' 'URIs: http://glob.example.org/ubuntu/*' 'Suites: noble' 'Components: main' \
+  > "$A_MANY/sources.list.d/docker.sources"
+printf '%s\n' 'deb [signed-by=/usr/share/keyrings/k.gpg] https://packages.example.net/apt stable main' \
+  > "$A_MANY/sources.list.d/extra.list"
+printf '%s\n' 'Types: deb' 'URIs: file:/var/lib/e2e-hostcare/repo' 'Suites: noble-security' 'Components: main' \
+  > "$A_MANY/sources.list.d/e2e-hostcare.sources"
+: > "$A_MANY/sources.list.d/ignored.sources.bak"
+printf '%s\n' 'deb http://bak.example.org/ubuntu noble main' > "$A_MANY/sources.list.d/old.list.save"
+# Another source's file: repo (not the fixture's) is refused.
+A_FILE2="$(apt_root file2)"
+printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/' 'Suites: noble' 'Components: main' \
+  > "$A_FILE2/sources.list.d/ubuntu.sources"
+printf '%s\n' 'deb file:/srv/local-debs ./' > "$A_FILE2/sources.list.d/local.list"
 export E2E_HC_APT="$A_PLAIN"
 unset GITHUB_STEP_SUMMARY GITHUB_OUTPUT FAKE_DIFF
 
@@ -162,12 +189,39 @@ expect_not_in "pin (deb822, mirror+file): the list's path isn't a site" "$pin" "
 pin_case legacy "$A_LEGACY"
 pin_sites "pin (sources.list)" archive.ubuntu.com mirror.example.net security.ubuntu.com
 expect_not_in "pin (sources.list): a commented line isn't read" "$pin" "commented.example.org"
+pin_case many "$A_MANY"
+pin_sites "pin (every .sources / .list)" archive.ubuntu.com download.docker.com mirror.docker.example.com \
+  tab.docker.example.com glob.example.org packages.example.net
+expect_not_in "pin (every .sources / .list): the fixture's file: source skipped" "$pout" "file:/var/lib/e2e-hostcare"
+expect_not_in "pin (every .sources / .list): *.bak / *.save not read" "$pin" "bak.example.org"
+pin_case file2 "$A_FILE2"
+expect_rc "pin (another source's file: repo): freeze fails" "$prc" 1
+expect_in "pin (another source's file: repo): names it" "$pout" "pin: file:/srv/local-debs isn't an http(s) archive URI"
+expect_in "pin (another source's file: repo): names the file read" "$pout" "$A_FILE2/sources.list.d/local.list"
+# The effect check after the fixture install: only pc-hc-e2e may change.
+for c in "more|Inst pc-hc-e2e
+Inst openssl|Inst openssl" "a removal|Inst pc-hc-e2e
+Remv linux-image-6.8.0-1001-aws|Remv linux-image-6.8.0-1001-aws" "not the fixture|| (or not it)"; do
+  label="${c%%|*}"; rest="${c#*|}"; up="${rest%|*}"; want="${rest##*|}"
+  : > "$LOG"
+  pout="$(FAKE_UPGRADE="$up" bash "$H" vm freeze 2>&1)"; prc=$?
+  expect_rc "effect ($label): freeze fails" "$prc" 1
+  expect_in "effect ($label): says what would change" "$pout" "$want"
+  expect_not_in "effect ($label): no frozen snapshot" "$(cat "$LOG")" "PRIOR snapshot vm1 frozen"
+  expect_not_in "effect ($label): vm2 not frozen" "$(cat "$LOG")" "vm2:"
+done
+: > "$LOG"
+pout="$(FAKE_UPGRADE_RC=1 bash "$H" vm freeze 2>&1)"; prc=$?
+expect_rc "effect (apt-get -s failed): freeze fails" "$prc" 1
+expect_in "effect (apt-get -s failed): says so" "$pout" "the effect check (apt-get -s dist-upgrade) failed"
+expect_rc "effect: the check runs after the pin, before the frozen snapshot" \
+  "$(: > "$LOG"; bash "$H" vm freeze >/dev/null 2>&1; l="$(cat "$LOG")"; echo $(( $(line_of "$l" "PINBODY vm1") < $(line_of "$l" "EFFECT vm1") && $(line_of "$l" "EFFECT vm1") < $(line_of "$l" "PRIOR snapshot vm1 frozen") )))" 1
 # Fail closed: nothing pinned, the URI named, every line read printed,
 # vm1 marked (first) and vm2 never frozen.
 for c in "bad|$A_BAD|file:/srv/e2e-local-repo isn't an http(s) archive URI|URIs: http://archive.ubuntu.com/ubuntu/ file:/srv/e2e-local-repo" \
          "remote mirror list|$A_REMOTE|mirror+http://mirrors.example.org/list.txt isn't an http(s) archive URI|URIs: mirror+http://mirrors.example.org/list.txt" \
          "missing mirror list|$A_NOLIST|the mirror list $W/no-such-mirrors.txt|URIs: mirror+file:$W/no-such-mirrors.txt" \
-         "no sources|$A_EMPTY|no Ubuntu archive site|(none)"; do
+         "no sources|$A_EMPTY|no archive site in any apt source|(none)"; do
   IFS='|' read -r label root why line <<<"$c"
   pin_case "$label" "$root"
   expect_rc "pin ($label): freeze fails" "$prc" 1
@@ -322,8 +376,27 @@ unset GITHUB_STEP_SUMMARY
 out="$(bash "$H" vm golden 2>&1)"; rc=$?
 expect_rc "golden: nothing to restore → exit 0" "$rc" 0
 expect_in "golden: says so" "$out" "nothing to restore"
-bash "$H" local golden >/dev/null 2>&1; rc=$?
+out="$(RUNNER_ENVIRONMENT=github-hosted bash "$H" local golden 2>&1)"; rc=$?
 expect_rc "golden: refused on local" "$rc" 1
+expect_in "golden: refused on local, as the VMs'" "$out" "the golden fallback is the VMs'"
+
+# 5b. The local target only on a GitHub-hosted runner (the second guard
+# after ci.yml's runs-on): every local phase and `exec local` refused
+# elsewhere, before anything runs.
+unset RUNNER_ENVIRONMENT
+for env in unset self-hosted; do
+  for ph in "local prep" "local freeze" "local putback" "exec local true"; do
+    : > "$LOG"
+    # shellcheck disable=SC2086  # the phase's words
+    if [ "$env" = unset ]; then out="$(bash "$H" $ph 2>&1)"; rc=$?
+    else out="$(RUNNER_ENVIRONMENT=$env bash "$H" $ph 2>&1)"; rc=$?; fi
+    expect_rc "local guard ($env): $ph → exit 1" "$rc" 1
+    expect_in "local guard ($env): $ph says why" "$out" "the local target runs only on a GitHub-hosted runner"
+    expect_rc "local guard ($env): $ph does nothing" "$(wc -l < "$LOG" | tr -d ' ')" 0
+  done
+done
+expect_rc "local guard: the vm target needs no RUNNER_ENVIRONMENT" "$(bash "$H" vm golden >/dev/null 2>&1; echo $?)" 0
+export RUNNER_ENVIRONMENT=github-hosted
 
 # 6. The local target: no marker at freeze or putback, no reset; putback's
 # body runs here under the fake sudo (nothing changes).
@@ -352,9 +425,28 @@ expect_not_in "local putback: no reset" "$log" "RESET"
 expect_in "local putback: compare local before putback" "$log" "PRIOR compare local before putback"
 expect_not_in "local putback: no prep, no final (the putback compare is the check)" "$log" "final"
 expect_in "local putback: the fixture removed (as root)" "$log" "fixture-repo.sh remove"
-expect_in "local putback: the pin removed" "$log" "SUDO rm -f /etc/apt/preferences.d/90-e2e-hostcare"
+expect_in "local putback: the pin removed under the freeze's apt root" "$log" "SUDO rm -f $A_PLAIN/preferences.d/90-e2e-hostcare"
+expect_not_in "local putback: never this host's pin path" "$log" "SUDO rm -f /etc/apt/preferences.d/90-e2e-hostcare"
 expect_in "local putback: no kernel beyond before (the faked dpkg)" "$out" "3. no kernel package beyond before"
 expect_in "local putback: the kernel is before's (the faked uname)" "$out" "running 6.8.0-1001-aws = before"
+# No CLI, prior.json there: hostcare disable, then its files; a failed
+# disable keeps every file and fails the host.
+: > "$LOG"
+out="$(FAKE_PRIOR=1 bash "$H" local putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "local putback (no CLI, disable ok): exit 0" "$rc" 0
+expect_in "local putback (no CLI, disable ok): hostcare disable" "$log" "SUDO /usr/local/lib/portcullis/hostcare disable"
+expect_in "local putback (no CLI, disable ok): config removed after it" "$log" "SUDO rm -rf /etc/portcullis-hostcare"
+expect_rc "local putback (no CLI, disable ok): removal after the disable" \
+  "$(( $(line_of "$log" "SUDO /usr/local/lib/portcullis/hostcare disable") < $(line_of "$log" "SUDO rm -rf /etc/portcullis-hostcare") ))" 1
+: > "$LOG"; export GITHUB_OUTPUT="$W/out5"; : > "$GITHUB_OUTPUT"
+out="$(FAKE_PRIOR=1 FAKE_HC_DISABLE_RC=5 bash "$H" local putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "local putback (no CLI, disable failed): exit 1" "$rc" 1
+expect_in "local putback (no CLI, disable failed): says so" "$out" "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"
+expect_not_in "local putback (no CLI, disable failed): config kept" "$log" "SUDO rm -rf /etc/portcullis-hostcare"
+expect_not_in "local putback (no CLI, disable failed): binary kept" "$log" "SUDO rm -f /usr/local/lib/portcullis/hostcare"
+expect_not_in "local putback (no CLI, disable failed): no putback compare" "$log" "PRIOR compare local before putback"
 # A kernel this job added (only in the faked dpkg): purged through sudo.
 printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nlinux-image-6.8.0-900-aws ii 6.8.0-900.1\n' > "$W/dpkg"
 : > "$LOG"

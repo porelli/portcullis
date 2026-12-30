@@ -42,7 +42,8 @@ on:
       # (labels self-hosted, linux, x64, pc-builder; ephemeral, one job per
       # registration). Only a workflow_dispatch can pick it: push,
       # pull_request and workflow_call always run on GitHub's runners.
-      # e2e-podman and e2e-k3s never do (they stop Docker / install k3s).
+      # e2e-podman, e2e-k3s and e2e-hostcare-local never do (they stop
+      # Docker / install k3s / change the host's apt and host care).
       #
       # `-f runner=ec2`: e2e-ha-k3d (its scenarios sharded over parallel
       # runners, .github/ci/e2e-ha-k3d-shards.json) and e2e-ha-k3d-sites run
@@ -7189,14 +7190,17 @@ jobs:
   # Host care on the HA test VMs (contract §21; plan 02 Task 8): vm1 and vm2
   # only (vm3 / vm4 never touched), Ubuntu 24.04 + Docker, a single server
   # on vm1, real reboots, the test-hooks hostcare (its clock offset). Every
-  # change is put back exactly: freeze (the dirty marker first, the Ubuntu
-  # archive pinned at -1, a fixture repo) → install → the scenarios
-  # (tests/e2e/e2e_hostcare.py) → putback (always: host care off, the
-  # fixture, the pin and new kernels gone, the reset, then
-  # hostcare-prior-check.sh compare before final; a difference marks the VM
-  # and fails the job, and the golden fallback replaces that VM's root
-  # volume when a matching set exists). The harness is
-  # .github/ci/e2e-hostcare-vm.sh.
+  # change is put back exactly: freeze (the dirty marker first, every apt
+  # site pinned at -1, a fixture repo, the pin's effect checked) → install →
+  # the scenarios (tests/e2e/e2e_hostcare.py) → putback (always, per host:
+  # 1–4 host care off, the fixture and pin gone, new kernels purged, a
+  # reboot into before's kernel; then ./portcullis down -v; then
+  # hostcare-prior-check.sh compare before putback WHILE STILL MARKED; only
+  # an identical host is unmarked → e2e-ha-vm-setup.sh reset → prep →
+  # compare before final. A difference or a failed step, reset or prep
+  # keeps / re-writes the marker and fails the job, and the golden fallback
+  # replaces that VM's root volume when a matching set exists). The harness
+  # is .github/ci/e2e-hostcare-vm.sh.
   e2e-hostcare-vm:
     needs: jobs-input
     if: >-
@@ -7254,7 +7258,7 @@ jobs:
         id: snapshot
         timeout-minutes: 10
         run: bash .github/ci/e2e-hostcare-vm.sh vm snapshot
-      - name: Freeze vm1 and vm2 (the dirty marker first, the old kernels' .debs, the archive pinned, the fixture repo, pc-hc-e2e 1.0)
+      - name: Freeze vm1 and vm2 (the dirty marker first, the old kernels' .debs, every apt site pinned, the fixture repo, pc-hc-e2e 1.0, the pin's effect checked)
         timeout-minutes: 20
         run: bash .github/ci/e2e-hostcare-vm.sh vm freeze
       - name: Install on vm1 (init --runtime docker, the test-hooks hostcare staged, status exit 0)
@@ -7272,7 +7276,7 @@ jobs:
           E2E_PY: /tmp/e2e-venv/bin/python
           E2E_FIXTURE: tests/e2e/fixtures/virtual-authenticators.json
         run: bash .github/ci/e2e-hostcare-vm.sh vm run
-      - name: Put vm1 and vm2 back (always; compare before final, a difference marks the VM)
+      - name: Put vm1 and vm2 back (always; steps 1–4, down -v, compare before → putback while marked, then unmark → reset → prep → compare before → final; a difference marks the VM)
         id: putback
         if: always() && steps.snapshot.outcome == 'success'
         timeout-minutes: 45
@@ -7325,7 +7329,12 @@ jobs:
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-hostcare-local,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-hostcare-local ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-hostcare-local,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-hostcare-local ')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
+    # Always a throwaway GitHub-hosted runner, never the builder: it preps,
+    # pins and enables host care on the machine it runs on (prep isn't put
+    # back), so it must never reach the persistent dev builder
+    # (tests/test_ci_concurrency.py; e2e-hostcare-vm.sh local refuses
+    # anything but RUNNER_ENVIRONMENT=github-hosted too).
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       E2E_DOMAIN: portcullis.local
@@ -7349,7 +7358,7 @@ jobs:
         id: snapshot
         timeout-minutes: 5
         run: bash .github/ci/e2e-hostcare-vm.sh local snapshot
-      - name: Freeze this runner (the archive pinned, the fixture repo, pc-hc-e2e 1.0)
+      - name: Freeze this runner (every apt site pinned, the fixture repo, pc-hc-e2e 1.0, the pin's effect checked)
         timeout-minutes: 15
         run: bash .github/ci/e2e-hostcare-vm.sh local freeze
       - name: Install (init --runtime docker, status exit 0)
@@ -7358,7 +7367,7 @@ jobs:
       - name: The reboot-free host-care scenarios (tests/e2e/e2e_hostcare.py)
         timeout-minutes: 60
         run: bash .github/ci/e2e-hostcare-vm.sh local run
-      - name: Put this runner back (always; compare before final)
+      - name: Put this runner back (always; steps 1–3, down -v, then compare before → putback)
         if: always() && steps.snapshot.outcome == 'success'
         timeout-minutes: 20
         run: bash .github/ci/e2e-hostcare-vm.sh local putback

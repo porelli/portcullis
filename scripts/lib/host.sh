@@ -508,8 +508,10 @@ _host_print_install() {
     cp "$_HOST_TMP/units/$u" "$stage/$u" || fail "could not stage the files in $stage"
     units="$units $(_sq "$stage/$u")"
   done
-  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these as root, in this order:"
-  printf '  %s\n' \
+  # The same sudo prefix as disable / run / reboot / clear-hold print
+  # (the settings redirect is read as the operator: the stage is theirs).
+  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these, in this order:"
+  printf '  sudo %s\n' \
     "install -d -m 0755 $(_sq "$HOST_ETC_DIR")" \
     "install -o 0 -g 0 -m 0644 $(_sq "$stage/config.json") $(_sq "$HOST_ETC_DIR/config.json")" \
     "install -d -o $(id -u) -g $(id -g) -m 0755 $(_sq "$c/hostcare-data")" \
@@ -726,6 +728,16 @@ _host_leftover() {
   return 1
 }
 
+# _host_can_see <path> — the caller can tell whether <path> exists: its
+# nearest existing ancestor is searchable (a missing one under a searchable
+# parent is truly missing; under an unsearchable one, unknown).
+_host_can_see() {
+  local d="${1%/*}"
+  d="${d:-/}"
+  while [ ! -e "$d" ]; do d="${d%/*}"; d="${d:-/}"; done
+  [ -x "$d" ]
+}
+
 # _host_unit_off <unit> — the unit is neither enabled nor running, read as
 # the operator (bounded, stdin closed). Off: is-enabled disabled, static,
 # masked or not found; is-active inactive or failed. Any other answer, or
@@ -921,6 +933,15 @@ host_disable() {
     fi
     fail "host care $where isn't wired in yet: nothing was changed${_HOST_LEFT:+ ($_HOST_LEFT is left)}"
   fi
+  # Off already (U3: off means nothing is created): judged as the caller
+  # first, so print mode on an off host neither builds nor stages anything.
+  # Only when the caller can see the state dir's place at all: an
+  # unsearchable parent decides nothing (then root, or the printed script,
+  # judges it).
+  if _host_can_see "$HOST_STATE_DIR" && ! _host_leftover plain; then
+    ok "host care is already off"
+    return 0
+  fi
   _host_root_probe || _host_disable_print
   if ! _host_leftover root; then
     ok "host care is already off"
@@ -1051,7 +1072,7 @@ HOST_STATUS_JQ_DEFS='
   def doc_problems:
     (.checks[] | select(.severity == "warning" or .severity == "critical") | "\(.id): \(.text)"),
     (.reboot.postponed // empty | "reboot postponed: \(.text)"),
-    (.reboot.hold // empty | "reboot hold: \(.why) — sudo ./portcullis host clear-hold");
+    (.reboot.hold // empty | "reboot hold: \(.why) — ./portcullis host clear-hold");
 '
 
 # _host_status_file — <out>/status.json of this host (§21.1).
@@ -1202,9 +1223,9 @@ host_status_lines() {
       (.updates | line("note"; "updates: \(.security_pending) security, \(.other_pending) other pending"
         + (if (.held | length) == 0 then "" else "; \(.held | length) held (\([.held[].name] | join(", ")))" end))),
       (.reboot
-        | if .hold then line("warn"; "hold: \(.hold.why) — sudo ./portcullis host clear-hold")
+        | if .hold then line("warn"; "hold: \(.hold.why) — ./portcullis host clear-hold")
           elif .postponed then line("warn"; "postponed: \(.postponed.text)")
-          elif .required then line("note"; "reboot pending since \(.since // "an unknown date" | day): "
+          elif .required then line("note"; "reboot pending since \(.since | if . == null then "an unknown date" else day end): "
             + (if .scheduled then "scheduled \(.scheduled.at | minute)"
                  + (if .scheduled.announced_at then " (announced)" else " (not announced yet)" end)
                else "not scheduled" end))

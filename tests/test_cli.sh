@@ -1011,23 +1011,23 @@ HE_SUDO=fail he 'cmd_host enable'
 expect_eq "host_enable_sudo_noninteractive: exit 1, no root step ran" "$RC:$(grep '^sudo ' "$HE/log" | paste -sd' ' -)" "1:sudo -n true"
 expect_eq "host_enable_print_mode_leaves_no_tree" "$(he_tree)" none
 expect_eq "host_enable_sudo_noninteractive: the printed binary install" \
-  "$(printf '%s\n' "$OUT" | grep -c "^  install -o 0 -g 0 -m 0755 '$HE/root/tmp/hostcare-install/hostcare' '$HE_INSTALLED'$")" 1
+  "$(printf '%s\n' "$OUT" | grep -c "^  sudo install -o 0 -g 0 -m 0755 '$HE/root/tmp/hostcare-install/hostcare' '$HE_INSTALLED'$")" 1
 expect_eq "host_enable_print_mode_leaves_no_tree: the config before the tree, the Hub's recreate last" \
   "$(printf '%s\n' "$OUT" | sed -n 's/^  //p' | sed "s|$HE/root|ROOT|g; s|$HE/sys|SYS|g")
 $(printf '%s\n' "$OUT" | tail -n2)" \
-  "install -d -m 0755 'SYS/etc/portcullis-hostcare'
-install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/config.json' 'SYS/etc/portcullis-hostcare/config.json'
-install -d -o 1000 -g 1000 -m 0755 'ROOT/hostcare-data'
-install -d -o 10001 -g 10001 -m 0750 'ROOT/hostcare-data/hub'
-install -d -o 0 -g 0 -m 0755 'ROOT/hostcare-data/host'
-install -d -m 0755 'SYS/usr/local/lib/portcullis'
-install -o 0 -g 0 -m 0755 'ROOT/tmp/hostcare-install/hostcare' 'SYS/usr/local/lib/portcullis/hostcare'
-install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/portcullis-host.service' 'ROOT/tmp/hostcare-install/portcullis-host.timer' 'ROOT/tmp/hostcare-install/portcullis-host-request.path' 'ROOT/tmp/hostcare-install/portcullis-host-boot.service' 'SYS/etc/systemd/system/'
-chown -h 0:0 'ROOT/hostcare-data/host'
-systemctl daemon-reload
-'SYS/usr/local/lib/portcullis/hostcare' enable --settings-stdin < 'ROOT/tmp/hostcare-install/settings.json'
-systemctl enable --now portcullis-host.timer portcullis-host-request.path
-systemctl enable portcullis-host-boot.service
+  "sudo install -d -m 0755 'SYS/etc/portcullis-hostcare'
+sudo install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/config.json' 'SYS/etc/portcullis-hostcare/config.json'
+sudo install -d -o 1000 -g 1000 -m 0755 'ROOT/hostcare-data'
+sudo install -d -o 10001 -g 10001 -m 0750 'ROOT/hostcare-data/hub'
+sudo install -d -o 0 -g 0 -m 0755 'ROOT/hostcare-data/host'
+sudo install -d -m 0755 'SYS/usr/local/lib/portcullis'
+sudo install -o 0 -g 0 -m 0755 'ROOT/tmp/hostcare-install/hostcare' 'SYS/usr/local/lib/portcullis/hostcare'
+sudo install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/portcullis-host.service' 'ROOT/tmp/hostcare-install/portcullis-host.timer' 'ROOT/tmp/hostcare-install/portcullis-host-request.path' 'ROOT/tmp/hostcare-install/portcullis-host-boot.service' 'SYS/etc/systemd/system/'
+sudo chown -h 0:0 'ROOT/hostcare-data/host'
+sudo systemctl daemon-reload
+sudo 'SYS/usr/local/lib/portcullis/hostcare' enable --settings-stdin < 'ROOT/tmp/hostcare-install/settings.json'
+sudo systemctl enable --now portcullis-host.timer portcullis-host-request.path
+sudo systemctl enable portcullis-host-boot.service
 cd 'ROOT' && ./portcullis up
 Then, as pc (not root), recreate the Hub with host care:
   cd '$HE/root' && ./portcullis up"
@@ -1041,7 +1041,7 @@ expect_eq "host enable after print mode: the staged files are removed on success
 he_reset podman
 HE_SUDO=fail he "$HE_POD"'cmd_host enable'
 expect_eq "host_enable_print_mode_mapped_owner" \
-  "$RC:$(printf '%s\n' "$OUT" | grep -c "^  install -d -o 110000 -g 110000 -m 0750 '$HE/root/hostcare-data/hub'$"):$(printf '%s\n' "$OUT" | grep -c -- '-o 10001' || true)" "1:1:0"
+  "$RC:$(printf '%s\n' "$OUT" | grep -c "^  sudo install -d -o 110000 -g 110000 -m 0750 '$HE/root/hostcare-data/hub'$"):$(printf '%s\n' "$OUT" | grep -c -- '-o 10001' || true)" "1:1:0"
 expect_eq "host enable under podman: podman build --format docker" \
   "$(grep -c "^podman build --format docker -t portcullis-hostcare:local -f $HE/root/hostcare/Dockerfile $HE/root/hostcare$" "$HE/log"):$(grep -c '^docker build' "$HE/log" || true)" "1:0"
 he_reset podman
@@ -1366,6 +1366,13 @@ expect_eq "host_disable_state_absent_removes_prom: removed in step 4, no warning
 he 'cmd_host disable'
 expect_eq "host_disable_already_off_checks_state_and_prom: nothing left → already off, exit 0" \
   "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off')" "0:1"
+# I2 (U3): off and no root (print mode) → already off, nothing built or
+# staged, no root probe, no printed script.
+he_reset
+HE_SUDO=fail he 'cmd_host disable'
+expect_eq "host_disable_print_mode_already_off: exit 0, already off, no build, nothing staged, no root probe, no script" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off'):$(grep -c '^docker build\|^docker compose' "$HE/log" || true):$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo none):$(grep -c '^sudo' "$HE/log" || true):$(printf '%s\n' "$OUT" | grep -c "^sudo sh -eu <<'EOF'$" || true)" \
+  "0:1:0:none:0:0"
 
 # P present: a missing binary / config is put back first.
 he_reset; hd_on; rm -f "$HE_INSTALLED"
@@ -1654,6 +1661,11 @@ hs_edit '.reboot |= (.required = true | .since = "2026-04-03T07:15:00Z" | .sched
 he 'cmd_host status'
 expect_eq "host status: the pending and scheduled reboot" "$(printf '%s\n' "$OUT" | grep 'reboot')" \
   "  · reboot pending since 2026-04-03: scheduled 2026-04-26 01:00 UTC (announced)"
+hs_edit '.reboot.since = null'
+he 'cmd_host status'
+expect_eq "host_status_since_unknown: a null since → the whole fallback text" "$(printf '%s\n' "$OUT" | grep 'reboot')" \
+  "  · reboot pending since an unknown date: scheduled 2026-04-26 01:00 UTC (announced)"
+hs_edit '.reboot.since = "2026-04-03T07:15:00Z"'
 hs_edit '.reboot.postponed = {at: "2026-04-19T01:00:04Z", until: null, reason: "operation_running", text: "a backup is running"}'
 he 'cmd_host status'
 expect_eq "host_status_postponed_line" "$(printf '%s\n' "$OUT" | grep -E 'reboot|postponed')" "  ! postponed: a backup is running"
@@ -1662,10 +1674,10 @@ expect_eq "host_status_postponed_line: a problem too" "$(hs_problems)" "reboot p
 hs_edit '.reboot.hold = {since: "2026-03-29T01:21:40Z", why: "unhealthy after the reboot"}'
 he 'cmd_host status'
 expect_eq "host_status_hold_line_names_clear_hold" "$(printf '%s\n' "$OUT" | grep -E 'reboot|postponed|hold')" \
-  "  ! hold: unhealthy after the reboot — sudo ./portcullis host clear-hold"
+  "  ! hold: unhealthy after the reboot — ./portcullis host clear-hold"
 hs_json
 expect_eq "host_status_hold_line_names_clear_hold: both problems" "$(hs_problems)" "reboot postponed: a backup is running
-reboot hold: unhealthy after the reboot — sudo ./portcullis host clear-hold"
+reboot hold: unhealthy after the reboot — ./portcullis host clear-hold"
 
 hs_on
 hs_edit '.kernel.groups = [range(7) | {id: "\(.)", category: "io_error", subject: "sd\(.)", container_id: null, severity: "warning", count: 3, first_at: "2026-04-18T00:00:00Z", last_at: "2026-04-20T00:00:00Z", sample: "bad\u001b[31m\nline \\ \(.)"}]'
