@@ -535,6 +535,10 @@ RT_ADAPTER="$(sed -n '/pub const RUNTIME_PACKAGES/,/^];/p' hostcare/src/adapter.
 expect_rc "R50 order: moby-tini first, then RUNTIME_PACKAGES' order (the same set)" \
   "$RT_ORDER" "moby-tini $(printf '%s\n' $RT_ADAPTER | grep -vx moby-tini | xargs)"
 expect_rc "R50 order: 31 names" "$(wc -w <<<"$RT_ORDER" | tr -d ' ')" 31
+# e2e_hostcare.py's RUNTIME_ORDER tuple is adapter.rs's list, in order.
+RT_PY="$(sed -n '/^RUNTIME_ORDER = (/,/)$/p' tests/e2e/e2e_hostcare.py | grep -o '"[^"]*"' | tr -d '"' | xargs)"
+expect_rc "e2e_hostcare.py RUNTIME_ORDER = adapter.rs RUNTIME_PACKAGES, in order" "$RT_PY" "$RT_ADAPTER"
+expect_rc "RUNTIME_PACKAGES: 31 names" "$(wc -w <<<"$RT_ADAPTER" | tr -d ' ')" 31
 STATE="$W/home/e2e-hostcare/runtime-fake"
 # r50 [VAR=value…] — one local freeze; sets prc, pout, log, pin, state.
 r50() {
