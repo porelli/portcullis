@@ -123,11 +123,12 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	rc = boundKubeLocal(rc, localAPIAddr(os.Getenv("HOST_IP"), os.Getenv("NODEADM_LOCAL_API_PORT")))
-	kube, err := kubernetes.NewForConfig(rc)
+	// Each client its own limiter, as before (a counting one: snaptrace.go).
+	kube, err := kubernetes.NewForConfig(withCountingLimiter(rc))
 	if err != nil {
 		return err
 	}
-	dyn, err := dynamic.NewForConfig(rc)
+	dyn, err := dynamic.NewForConfig(withCountingLimiter(rc))
 	if err != nil {
 		return err
 	}

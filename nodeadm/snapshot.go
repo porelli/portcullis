@@ -102,6 +102,19 @@ func (s *Server) snapshot(ctx context.Context) (*Snapshot, error) {
 }
 
 func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
+	tr := startSnapTrace(&s.snapInflight)
+	snap, err := s.takeSnapshotTraced(ctx, tr)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, tr.done())
+	}
+	steps := tr.done()
+	if d := tr.elapsed(); d >= snapSlow && s.log != nil {
+		s.log.Warn("slow snapshot", "took", d.Round(10*time.Millisecond).String(), "steps", steps)
+	}
+	return snap, nil
+}
+
+func (s *Server) takeSnapshotTraced(ctx context.Context, tr *snapTrace) (*Snapshot, error) {
 	now := s.now()
 	snap := &Snapshot{V: 1, TakenAt: rfc3339(now), Nodes: []SnapNode{}, Enrolling: []SnapEnrolling{}, ReservedMeshIPs: []string{}, MeshCut: []string{}, Pods: []SnapPod{},
 		Volumes: []Volume{}, Errors: []string{}, pressure: map[string]map[string]bool{}}
@@ -109,14 +122,17 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	tr.mark("nodes")
 	pods, err := s.kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing the pods: %w", err)
 	}
+	tr.mark("pods")
 	st, err := s.load(ctx)
 	if err != nil {
 		return nil, err
 	}
+	tr.mark("state")
 	// etcd's voters are the server nodes, its healthy ones the Ready
 	// servers (nodeadm holds no etcd client, ruling I6).
 	snap.Quorum.Etcd.Voters, snap.Quorum.Etcd.Healthy = etcdQuorum(cl)
@@ -137,6 +153,7 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	tr.mark("claims+volumes")
 	selected := selectedLabelKeys(pods.Items)
 	volumeLabelKeys(pods.Items, ca, selected)
 	names := map[string]bool{}
@@ -221,6 +238,7 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 	sort.Strings(snap.ReservedMeshIPs)
 	snap.MeshCut = meshCutNames(st)
 	mins := s.setMinimums(ctx, pods.Items)
+	tr.mark("pdbs")
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
@@ -258,7 +276,9 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 		return snap.Pods[i].Name < snap.Pods[j].Name
 	})
 	snap.Postgres = s.postgres(ctx, pods.Items)
+	tr.mark("postgres")
 	snap.Volumes = s.volumes(ctx)
+	tr.mark("longhorn")
 	snap.Errors = append(snap.Errors, s.addrErrors()...)
 	for id, op := range st.Ops {
 		if len(op.QuorumDeferred) > 0 && stepIndex(op.Step) < stepIndex("applied2") {
