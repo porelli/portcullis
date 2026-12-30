@@ -1083,8 +1083,28 @@ expect_eq "host_enable_printed_script_installs: exit 0; hostcare 0755 = the stag
   "$RC:$(file_mode "$HE_INSTALLED"):$(cmp -s "$HE_INSTALLED" "$HE/root/tmp/hostcare-install/hostcare" && echo same):$(file_mode "$HE_ETC/config.json"):$(cmp -s "$HE_ETC/config.json" "$HE/root/tmp/hostcare-install/config.json" && echo same):$(cd "$HE_UNITS" && ls | wc -l | tr -d ' '):$(cd "$HE_UNITS" && for u in *; do file_mode "$u"; done | sort -u):$(file_mode "$HE/root/hostcare-data") $(file_mode "$HE/root/hostcare-data/hub") $(file_mode "$HE/root/hostcare-data/host")" \
   "0:755:same:644:same:4:644:755 750 755"
 expect_eq "host_enable_printed_script_installs: root ownership (each put's chown 0:0, the tree's owners), no temporary file left" \
-  "$(grep -c '^chown 0:0 .*/\.hostcare-put\.' "$HE/log"):$(grep -c "^install -d -o 10001 -g 10001 -m 0750 $HE/root/hostcare-data/hub$" "$HE/log"):$(grep -c "^chown -h 0:0 $HE/root/hostcare-data/host$" "$HE/log"):$(find "$HE/sys" -name '.hostcare-put.*' | wc -l | tr -d ' ')" \
-  "6:1:1:0"
+  "$(grep -c '^chown 0:0 .*/\.hostcare-put\.' "$HE/log"):$(grep -cx 'chown 1000:1000 \.' "$HE/log"):$(grep -cx 'chown 10001:10001 \.' "$HE/log"):$(grep -cx 'chown 0:0 \.' "$HE/log"):$(grep -c "^chown -h 0:0 $HE/root/hostcare-data/host$" "$HE/log"):$(find "$HE/sys" -name '.hostcare-put.*' | wc -l | tr -d ' ')" \
+  "6:1:1:1:1:0"
+# Fix round 1: the tree's dirs are never followed. A symlinked (or
+# non-directory) hostcare-data is refused before any owner change, its
+# target untouched; an existing real one gets its owner and mode set from
+# inside it (cd -P, pwd -P = the path).
+for kind in symlink file; do
+  he_reset
+  HE_SUDO=fail he 'cmd_host enable'; he_block; : > "$HE/log"
+  rm -rf -- "${HE:?}/victim"; mkdir -m 0700 "$HE/victim"
+  if [ "$kind" = symlink ]; then ln -s "$HE/victim" "$HE/root/hostcare-data"; else : > "$HE/root/hostcare-data"; fi
+  he_block_sh
+  expect_eq "host_enable_printed_script_refuses_${kind}_tree: exit non-zero naming it, no tree owner change, the target's mode kept" \
+    "$([ "$RC" != 0 ] && echo failed):$(printf '%s' "$ERR" | grep -cF "host care: $HE/root/hostcare-data is a symlink or not a directory: refused"):$(grep -c '^chown [0-9]*:[0-9]* \.$' "$HE/log" || true):$(file_mode "$HE/victim"):$([ -e "$HE/victim/hub" ] && echo hub)" \
+    "failed:1:0:700:"
+done
+he_reset
+HE_SUDO=fail he 'cmd_host enable'; he_block; : > "$HE/log"
+mkdir -m 0700 "$HE/root/hostcare-data"
+he_block_sh
+expect_eq "host_enable_printed_script_existing_tree: an existing real hostcare-data → owner set on . from inside it, mode 0755" \
+  "$RC:$(grep -cx 'chown 1000:1000 \.' "$HE/log"):$(file_mode "$HE/root/hostcare-data")" "0:1:755"
 # A symlinked staged binary or config: refused, nothing read through the
 # link, nothing of it installed, exit non-zero.
 echo 'SECRET-SHADOW' > "$HE/secret"
@@ -1109,7 +1129,7 @@ hs_shim() {
 }
 HS_WITH='PATH="$HE_SYS/../shim:$PATH"; '
 HP_SRC="$HE/root/tmp/put-src"
-hp() { he "$HS_WITH"'_host_root_put "$PORTCULLIS_ROOT/tmp/put-src" "$HE_SYS/etc/put-dst" 0644 '"$1"; }
+hp() { he "$HS_WITH"'_host_root_put "$PORTCULLIS_ROOT/tmp" put-src "$HE_SYS/etc/put-dst" 0644 '"$1"; }
 hp_state() { printf '%s:%s:%s' "$([ -e "$HE/sys/etc/put-dst" ] && cat "$HE/sys/etc/put-dst" || echo none)" \
   "$(find "$HE/sys/etc" -name '.hostcare-put.*' | wc -l | tr -d ' ')" "$(file_mode "$HE/sys/etc/put-dst" 2>/dev/null || echo -)"; }
 he_reset; mkdir -p "$HE/root/tmp"; rm -rf "${HS_SHIM:?}"
@@ -1143,6 +1163,32 @@ hp 64
 expect_eq "host_put_swap (mv between the open and the identity check): refused, nothing installed" \
   "$RC:$(printf '%s' "$ERR" | grep -c 'was replaced'):$([ -e "$HE/sys/swapped" ] && echo swapped):$(hp_state)" "1:1:swapped:none:0:-"
 rm -rf "${HS_SHIM:?}"
+# Fix round 1: a symlinked staging DIRECTORY (its target holds a regular
+# file of that name) → refused by cd -P / pwd -P, nothing read through it.
+he_reset; mkdir -p "$HE/root/tmp" "$HE/shim" "$HE/rootonly"; echo SECRET-SHADOW > "$HE/rootonly/put-src"
+ln -s "$HE/rootonly" "$HE/root/tmp/stg"
+he '_host_root_put "$PORTCULLIS_ROOT/tmp/stg" put-src "$HE_SYS/etc/put-dst" 0644 64'
+expect_eq "host_put: a symlinked staging directory → refused, nothing installed or left" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "the staging directory $HE/root/tmp/stg isn't that directory (a symlink in its path?): refused"):$(hp_state):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" "1:1:none:0:-:0"
+# … swapped for a symlink after the first look (the mktemp shim): the
+# child's own cd -P / pwd -P refuses it, the temporary file removed.
+he_reset; mkdir -p "$HE/root/tmp/stg" "$HE/rootonly"; echo SECRET-SHADOW > "$HE/rootonly/put-src"; printf 'staged' > "$HE/root/tmp/stg/put-src"
+hs_shim mktemp 'd="$PORTCULLIS_ROOT/tmp/stg"; [ -L "$d" ] || { mv "$d" "$d.real"; ln -s "$HE_SYS/../rootonly" "$d"; }'
+he "$HS_WITH"'_host_root_put "$PORTCULLIS_ROOT/tmp/stg" put-src "$HE_SYS/etc/put-dst" 0644 64'
+expect_eq "host_put_swap (the staging dir swapped for a symlink after the first look): refused, nothing installed or left" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "the staging directory $HE/root/tmp/stg isn't that directory"):$([ -L "$HE/root/tmp/stg" ] && echo swapped):$(hp_state):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" "1:1:swapped:none:0:-:0"
+rm -rf "${HS_SHIM:?}"
+# … and a hard-linked source (one name in the stage, another elsewhere).
+he_reset; mkdir -p "$HE/root/tmp" "$HE/shim"; printf 'staged' > "$HE/root/hl-target"; ln "$HE/root/hl-target" "$HP_SRC"
+hp 64
+expect_eq "host_put: a hard-linked source → refused, nothing installed or left" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'has more than one hard link: refused'):$(hp_state)" "1:1:none:0:-"
+# A name with a slash, or a relative staging dir → refused before anything.
+he_reset; mkdir -p "$HE/root/tmp"; printf 'staged' > "$HP_SRC"
+he '_host_root_put "$PORTCULLIS_ROOT" tmp/put-src "$HE_SYS/etc/put-dst" 0644 64'
+expect_eq "host_put: a name with a slash → refused" "$RC:$(printf '%s' "$ERR" | grep -c "isn't a file name in its staging directory"):$(hp_state)" "1:1:none:0:-"
+he '_host_root_put tmp put-src "$HE_SYS/etc/put-dst" 0644 64'
+expect_eq "host_put: a relative staging dir → refused" "$RC:$(printf '%s' "$ERR" | grep -c "isn't a file name in an absolute staging directory"):$(hp_state)" "1:1:none:0:-"
 
 # config.json holds no secret (it is 0644, read by the operator in status):
 # exactly §21.2's keys, each value a path, a name, an id or a flag. A new key
@@ -1690,6 +1736,17 @@ for kind in symlink fifo; do
   expect_eq "host_disable_script_refuses_${kind}_staged_config: exit 1 naming it, nothing changed (prior.json kept), the target never copied" \
     "$RC:$(printf '%s' "$ERR" | grep -cF "prior.json is kept; the staged $HE/root/tmp/hostcare-install/config.json is a symlink or not a regular file: refused, nothing was installed"):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same):$(grep -c '^hostcare disable' "$HE/log" || true):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" "1:1:same:0:0"
 done
+# Fix round 1: a symlinked staging DIRECTORY whose target holds a
+# config.json: put refuses (cd -P / pwd -P), prior.json kept, nothing read.
+he_reset; hd_on; rm -f "$HE_ETC/config.json"
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+mkdir -p "$HE/rootonly"; echo SECRET-SHADOW > "$HE/rootonly/config.json"
+rm -rf -- "${HE:?}/root/tmp/hostcare-install"; ln -s "$HE/rootonly" "$HE/root/tmp/hostcare-install"
+HD_BEFORE="$(hd_snap)"
+hd_sh
+expect_eq "host_disable_script_refuses_symlinked_staging_dir: exit 1, put names it, nothing changed (prior.json kept), the target never copied" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "host care: the staging directory $HE/root/tmp/hostcare-install isn't that directory (a symlink in its path?): refused"):$(printf '%s' "$ERR" | grep -c 'prior.json is kept; run ./portcullis host disable again as the operator'):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same):$([ -e "$HE_STATE/prior.json" ] && echo prior):$(grep -c '^hostcare disable' "$HE/log" || true):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" \
+  "1:1:1:same:prior:0:0"
 he_reset; hd_on; rm -f "$HE_ETC/config.json"
 HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
 hd_sh

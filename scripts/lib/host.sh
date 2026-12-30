@@ -317,32 +317,51 @@ _host_root() {
 HOST_BIN_CAP=67108864    # 64 MiB: the hostcare binary root installs
 HOST_FILE_CAP=65536      # 64 KiB: config.json and each unit root installs
 
-# _host_put_sh — the POSIX sh function `put <src> <dst> <mode> <cap>` that
-# every root step installing a staged file runs (enable, its print mode, the
-# R4b config restore, disable's script). The staged files sit in operator-
-# owned dirs, so root never reads them by path after a check: a symlink or
-# anything but a regular file is refused, then the file is opened ONCE (in a
-# child under `timeout`: a FIFO swapped in can't hang root), the descriptor
-# must be a regular file whose dev:inode is the path's own lstat (a link or
-# another file swapped in before the open is refused), and the destination
-# is written FROM THAT DESCRIPTOR into a root-made temporary file next to it
-# (at most <cap> bytes, one more refuses), chowned 0:0, chmodded and renamed
-# into place. A failure removes the temporary file and installs nothing.
-# GNU coreutils (stat -c, head -c, timeout).
+# _host_put_sh — the POSIX sh function `put <dir> <name> <dst> <mode> <cap>`
+# that every root step installing a staged file runs (enable, its print
+# mode, the R4b config restore, disable's script). <dir> is the staging
+# directory as the CLI built it from PORTCULLIS_ROOT's physical path
+# (_host_root_phys: the stage, or the physical _HOST_TMP), <name> one file
+# in it. The staged files sit in operator-owned dirs, so root never reads
+# them by path after a check: a symlink or anything but a regular file is
+# refused; then, in a child under `timeout` (a FIFO swapped in can't hang
+# root), it `cd -P`s into <dir> and requires `pwd -P` = <dir> (no symlink
+# anywhere in it: a symlinked staging dir or parent would make root read
+# another directory's file — the cwd then pins the directory inode), opens
+# ./<name> ONCE, and requires the descriptor to be a regular file with ONE
+# link (a hard link to another file is refused) whose dev:inode is
+# ./<name>'s own lstat (a link or another file swapped in before the open is
+# refused). The destination is written FROM THAT DESCRIPTOR into a
+# root-made temporary file next to it (at most <cap> bytes, one more
+# refuses), chowned 0:0, chmodded and renamed into place (mv -T). A failure
+# removes the temporary file and installs nothing. GNU coreutils (stat -c,
+# head -c, timeout, mv -T).
 _host_put_sh() {
   cat <<'SH'
 put() {
-  src=$1 dst=$2 mode=$3 cap=$4
+  dir=$1 name=$2 dst=$3 mode=$4 cap=$5 src=$1/$2
+  case "$dir:$name" in
+    /*:?*) case "$name" in */*|.|..) echo "host care: $src isn't a file name in its staging directory: refused" >&2; return 1 ;; esac ;;
+    *) echo "host care: $src isn't a file name in an absolute staging directory: refused" >&2; return 1 ;;
+  esac
+  # A first look (nothing made yet); the child below checks again on the
+  # directory it then reads from.
+  if ! ( cd -P -- "$dir" 2>/dev/null && [ "$(pwd -P)" = "$dir" ] ); then
+    echo "host care: the staging directory $dir isn't that directory (a symlink in its path?): refused, nothing was installed from it" >&2
+    return 1
+  fi
   if [ -L "$src" ] || [ ! -f "$src" ]; then
     echo "host care: $src is a symlink or not a regular file: refused, nothing was installed from it" >&2
     return 1
   fi
   tmp=$(mktemp "${dst%/*}/.hostcare-put.XXXXXX") || { echo "host care: can't make a temporary file next to $dst" >&2; return 1; }
   rc=0
-  timeout -k 2 10 sh -c 'exec 3<"$1" || exit 3
+  timeout -k 2 10 sh -c 'cd -P -- "$1" 2>/dev/null && [ "$(pwd -P)" = "$1" ] || exit 5
+    exec 3<"./$2" || exit 3
     [ -f /dev/fd/3 ] || exit 4
-    fd=$(stat -L -c %d:%i /dev/fd/3) && at=$(stat -c %d:%i -- "$1") && [ "$fd" = "$at" ] || exit 4
-    exec head -c "$3" <&3 >"$2"' sh "$src" "$tmp" "$((cap + 1))" </dev/null || rc=$?
+    fd=$(stat -L -c %d:%i /dev/fd/3) && at=$(stat -c %d:%i -- "./$2") && [ "$fd" = "$at" ] || exit 4
+    [ "$(stat -L -c %h /dev/fd/3)" = 1 ] || exit 6
+    exec head -c "$4" <&3 >"$3"' sh "$dir" "$name" "$tmp" "$((cap + 1))" </dev/null || rc=$?
   if [ "$rc" = 0 ]; then
     n=$(wc -c <"$tmp") || rc=1
     if [ "$rc" = 0 ] && [ "$n" -gt "$cap" ]; then
@@ -354,9 +373,11 @@ put() {
   case "$rc" in
     0) ;;
     4|124|137) rm -f -- "$tmp"; echo "host care: $src was replaced by a symlink or not a regular file while it was read: refused, nothing was installed from it" >&2; return 1 ;;
+    5) rm -f -- "$tmp"; echo "host care: the staging directory $dir isn't that directory (a symlink in its path?): refused, nothing was installed from it" >&2; return 1 ;;
+    6) rm -f -- "$tmp"; echo "host care: $src has more than one hard link: refused, nothing was installed from it" >&2; return 1 ;;
     *) rm -f -- "$tmp"; echo "host care: $src can't be read: nothing was installed from it" >&2; return 1 ;;
   esac
-  if ! { chown 0:0 "$tmp" && chmod "$mode" "$tmp" && mv -f -- "$tmp" "$dst"; }; then
+  if ! { chown 0:0 "$tmp" && chmod "$mode" "$tmp" && mv -fT -- "$tmp" "$dst"; }; then
     rm -f -- "$tmp"
     echo "host care: could not install $dst" >&2
     return 1
@@ -365,8 +386,8 @@ put() {
 SH
 }
 
-# _host_root_put <src> <dst> <mode> <cap> — one staged file installed as
-# root by _host_put_sh's put.
+# _host_root_put <dir> <name> <dst> <mode> <cap> — one staged file installed
+# as root by _host_put_sh's put (<dir> physical, as put requires).
 _host_root_put() {
   # shellcheck disable=SC2016  # "$@" is the inner shell's
   _host_root sh -eu -c "$(_host_put_sh)"$'\nput "$@"' sh "$@" </dev/null
@@ -395,16 +416,32 @@ _host_install_script() {
   echo '  set -eu'
   _host_put_sh | sed 's/^/  /'
   cat <<'SCRIPT'
+  # tdir <dir> <uid> <gid> <mode> — one tree dir in the operator's checkout:
+  # a symlink or a non-directory there is refused (install -d / chown by
+  # path would follow it and hand its target to the owner); a new one is
+  # made with mkdir, then owner and mode are set on "." from inside it,
+  # after cd -P and pwd -P = <dir> (no symlink in its path).
+  tdir() {
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+      echo "host care: $1 is a symlink or not a directory: refused; remove it, then run ./portcullis host enable again" >&2
+      exit 1
+    fi
+    [ -d "$1" ] || mkdir -m "$4" -- "$1"
+    ( cd -P -- "$1" && [ "$(pwd -P)" = "$1" ] && chown "$2:$3" . && chmod "$4" . ) || {
+      echo "host care: $1 isn't that directory (a symlink in its path?) or can't be set to $2:$3 $4: refused" >&2
+      exit 1
+    }
+  }
   install -d -m 0755 "$ETC"
-  put "$SRC/config.json" "$ETC/config.json" 0644 "$CAP"
+  put "$SRC" config.json "$ETC/config.json" 0644 "$CAP"
   if [ "$TREE" = yes ]; then
-    install -d -o "$OU" -g "$OG" -m 0755 "$T"
-    install -d -o "$HU" -g "$HG" -m 0750 "$T/hub"
-    install -d -o 0 -g 0 -m 0755 "$T/host"
+    tdir "$T" "$OU" "$OG" 0755
+    tdir "$T/hub" "$HU" "$HG" 0750
+    tdir "$T/host" 0 0 0755
   fi
   install -d -m 0755 "$LIB"
-  put "$SRC/hostcare" "$BIN" 0755 "$BINCAP"
-  for u in $UNITS; do put "$USRC/$u" "$UD/$u" 0644 "$CAP"; done
+  put "$SRC" hostcare "$BIN" 0755 "$BINCAP"
+  for u in $UNITS; do put "$USRC" "$u" "$UD/$u" 0644 "$CAP"; done
   chown -h 0:0 "$T/host"
   systemctl daemon-reload
 }
@@ -598,10 +635,16 @@ _host_window_text() {
 }
 
 # The staging dir of print mode (operator 0700): only these names in it.
-_host_stage() { printf '%s\n' "$PORTCULLIS_ROOT/tmp/hostcare-install"; }
+# The stage is built from PORTCULLIS_ROOT's physical path: root's put
+# requires its `pwd -P` to be exactly this path.
+_host_stage() {
+  local r
+  r="$(_host_root_phys)" || return 1
+  printf '%s\n' "$r/tmp/hostcare-install"
+}
 _host_stage_clear() {
   local stage f
-  stage="$(_host_stage)"
+  stage="$(_host_stage)" || return 1
   [ -e "$stage" ] || [ -L "$stage" ] || return 0
   [ -d "$stage" ] && [ ! -L "$stage" ] || { echo "host care: $stage isn't a directory: remove it by hand" >&2; return 1; }
   for f in hostcare config.json settings.json $HOST_UNITS; do rm -f -- "${stage:?}/$f"; done
@@ -623,13 +666,17 @@ _host_cleanup() {
     _HOST_TREE=""
   fi
   case "$_HOST_TMP" in
-    "$PORTCULLIS_ROOT"/tmp/hostcare.?*) rm -rf -- "$_HOST_TMP" ;;
+    "$_HOST_TMP_ROOT"/tmp/hostcare.?*) [ -n "$_HOST_TMP_ROOT" ] && rm -rf -- "$_HOST_TMP" ;;
   esac
   _HOST_TMP=""
 }
+# _HOST_TMP is built from PORTCULLIS_ROOT's physical path (_HOST_TMP_ROOT):
+# root's put requires its `pwd -P` to be exactly that path.
+_HOST_TMP_ROOT=""
 _host_tmp_make() {
-  [ -d "$PORTCULLIS_ROOT/tmp" ] || mkdir -m 0700 "$PORTCULLIS_ROOT/tmp" || return 1
-  _HOST_TMP="$(mktemp -d "$PORTCULLIS_ROOT/tmp/hostcare.XXXXXX")" || return 1
+  _HOST_TMP_ROOT="$(_host_root_phys)" || return 1
+  [ -d "$_HOST_TMP_ROOT/tmp" ] || mkdir -m 0700 "$_HOST_TMP_ROOT/tmp" || return 1
+  _HOST_TMP="$(mktemp -d "$_HOST_TMP_ROOT/tmp/hostcare.XXXXXX")" || return 1
   trap _host_cleanup EXIT
 }
 
@@ -648,7 +695,7 @@ _host_tree_dir() {
 # the root commands in order, the files staged in tmp/hostcare-install.
 _host_print_install() {
   local c="$1" hu="$2" hg="$3" user="$4" stage u script
-  stage="$(_host_stage)"
+  stage="$(_host_stage)" || exit 1
   _host_stage_clear || exit 1
   mkdir -m 0700 "$stage" || fail "could not make $stage"
   cp "$_HOST_TMP/hostcare" "$_HOST_TMP/config.json" "$_HOST_TMP/settings.json" "$stage/" || fail "could not stage the files in $stage"
@@ -763,7 +810,7 @@ host_enable() {
     if [ "$first" = false ]; then
       [ "$rc" = 5 ] || fail "$msg. $HOST_STAYS_ON_MSG"
       # hostcare refused the new config: the previous one goes back.
-      if [ -n "$prev" ] && _host_root_put "$prev" "$HOST_ETC_DIR/config.json" 0644 "$HOST_FILE_CAP"; then
+      if [ -n "$prev" ] && _host_root_put "$_HOST_TMP" config.prev "$HOST_ETC_DIR/config.json" 0644 "$HOST_FILE_CAP"; then
         fail "$msg. The previous config.json was put back. $HOST_STAYS_ON_MSG"
       fi
       fail "$msg. The previous config.json couldn't be put back: $HOST_ETC_DIR/config.json is the refused one, so host care's runs stop until it is fixed; run ./portcullis host enable again"
@@ -963,11 +1010,11 @@ _host_disable_script() {
     done
     if [ "$bin" = yes ]; then
       install -d -m 0755 "$LIB"
-      put "$SRC/hostcare" "$BIN" 0755 "$BINCAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
+      put "$SRC" hostcare "$BIN" 0755 "$BINCAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
     fi
     if [ "$cfg" = yes ]; then
       install -d -m 0755 "$ETC"
-      put "$SRC/config.json" "$CFG" 0644 "$CAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
+      put "$SRC" config.json "$CFG" 0644 "$CAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
     fi
     rc=0
     "$BIN" disable </dev/null || rc=$?
@@ -1040,7 +1087,7 @@ _host_disable_print() {
   local stage u script
   local -a units=()
   for u in $HOST_UNITS_STOP; do if _host_there "$HOST_UNIT_DIR/$u"; then units+=("$u"); fi; done
-  stage="$(_host_stage)"
+  stage="$(_host_stage)" || exit 1
   if [ ! -e "$HOST_BIN" ] || [ ! -e "$HOST_ETC_DIR/config.json" ]; then
     _host_stage_clear || exit 1
     [ -d "$PORTCULLIS_ROOT/tmp" ] || mkdir -m 0700 "$PORTCULLIS_ROOT/tmp" || fail "could not make $PORTCULLIS_ROOT/tmp"
