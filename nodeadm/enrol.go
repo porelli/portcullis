@@ -66,13 +66,12 @@ type joinCodeV2 struct {
 	CASHA256     string    `json:"ca_sha256"`
 	ScriptSHA256 string    `json:"script_sha256"`
 	AgentSHA256  agentSums `json:"agent_sha256"`
-	// HostcareSHA256: the hostcare binaries' sums (§20.3), which join.sh
-	// --hostcare checks its download against. nodeadm sets it on every
-	// code; omitted when nil only so the shared join-code vectors (a byte
-	// copy of the Hub's, without the key yet) still re-encode.
-	HostcareSHA256 *agentSums `json:"hostcare_sha256,omitempty"`
-	MeshIP         string     `json:"mesh_ip"`
-	Secret         string     `json:"secret"`
+	MeshIP       string    `json:"mesh_ip"`
+	Secret       string    `json:"secret"`
+	// HostcareSHA256: the hostcare binaries' sums (§20.3, the last key),
+	// which join.sh --hostcare checks its download against. Every code
+	// carries it: join.sh refuses a code without it.
+	HostcareSHA256 agentSums `json:"hostcare_sha256"`
 }
 
 type agentSums struct {
@@ -169,7 +168,7 @@ func (s *Server) handleCodes(w http.ResponseWriter, r *http.Request) error {
 		Servers: servers, ServerID: req.ServerID, Role: req.Role, Class: req.Class, Site: req.Site,
 		CASHA256: ca, ScriptSHA256: s.cfg.ScriptSHA256,
 		AgentSHA256:    agentSums{s.cfg.AgentSHA256["amd64"], s.cfg.AgentSHA256["arm64"]},
-		HostcareSHA256: &agentSums{s.cfg.HostcareSHA256["amd64"], s.cfg.HostcareSHA256["arm64"]},
+		HostcareSHA256: agentSums{s.cfg.HostcareSHA256["amd64"], s.cfg.HostcareSHA256["arm64"]},
 		MeshIP:         req.MeshIP, Secret: base64.RawURLEncoding.EncodeToString(secret)})
 	if err != nil {
 		return err

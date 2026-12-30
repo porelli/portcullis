@@ -73,17 +73,17 @@ func TestNodeagentCallVectors(t *testing.T) {
 		Calls []struct {
 			Name, Call, Via, ViaMesh, Node, NodeMesh, Token, Step, Method, Path, Body string
 			AMD64, ARM64                                                              string
+			HostcareAMD64, HostcareARM64                                              string
 			MeshPub, PodCIDR                                                          string
 			Target, Challenge                                                         string
 		} `json:"calls"`
 	}
 	dec := json.NewDecoder(strings.NewReader(strings.NewReplacer(`"via_mesh"`, `"viamesh"`, `"node_mesh"`, `"nodemesh"`,
-		`"mesh_pub"`, `"meshpub"`, `"pod_cidr"`, `"podcidr"`).Replace(string(b))))
+		`"mesh_pub"`, `"meshpub"`, `"pod_cidr"`, `"podcidr"`, `"hostcare_amd64"`, `"hostcareamd64"`, `"hostcare_arm64"`, `"hostcarearm64"`).Replace(string(b))))
 	if err := dec.Decode(&f); err != nil || len(f.Calls) == 0 {
 		t.Fatalf("vectors: %v", err)
 	}
 	ctx := context.Background()
-	hcAMD, hcARM := strings.Repeat("3", 64), strings.Repeat("4", 64)
 	for _, c := range f.Calls {
 		t.Run(c.Name, func(t *testing.T) {
 			h := newHarness(t)
@@ -103,7 +103,7 @@ func TestNodeagentCallVectors(t *testing.T) {
 					pc := c.PodCIDR
 					return a.MeshRevoke(ctx, c.Via, c.ViaMesh, MeshRevoke{Node: c.Node, MeshIP: c.NodeMesh, MeshPub: c.MeshPub, PodCIDR: &pc})
 				case "agent_upgrade":
-					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64, "hostcare_amd64": hcAMD, "hostcare_arm64": hcARM})
+					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64, "hostcare_amd64": c.HostcareAMD64, "hostcare_arm64": c.HostcareARM64})
 					return err
 				case "mesh_probe":
 					ans, err := a.MeshProbe(ctx, c.Via, c.ViaMesh, MeshProbe{Target: c.Target, Challenge: c.Challenge})
@@ -124,14 +124,8 @@ func TestNodeagentCallVectors(t *testing.T) {
 			}
 			got := (*seen)[0]
 			want := c.Body
-			if c.Call == "agent_upgrade" {
-				// §20.4 adds the hostcare sums. The vector file is a byte copy
-				// of the Hub's and still has the two-key body: this fails once
-				// it is updated, and the appending goes then.
-				if strings.Contains(c.Body, "hostcare_") {
-					t.Fatal("the vector has the hostcare sums now: compare its body as it is")
-				}
-				want = strings.TrimSuffix(c.Body, "}") + `,"hostcare_amd64":"` + hcAMD + `","hostcare_arm64":"` + hcARM + `"}`
+			if c.Call == "agent_upgrade" && (c.HostcareAMD64 == "" || c.HostcareARM64 == "") {
+				t.Fatal("the upgrade vector has no hostcare sums (§20.4)")
 			}
 			if got.method != c.Method || got.path != c.Path || got.body != want || got.clientCN != clientNodeadm {
 				t.Fatalf("sent %+v, want %s %s %s as %s", got, c.Method, c.Path, want, clientNodeadm)
