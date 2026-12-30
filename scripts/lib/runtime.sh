@@ -139,10 +139,21 @@ _rt_selinux_enforcing() {
 # docker-compose.override.yml when it exists (compose stops auto-loading
 # the override once COMPOSE_FILE is set), without duplicates; the entries
 # added here are absolute (compose resolves COMPOSE_FILE against the
-# working directory, not --project-directory). Docker: no-op.
+# working directory, not --project-directory). While host care is on, a
+# primary on either runtime also gets its overlay (_runtime_hostcare_overlay);
+# `--hostcare-overlay off` (host disable) leaves it out. That argument is the
+# only way to turn it off: no .env key or environment variable does. Docker
+# with host care off: COMPOSE_FILE is left alone.
+# shellcheck disable=SC2120  # the argument is host disable's (host.sh)
 runtime_export() {
-  local sock files f
-  local -a add
+  unset PORTCULLIS_HOSTCARE_OVERLAY
+  local sock files f hostcare=auto
+  local -a add=()
+  case "$#:${1:-}:${2:-}" in
+    0::) ;;
+    2:--hostcare-overlay:off) hostcare=off ;;
+    *) fail "runtime_export: unknown arguments: $*" ;;
+  esac
   # Podman's address pools (10.88.0.0/16, its default network, and the
   # pinned 10.89.0.0/16): reserved against VPN provider ranges by wg and
   # group-gate (compose appends them to WG_CORE_SUBNETS / GATE_CORE_SUBNETS)
@@ -169,10 +180,14 @@ runtime_export() {
     COMPOSE_FILE="$(worker_compose_files)"
     return 0
   fi
-  # The database upgrades' pin (db.sh) on Docker; Podman adds it below.
-  _rt_is_podman || { _runtime_db_pin; return 0; }
-  add=("$PORTCULLIS_HOME/docker-compose.podman.yml")
-  if _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.podman-selinux.yml"); fi
+  if _rt_is_podman; then
+    add=("$PORTCULLIS_HOME/docker-compose.podman.yml")
+    if _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.podman-selinux.yml"); fi
+  fi
+  _runtime_hostcare_drop
+  [ "$hostcare" = off ] || _runtime_hostcare_overlay
+  # Nothing to add (Docker, host care off): only the database upgrades' pin.
+  [ "${#add[@]}" -gt 0 ] || { _runtime_db_pin; return 0; }
   files="${COMPOSE_FILE:-}"
   if [ -z "$files" ]; then
     files="$PORTCULLIS_ROOT/docker-compose.yml"
@@ -183,6 +198,42 @@ runtime_export() {
   done
   export COMPOSE_FILE="$files"
   _runtime_db_pin
+}
+
+# _runtime_hostcare_on — host care is on here: `host enable` made
+# hostcare-data/hub (a real directory) and enabled the timer (`disable`
+# disables it first, so the tree alone isn't "on"). Anything else systemctl
+# says, or no answer, is off.
+_runtime_hostcare_on() {
+  local dir="$PORTCULLIS_ROOT/hostcare-data/hub" state
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  state="$(timeout 10 systemctl is-enabled portcullis-host.timer </dev/null 2>/dev/null)" || return 1
+  [ "$state" = enabled ]
+}
+
+# _runtime_hostcare_overlay — while host care is on, the Hub's host-care
+# overlay(s) appended to the caller's (runtime_export's) `add` list.
+_runtime_hostcare_overlay() {
+  _runtime_hostcare_on || return 0
+  add+=("$PORTCULLIS_HOME/docker-compose.hostcare.yml")
+  if _rt_is_podman && _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.hostcare.podman-selinux.yml"); fi
+}
+
+# _runtime_hostcare_drop — COMPOSE_FILE without the host-care overlays: an
+# earlier export's (or a hand-written) entry never outlives host care;
+# runtime_export adds them again when it is on.
+_runtime_hostcare_drop() {
+  local f out=""
+  local -a list
+  [[ "${COMPOSE_FILE:-}" == *docker-compose.hostcare* ]] || return 0
+  IFS=: read -r -a list <<< "$COMPOSE_FILE"
+  for f in "${list[@]}"; do
+    case "${f##*/}" in
+      docker-compose.hostcare.yml|docker-compose.hostcare.podman-selinux.yml) ;;
+      *) out="$out${out:+:}$f" ;;
+    esac
+  done
+  export COMPOSE_FILE="$out"
 }
 
 # _runtime_db_pin — the database upgrades' pin (db.sh) last in COMPOSE_FILE.

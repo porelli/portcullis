@@ -386,6 +386,8 @@ selinux_bad_sources() {
 }
 expect_eq "the SELinux overlay labels no checkout root, secrets/, backups/, .env or a parent" \
   "$(selinux_bad_sources "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml")" ""
+expect_eq "the host-care SELinux overlay labels no checkout root, secrets/, backups/, .env or a parent" \
+  "$(selinux_bad_sources "$ROOT_DIR_SOCK/docker-compose.hostcare.podman-selinux.yml"):$(grep -c 'selinux: [zZ]' "$ROOT_DIR_SOCK/docker-compose.hostcare.podman-selinux.yml")" ":2"
 printf '%s\n' '      - {type: bind, source: ., target: /p, bind: {selinux: z}}' '      - {type: bind, source: ./secrets/, target: /s, bind: {selinux: Z}}' \
   '      - {type: bind, source: ./backups, target: /b, bind: {selinux: z}}' '      - {type: bind, source: ./.env, target: /e, bind: {selinux: Z}}' \
   '      - {type: bind, source: .., target: /u, bind: {selinux: z}}' '      - {type: bind, source: ./secrets/hub/core.env, target: /ok, bind: {selinux: Z}}' > "$WORK/bad-overlay.yml"
@@ -2132,7 +2134,8 @@ CFG = {
 ALLOWED, NOTAFTER, APISKIP = CFG[svc]
 S = re.escape(svc)
 dirs = ["scripts", "portcullis", ".github", "charts", "tests", "kube", "monitoring", "docker-compose.yml",
-        "docker-compose.podman.yml", "docker-compose.podman-selinux.yml", "docker-compose.test.yml", "docker-compose.apps.yml"]
+        "docker-compose.podman.yml", "docker-compose.podman-selinux.yml", "docker-compose.test.yml", "docker-compose.apps.yml",
+        "docker-compose.hostcare.yml", "docker-compose.hostcare.podman-selinux.yml"]
 SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vectors.json"}
 # The service as an exec target: its name, quoted or not, inside a container
 # / pod name (portcullis-group-gate-1, group-gate-0, component=group-gate)

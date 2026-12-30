@@ -32,6 +32,8 @@ monitoring/textfile/*
 # Hub-written settings data files (see hub volumes in docker-compose.yml)
 appfiles/
 .hub/
+# Host care's files (./portcullis host enable; only while host care is on)
+hostcare-data/
 # A worker server's agent data and generated folder-root binds (./portcullis worker)
 /worker-data/
 /docker-compose.worker.roots.yml

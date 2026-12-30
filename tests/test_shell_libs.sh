@@ -4375,6 +4375,124 @@ done < <(sed -n 's/.*type: bind, source: *\([^,}]*\).*/\1/p' "$HERE/../docker-co
 expect_eq "every SELinux-overlay bind source is in git or made by stack_prepare (or init: the LLDAP key seed)" "$SPX_MISSING" ""
 expect_eq "the overlay has bind sources to check" "$(grep -c 'type: bind, source:' "$HERE/../docker-compose.podman-selinux.yml" | awk '{print ($1 >= 45)}')" 1
 
+# ── host care's compose overlay (contract §21.1): added only while host care
+# is on (hostcare-data/hub a directory AND portcullis-host.timer enabled) ──
+expect_eq "stack_prepare_never_makes_hostcare_data" "$SPX_RC:$([ -e "$SPX/hostcare-data" ] && echo made)" "0:"
+# systemctl: only `is-enabled portcullis-host.timer` answers, with STUB_TIMER /
+# STUB_TIMER_RC; anything else fails.
+mkdir -p "$WORK/hcbin"
+cat > "$WORK/hcbin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = "is-enabled portcullis-host.timer" ] || exit 64
+printf '%s\n' "${STUB_TIMER-enabled}"
+exit "${STUB_TIMER_RC:-0}"
+STUB
+chmod +x "$WORK/hcbin/systemctl"
+HCR="$WORK/hc-root"; mkdir -p "$HCR"; : > "$HCR/docker-compose.yml"
+HCO="$RH/docker-compose.hostcare.yml" HCS="$RH/docker-compose.hostcare.podman-selinux.yml"
+HC_PIN="$HCR/.portcullis-db-pin.yml"
+# hc <shell code> — rt with the host-care root and the systemctl stub.
+hc() { rt "export PATH=\"$WORK/hcbin:\$PATH\" PORTCULLIS_ROOT='$HCR'; . '$HERE/../scripts/lib/db.sh'; . '$HERE/../scripts/lib/worker.sh'; DB_PIN_FILE='$HC_PIN'; getenforce() { echo Permissive; }; $1"; }
+# The hostcare files in COMPOSE_FILE after runtime_export (basenames).
+hc_files='runtime_export; printf %s "${COMPOSE_FILE:-}" | tr : "\n" | sed "s|.*/||" | sed -n /hostcare/p | paste -sd" " -'
+hc_on() { hc "CONTAINER_RUNTIME=docker; $hc_files"; }
+
+expect_eq "runtime_export_config_without_dir_no_overlay" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; echo "[${COMPOSE_FILE:-}]"')" "[]
+rc=0"
+mkdir -p "$HCR/hostcare-data/hub"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: dir present → added (absolute, after the base)" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; runtime_export; echo "$COMPOSE_FILE"')" "$HCR/docker-compose.yml:$HCO
+rc=0"
+: > "$HCR/docker-compose.override.yml"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: Docker keeps docker-compose.override.yml" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; echo "$COMPOSE_FILE"')" "$HCR/docker-compose.yml:$HCR/docker-compose.override.yml:$HCO
+rc=0"
+rm -f "$HCR/docker-compose.override.yml"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: Podman + SELinux → both, after the Podman overlays" \
+  "$(hc 'CONTAINER_RUNTIME=podman; getenforce() { echo Enforcing; }; runtime_export; runtime_export; echo "$COMPOSE_FILE"')" \
+  "$HCR/docker-compose.yml:$RH/docker-compose.podman.yml:$RH/docker-compose.podman-selinux.yml:$HCO:$HCS
+rc=0"
+(. "$HERE/../scripts/lib/db.sh"; _db_pin_text "docker.io/library/postgres:18.1@sha256:$(printf 'a%.0s' {1..64})" 18; echo) > "$HC_PIN"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: before the database pin, which stays last" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; runtime_export; echo "$COMPOSE_FILE"')" "$HCR/docker-compose.yml:$HCO:$HC_PIN
+rc=0"
+rm -f "$HC_PIN"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: worker role → absent" \
+  "$(hc "PORTCULLIS_ROLE=worker CONTAINER_RUNTIME=docker; $hc_files")" "
+rc=0"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: kubernetes → absent" \
+  "$(hc "CONTAINER_RUNTIME=kubernetes; $hc_files")" "
+rc=0"
+mv "$HCR/hostcare-data/hub" "$HCR/hostcare-data/real"; ln -s real "$HCR/hostcare-data/hub"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: a symlink → absent" "$(hc_on)" "
+rc=0"
+rm -f "$HCR/hostcare-data/hub"; mv "$HCR/hostcare-data/real" "$HCR/hostcare-data/hub"
+
+for state in "disabled 1" "static 0" "masked 1" "enabled 1" "enabled-runtime 0" "linked 1" " 1"; do
+  expect_eq "runtime_export_overlay_needs_timer_enabled: '${state% *}' exit ${state#* } → absent" \
+    "$(STUB_TIMER="${state% *}" STUB_TIMER_RC="${state#* }" hc_on)" "
+rc=0"
+done
+expect_eq "runtime_export_overlay_needs_timer_enabled: no systemctl → absent" \
+  "$(hc "timeout() { return 127; }; CONTAINER_RUNTIME=docker; $hc_files")" "
+rc=0"
+expect_eq "runtime_export_overlay_needs_timer_enabled: enabled → present" "$(STUB_TIMER=enabled hc_on)" "docker-compose.hostcare.yml
+rc=0"
+
+expect_eq "runtime_export_overlay_off_skips_overlay" \
+  "$(hc "CONTAINER_RUNTIME=docker; runtime_export --hostcare-overlay off; echo \"[\${COMPOSE_FILE:-}]\"")" "[]
+rc=0"
+expect_eq "runtime_export_overlay_off_skips_overlay: an earlier export's overlays are taken out again (Podman + SELinux)" \
+  "$(hc 'CONTAINER_RUNTIME=podman; getenforce() { echo Enforcing; }; runtime_export; runtime_export --hostcare-overlay off; echo "$COMPOSE_FILE"')" \
+  "$HCR/docker-compose.yml:$RH/docker-compose.podman.yml:$RH/docker-compose.podman-selinux.yml
+rc=0"
+expect_eq "runtime_export: an overlay named in COMPOSE_FILE is dropped while host care is off" \
+  "$(STUB_TIMER=disabled hc 'CONTAINER_RUNTIME=docker COMPOSE_FILE=docker-compose.yml:docker-compose.hostcare.yml:ci.yml:/x/docker-compose.hostcare.podman-selinux.yml; runtime_export; echo "$COMPOSE_FILE"')" \
+  "docker-compose.yml:ci.yml
+rc=0"
+for args in "--hostcare-overlay on" "--hostcare-overlay" "--bogus" "--hostcare-overlay off extra"; do
+  OUT="$(hc "CONTAINER_RUNTIME=docker; runtime_export $args; echo REACHED")"
+  case "$OUT" in *REACHED*) t_fail "runtime_export refuses '$args': $OUT" ;; *"runtime_export: unknown arguments"*"rc=1") t_pass "runtime_export refuses '$args'" ;; *) t_fail "runtime_export refuses '$args': $OUT" ;; esac
+done
+printf 'PORTCULLIS_HOSTCARE_OVERLAY=off\n' > "$HCR/.env"
+expect_eq "runtime_export_ignores_stray_overlay_env" \
+  "$(hc "export PORTCULLIS_HOSTCARE_OVERLAY=off; env_load '$HCR/.env'; CONTAINER_RUNTIME=docker; runtime_export; echo \"\$COMPOSE_FILE [\${PORTCULLIS_HOSTCARE_OVERLAY-unset}]\"")" "$HCR/docker-compose.yml:$HCO [unset]
+rc=0"
+rm -f "$HCR/.env"
+
+# `host disable --hub-only` leaves the tree and a disabled timer: a plain `up`
+# (the real stack_up and runtime_check, every other step stubbed) stays
+# overlay-free. With the timer enabled the same run has it (the check bites).
+hc_up() {
+  hc "CONTAINER_RUNTIME=docker PORTCULLIS_DOMAIN=ci.example.org; . '$HERE/../scripts/lib/stack.sh'
+    for f in env_require require_cmd lldap_key_seed_require runtime_require_host rt_network_check stack_prepare config_apply \
+      sessions_restart_if_changed mail_up_steps runtime_proxies_refresh domains_restart_if_renewed monitoring_reload signin_ca_reload \
+      pki_files_reload config_reload wait_healthy link_cert_renew dns_tighten_main lldap_service_account; do eval \"\$f() { :; }\"; done
+    mail_slot_open() { return 1; }
+    rt_up() { echo \"up [\${COMPOSE_FILE:-}]\" > '$HCR/up.out'; }
+    VAULT_INIT_FILE='$HCR/vault-init.json'; echo x > \"\$VAULT_INIT_FILE\"
+    stack_up >/dev/null; cat '$HCR/up.out'"
+}
+expect_eq "up_after_hub_only_stays_overlay_free" "$(STUB_TIMER=disabled STUB_TIMER_RC=1 hc_up)" "up []
+rc=0"
+expect_eq "up with the timer enabled has the overlay" "$(STUB_TIMER=enabled hc_up)" "up [$HCR/docker-compose.yml:$HCO]
+rc=0"
+
+# Static: no bind of the overlays can be created by the engine, the base names
+# no host-care path, and `host enable` (never stack_prepare, never git) makes
+# every source.
+HC_BINDS="$(cat "$HERE/../docker-compose.hostcare.yml" "$HERE/../docker-compose.hostcare.podman-selinux.yml" 2>/dev/null | grep -v '^[[:space:]]*#' | grep 'type: bind')"
+expect_eq "hostcare_overlay_never_auto_creates: every bind has create_host_path: false" \
+  "$(printf '%s\n' "$HC_BINDS" | grep -c 'type: bind'):$(printf '%s\n' "$HC_BINDS" | grep -c 'create_host_path: false')" "3:3"
+expect_eq "hostcare_overlay_never_auto_creates: no short-syntax volume in the overlays" \
+  "$(cat "$HERE/../docker-compose.hostcare.yml" "$HERE/../docker-compose.hostcare.podman-selinux.yml" 2>/dev/null | grep -E '^[[:space:]]*- ' | grep -vc '{type: bind, ' || true)" 0
+expect_eq "hostcare_overlay_never_auto_creates: the base docker-compose.yml names no hostcare-data path" \
+  "$(grep -c 'hostcare-data' "$HERE/../docker-compose.yml" || true)" 0
+expect_eq "the host-care overlay's sources are host enable's two directories, none in git" \
+  "$(printf '%s\n' "$HC_BINDS" | sed -n 's/.*source: *\([^,}]*\).*/\1/p' | sort -u | paste -sd' ' -):$(git -C "$HERE/.." ls-files -- hostcare-data | head -n1)" \
+  "./hostcare-data/host ./hostcare-data/hub:"
+
 # ── vexec: VAULT_TOKEN by name only while it is in the environment (Podman's
 # compat exec refuses a bare name: 400 "badly formed, must be key=value") ──
 mkdir -p "$WORK/vxbin"
