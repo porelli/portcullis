@@ -482,26 +482,31 @@ def hc_enable_restore() -> None:
     # The automatic tool under host care's configuration (unattended-upgrade
     # itself, what apt-daily-upgrade.service runs, without apt.systemd.daily's
     # once-a-day stamp): pc-hc-e2e 1.0 → 1.1, nothing else.
-    on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800)
     # The timers host care just turned on may fire at once (Persistent: a
-    # missed run), and unattended-upgrade has no lock wait: one started by
-    # hand while apt-daily-upgrade.service runs exits "Lock file is already
-    # taken" (CI run 52788078617). Wait for the automatic tool to be idle,
-    # run it, and once more if it lost the lock; an upgrade done by the
-    # timer's own run counts (it is the same tool and configuration).
+    # missed run), and neither unattended-upgrade nor the lists lock waits:
+    # one started by hand while apt-daily(-upgrade).service runs exits
+    # "Lock file is already taken" / "Lock could not be acquired" (CI run
+    # 52788078617). So: idle before the update, then up to three runs, each
+    # between two idle waits, until pc-hc-e2e is 1.1 (an upgrade done by the
+    # timer's own run counts: the same tool and configuration; a real
+    # origin / configuration mismatch fails all three).
     # (Both are oneshot services: "activating" for the whole run, which
-    # systemctl is-active doesn't count as active, so ActiveState itself.)
+    # systemctl is-active doesn't count as active, so ActiveState itself;
+    # and no unattended-upgrade process left, whoever started it.)
     def apt_idle() -> bool:
         st = out("systemctl show -p ActiveState --value apt-daily.service apt-daily-upgrade.service", timeout=30).split()
-        return len(st) == 2 and all(s in ("inactive", "failed") for s in st)
+        busy, _ = on("pgrep -f '/usr/bin/[u]nattended-upgrade'", timeout=30, check=False)
+        return len(st) == 2 and all(s in ("inactive", "failed") for s in st) and busy == 1
 
+    wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
+    on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800)
     ver = ""
     for _ in range(3):
         wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
         on("sudo unattended-upgrade -v >/dev/null 2>&1", timeout=3600, check=False)
+        wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
         ver = out("dpkg-query -W -f '${Version}' pc-hc-e2e").strip()
-        if ver == "1.1" or "Lock file is already taken" not in out(
-                "sudo tail -n 3 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || true", check=False):
+        if ver == "1.1":
             break
     assert ver == "1.1", f"pc-hc-e2e is {ver} after the automatic run (want 1.1): " \
         + out("sudo tail -n 30 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || true", check=False)
@@ -511,7 +516,10 @@ def hc_enable_restore() -> None:
     assert changed == ["pc-hc-e2e"], f"the automatic run changed more than pc-hc-e2e: {changed[:20]}"
     run_once()
     held = sorted(h["name"] for h in status()["updates"]["held"])
-    sim = out("LC_ALL=C apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | awk '$1 == \"Inst\" {print $2}'", check=False)
+    # The simulation must succeed: a failed one would make `want` empty.
+    src, sim_all = on("LC_ALL=C apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>&1", check=False)
+    assert src == 0, f"apt-get -s dist-upgrade failed (exit {src}): {sim_all.strip()[-800:]}"
+    sim = "\n".join(ln.split()[1] for ln in sim_all.splitlines() if ln.startswith("Inst ") and len(ln.split()) > 1)
     want = sorted({p for p in sim.split() if p in RUNTIME})
     assert held == want, f"updates.held {held}, apt would upgrade the runtime packages {want}"
     # disable: the host as frozen (pc-hc-e2e's version aside).
