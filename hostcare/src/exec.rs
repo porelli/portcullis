@@ -599,30 +599,48 @@ mod tests {
 
     #[test]
     fn exec_timeout_kills() {
+        // Err(Timeout) is the kill (sleep's own end would be Ok). SIGTERM
+        // is enough for sleep: the only slower way out is the SIGKILL after
+        // KILL_GRACE, so that is the bound, not a guess at the scheduler.
         let t0 = Instant::now();
         let r = run(&Cmd::new("/bin/sleep")
-            .arg("5")
+            .arg("60")
             .timeout(Duration::from_millis(200)));
         assert_eq!(r, Err(ExecError::Timeout));
         let took = t0.elapsed();
-        assert!(took < Duration::from_secs(11), "took {took:?}");
-        // SIGTERM is enough for sleep: well before its 5 s.
-        assert!(took < Duration::from_secs(4), "took {took:?}");
+        assert!(took < KILL_GRACE, "took {took:?}");
     }
 
     #[test]
     fn exec_timeout_sigkills_a_term_ignorer() {
-        // Ignores SIGTERM: the SIGKILL after the grace ends it.
-        let t0 = Instant::now();
-        let r = run(&Cmd::new("/bin/sh")
-            .args(["-c", "trap '' TERM; sleep 30"])
-            .timeout(Duration::from_millis(200)));
-        assert_eq!(r, Err(ExecError::Timeout));
-        let took = t0.elapsed();
-        assert!(
-            took >= KILL_GRACE && took < Duration::from_secs(20),
-            "took {took:?}"
-        );
+        // Ignores SIGTERM: the SIGKILL after the grace ends it. The shell
+        // sets the trap, then makes `armed`: a SIGTERM that came before the
+        // trap (a slow shell start under load reaches the 200 ms timeout
+        // first: 6 in 80 stressed runs) kills it before `armed` exists, and
+        // that run didn't test the ignorer, so it runs again with twice
+        // the timeout. A run with `armed` must have needed the SIGKILL.
+        let dir = tempfile::tempdir().unwrap();
+        let armed = dir.path().join("armed");
+        let script = format!("trap '' TERM; : > '{}'; sleep 30", armed.display());
+        let mut timeout = Duration::from_millis(200);
+        for _ in 0..6 {
+            let t0 = Instant::now();
+            let r = run(&Cmd::new("/bin/sh")
+                .args(["-c", script.as_str()])
+                .timeout(timeout));
+            assert_eq!(r, Err(ExecError::Timeout));
+            let took = t0.elapsed();
+            if !armed.exists() {
+                timeout = timeout.saturating_mul(2);
+                continue;
+            }
+            assert!(
+                took >= KILL_GRACE && took < Duration::from_secs(20),
+                "took {took:?}"
+            );
+            return;
+        }
+        panic!("the shell never set its TERM trap before the timeout (last {timeout:?})");
     }
 
     #[test]
@@ -704,7 +722,11 @@ mod tests {
         assert_eq!(out.stdout.len(), 100_000);
         assert!(out.stdout.starts_with(b"xxxx"));
         assert!(out.status > 128, "{}", out.status);
-        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        // The shell went on the cap's SIGTERM (143) or on the SIGPIPE of
+        // the closed reader (141), never the SIGKILL after the grace (137);
+        // KILL_GRACE bounds the time for the same reason.
+        assert!(matches!(out.status, 141 | 143), "{}", out.status);
+        assert!(t0.elapsed() < KILL_GRACE, "{:?}", t0.elapsed());
         // Its whole group goes too.
         let out = run(&Cmd::new("/bin/sh")
             .args([
