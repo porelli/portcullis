@@ -107,6 +107,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -556,7 +557,10 @@ class Forward:
                 self.port = int(m.group(1))
                 break
             time.sleep(0.2)
-        assert self.port, f"no port-forward to {target}: {open(self.log.name).read()[-300:]}"
+        if not self.port:
+            tail = open(self.log.name).read()[-300:]
+            self.close()  # never leave kubectl running behind a failed forward
+            raise AssertionError(f"no port-forward to {target}: {tail}")
 
     def close(self) -> None:
         self.p.terminate()
@@ -2199,13 +2203,17 @@ class NodeadmAPI:
     so this is the Hub's view of nodeadm without going through the Hub."""
 
     def __init__(self):
-        self.d = tempfile.mkdtemp(prefix="pc-hc-")
-        os.chmod(self.d, 0o700)
         self.f: Forward | None = None
-        sign_node_cert("hub.control", self.d, role="node-control")
-        self.ctx = ssl.create_default_context(cafile="certs/node-ca.crt")
-        self.ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-        self.ctx.load_cert_chain(f"{self.d}/cert.pem", f"{self.d}/key.pem")
+        self.d = tempfile.mkdtemp(prefix="pc-hc-")
+        try:
+            os.chmod(self.d, 0o700)
+            sign_node_cert("hub.control", self.d, role="node-control")
+            self.ctx = ssl.create_default_context(cafile="certs/node-ca.crt")
+            self.ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            self.ctx.load_cert_chain(f"{self.d}/cert.pem", f"{self.d}/key.pem")
+        except BaseException:
+            self.close()  # the key never outlives a failed setup
+            raise
 
     def __call__(self, method: str, path: str, body=None) -> tuple[int, object]:
         for attempt in (1, 2, 3):
@@ -2241,13 +2249,12 @@ class NodeadmAPI:
         return out
 
     def close(self) -> None:
-        if self.f is not None:
-            self.f.close()
-        for n in ("key.pem", "csr.pem", "cert.pem"):
-            p = os.path.join(self.d, n)
-            if os.path.exists(p):
-                os.unlink(p)
-        os.rmdir(self.d)
+        try:
+            if self.f is not None:
+                self.f.close()
+                self.f = None
+        finally:
+            shutil.rmtree(self.d, ignore_errors=True)
 
 
 def hc_time(v: str) -> float:
@@ -2287,9 +2294,12 @@ def hostcare_settings_roundtrip() -> None:
     through PUT …/hostcare/node {"enabled": false} → 204, {"enabled": true} →
     400 with the on-node text and nothing changed; nodeadm's GET /v1/hostcare
     has the node's last_off (the admin, this run's time) and the Hub's GET and
-    `hub hostcare status` show "turned off by"; no running-ops push (every
-    node off before and after: the Hub's push condition; nodeadm exposes its
-    copy only as a node's signed `busy`, which k3d can't ask for)."""
+    `hub hostcare status` show "turned off by"; no running-ops push. Its
+    evidence is the precondition: every node off in nodeadm before and after
+    (the Hub pushes only while nodeadm lists a node on; nodeadm exposes its
+    copy only as a node's signed `busy`, which k3d can't ask for, and logs
+    no successful push). The Hub's and nodeadm's log checks only add to it:
+    they catch a failed push or nodeadm read, never a successful one."""
     t0 = math.floor(time.time())
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
     na = NodeadmAPI()
@@ -2354,11 +2364,15 @@ def hostcare_settings_roundtrip() -> None:
 
         # 6. No running-ops push: nothing on, and nothing about the push in
         # the Hub's or nodeadm's log since the start.
-        hub_log = K("-n", NS, "logs", lease_holder(), "-c", "hub", f"--since-time={since}", ok=False, timeout=60)
-        assert "cannot write the running operations" not in hub_log, "the Hub tried to push its running ops with every node off"
+        holder = lease_holder()
+        assert holder, "the Lease portcullis-hub has no holder: no Hub log to read"
+        hub_log = K("-n", NS, "logs", holder, "-c", "hub", f"--since-time={since}", timeout=60)
+        bad = [ln for ln in hub_log.splitlines() if "cannot write the running operations" in ln]
+        assert not bad, f"the Hub logged a running-ops error (push or nodeadm read): {bad[0][-300:]}"
         na_pod = next(p["metadata"]["name"] for p in pods(NODEADM_NS, "portcullis.io/component=nodeadm") if ready(p))
-        na_log = K("-n", NODEADM_NS, "logs", na_pod, "-c", "nodeadm", f"--since-time={since}", ok=False, timeout=60)
-        assert "/v1/hostcare/running-ops" not in na_log, "nodeadm logged a running-ops call with every node off"
+        na_log = K("-n", NODEADM_NS, "logs", na_pod, "-c", "nodeadm", f"--since-time={since}", timeout=60)
+        bad = [ln for ln in na_log.splitlines() if "/v1/hostcare/running-ops" in ln]
+        assert not bad, f"nodeadm logged a running-ops call with every node off: {bad[0][-300:]}"
         note(f"ha_hostcare_settings_roundtrip: {node} off by admin at {lo['at']}; settings seq {prev_seq} → {prev_seq + 1}; "
              f"the on refused with the on-node text; every node off, no running-ops push")
     finally:
