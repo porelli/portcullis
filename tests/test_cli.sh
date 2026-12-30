@@ -708,15 +708,15 @@ for root in none docker kube worker; do
     expect_eq "($root) 'host enable $args' → exit 2 with the on-node text" "$RC:$(printf '%s' "$ERR" | grep -cF -- "$HC_NODE_MSG")" "2:1"
   done
 done
-# Accepted arguments reach the command (a stub until it is wired in).
-while IFS='|' read -r root args; do
-  # shellcheck disable=SC2086
-  hc "$root" host $args
-  expect_eq "($root) 'host $args' parses" "$RC:$(printf '%s' "$ERR" | grep -c 'not implemented yet')" "1:1"
-done <<'EOF'
-docker|status --json
-worker|status
-EOF
+# host status with host care off (no config.json here): no engine, on a
+# primary, a worker (no need_env, R14) and without .env.
+for root in docker worker none; do
+  hc "$root" host status
+  expect_eq "host_status_off ($root): the one neutral line, exit 0" "$RC:$OUT:$ERR" "0:  · host care is off (./portcullis host enable):"
+  hc "$root" host status --json
+  expect_eq "host_status_off ($root) --json: §21.15's keys" "$RC:$(printf '%s' "$OUT" | jq -c . 2>&1)" \
+    '0:{"enabled":false,"status":null,"stale":false,"problems":[]}'
+done
 # run / reboot / clear-hold with host care off (no config.json here) refuse
 # before any root step, on a primary and a worker alike (R14: no need_env).
 while IFS='|' read -r root args; do
@@ -782,7 +782,7 @@ cat > "$HE/hostcare" <<'STUB'
 #!/usr/bin/env bash
 echo "hostcare $*" >> "$HE_LOG"
 case "$1" in
-  version) echo "hostcare 0.1.0" ;;
+  version) echo "hostcare ${HE_VER:-0.1.0}" ;;
   check-host)
     [ "${HE_CHECK:-0}" = 0 ] || { echo "unsupported alpine: this distribution isn't supported"; exit "$HE_CHECK"; }
     echo "supported debian ubuntu 24.04" ;;
@@ -985,7 +985,7 @@ expect_eq "host enable: check-host ran on the extracted binary before any root s
 expect_eq "host enable: the installed config, binary and four units" \
   "$(jq -r '[.carrier, .in_dir, .out_dir, .checkout] | join(" ")' "$HE_ETC/config.json" 2>&1):$(file_mode "$HE_INSTALLED"):$(cd "$HE_UNITS" && ls | paste -sd' ' -)" \
   "primary $HE/root/hostcare-data/hub $HE/root/hostcare-data/host $HE/root:755:portcullis-host-boot.service portcullis-host-request.path portcullis-host.service portcullis-host.timer"
-case "$OUT" in *"Host care is on: mode C, window sun@03:00+120, grace 14 days, security updates"*"Host care (stub status)"*) t_pass "host enable prints the settings and the first status" ;; *) t_fail "host enable output: $OUT" ;; esac
+case "$OUT" in *"Host care is on: mode C, window sun@03:00+120, grace 14 days, security updates"*"host care's status.json is unreadable: it is missing"*) t_pass "host enable prints the settings and the Host block" ;; *) t_fail "host enable output: $OUT" ;; esac
 expect_eq "host enable: its scratch under tmp/ is gone, nothing staged" "$(ls -A "$HE/root/tmp")" ""
 # Carried from Task 1: the parsed options and their defaults, as enable
 # hands them to hostcare (the settings document on its stdin, §21.3).
@@ -1595,6 +1595,171 @@ for sub in run reboot clear-hold; do
   he "cmd_host $sub"
   expect_eq "host_off_refuses: $sub without config.json → exit 1, no root step" "$RC:$(printf '%s' "$ERR" | grep -c 'host care is off (./portcullis host enable)'):$(grep -c '^sudo' "$HE/log" || true)" "1:1:0"
 done
+
+# ── host care: host status and the Host block (plan 02 Task 5) ──
+# hs_on — host care on and healthy: config.json for this checkout, the
+# installed binary of the checkout's version, and a status.json made from the
+# contract's full vector (quiet: every check ok, nothing pending).
+HS_VEC="$HERE/../hostcare/testdata/contract/status_vectors.json"
+HS_STATUS="$HE/root/hostcare-data/host/status.json"
+hs_on() {
+  he_reset
+  local c; c="$(cd -P "$HE/root" && pwd)"
+  mkdir -p "$HE_LIBD" "$HE_ETC" "$HE/root/hostcare-data/hub" "$HE/root/hostcare-data/host"
+  cp "$HE/hostcare" "$HE_INSTALLED"
+  : > "$HE/root/portcullis"
+  printf '[package]\nname = "hostcare"\nversion = "0.1.0"\n\n[dependencies]\nversion = "9.9.9"\n' > "$HE/root/hostcare/Cargo.toml"
+  jq -cn --arg c "$c" '{v: 1, carrier: "primary", checkout: $c}' > "$HE_ETC/config.json"
+  jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.cases[0].doc
+    | .written_at = $now
+    | .checks |= map(.severity = "ok" | .text = "fine")
+    | .reboot |= (.required = false | .since = null | .reasons = [] | .scheduled = null | .postponed = null | .hold = null)
+    | .kernel.groups = []' "$HS_VEC" > "$HS_STATUS"
+}
+# hs_edit <jq filter> — edit status.json.
+hs_edit() { jq -c "$1" "$HS_STATUS" > "$HS_STATUS.new" && mv "$HS_STATUS.new" "$HS_STATUS"; }
+hs_json() { he 'cmd_host status --json'; }
+hs_problems() { printf '%s' "$OUT" | jq -r '.problems[]' 2>&1; }
+
+hs_on
+hs_json
+expect_eq "host_status_healthy: enabled, the document as written, not stale, no problems" \
+  "$RC:$(printf '%s' "$OUT" | jq -c '[keys_unsorted, .enabled, .stale, .problems]'):$(printf '%s' "$OUT" | jq -cS .status)" \
+  "0:[[\"enabled\",\"status\",\"stale\",\"problems\"],true,false,[]]:$(jq -cS . "$HS_STATUS")"
+he 'cmd_host status'
+expect_eq "host status, healthy: the Host block" "$RC:$OUT" "0:
+Host
+  · mode C, window sun@03:00+120, grace 14 days, security updates
+  · updates: 2 security, 11 other pending; 2 held (docker-ce, containerd.io)
+  · no reboot pending"
+expect_eq "host status reads files only: no root step, no engine" "$(grep -cE '^(sudo|docker)' "$HE/log" || true)" 0
+printf 'PORTCULLIS_ROLE=worker\n' >> "$HE/root/.env"
+HE_ENGINE_FAIL=1 he 'need_env() { echo NEED_ENV; exit 9; }; cmd_host status'
+expect_eq "host status on a worker: no need_env, worker-data's file (none here)" \
+  "$RC:$(printf '%s' "$OUT" | grep -c NEED_ENV):$(printf '%s' "$OUT" | grep -c "status.json is unreadable: it is missing")" "0:0:1"
+
+hs_on
+hs_edit '.checks[2] |= (.severity = "critical" | .text = "2 % free on /x") | .checks[5] |= (.severity = "warning" | .text = "1 failed unit") | .checks[6] |= (.severity = "note" | .text = "end of life soon")'
+hs_json
+expect_eq "host status problems: the checks of severity warning and up, not notes" "$(hs_problems)" "disk_data: 2 % free on /x
+failed_units: 1 failed unit"
+he 'cmd_host status'
+expect_eq "host status: each non-ok check, with its mark" "$(printf '%s\n' "$OUT" | grep -E 'disk_data|failed_units|os_eol')" \
+"  ✗ disk_data: 2 % free on /x
+  ! failed_units: 1 failed unit
+  · os_eol: end of life soon"
+
+hs_on
+hs_edit '.reboot |= (.required = true | .since = "2026-04-03T07:15:00Z" | .scheduled = {at: "2026-04-26T01:00:00Z", kind: "auto", announced_at: "2026-04-03T07:15:00Z", sign_in_down: true})'
+he 'cmd_host status'
+expect_eq "host status: the pending and scheduled reboot" "$(printf '%s\n' "$OUT" | grep 'reboot')" \
+  "  · reboot pending since 2026-04-03: scheduled 2026-04-26 01:00 UTC (announced)"
+hs_edit '.reboot.postponed = {at: "2026-04-19T01:00:04Z", until: null, reason: "operation_running", text: "a backup is running"}'
+he 'cmd_host status'
+expect_eq "host_status_postponed_line" "$(printf '%s\n' "$OUT" | grep -E 'reboot|postponed')" "  ! postponed: a backup is running"
+hs_json
+expect_eq "host_status_postponed_line: a problem too" "$(hs_problems)" "reboot postponed: a backup is running"
+hs_edit '.reboot.hold = {since: "2026-03-29T01:21:40Z", why: "unhealthy after the reboot"}'
+he 'cmd_host status'
+expect_eq "host_status_hold_line_names_clear_hold" "$(printf '%s\n' "$OUT" | grep -E 'reboot|postponed|hold')" \
+  "  ! hold: unhealthy after the reboot — sudo ./portcullis host clear-hold"
+hs_json
+expect_eq "host_status_hold_line_names_clear_hold: both problems" "$(hs_problems)" "reboot postponed: a backup is running
+reboot hold: unhealthy after the reboot — sudo ./portcullis host clear-hold"
+
+hs_on
+hs_edit '.kernel.groups = [range(7) | {id: "\(.)", category: "io_error", subject: "sd\(.)", container_id: null, severity: "warning", count: 3, first_at: "2026-04-18T00:00:00Z", last_at: "2026-04-20T00:00:00Z", sample: "bad\u001b[31m\nline \\ \(.)"}]'
+he 'host_status_lines'
+expect_eq "host status block: 5 kernel groups, then +N more; control characters replaced" \
+  "$(printf '%s\n' "$OUT" | grep -c 'kernel io_error'):$(printf '%s\n' "$OUT" | grep -c '+2 more in ./portcullis host status'):$(printf '%s\n' "$OUT" | grep -cF '  ! kernel io_error sd0: 3×, last 2026-04-20: bad?[31m?line \ 0')" "5:1:1"
+he 'cmd_host status'
+expect_eq "host status: every kernel group" "$(printf '%s\n' "$OUT" | grep -c 'kernel io_error'):$(printf '%s\n' "$OUT" | grep -c 'more in' || true)" "7:0"
+
+hs_on
+hs_edit '.written_at = "2026-04-20T09:00:12Z"'
+hs_json
+expect_eq "host_status_stale: older than 2 h" "$(printf '%s' "$OUT" | jq -c .stale):$(hs_problems)" \
+  "true:host care hasn't written its status since 2026-04-20T09:00:12Z (more than 2 hours)"
+he 'cmd_host status'
+expect_eq "host_status_stale: the warning line" "$(printf '%s\n' "$OUT" | grep -c "! host care hasn't written its status since")" 1
+HS_NOW="$(date +%s)"
+hs_edit ".written_at = $(jq -n --argjson t "$((HS_NOW - 3600))" '$t | todateiso8601')"
+hs_json
+expect_eq "host_status_stale: one hour old is fresh" "$(printf '%s' "$OUT" | jq -c '[.stale, .problems]')" '[false,[]]'
+for w in "2026-13-45T99:00:00Z" "yesterday" "2030-01-01T00:00:00+00:00"; do
+  hs_edit ".written_at = \"$w\""
+  hs_json
+  expect_eq "host_status_stale: written_at '$w' → stale and a problem" "$(printf '%s' "$OUT" | jq -c .stale):$(hs_problems)" \
+    "true:host care's status.json has an unreadable written_at"
+done
+
+# Unreadable or invalid: status null, stale, one problem (fail closed).
+hs_bad() {  # hs_bad <what> <reason>
+  hs_json
+  expect_eq "host_status_unreadable: $1" "$RC:$(printf '%s' "$OUT" | jq -c '[.enabled, .status, .stale]'):$(hs_problems)" \
+    "0:[true,null,true]:host care's status.json is unreadable: $2"
+}
+hs_on; rm -f "$HS_STATUS"; hs_bad "missing" "it is missing"
+for body in '' 'not json' '{"v":1}' '[]'; do
+  hs_on; printf '%s' "$body" > "$HS_STATUS"; hs_bad "'$body'" "it isn't a valid status document"
+done
+for f in '.v = 2' '.checks |= .[1:]' '.checks[0].severity = "fine"' '.reboot.required = "no"' 'del(.kernel)' '.updates.security_pending = null' '., .'; do
+  hs_on; hs_edit "$f"; hs_bad "$f" "it isn't a valid status document"
+done
+hs_on; head -c 66000 /dev/zero | tr '\0' ' ' >> "$HS_STATUS"; hs_bad "over 64 KiB" "it is larger than 64 KiB"
+hs_on; mv "$HS_STATUS" "$HS_STATUS.real"; ln -s "$HS_STATUS.real" "$HS_STATUS"; hs_bad "a symlink" "it isn't a regular file"
+# Every document the contract calls valid is read.
+hs_on
+HS_N="$(jq '[.cases[] | select(.valid)] | length' "$HS_VEC")"
+HS_OK=0 HS_I=0
+while [ "$HS_I" -lt "$HS_N" ]; do
+  # A case is the document, or its exact bytes as {"raw_b64": …}.
+  if jq -e --argjson i "$HS_I" '[.cases[] | select(.valid)][$i].doc | has("raw_b64")' "$HS_VEC" >/dev/null; then
+    jq -r --argjson i "$HS_I" '[.cases[] | select(.valid)][$i].doc.raw_b64' "$HS_VEC" | base64 -d > "$HS_STATUS"
+  else
+    jq -c --argjson i "$HS_I" '[.cases[] | select(.valid)][$i].doc' "$HS_VEC" > "$HS_STATUS"
+  fi
+  hs_json
+  [ "$(printf '%s' "$OUT" | jq -c '.status != null')" != true ] || HS_OK=$((HS_OK + 1))
+  HS_I=$((HS_I + 1))
+done
+expect_eq "host status reads every valid status vector" "$HS_OK:$([ "$HS_N" -gt 3 ] && echo some)" "$HS_N:some"
+
+HS_MOVED="the checkout moved: run ./portcullis host enable again from the new place"
+hs_on; jq -c '.checkout = "/elsewhere/portcullis"' "$HE_ETC/config.json" > "$HE_ETC/c" && mv "$HE_ETC/c" "$HE_ETC/config.json"
+hs_json
+expect_eq "host_status_checkout_moved: another path" "$(hs_problems)" "$HS_MOVED"
+he 'cmd_host status'
+expect_eq "host_status_checkout_moved: the warning line" "$(printf '%s\n' "$OUT" | grep -cxF "  ! $HS_MOVED")" 1
+hs_on; rm -f "$HE/root/portcullis"; hs_json
+expect_eq "host_status_checkout_moved: no portcullis there" "$(hs_problems)" "$HS_MOVED"
+hs_on; echo 'nope' > "$HE_ETC/config.json"; hs_json
+expect_eq "host status: an unreadable config.json is a problem" "$(hs_problems)" \
+  "host care's config.json is unreadable: run ./portcullis host enable again"
+
+hs_on; HE_VER=0.0.9 he 'cmd_host status --json'
+expect_eq "host_status_binary_outdated" "$(hs_problems)" \
+  "host care binary 0.0.9 is older than this checkout's 0.1.0: ./portcullis host enable"
+HE_VER=0.1.0-rc.1 he 'cmd_host status'
+expect_eq "host_status_binary_outdated: a pre-release is older; the warning line" \
+  "$(printf '%s\n' "$OUT" | grep -cxF "  ! host care binary 0.1.0-rc.1 is older than this checkout's 0.1.0: ./portcullis host enable")" 1
+HE_VER=0.10.0 he 'cmd_host status --json'
+expect_eq "host_status_binary_outdated: a newer one differs" "$(hs_problems)" \
+  "host care binary 0.10.0 differs from this checkout's 0.1.0: ./portcullis host enable"
+for v in garbage "0.1.0 extra"; do
+  HE_VER="$v" he 'cmd_host status --json'
+  expect_eq "host status: version '$v' → can't read" "$(hs_problems)" "can't read the installed host care binary's version"
+done
+rm -f "$HE_INSTALLED"; hs_json
+expect_eq "host status: no binary → can't read its version" "$(hs_problems)" "can't read the installed host care binary's version"
+hs_on; rm -f "$HE/root/hostcare/Cargo.toml"; HE_VER=0.0.9 he 'cmd_host status --json'
+expect_eq "host status: an unreadable checkout version → no outdated warning (R6)" "$(hs_problems)" ""
+
+HS_HUBMSG="hostcare-data/hub is missing, so the Hub can't reach host care: ./portcullis host enable again"
+hs_on; rmdir "$HE/root/hostcare-data/hub"; hs_json
+expect_eq "host_status_hostcare_data_missing" "$(hs_problems)" "$HS_HUBMSG"
+he 'cmd_host status'
+expect_eq "host_status_hostcare_data_missing: the warning line" "$(printf '%s\n' "$OUT" | grep -cxF "  ! $HS_HUBMSG")" 1
 
 # test_worker_join_reads_stdin: the code reaches `portcullis-agent join`
 # on stdin only; .env is the worker's; worker-data 0751 10008:10001.
@@ -2364,10 +2529,16 @@ pk_status() {
   (
     export PK_REALM="$1" PK_2FA="$2" KEYCLOAK_ADMIN_PASSWORD=stub CONTAINER_RUNTIME=docker
     export PK_OTP_RA="${PK_OTP_RA-true}" PK_OTP_AGE="${PK_OTP_AGE-300}" PK_CLOCK="${PK_CLOCK:-true}" PK_OTP_DEFAULT="${PK_OTP_DEFAULT:-false}" PK_OTP_PRIO="${PK_OTP_PRIO:-}"
-    for l in common keycloak status; do
+    for l in common keycloak status ${PK_HOST:+worker host}; do
       # shellcheck disable=SC1090
       . "$HERE/../scripts/lib/$l.sh"
     done
+    # PK_HOST: host care's files under the he() scratch tree.
+    if [ -n "${PK_HOST:-}" ]; then
+      export PORTCULLIS_ROOT="$HE/root" PORTCULLIS_HOME="$HE/root" HE_LOG="$HE/log"
+      # shellcheck disable=SC2034  # read by host.sh
+      HOST_ETC_DIR="$HE_ETC" HOST_BIN="$HE_INSTALLED"
+    fi
     dc() { echo '{"Service":"keycloak","State":"running","Health":"healthy","Status":"Up"}'; }
     vault_health_code() { echo 200; }
     vault_admin_env() { return 1; }
@@ -2454,6 +2625,23 @@ expect_eq "status: a clock that isn't synchronised is a warning, never a problem
 expect_eq "status --json: clock unknown → \"unknown\"; textfile: the clock gauge 1 / 0, absent when unknown" \
   "$(PK_CLOCK=unknown pk_status "$PK_REALM_OK" false json | jq -c 'select(type == "object") | .system.clock_synced'):$(pk_status "$PK_REALM_OK" false textfile | grep '^portcullis_system_clock_synced '):$(PK_CLOCK=false pk_status "$PK_REALM_OK" false textfile | grep '^portcullis_system_clock_synced '):$(PK_CLOCK=unknown pk_status "$PK_REALM_OK" false textfile | grep -c '^portcullis_system_clock_synced ' || true)" \
   '"unknown":portcullis_system_clock_synced 1:portcullis_system_clock_synced 0:0'
+
+# ── status: the Host block never changes its exit status (plan 02 Task 5;
+# hs_on and he() are from the host status section above) ──
+hs_on; rm -f "$HE_ETC/config.json"
+HS_OFF="$(PK_HOST=1 pk_status "$PK_REALM_OK" false text)"
+expect_eq "status_host_off_one_line: one exact line, no Host header, exit 0" \
+  "$(printf '%s\n' "$HS_OFF" | grep -ci 'host care'):$(printf '%s\n' "$HS_OFF" | grep -cxF '  · host care is off (./portcullis host enable)'):$(printf '%s\n' "$HS_OFF" | grep -cx Host || true):$(printf '%s\n' "$HS_OFF" | tail -n1)" "1:1:0:rc 0"
+hs_on; hs_edit '.checks |= map(.severity = "critical") | .reboot.hold = {since: "2026-03-29T01:21:40Z", why: "x"} | .written_at = "2026-01-01T00:00:00Z"'
+HS_CRIT="$(PK_HOST=1 pk_status "$PK_REALM_OK" false text)"
+expect_eq "status_host_critical_does_not_fail_status: the block shows it, exit 0" \
+  "$(printf '%s\n' "$HS_CRIT" | grep -cx Host):$(printf '%s\n' "$HS_CRIT" | grep -c '✗ os_eol'):$(printf '%s\n' "$HS_CRIT" | tail -n1)" "1:1:rc 0"
+HS_SJ="$(PK_HOST=1 pk_status "$PK_REALM_OK" false json)"
+expect_eq "status_host_critical_does_not_fail_status: --json ok and problems untouched" \
+  "$(printf '%s\n' "$HS_SJ" | sed '$d' | jq -c '[.ok, .problems, (.host.problems | length > 9)]'):$(printf '%s\n' "$HS_SJ" | tail -n1)" '[true,0,true]:rc 0'
+he 'cmd_host status --json'
+expect_eq "status_json_has_host: the same object as host status --json" \
+  "$(printf '%s\n' "$HS_SJ" | sed '$d' | jq -cS .host)" "$(printf '%s' "$OUT" | jq -cS .)"
 
 # ── realm-export.json: the sign-in flows of contract §8.1 (D6) ──
 RX="$HERE/../keycloak/realm-export.json"

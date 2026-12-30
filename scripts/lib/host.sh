@@ -659,11 +659,7 @@ host_enable() {
 
   # Step 10.
   ok "Host care is on: mode $HOST_MODE, window $(_host_window_text "$HOST_WINDOW"), grace $HOST_GRACE days, $HOST_UPDATES updates"
-  if declare -F host_status_lines >/dev/null; then
-    host_status_lines || true
-  else
-    "$HOST_BIN" status 2>/dev/null || true
-  fi
+  host_status_lines || true
 }
 
 # ── host disable (§21.15) ─────────────────────────────────
@@ -1015,8 +1011,222 @@ host_clear_hold() {
   _host_root "$HOST_BIN" clear-hold --actor "cli:$user" || exit 1
 }
 
+# ── host status (§21.6, §21.15) ───────────────────────────
+# Files only: status.json (0644), config.json and the installed binary's
+# `version`. Never root, the engine or need_env (ruling R14), and never
+# anything but a report: host care doesn't change ./portcullis status's exit
+# code. Whatever can't be read is a problem, never healthy.
+HOST_STATUS_CAP=65536    # §21.6
+HOST_STATUS_STALE=7200   # seconds
+HOST_SEMVER_RE='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+
+# The status document as far as this reader uses it; its texts go to the
+# terminal with control characters replaced.
+# shellcheck disable=SC2016  # jq's variables
+HOST_STATUS_JQ_DEFS='
+  def o: type == "object";
+  def s: type == "string";
+  def n: type == "number";
+  def a(f): type == "array" and all(.[]; f);
+  def opt(f): . == null or f;
+  def sev: . == "ok" or . == "note" or . == "warning" or . == "critical";
+  def clean: gsub("[[:cntrl:]]"; "?");
+  def valid:
+    o and .v == 1
+    and ([has("server", "carrier", "written_at", "version", "tz", "boot_id", "uptime_seconds", "os",
+              "settings", "updates", "reboot", "checks", "kernel", "fixes", "maintenance")] | all)
+    and (.written_at | s) and (.os | o)
+    and (.settings | o and (.effective | opt(o and (.mode | s) and (.grace_days | n) and (.updates | s)
+          and (.window | o and (.start | s) and (.minutes | n) and (.days | a(s))))))
+    and (.updates | o and (.security_pending | n) and (.other_pending | n) and (.held | a(o and (.name | s))))
+    and (.reboot | o and (.required | type == "boolean") and (.since | opt(s))
+          and (.scheduled | opt(o and (.at | s) and (.announced_at | opt(s))))
+          and (.postponed | opt(o and (.text | s)))
+          and (.hold | opt(o and (.why | s))))
+    and (.checks | a(o and (.severity | sev) and (.text | s))
+          and map(.id) == ["run", "disk_root", "disk_data", "boot_space", "time_sync",
+                           "failed_units", "os_eol", "reboot_pending", "updates_tool"])
+    and (.kernel | o and (.groups | a(o and (.category | s) and (.subject | s) and (.severity | sev)
+          and (.count | n) and (.last_at | s) and (.sample | s))));
+  def doc_problems:
+    (.checks[] | select(.severity == "warning" or .severity == "critical") | "\(.id): \(.text)"),
+    (.reboot.postponed // empty | "reboot postponed: \(.text)"),
+    (.reboot.hold // empty | "reboot hold: \(.why) — sudo ./portcullis host clear-hold");
+'
+
+# _host_status_file — <out>/status.json of this host (§21.1).
+_host_status_file() {
+  if [ "$(worker_role)" = worker ]; then
+    printf '%s\n' "$PORTCULLIS_ROOT/worker-data/hostcare/status.json"
+  else
+    printf '%s\n' "$PORTCULLIS_ROOT/hostcare-data/host/status.json"
+  fi
+}
+
+# _host_file_fault <file> — why it can't be read; nothing when it can.
+_host_file_fault() {
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "it is missing"
+  elif [ ! -f "$1" ] || [ -L "$1" ]; then echo "it isn't a regular file"
+  elif [ ! -r "$1" ]; then echo "it can't be read (permissions)"
+  elif ! [ "$(wc -c < "$1")" -le "$HOST_STATUS_CAP" ]; then echo "it is larger than 64 KiB"
+  fi
+}
+
+# _host_checkout_version — `version` of [package] in hostcare/Cargo.toml.
+_host_checkout_version() {
+  local v
+  v="$(awk '/^\[/ { p = ($0 == "[package]") }
+            p && /^version[ \t]*=/ { if (match($0, /"[^"]*"/)) print substr($0, RSTART + 1, RLENGTH - 2); exit }' \
+       "$PORTCULLIS_HOME/hostcare/Cargo.toml" 2>/dev/null)" || return 1
+  [[ "$v" =~ ^$HOST_SEMVER_RE$ ]] || return 1
+  printf '%s\n' "$v"
+}
+
+# _host_installed_version — the installed binary's `version`, as the caller.
+_host_installed_version() {
+  local out
+  out="$(timeout -k 5 10 "$HOST_BIN" version </dev/null 2>/dev/null)" || return 1
+  [[ "$out" =~ ^hostcare\ ($HOST_SEMVER_RE)$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# _host_version_older <a> <b> — semver a < b.
+_host_version_older() {
+  jq -en --arg a "$1" --arg b "$2" '
+    def key: capture("^(?<core>[0-9.]+)(-(?<pre>.+))?$")
+      | [(.core | split(".") | map(tonumber)),
+         (if .pre == null then [1]
+          else [0, (.pre | split(".") | map(if test("^[0-9]+$") then [0, tonumber] else [1, .] end))] end)];
+    ($a | key) < ($b | key)' >/dev/null 2>&1
+}
+
+# _host_status_collect — sets _HS_ENABLED (config.json exists), _HS_DOC (the
+# status document, or null), _HS_STALE and _HS_EXTRA (the problems this
+# reader finds itself; the document's own are doc_problems).
+_host_status_collect() {
+  _HS_ENABLED=false _HS_DOC=null _HS_STALE=false
+  _HS_EXTRA=()
+  _host_there "$HOST_ETC_DIR/config.json" || return 0
+  _HS_ENABLED=true
+
+  local file why doc age written
+  file="$(_host_status_file)"
+  why="$(_host_file_fault "$file")"
+  if [ -z "$why" ]; then
+    doc="$(jq -ce -s "$HOST_STATUS_JQ_DEFS"' if length == 1 and (.[0] | valid) then .[0] else empty end' "$file" 2>/dev/null)" \
+      && _HS_DOC="$doc" || why="it isn't a valid status document"
+  fi
+  if [ -n "$why" ]; then
+    _HS_STALE=true
+    _HS_EXTRA+=("host care's status.json is unreadable: $why")
+  else
+    age="$(printf '%s\n' "$_HS_DOC" | TZ=UTC jq -r --argjson max "$HOST_STATUS_STALE" '
+      .written_at as $w
+      | (if ($w | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+         then (try ($w | fromdateiso8601) catch null) else null end) as $t
+      | if $t == null or ($t | todateiso8601) != $w then "bad" elif now - $t > $max then "stale" else "fresh" end')" || age=bad
+    case "$age" in
+      fresh) ;;
+      stale)
+        _HS_STALE=true
+        written="$(printf '%s\n' "$_HS_DOC" | jq -r .written_at)"
+        _HS_EXTRA+=("host care hasn't written its status since $written (more than 2 hours)") ;;
+      *)
+        _HS_STALE=true
+        _HS_EXTRA+=("host care's status.json has an unreadable written_at") ;;
+    esac
+  fi
+
+  local installed checkout
+  if installed="$(_host_installed_version)"; then
+    if checkout="$(_host_checkout_version)" && [ "$installed" != "$checkout" ]; then
+      if _host_version_older "$installed" "$checkout"; then
+        _HS_EXTRA+=("host care binary $installed is older than this checkout's $checkout: ./portcullis host enable")
+      else
+        _HS_EXTRA+=("host care binary $installed differs from this checkout's $checkout: ./portcullis host enable")
+      fi
+    fi
+  else
+    _HS_EXTRA+=("can't read the installed host care binary's version")
+  fi
+
+  local cfg="$HOST_ETC_DIR/config.json" there="" home
+  if [ -n "$(_host_file_fault "$cfg")" ] || ! there="$(jq -er '.checkout | strings' "$cfg" 2>/dev/null)"; then
+    _HS_EXTRA+=("host care's config.json is unreadable: run ./portcullis host enable again")
+  else
+    home="$(cd -P "$PORTCULLIS_HOME" 2>/dev/null && pwd)" || home=""
+    if [ "$there" != "$home" ] || [ ! -e "$there/portcullis" ]; then
+      _HS_EXTRA+=("the checkout moved: run ./portcullis host enable again from the new place")
+    fi
+  fi
+
+  if [ "$(worker_role)" != worker ] && [ ! -d "$PORTCULLIS_ROOT/hostcare-data/hub" ]; then
+    _HS_EXTRA+=("hostcare-data/hub is missing, so the Hub can't reach host care: ./portcullis host enable again")
+  fi
+}
+
+# host_status_json — §21.15's {"enabled","status","stale","problems"}.
+host_status_json() {
+  _host_status_collect
+  printf '%s\n' "$_HS_DOC" | jq --argjson enabled "$_HS_ENABLED" --argjson stale "$_HS_STALE" \
+    "$HOST_STATUS_JQ_DEFS"' . as $doc
+    | {enabled: $enabled, status: $doc, stale: $stale,
+       problems: ($ARGS.positional + (if $doc == null then [] else [$doc | doc_problems] end) | map(clean))}' \
+    --args ${_HS_EXTRA[@]+"${_HS_EXTRA[@]}"}
+}
+
+# host_status_lines [all] — the Host block; "all" lists every kernel group,
+# else the first 5. Off: one line, no heading.
+host_status_lines() {
+  local all=false st text p
+  [ "${1:-}" != all ] || all=true
+  _host_status_collect
+  if [ "$_HS_ENABLED" != true ]; then
+    _st_line note "host care is off (./portcullis host enable)"
+    return 0
+  fi
+  printf '\n%sHost%s\n' "${C_CYAN:-}" "${C_NC:-}"
+  for p in ${_HS_EXTRA[@]+"${_HS_EXTRA[@]}"}; do _st_line warn "${p//[[:cntrl:]]/?}"; done
+  while IFS=$'\t' read -r st text; do
+    _st_line "$st" "$text"
+  done < <(printf '%s\n' "$_HS_DOC" | jq -r --argjson all "$all" "$HOST_STATUS_JQ_DEFS"'
+    def mark: if . == "critical" then "fail" elif . == "warning" then "warn" else "note" end;
+    def day: .[0:10];
+    def minute: sub("T"; " ") | sub(":[0-9]{2}Z$"; " UTC");
+    def line($m; $t): "\($m)\t\($t | clean)";
+    if . == null then empty else
+      (.settings.effective // empty | line("note";
+        "mode \(.mode), window "
+        + (.window | (if (.days | length) == 7 then "daily" else (.days | join(",")) end) + "@\(.start)+\(.minutes)")
+        + ", grace \(.grace_days) days, \(.updates) updates")),
+      (.updates | line("note"; "updates: \(.security_pending) security, \(.other_pending) other pending"
+        + (if (.held | length) == 0 then "" else "; \(.held | length) held (\([.held[].name] | join(", ")))" end))),
+      (.reboot
+        | if .hold then line("warn"; "hold: \(.hold.why) — sudo ./portcullis host clear-hold")
+          elif .postponed then line("warn"; "postponed: \(.postponed.text)")
+          elif .required then line("note"; "reboot pending since \(.since // "an unknown date" | day): "
+            + (if .scheduled then "scheduled \(.scheduled.at | minute)"
+                 + (if .scheduled.announced_at then " (announced)" else " (not announced yet)" end)
+               else "not scheduled" end))
+          elif .scheduled then line("note"; "reboot scheduled \(.scheduled.at | minute)")
+          else line("note"; "no reboot pending") end),
+      (.kernel.groups as $g
+        | ($g[0:(if $all then ($g | length) else 5 end)][]
+            | line(.severity | mark; "kernel \(.category) \(.subject): \(.count)×, last \(.last_at | day): \(.sample)")),
+          (if ($all | not) and ($g | length) > 5
+           then line("note"; "+\(($g | length) - 5) more in ./portcullis host status") else empty end)),
+      (.checks[] | select(.severity != "ok") | line(.severity | mark; "\(.id): \(.text)"))
+    end')
+}
+
 # The subcommands (parsed by cmd_host into the HOST_* variables).
-host_status() { fail "not implemented yet"; }
+host_status() {
+  if [ "$HOST_JSON" = true ]; then
+    host_status_json
+  else
+    host_status_lines all
+  fi
+}
 
 # shellcheck disable=SC2034  # HOST_*: read by the host_<sub> functions
 cmd_host() {
