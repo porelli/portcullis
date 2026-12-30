@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs to run: all, or a comma/space-separated list of unit-tests snr-build domains-tests nodeadm-tests hostcare-rust build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
+        description: "Jobs to run: all, or a comma/space-separated list of unit-tests snr-build domains-tests nodeadm-tests hostcare-rust build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-hostcare-vm e2e-hostcare-local e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
         type: string
         default: all
       # `-f scenarios="4 members_only_list"`: only those scenarios of the e2e
@@ -42,7 +42,8 @@ on:
       # (labels self-hosted, linux, x64, pc-builder; ephemeral, one job per
       # registration). Only a workflow_dispatch can pick it: push,
       # pull_request and workflow_call always run on GitHub's runners.
-      # e2e-podman and e2e-k3s never do (they stop Docker / install k3s).
+      # e2e-podman, e2e-k3s and e2e-hostcare-local never do (they stop
+      # Docker / install k3s / change the host's apt and host care).
       #
       # `-f runner=ec2`: e2e-ha-k3d (its scenarios sharded over parallel
       # runners, .github/ci/e2e-ha-k3d-shards.json) and e2e-ha-k3d-sites run
@@ -285,6 +286,8 @@ jobs:
         run: bash tests/test_ha_vm_keep.sh
       - name: e2e-ha-vm golden snapshots, a dry run against a fake aws / ssh (tests/test_ha_vm_golden.sh)
         run: bash tests/test_ha_vm_golden.sh
+      - name: e2e-hostcare-vm's phases, a dry run against a fake ssh / sudo (tests/test_hostcare_vm.sh)
+        run: bash tests/test_hostcare_vm.sh
       - name: Dependabot auto-merge tests (fake gh + fixtures)
         run: bash .github/automerge/test.sh
       - name: CI flake re-run and :80 / :443 pre-check tests (fake gh / curl / sudo; tests/test_flake_rerun.sh)
@@ -7323,6 +7326,206 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-ha-vm-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+
+  # Host care on the HA test VMs (contract §21; plan 02 Task 8): vm1 and vm2
+  # only (vm3 / vm4 never touched), Ubuntu 24.04 + Docker, a single server
+  # on vm1, real reboots, the test-hooks hostcare (its clock offset). Every
+  # change is put back exactly: freeze (the dirty marker first, every apt
+  # site pinned at -1, a fixture repo, the pin's effect checked) → install →
+  # the scenarios (tests/e2e/e2e_hostcare.py) → putback (always, per host:
+  # 1–4 host care off, the fixture and pin gone, new kernels purged, a
+  # reboot into before's kernel; then docker compose down -v; then
+  # hostcare-prior-check.sh compare before putback WHILE STILL MARKED; only
+  # an identical host is unmarked → e2e-ha-vm-setup.sh reset → prep →
+  # compare before final. A difference or a failed step, reset or prep
+  # keeps / re-writes the marker and fails the job, and the golden fallback
+  # replaces that VM's root volume when a matching set exists). The harness
+  # is .github/ci/e2e-hostcare-vm.sh.
+  e2e-hostcare-vm:
+    needs: jobs-input
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'
+      && (inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-hostcare-vm,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-hostcare-vm ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-hostcare-vm,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-hostcare-vm '))
+    runs-on: ${{ fromJSON('["self-hosted","linux","x64","pc-builder"]') }}
+    # e2e-ha-vm's VMs: its group (tests/test_ci_concurrency.py), so the two
+    # jobs never run side by side.
+    concurrency:
+      group: e2e-ha-vm-test-vms
+      cancel-in-progress: false
+    timeout-minutes: 150
+    # id-token: the golden fallback only (the HA VM role, OIDC).
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      E2E_ARTIFACTS: e2e-artifacts
+      # The scenarios build on each other's host state (reboots, the hold):
+      # after the first failure the rest is skipped and putback runs.
+      E2E_FAIL_FAST: "true"
+      COMPOSE_FILE: docker-compose.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The harness directory (runner.temp isn't a job-env context)
+        run: echo "E2E_HA_VM_DIR=$RUNNER_TEMP/ha-vm" >> "$GITHUB_ENV"
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: The runner's tools (SSH client, jq, kubectl at its pin)
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-ha-vm-setup.sh tools
+      - name: Access the VMs (inventory, SSH key, host keys from the job's secrets; refused while one is marked dirty)
+        id: access
+        timeout-minutes: 5
+        env:
+          E2E_HA_VM_INVENTORY: ${{ secrets.E2E_HA_VM_INVENTORY }}
+          E2E_HA_VM_SSH_KEY: ${{ secrets.E2E_HA_VM_SSH_KEY }}
+          E2E_HA_VM_KNOWN_HOSTS: ${{ secrets.E2E_HA_VM_KNOWN_HOSTS }}
+        run: bash .github/ci/e2e-ha-vm-setup.sh access
+      - name: e2e-ha-vm's kept install is no longer one (keep.json on vm1 gone)
+        timeout-minutes: 5
+        run: bash .github/ci/e2e-ha-vm-setup.sh keep-invalidate
+      - name: Reset vm1 and vm2 (vm3 / vm4 untouched)
+        timeout-minutes: 20
+        run: bash .github/ci/e2e-ha-vm-setup.sh reset vm1 vm2
+      - name: Prepare vm1 and vm2 (packages, the harness host side, vm1's fixtures)
+        timeout-minutes: 20
+        run: bash .github/ci/e2e-ha-vm-setup.sh prep vm1 vm2
+      - name: Snapshot vm1 and vm2 before anything (hostcare-prior-check.sh snapshot before)
+        id: snapshot
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-hostcare-vm.sh vm snapshot
+      - name: Freeze vm1 and vm2 (the dirty marker first, the old kernels' .debs, every apt site pinned, the fixture repo, pc-hc-e2e 1.0, the pin's effect checked)
+        timeout-minutes: 20
+        run: bash .github/ci/e2e-hostcare-vm.sh vm freeze
+      - name: Install on vm1 (init --runtime docker, the test-hooks hostcare staged, status exit 0)
+        timeout-minutes: 45
+        run: bash .github/ci/e2e-hostcare-vm.sh vm install
+      - name: Install Playwright (pinned)
+        timeout-minutes: 10
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
+          /tmp/e2e-venv/bin/playwright install chromium
+      - name: The host-care scenarios (tests/e2e/e2e_hostcare.py)
+        timeout-minutes: 120
+        env:
+          E2E_PY: /tmp/e2e-venv/bin/python
+          E2E_FIXTURE: tests/e2e/fixtures/virtual-authenticators.json
+        run: bash .github/ci/e2e-hostcare-vm.sh vm run
+      - name: Put vm1 and vm2 back (always; steps 1–4, down -v, compare before → putback while marked, then unmark → reset → prep → compare before → final; a difference marks the VM)
+        id: putback
+        if: always() && steps.snapshot.outcome == 'success'
+        timeout-minutes: 45
+        run: bash .github/ci/e2e-hostcare-vm.sh vm putback
+      - name: The AWS CLI (the golden fallback)
+        if: always() && steps.putback.outputs.golden == 'needed'
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-ha-vm-golden.sh tools
+      - name: AWS credentials for the golden fallback (GitHub OIDC, no keys)
+        if: always() && steps.putback.outputs.golden == 'needed'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
+          aws-region: us-west-2
+          role-session-name: pc-hostcare-vm-${{ github.run_id }}-${{ github.run_attempt }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+          role-duration-seconds: 3600
+      - name: The golden fallback (the VMs not put back, from the newest matching set; none = they stay marked)
+        if: always() && steps.putback.outputs.golden == 'needed'
+        timeout-minutes: 45
+        run: bash .github/ci/e2e-hostcare-vm.sh vm golden
+      - name: Collect the host-care evidence (always; journal, status.json, host.prom, the prior-check reports, redacted)
+        if: always() && steps.access.outcome == 'success'
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-hostcare-vm.sh vm collect
+      - name: Remove the VM credentials (always)
+        if: always()
+        run: bash .github/ci/e2e-ha-vm-setup.sh cleanup
+      - name: Upload the evidence
+        timeout-minutes: 10
+        # Only redacted evidence: collect writes REDACTED.txt last.
+        if: always() && hashFiles('e2e-artifacts/REDACTED.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-hostcare-vm-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+
+  # Host care's reboot-free scenarios on a GitHub-hosted runner (ruling
+  # R18; the VMs' job is dispatch-only): this runner frozen and put back as
+  # the VMs are (no marker: the runner is thrown away), the release hostcare
+  # (no test hooks), hc_enable_restore, hc_hub_settings and
+  # hc_ops_running_postponed (tests/e2e/e2e_hostcare.py skips the VM-only
+  # ones). COMPOSE_FILE is the core file alone: hostcare's own ./portcullis
+  # runs see .env and docker-compose.override.yml only, so the CI shape is
+  # written there.
+  e2e-hostcare-local:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-hostcare-local,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-hostcare-local ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-hostcare-local,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-hostcare-local ')
+    # Always a throwaway GitHub-hosted runner, never the builder: it preps,
+    # pins and enables host care on the machine it runs on (prep isn't put
+    # back), so it must never reach the persistent dev builder
+    # (tests/test_ci_concurrency.py; e2e-hostcare-vm.sh local refuses
+    # anything but RUNNER_ENVIRONMENT=github-hosted too).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      E2E_DOMAIN: portcullis.local
+      E2E_ARTIFACTS: e2e-artifacts
+      COMPOSE_FILE: docker-compose.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: Prepare this runner as a server image is (unattended-upgrades, needrestart, the apt timers off)
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-hostcare-vm.sh local prep
+      - name: Snapshot this runner before anything (hostcare-prior-check.sh snapshot local before)
+        id: snapshot
+        timeout-minutes: 5
+        run: bash .github/ci/e2e-hostcare-vm.sh local snapshot
+      - name: Freeze this runner (every apt site pinned, the fixture repo, pc-hc-e2e 1.0, the pin's effect checked)
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-hostcare-vm.sh local freeze
+      - name: Install (init --runtime docker, status exit 0)
+        timeout-minutes: 45
+        run: bash .github/ci/e2e-hostcare-vm.sh local install
+      - name: The reboot-free host-care scenarios (tests/e2e/e2e_hostcare.py)
+        timeout-minutes: 60
+        run: bash .github/ci/e2e-hostcare-vm.sh local run
+      - name: Put this runner back (always; steps 1–3, down -v, then compare before → putback)
+        if: always() && steps.snapshot.outcome == 'success'
+        timeout-minutes: 20
+        run: bash .github/ci/e2e-hostcare-vm.sh local putback
+      - name: Who holds :80 / :443 (on failure)
+        if: failure()
+        run: sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true
+      - name: Collect the host-care evidence (always; journal, status.json, host.prom, the prior-check reports, redacted)
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-hostcare-vm.sh local collect
+      - name: Upload the evidence
+        timeout-minutes: 10
+        if: always() && hashFiles('e2e-artifacts/REDACTED.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-hostcare-local-artifacts
           path: e2e-artifacts/
           retention-days: 7
 

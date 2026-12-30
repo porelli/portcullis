@@ -1,0 +1,839 @@
+#!/usr/bin/env bash
+# The host-care e2e (contract §21; plan 02 Task 8): host care turned on, run
+# and turned off on real hosts, which are then put back exactly.
+#
+#   e2e-hostcare-vm.sh <vm|local> <phase>
+#   e2e-hostcare-vm.sh exec <vm1|vm2|local> <command>
+#
+# Targets:
+#   vm     ci.yml job e2e-hostcare-vm (workflow_dispatch, runner=builder):
+#          vm1 and vm2 of e2e-ha-vm's inventory, over e2e-ha-vm-setup.sh's
+#          ssh; vm3 and vm4 are never touched. vm1 runs a single Docker
+#          server at ~/portcullis (the install below); vm2 is frozen and
+#          put back only (plan 04 joins it as a worker).
+#   local  ci.yml job e2e-hostcare-local (GitHub-hosted ubuntu-24.04): this
+#          runner itself, through sudo, no ssh; the checkout is this one.
+#          No marker (a hosted runner is thrown away) and no reboot: only
+#          tests/e2e/e2e_hostcare.py's reboot-free scenarios run there.
+#
+# Phases (in the jobs' order):
+#   prep      local only: what an Ubuntu server image has and the VMs' prep
+#             does (unattended-upgrades and needrestart installed, the apt
+#             timers off, no automatic reboot), before the snapshot
+#   snapshot  hostcare-prior-check.sh snapshot <host> before
+#   freeze    so host care can upgrade nothing real, per host: (vm) the
+#             dirty marker FIRST (ruling R29: a runner that dies before
+#             putback leaves the VM refused by e2e-ha-vm-setup.sh access);
+#             (vm1, only when hc_old_kernels is selected) the older
+#             kernels' .debs it installs (apt-get download, before the
+#             pin); every site of every apt source pinned at -1 (PIN_BODY);
+#             the fixture repo (tests/e2e/hostcare/fixture-repo.sh) and
+#             pc-hc-e2e 1.0 from it (it offers 1.1); the pin's effect (a
+#             simulated dist-upgrade changes only pc-hc-e2e); then the
+#             snapshot `frozen`. Local: only with
+#             RUNNER_ENVIRONMENT=github-hosted (every local phase)
+#   install   ./portcullis init --runtime docker (vm1: this commit's files
+#             at ~/portcullis, Pebble as the ACME CA as e2e-ha-vm does, the
+#             test-hooks hostcare binary staged in ~/e2e-hostcare), then a
+#             healthy ./portcullis status
+#   run       tests/e2e/e2e_hostcare.py (E2E_SCENARIOS picks a subset)
+#   putback   (always) per host: the harness's own extras gone, then
+#             1. ./portcullis host disable (hostcare disable and the
+#                carrier's step 6 when the CLI is gone, only after that
+#                hostcare disable succeeded: a failed one keeps every file
+#                and fails the host);
+#             2. pc-hc-e2e purged, the fixture source, its key and the pin
+#                removed;
+#             3. every kernel package not in `before` purged;
+#             4. a reboot when the running kernel isn't `before`'s;
+#             5. docker compose --profile '*' down -v on the primary
+#                (./portcullis down keeps volumes; a failure: the
+#                primary isn't put back);
+#             6. THE check: hostcare-prior-check.sh compare <host> before
+#                putback on each host whose 1–5 succeeded, before the
+#                harness touches it again (the reset and prep would hide
+#                drift: prep turns the apt timers off, rewrites its apt
+#                drop-in, reinstalls its packages);
+#             7. (vm) only the hosts identical there: the marker removed,
+#                e2e-ha-vm-setup.sh reset and prep again (the state
+#                `before` was taken in), then compare before final, the
+#                harness's own check.
+#             A difference, a failed step, reset or prep goes in the job
+#             summary and fails the job; a VM is marked again
+#             (golden=needed in GITHUB_OUTPUT)
+#   golden    vm only, after putback found a difference: e2e-ha-vm-golden.sh
+#             restore-vms of the different VMs (their root volumes replaced
+#             from the newest matching golden set, the marker with them);
+#             with no set they stay marked
+#   collect   (always) per host: journalctl -u portcullis-host*, the
+#             status.json / host.prom putback kept, the prior-check
+#             reports; never .env or secrets/; every file through
+#             redact_artifacts.py, REDACTED.txt last
+#
+# Secrets: none of host care's. The Hub's proxy secret (hc_hub_*) is read on
+# the host by ~/e2e-hostcare/hubapi from the checkout's .env and goes to
+# curl through a file descriptor, never argv; the VM credentials stay with
+# e2e-ha-vm-setup.sh.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# E2E_HC_SETUP / E2E_HC_PRIOR / E2E_HC_APT: tests/test_hostcare_vm.sh's
+# fakes and fixtures only.
+SETUP="${E2E_HC_SETUP:-.github/ci/e2e-ha-vm-setup.sh}"
+PRIOR="${E2E_HC_PRIOR:-.github/ci/hostcare-prior-check.sh}"
+APT="${E2E_HC_APT:-/etc/apt}"
+[[ "$APT" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "FAIL: E2E_HC_APT isn't an absolute path of the expected shape" >&2; exit 2; }
+GOLDEN=.github/ci/e2e-ha-vm-golden.sh
+FIXTURE=tests/e2e/hostcare/fixture-repo.sh
+ART="${E2E_ARTIFACTS:-e2e-artifacts}"
+D="${E2E_HA_VM_DIR:-${RUNNER_TEMP:-/tmp}/ha-vm}"
+SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+MARKER=/var/lib/e2e-hostcare-dirty
+RUN="${GITHUB_RUN_ID:-manual}-${GITHUB_RUN_ATTEMPT:-1}"
+[[ "$RUN" =~ ^[A-Za-z0-9-]+$ ]] || { echo "FAIL: a bad run id" >&2; exit 2; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+redact() { sed -u -E 's#(https?://[^ ]*/invite/)[A-Za-z0-9_-]+#\1<redacted>#g'; }
+
+# on <host> <command> — a command on the host as the operator (stdin passed
+# through): a VM over e2e-ha-vm-setup.sh's ssh (inventory-checked), local
+# through bash.
+on() {
+  local h="$1"; shift
+  if [ "$h" = local ]; then bash -c "$*"; else bash "$SETUP" ssh "$h" "$*"; fi
+}
+# on_root_script <host> <script> <args…> — the script as root on the host
+# (args: plain words).
+on_root_script() {
+  local h="$1" s="$2"; shift 2
+  on "$h" "sudo bash -s -- $*" < "$s"
+}
+hosts() { case "$TARGET" in vm) echo vm1 vm2 ;; local) echo local ;; esac; }
+primary() { case "$TARGET" in vm) echo vm1 ;; local) echo local ;; esac; }
+# ck — the primary's checkout as its shell writes it.
+# shellcheck disable=SC2016  # the VM's shell expands $HOME
+ck() { if [ "$TARGET" = local ]; then printf '%q' "$PWD"; else printf '%s' '$HOME/portcullis'; fi; }
+
+# ── prep (local) ─────────────────────────────────────────
+prep() {
+  [ "$TARGET" = local ] || fail "the VMs are prepared by e2e-ha-vm-setup.sh prep vm1 vm2"
+  sudo bash -s <<'EOF'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true
+for _ in $(seq 1 90); do
+  busy=""
+  for u in apt-daily.service apt-daily-upgrade.service; do systemctl is-active --quiet "$u" && busy=1; done
+  pgrep -f /usr/bin/unattended-upgrade >/dev/null 2>&1 && busy=1
+  [ -n "$busy" ] || break
+  sleep 10
+done
+printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' > /etc/apt/apt.conf.d/99-e2e-ha-no-reboot
+missing=""
+for p in unattended-upgrades needrestart gnupg; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
+if [ -n "$missing" ]; then
+  apt-get -o DPkg::Lock::Timeout=600 update -qq
+  # shellcheck disable=SC2086  # one package per word
+  apt-get -o DPkg::Lock::Timeout=600 install -y -qq $missing >/dev/null
+fi
+echo "prepared: apt timers off, no automatic reboot, tooling:${missing:- already there}"
+EOF
+}
+
+snapshot() {
+  local h
+  for h in $(hosts); do bash "$PRIOR" snapshot "$h" before; done
+}
+
+# ── freeze ───────────────────────────────────────────────
+# The pin: EVERY site of every apt source present before the fixture repo
+# at -1 (Ubuntu's archives and anything else: nothing real may upgrade, so
+# pinning a non-Ubuntu site too is harmless). The fixture's own file: repo
+# is added after the pin and is the one source left unpinned. After the
+# fixture install, the effect check (EFFECT_BODY) proves it: a simulated
+# dist-upgrade would change pc-hc-e2e and nothing else.
+#
+# Each body below goes to `bash -s` on stdin: one brace group (bash has read
+# all of it before anything runs) whose first command takes stdin away from
+# every command in it (a command reading stdin would eat the script).
+#
+# The pin's sources, <apt> = its $1 (default /etc/apt; E2E_HC_APT:
+# tests/test_hostcare_vm.sh's fixtures only): every URIs field of every
+# <apt>/sources.list.d/*.sources (deb822, the field name in any case,
+# folded continuation lines included; e2e-hostcare.sources — the fixture —
+# skipped) and every deb / deb-src line of <apt>/sources.list and
+# <apt>/sources.list.d/*.list. http(s)://<host>[:port][/…] pins <host>;
+# mirror+file:<path> (GitHub's hosted runners:
+# mirror+file:/etc/apt/apt-mirrors.txt) pins origin "": apt records no host
+# as such an index's site (measured: a Pin: origin "<mirror host>" leaves
+# them at 500, CI run 52735531137 upgraded the runner's own packages), and
+# "" is what it matches. Its list must still be readable and name only
+# http(s) mirrors (one URI per line, tab-separated metadata after it, #
+# comments). origin "" also matches the fixture's file: source, so the pin
+# always ends with the one specific record Package: pc-hc-e2e, origin "",
+# 500 (a specific record beats every general one; no archive has that
+# package). Anything else — a remote mirror list (mirror:, mirror+http(s):,
+# never fetched here), file:, cdrom:, an unreadable or empty list, a mirror
+# that isn't http(s) — fails the freeze closed, naming it and printing every
+# URIs / deb line read.
+PIN_BODY='{
+exec </dev/null
+set -euo pipefail
+export LC_ALL=C
+a="${1:-/etc/apt}"
+[[ "$a" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "pin: a bad apt root $a" >&2; exit 2; }
+d822=(); lists=()
+for f in "$a"/sources.list.d/*.sources; do
+  [ -f "$f" ] || continue
+  case "${f##*/}" in e2e-hostcare.sources) continue ;; esac
+  d822+=("$f")
+done
+for f in "$a/sources.list" "$a"/sources.list.d/*.list; do [ -f "$f" ] && lists+=("$f"); done
+read_from="${d822[*]:-} ${lists[*]:-}"
+lines="$( { for f in ${d822[@]+"${d822[@]}"}; do
+              awk "tolower(\$0) ~ /^uris:/ {on = 1; print; next}
+                   on && /^[ \t]+[^ \t]/ {print; next}
+                   /^#/ {next}
+                   {on = 0}" "$f"
+            done
+            for f in ${lists[@]+"${lists[@]}"}; do grep -h -E "^[[:space:]]*deb(-src)?[[:space:]]" "$f" || true; done; } )"
+refuse() {
+  echo "pin: $1: nothing pinned" >&2
+  echo "pin: the URIs / deb lines read from: ${read_from:-(no source file)}" >&2
+  if [ -n "$lines" ]; then printf "%s\n" "$lines" | sed "s/^/pin:   /" >&2; else echo "pin:   (none)" >&2; fi
+  exit 1
+}
+host_of() { printf "%s\n" "$1" | sed -n -E "s#^https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?\$#\1#p"; }
+uris="$(printf "%s\n" "$lines" | sed -E -e "s/^[Uu][Rr][Ii][Ss]://" \
+  -e "s/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?([^[:space:]]+).*/\3/" | tr "\t" " ")"
+sites="" local_site=0
+set -f  # the words below are URIs, never globs
+for u in $uris; do
+  case "$u" in
+    mirror+file:*)
+      f="${u#mirror+file:}"; f="${f#//}"
+      [[ "$f" =~ ^/[A-Za-z0-9._/-]+$ ]] || refuse "the mirror list of $u isn'"'"'t an absolute path"
+      [ -f "$f" ] && [ -r "$f" ] || refuse "the mirror list $f ($u) is missing or unreadable"
+      n=0
+      while read -r m _; do
+        case "$m" in ""|"#"*) continue ;; esac
+        s="$(host_of "$m")"
+        [ -n "$s" ] || refuse "the mirror $m in $f ($u) isn'"'"'t an http(s) URI"
+        n=$((n + 1))
+      done < "$f"
+      [ "$n" -gt 0 ] || refuse "the mirror list $f ($u) names no mirror"
+      local_site=1
+      ;;
+    *)
+      s="$(host_of "$u")"
+      [ -n "$s" ] || refuse "$u isn'"'"'t an http(s) archive URI or a mirror+file: list"
+      sites="$sites $s"
+      ;;
+  esac
+done
+sites="$(printf "%s\n" $sites | sed "/^\$/d" | sort -u)"
+[ -n "$sites" ] || [ "$local_site" = 1 ] || refuse "no archive site in any apt source"
+t="$(mktemp)"
+{ echo "# e2e-hostcare freeze (.github/ci/e2e-hostcare-vm.sh): no version from these sites is ever a candidate"
+  for s in $sites; do printf "\nPackage: *\nPin: origin \"%s\"\nPin-Priority: -1\n" "$s"; done
+  if [ "$local_site" = 1 ]; then printf "\n# mirror+file: sources (apt records no host for them)\nPackage: *\nPin: origin \"\"\nPin-Priority: -1\n"; fi
+  printf "\n# the fixture (file:, origin \"\"): the one package that may move\nPackage: pc-hc-e2e\nPin: origin \"\"\nPin-Priority: 500\n"; } > "$t"
+sudo install -m 0644 "$t" "$a/preferences.d/90-e2e-hostcare"
+rm -f "$t"
+if [ "$local_site" = 1 ]; then sites="$sites origin-\"\"(mirror+file)"; fi
+echo "pinned at -1: $(echo $sites); pc-hc-e2e at 500"
+}'
+
+# The kernels hc_old_kernels installs: three of this flavour older than
+# the running one AND than every older one already installed (so the keep
+# set's "newest older than running" is never ours unless none was there:
+# host care then removes only kernels this job added, which putback can
+# purge; with two or more older ones installed host care would remove one
+# of the host's own: refused), image and modules, downloaded while the
+# archive is still a candidate.
+DEBS_BODY='{
+exec </dev/null
+set -euo pipefail
+export LC_ALL=C
+d="$HOME/e2e-hostcare/debs"; rm -rf "$d"; mkdir -p "$d"; cd "$d"
+run="$(uname -r)"; fl="${run#*-}"; fl="${fl#*-}"; abi="${run%-"$fl"}"
+[[ "$fl" =~ ^[a-z0-9]+$ ]] && [[ "$abi" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || { echo "unexpected kernel release $run" >&2; exit 1; }
+older_than() { [ "$1" != "$2" ] && [ "$(printf "%s\n%s\n" "$1" "$2" | sort -V | head -1)" = "$1" ]; }
+inst="$(dpkg-query -W -f "\${Package} \${db:Status-Abbrev}\n" "linux-image-[0-9]*" 2>/dev/null | awk "\$2 ~ /^.i/ {print \$1}" \
+  | sed -n -E "s/^linux-image-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-$fl\$/\1/p" | sort -V || true)"
+floor="$abi" n_old=0
+for v in $inst; do if older_than "$v" "$abi"; then n_old=$((n_old + 1)); older_than "$v" "$floor" && floor="$v"; fi; done
+[ "$n_old" -le 1 ] || { echo "$n_old kernels older than $run are installed: host care would remove the host'"'"'s own (hc_old_kernels needs at most one)" >&2; exit 1; }
+sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+older=""
+for v in $(apt-cache pkgnames linux-image- | sed -n -E "s/^linux-image-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-$fl\$/\1/p" | sort -u -V); do
+  if older_than "$v" "$floor"; then older="$older $v"; fi
+done
+older="$(printf "%s\n" $older | tail -n 3 | xargs)"
+[ "$(printf "%s\n" $older | grep -c . || true)" = 3 ] || { echo "fewer than three $fl kernels older than $floor in the archive: $older" >&2; exit 1; }
+for v in $older; do
+  apt-get download -q "linux-image-$v-$fl" "linux-modules-$v-$fl" >/dev/null
+done
+ls -1 "$d"/*.deb | wc -l | grep -qx 6 || { echo "the six kernel .debs did not all download" >&2; exit 1; }
+echo "kernel debs for hc_old_kernels: $(echo $older) ($fl)"
+}'
+
+# The pin's effect, after the fixture install: what a simulated
+# dist-upgrade would install or remove, one "Inst|Remv <package>" line each
+# (freeze_one requires exactly "Inst pc-hc-e2e").
+EFFECT_BODY='{
+exec </dev/null
+set -euo pipefail
+export LC_ALL=C
+o="$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>&1)" || { printf "%s\n" "$o" | tail -n 20 >&2; echo "apt-get -s dist-upgrade failed" >&2; exit 1; }
+printf "%s\n" "$o" | awk "\$1 == \"Inst\" || \$1 == \"Remv\" {print \$1, \$2}"
+}'
+
+# old_kernels_wanted — E2E_SCENARIOS empty (everything) or naming
+# hc_old_kernels (commas and / or spaces, as scenarios.py splits them).
+old_kernels_wanted() {
+  local s="${E2E_SCENARIOS:-}"
+  s="${s//,/ }"
+  [ -z "${s// /}" ] || [[ " $s " == *" hc_old_kernels "* ]]
+}
+
+freeze_one() {
+  local h="$1" code
+  rm -f -- "$D/frozen-$h"
+  if [ "$TARGET" = vm ]; then
+    # shellcheck disable=SC2016  # expanded on the host
+    on "$h" "sudo sh -c 'umask 022; printf \"%s\\n\" \"$RUN host-care e2e in progress\" > $MARKER'" </dev/null \
+      || fail "$h: the dirty marker couldn't be written: nothing was changed"
+    echo "$h: marked $MARKER ($RUN) before any change"
+  fi
+  on "$h" 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence; mkdir -p ~/e2e-hostcare' </dev/null
+  # Only when hc_old_kernels runs (no other scenario needs its state):
+  # without the .debs it fails closed (its dpkg -i finds none).
+  if [ "$h" = vm1 ] && old_kernels_wanted; then
+    on "$h" "bash -s" <<<"$DEBS_BODY" || fail "$h: the kernel .debs"
+  elif [ "$h" = vm1 ]; then
+    echo "$h: hc_old_kernels not selected (E2E_SCENARIOS): no kernel .debs, no installed-kernel refusal"
+  fi
+  # A failed pin stops the freeze (vm2 isn't frozen then: fail closed; the
+  # always() putback puts back what vm1's freeze did and leaves the
+  # untouched vm2 as it was).
+  on "$h" "bash -s -- $APT" <<<"$PIN_BODY" || fail "$h: the pin (its sources above)"
+  code="$(on "$h" '. /etc/os-release && printf %s "$VERSION_CODENAME"' </dev/null)"
+  [[ "$code" =~ ^[a-z]+$ ]] || fail "$h: no VERSION_CODENAME"
+  on_root_script "$h" "$FIXTURE" install "$code" || fail "$h: the fixture repo"
+  on "$h" 'set -e; sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+    sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=600 install -y -qq pc-hc-e2e=1.0 >/dev/null
+    [ "$(dpkg-query -W -f "\${Version}" pc-hc-e2e)" = 1.0 ]
+    apt-cache policy pc-hc-e2e | grep -q -E "^[[:space:]]+Candidate: 1\.1$"' </dev/null \
+    || fail "$h: pc-hc-e2e 1.0 isn't installed with 1.1 its candidate"
+  # The pin's effect: nothing real may upgrade, only the fixture.
+  local eff
+  eff="$(on "$h" "bash -s" <<<"$EFFECT_BODY")" || fail "$h: the effect check (apt-get -s dist-upgrade) failed"
+  [ "$eff" = "Inst pc-hc-e2e" ] \
+    || fail "$h: with the pin a dist-upgrade would change more than pc-hc-e2e (or not it): $(printf '%s\n' "$eff" | head -n 40 | xargs)"
+  echo "$h: the pin holds: a dist-upgrade would change only pc-hc-e2e"
+  bash "$PRIOR" snapshot "$h" frozen
+  echo "$h: frozen (pc-hc-e2e 1.0, the archive pinned, the fixture repo offers 1.1)"
+}
+
+freeze() {
+  local h
+  for h in $(hosts); do freeze_one "$h"; done
+}
+
+# ── install ──────────────────────────────────────────────
+# domain_ok <d> — the domain goes into remote command lines: ^[a-z0-9.-]+$,
+# no empty label, no leading / trailing dot or hyphen.
+domain_ok() {
+  [[ "$1" =~ ^[a-z0-9.-]+$ ]] && [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || fail "the domain isn't of the expected shape (^[a-z0-9.-]+\$, dotted labels)"
+}
+
+install() {
+  local h d email
+  h="$(primary)"
+  mkdir -p "$D"
+  if [ "$TARGET" = vm ]; then
+    d="$(jq -er .domain "$D/inventory.json")"
+    domain_ok "$d"
+    git archive --format=tar HEAD | on vm1 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'
+    vm_images
+    vm_test_binary
+    vm_env "$d"
+    # The harness-only patch of the copy on vm1 (e2e-ha-vm-setup.sh's: the
+    # ACME CA is Pebble, never Let's Encrypt), checked to have matched.
+    on vm1 "cd ~/portcullis && python3 - scripts/lib/config.sh" <<'PY' || fail "the harness patch of config.sh matched nothing"
+import sys
+p = sys.argv[1]; s = open(p).read(); o = s
+s = s.replace('''  # Traefik's DNS-01 provider (lego): hetzner-cloud''', '''  [ -z "${E2E_HA_VM_ACME_CA:-}" ] || ca_server="$E2E_HA_VM_ACME_CA"  # e2e-hostcare harness
+  # Traefik's DNS-01 provider (lego): hetzner-cloud''', 1)
+assert s != o
+open(p, 'w').write(s)
+PY
+    email="admin@$d"
+  else
+    d="${PORTCULLIS_DOMAIN:?}"; domain_ok "$d"; email="ci@$d"
+    local_env
+  fi
+  # Both go into a remote command line: strict shapes only.
+  [[ "$email" =~ ^[a-z0-9._-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || fail "the e-mail address isn't of the expected shape"
+  override "$h"
+  # shellcheck disable=SC2088  # the host's shell expands ~
+  on "$h" "~/e2e-hostcare/pc init --env-only --runtime docker --non-interactive --domain $d --email $email --dns-provider none --no-config-repo" </dev/null 2>&1 | redact | tail -10
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "init --env-only on $h"
+  # .env carries everything the CI shape needs, so hostcare's own
+  # ./portcullis runs (env -i: .env + docker-compose.override.yml only) see
+  # the same stack: the CI keys, and the domains service's fake provider
+  # and zone (build-and-test's shape: the records check answers from it,
+  # so status can come out clean — the post-boot health check is its exit 0).
+  on "$h" "cd $(ck) && bash -c 'source scripts/lib/common.sh && while IFS== read -r k v; do [ -n \"\$k\" ] && env_set \"\$k\" \"\$v\"; done < ~/e2e-hostcare/dotenv'" </dev/null \
+    || fail "the CI keys into .env on $h"
+  on "$h" "cd $(ck) && printf 'tls:\n  certificates:\n    - certFile: /certs/server.crt\n      keyFile: /certs/server.key\n' > traefik/dynamic/ci-certs.yml" </dev/null
+  local t0; t0=$(date +%s)
+  # --skip-dns: init writes the records before it starts the stack, and the
+  # fake provider's zone is served by the domains service itself (not up
+  # yet: "no route to host", CI run 52766035423); the records go in with
+  # dns setup once the stack runs (e2e-mail's order).
+  # shellcheck disable=SC2088
+  on "$h" "~/e2e-hostcare/pc init --runtime docker --non-interactive --no-config-repo --skip-dns" </dev/null 2>&1 | redact | tail -30
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "init on $h"
+  # shellcheck disable=SC2088
+  on "$h" "~/e2e-hostcare/pc dns setup --yes" </dev/null 2>&1 | redact | tail -20
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "dns setup on $h (the fake provider's records)"
+  echo "init: $(( $(date +%s) - t0 )) s" | tee -a "$SUMMARY"
+  status_wait "$h" 600
+  echo "PASS: installed on $h (Docker, single server, ./portcullis status exit 0)"
+}
+
+# status_wait <host> <s> — ./portcullis status exits 0 within <s> (what
+# hostcare's post-boot health check asks for; contract §21.13).
+status_wait() {
+  local h="$1" t0=$SECONDS
+  # shellcheck disable=SC2088
+  until on "$h" "~/e2e-hostcare/pc status --json" </dev/null > "$D/status.json" 2>/dev/null; do
+    if (( SECONDS - t0 >= $2 )); then
+      on "$h" "~/e2e-hostcare/pc status" </dev/null 2>&1 | redact | tail -60 || true
+      fail "$h: ./portcullis status doesn't exit 0 after $2 s"
+    fi
+    sleep 10
+  done
+}
+
+# override <host> — docker-compose.override.yml (hostcare's runs read it
+# too, COMPOSE_FILE unset), kept as ~/e2e-hostcare/override.base.yml:
+# hc_boot_hold adds to it and putback puts it back. The domains service as
+# e2e-mail's (the testprovider build, its fake zone on :8053 that the
+# records check reads, the zone's API for the dns tool); the Hub takes the
+# CI virtual authenticator (hc_hub_reboot_request's fresh sign-in); on vm1
+# Traefik trusts Pebble's TLS CA (e2e-ha-vm-setup.sh's fixtures).
+override() {
+  local traefik=""
+  # shellcheck disable=SC2016  # ${HOME}: compose interpolates it
+  [ "$1" != vm1 ] || traefik='  traefik:
+    environment:
+      LEGO_CA_CERTIFICATES: /run/e2e-hostcare/pebble-ca.crt
+    volumes:
+      - ${HOME}/e2e-ha/pebble/ca.crt:/run/e2e-hostcare/pebble-ca.crt:ro
+'
+  on "$1" "mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/override.base.yml && cp ~/e2e-hostcare/override.base.yml $(ck)/docker-compose.override.yml" <<YML
+services:
+${traefik}  hub:
+    environment:
+      HUB_DEV: "1"
+      HUB_SIGNIN_EXTRA_AUTHENTICATORS: /run/portcullis/signin/extra-authenticators.json
+    volumes:
+      - ./tests/e2e/fixtures/virtual-authenticators.json:/run/portcullis/signin/extra-authenticators.json:ro
+  domains:
+    build:
+      args:
+        GO_TAGS: testprovider
+    environment:
+      DOMAINS_RESOLVERS: 127.0.0.1:8053
+      DOMAINS_FAKEDNS_API_ADDR: ":8054"
+    networks:
+      domains-egress:
+        ipv4_address: 172.30.87.53
+  dns-tool:
+    environment:
+      DOMAINS_RESOLVERS: 172.30.87.53:8053
+      DOMAINS_FAKEDNS_REMOTE: http://172.30.87.53:8054
+networks:
+  domains-egress:
+    ipam:
+      config:
+        - subnet: 172.30.87.0/24
+YML
+}
+
+# The keys every target's .env gets (dotenv): the fake provider for the
+# main domain (records into the domains service's zone), CAA off (Pebble
+# isn't Let's Encrypt), staging, the public address the records say.
+DOTENV_COMMON='DNS_PROVIDER=fake
+FAKE_API_TOKEN=e2e-hostcare-fake-token-0123456789
+PORTCULLIS_TESTPROVIDER=1
+DNS_CAA=false
+ACME_STAGING=true
+'
+
+vm_images() {
+  local imgs=() sum
+  [ -z "${HUB_LOCAL:-}" ] || imgs+=("${HUB_IMAGE:?}")
+  [ -z "${KEYCLOAK_LOCAL:-}" ] || imgs+=("${KEYCLOAK_IMAGE:?}")
+  [ "${#imgs[@]}" -gt 0 ] || return 0
+  mkdir -p "$D"
+  docker save "${imgs[@]}" | gzip -1 > "$D/hc-images.tgz"
+  sum="$(sha256sum "$D/hc-images.tgz" | cut -d' ' -f1)"
+  on vm1 "cat > /tmp/e2e-hc-images.tgz && [ \"\$(sha256sum /tmp/e2e-hc-images.tgz | cut -d' ' -f1)\" = $sum ] && gunzip -c /tmp/e2e-hc-images.tgz | docker load -q && rm /tmp/e2e-hc-images.tgz" < "$D/hc-images.tgz"
+  rm -f -- "$D/hc-images.tgz"
+  echo "PASS: ${imgs[*]} in vm1's Docker"
+}
+
+# vm_test_binary — ruling R24: hostcare/Dockerfile with HOSTCARE_TEST_BUILD=1
+# (the test-hooks build: the clock offset file only, real reboots), its
+# binary for vm1's CPU staged at ~/e2e-hostcare/hostcare-test; the scenarios
+# swap it in after each ./portcullis host enable.
+vm_test_binary() {
+  local arch id sum
+  case "$(on vm1 'uname -m' </dev/null)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) fail "vm1: no hostcare binary for its CPU" ;; esac
+  docker build --build-arg HOSTCARE_TEST_BUILD=1 -t portcullis-hostcare:e2e-test -f hostcare/Dockerfile hostcare >/dev/null
+  id="$(docker create "portcullis-hostcare:e2e-test")"
+  docker cp "$id:/hostcare-linux-$arch" "$D/hostcare-test" >/dev/null
+  docker rm "$id" >/dev/null
+  sum="$(sha256sum "$D/hostcare-test" | cut -d' ' -f1)"
+  on vm1 "mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/hostcare-test.tmp && [ \"\$(sha256sum ~/e2e-hostcare/hostcare-test.tmp | cut -d' ' -f1)\" = $sum ] && chmod 0755 ~/e2e-hostcare/hostcare-test.tmp && mv ~/e2e-hostcare/hostcare-test.tmp ~/e2e-hostcare/hostcare-test" < "$D/hostcare-test"
+  rm -f -- "$D/hostcare-test"
+  echo "PASS: the test-hooks hostcare staged on vm1 ($sum)"
+}
+
+# The helpers on the primary, both targets: ~/e2e-hostcare/pc (./portcullis
+# in the checkout, with the CI environment), dotenv (the keys init's .env
+# gets, so hostcare's env -i runs see them too) and hubapi (the Hub's admin
+# API as Traefik calls it: hubapi <METHOD> </api/…>, the body on stdin;
+# prints the HTTP status, then the answer).
+helpers() { # helpers <host> <checkout>
+  on "$1" "mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/hubapi && chmod 700 ~/e2e-hostcare/hubapi" <<EOF
+#!/bin/bash
+# e2e-hostcare harness (.github/ci/e2e-hostcare-vm.sh): the Hub's admin API.
+set -euo pipefail
+m="\$1" p="\$2"
+[[ "\$m" =~ ^(GET|PUT|POST)\$ ]] && [[ "\$p" =~ ^/api/[A-Za-z0-9/_?=.-]*\$ ]] || { echo "usage: hubapi GET|PUT|POST /api/…" >&2; exit 2; }
+cd $2
+id="\$(docker ps -q --filter label=com.docker.compose.project=portcullis --filter label=com.docker.compose.service=hub)"
+[ -n "\$id" ] || { echo "the Hub isn't running" >&2; exit 1; }
+ip="\$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis").IPAddress}}' "\$id")"
+out="\$(mktemp)"; trap 'rm -f "\$out"' EXIT
+body=(); [ "\$m" = GET ] || body=(--data-binary @-)
+code="\$(curl -sS -o "\$out" -w '%{http_code}' -X "\$m" --max-time 60 -H 'Content-Type: application/json' \\
+  -H @<(printf 'X-Portcullis-Proxy-Secret: %s\nX-Forwarded-User: admin\n' "\$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)") \\
+  "\${body[@]}" "http://\$ip:8888\$p")"
+echo "\$code"; cat "\$out"
+EOF
+}
+
+vm_env() {
+  local d="$1" pub priv
+  pub="$(jq -er '.vms[] | select(.vm == "vm1") | .public' "$D/inventory.json")"
+  priv="$(jq -er '.vms[] | select(.vm == "vm1") | .private' "$D/inventory.json")"
+  # dotenv: the keys .env gets (E2E_HA_VM_ACME_CA included: the patched
+  # config.sh reads it from the CLI's environment, the wrapper's env).
+  {
+    printf '%s' "$DOTENV_COMMON"
+    printf 'PORTCULLIS_PUBLIC_IPV4=%s\nPORTCULLIS_PUBLIC_IPV6=\nE2E_HA_VM_ACME_CA=https://%s:14443/dir\n' "$pub" "$priv"
+    [ -z "${HUB_LOCAL:-}" ] || printf 'HUB_IMAGE=%s\n' "$HUB_IMAGE"
+    [ -z "${KEYCLOAK_LOCAL:-}" ] || printf 'KEYCLOAK_IMAGE=%s\n' "$KEYCLOAK_IMAGE"
+  } | on vm1 'umask 077; mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/dotenv && cp ~/e2e-hostcare/dotenv ~/e2e-hostcare/env
+    printf "%s\n" "#!/bin/bash" "set -a; . ~/e2e-hostcare/env; set +a" "cd ~/portcullis && exec ./portcullis \"\$@\"" > ~/e2e-hostcare/pc && chmod 700 ~/e2e-hostcare/pc'
+  : "$d"
+  # shellcheck disable=SC2016  # the host's $HOME
+  helpers vm1 '$HOME/portcullis'
+}
+
+local_env() {
+  local k
+  for k in PORTCULLIS_DOMAIN PORTCULLIS_PUBLIC_IPV4; do [ -n "${!k:-}" ] || fail "$k is empty"; done
+  {
+    printf '%s' "$DOTENV_COMMON"
+    printf 'PORTCULLIS_PUBLIC_IPV4=%s\nPORTCULLIS_PUBLIC_IPV6=\n' "$PORTCULLIS_PUBLIC_IPV4"
+    [ -z "${HUB_LOCAL:-}" ] || printf 'HUB_IMAGE=%s\n' "$HUB_IMAGE"
+    [ -z "${KEYCLOAK_LOCAL:-}" ] || printf 'KEYCLOAK_IMAGE=%s\n' "$KEYCLOAK_IMAGE"
+  } | (umask 077; mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/dotenv)
+  printf '%s\n' "#!/bin/bash" "cd $(printf '%q' "$PWD") && exec ./portcullis \"\$@\"" > ~/e2e-hostcare/pc
+  chmod 700 ~/e2e-hostcare/pc
+  helpers local "$(printf '%q' "$PWD")"
+}
+
+# ── run ──────────────────────────────────────────────────
+run() {
+  local py="${E2E_PY:-python3}"
+  [ -x "$py" ] || command -v "$py" >/dev/null || py=python3
+  E2E_HOSTCARE_TARGET="$TARGET" E2E_HOSTCARE_CHECKOUT="$PWD" PYTHONUNBUFFERED=1 "$py" -u tests/e2e/e2e_hostcare.py 2>&1 | redact
+  return "${PIPESTATUS[0]}"
+}
+
+# ── putback ──────────────────────────────────────────────
+# Steps 1–4 on one host (as the operator, root through sudo): $1 = the
+# checkout. Prints "putback-ok" last when every step succeeded.
+PUTBACK_BODY='{
+exec </dev/null
+set -uo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+ck="$1"; rc=0
+# The apt root the pin was written under (freeze: the same E2E_HC_APT).
+apt="${2:-/etc/apt}"
+[[ "$apt" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "putback: a bad apt root $apt"; exit 0; }
+say() { echo "putback: $*"; }
+step() { local what="$1"; shift; if "$@"; then say "$what"; else say "FAILED: $what"; rc=1; fi; }
+ev="$HOME/e2e-hostcare/evidence"; mkdir -p "$ev"
+for f in hostcare-data/host/status.json monitoring/textfile/host.prom; do
+  [ -f "$ck/$f" ] && cp -- "$ck/$f" "$ev/${f##*/}" 2>/dev/null
+done
+# The harness extras (e2e_hostcare.py): the app container, the ready unit,
+# the clock hook, the CI override back to its base.
+if command -v docker >/dev/null 2>&1; then docker rm -f e2e-hc-app >/dev/null 2>&1 || true; fi
+gone=0
+for u in /etc/systemd/system/e2e-hostcare-*.service; do
+  [ -e "$u" ] || continue
+  sudo systemctl disable --now "${u##*/}" >/dev/null 2>&1; sudo rm -f -- "$u"; gone=1; say "removed $u"
+done
+if [ -e /etc/systemd/system/portcullis-host.service.d ]; then
+  sudo rm -f /etc/systemd/system/portcullis-host.service.d/90-e2e-clock.conf
+  sudo rmdir /etc/systemd/system/portcullis-host.service.d && say "removed the clock hook" || { say "FAILED: /etc/systemd/system/portcullis-host.service.d holds other files"; rc=1; }
+  gone=1
+fi
+[ "$gone" = 0 ] || sudo systemctl daemon-reload
+sudo rm -f /var/lib/e2e-hostcare/clock-offset
+sudo rm -rf /run/e2e-hostcare
+[ ! -f "$HOME/e2e-hostcare/override.base.yml" ] || [ ! -d "$ck" ] || cp -- "$HOME/e2e-hostcare/override.base.yml" "$ck/docker-compose.override.yml"
+# 1. host care off.
+if [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
+  step "1. ./portcullis host disable" "$HOME/e2e-hostcare/pc" host disable
+elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcullis-hostcare/prior.json; then
+  # Its units, config and binary go only after hostcare disable put the
+  # host back; a failed one keeps everything (prior.json included) for the
+  # marker / golden fallback, never a half-removed host care.
+  if sudo /usr/local/lib/portcullis/hostcare disable; then
+    say "1. hostcare disable (no CLI)"
+    for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
+      [ -e "/etc/systemd/system/$u" ] || continue
+      sudo systemctl disable --now "$u" >/dev/null 2>&1; sudo systemctl disable --runtime "$u" >/dev/null 2>&1
+      sudo rm -f "/etc/systemd/system/$u"
+    done
+    sudo systemctl daemon-reload
+    sudo rm -rf /etc/portcullis-hostcare; sudo rm -f /usr/local/lib/portcullis/hostcare
+    sudo rmdir /usr/local/lib/portcullis 2>/dev/null || true
+  else
+    say "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"; rc=1
+  fi
+else
+  say "1. host care was off"
+fi
+# 2. the fixture package, repo, key and pin.
+if dpkg -s pc-hc-e2e >/dev/null 2>&1; then step "2. pc-hc-e2e purged" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq pc-hc-e2e; fi
+step "2. the fixture repo removed" sudo bash -c "$(cat "$HOME/e2e-hostcare/fixture-repo.sh")" fixture-repo.sh remove
+step "2. the pin removed" sudo rm -f "$apt/preferences.d/90-e2e-hostcare"
+step "2. the package lists refreshed" sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+# 3. every kernel package not in before.
+b="$HOME/e2e-hostcare/before/packages"
+if [ -s "$b" ]; then
+  extra="$(dpkg-query -W -f "\${Package} \${db:Status-Abbrev}\n" "linux-*" 2>/dev/null | awk "\$2 ~ /^.i/ {print \$1}" \
+    | grep -E "^linux-(image|image-unsigned|modules|modules-extra|headers)-[0-9]" | while read -r p; do grep -q "^$p " "$b" || echo "$p"; done)"
+  if [ -n "$extra" ]; then
+    run="$(uname -r)"
+    if echo "$extra" | grep -q -- "-$run\$"; then say "FAILED: 3. the running kernel $run is not in before"; rc=1
+    else step "3. kernels purged: $(echo $extra)" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq $extra; fi
+  else say "3. no kernel package beyond before"; fi
+else say "FAILED: 3. no before snapshot"; rc=1; fi
+rm -rf "$HOME/e2e-hostcare/debs"
+[ "$rc" = 0 ] && echo putback-ok
+}'
+
+putback_one() { # putback_one <host> — steps 1–4; 0 when all succeeded
+  local h="$1" out k b
+  on "$h" 'mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/fixture-repo.sh' < "$FIXTURE" || return 1
+  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT" <<<"$PUTBACK_BODY" 2>&1)" || true
+  printf '%s\n' "$out" | sed "s/^/$h: /" | redact
+  [ "${out##*$'\n'}" = putback-ok ] || return 1
+  # 4. the kernel before's (a reboot on a VM; never on the runner).
+  k="$(on "$h" 'uname -r' </dev/null)"; b="$(on "$h" 'cat ~/e2e-hostcare/before/kernel' </dev/null)"
+  [ -n "$b" ] || { echo "$h: putback: FAILED: 4. no before kernel"; return 1; }
+  [ "$k" != "$b" ] || { echo "$h: putback: 4. running $k = before"; return 0; }
+  [ "$TARGET" = vm ] || { echo "$h: putback: FAILED: 4. running $k, before $b, and the runner can't reboot"; return 1; }
+  echo "$h: putback: 4. running $k, before $b: a reboot"
+  reboot_host "$h" || return 1
+  k="$(on "$h" 'uname -r' </dev/null)"
+  [ "$k" = "$b" ] || { echo "$h: putback: FAILED: 4. still $k after the reboot"; return 1; }
+}
+
+# reboot_host <vm> — a reboot and the VM back over SSH with a new boot id.
+reboot_host() {
+  local b0 b
+  b0="$(on "$1" 'cat /proc/sys/kernel/random/boot_id' </dev/null)"
+  on "$1" 'sudo systemd-run --on-active=2 systemctl reboot >/dev/null' </dev/null || true
+  ssh -F "$D/ssh_config" -O exit "$1" >/dev/null 2>&1 || true
+  sleep 20
+  for _ in $(seq 1 60); do
+    b="$(on "$1" 'cat /proc/sys/kernel/random/boot_id' </dev/null 2>/dev/null || true)"
+    [ -n "$b" ] && [ "$b" != "$b0" ] && return 0
+    ssh -F "$D/ssh_config" -O exit "$1" >/dev/null 2>&1 || true
+    sleep 5
+  done
+  echo "$1: didn't come back from its reboot"; return 1
+}
+
+# compare_to <host> <name> — snapshot <name> and compare it with `before`
+# (the report into $ART, a difference into the job summary); 0 identical.
+compare_to() {
+  local crc=0
+  bash "$PRIOR" snapshot "$1" "$2" || crc=2
+  [ "$crc" != 0 ] || bash "$PRIOR" compare "$1" before "$2" > "$ART/hostcare-compare-$1-$2.txt" 2>&1 || crc=$?
+  if [ "$crc" = 0 ]; then
+    echo "PASS: $1 is as before (hostcare-prior-check.sh compare $1 before $2)" | tee -a "$SUMMARY"
+    return 0
+  fi
+  { echo "### $1 is not put back: before / $2 differ (compare exit $crc)"; echo '```diff'
+    head -c 20000 "$ART/hostcare-compare-$1-$2.txt"; echo '```'; } | tee -a "$SUMMARY"
+  return 1
+}
+
+putback() {
+  local h ok=() bad=() differ=() rc=0
+  mkdir -p "$ART" "$D"
+  : > "$D/hostcare-differ"
+  for h in $(hosts); do
+    if putback_one "$h"; then ok+=("$h"); else bad+=("$h"); rc=1; fi
+  done
+  # drop <host> — out of ok, into bad (its marker stays).
+  drop() {
+    local k=() x
+    for x in ${ok[@]+"${ok[@]}"}; do [ "$x" = "$1" ] || k+=("$x"); done
+    ok=(${k[@]+"${k[@]}"})
+    case " ${bad[*]} " in *" $1 "*) ;; *) bad+=("$1") ;; esac
+  }
+  # 5. down (a failed one: the primary isn't put back).
+  # shellcheck disable=SC2088
+  if on "$(primary)" "[ -x $(ck)/portcullis ] && [ -f $(ck)/.env ]" </dev/null; then
+    # `./portcullis down` keeps volumes (no -v): compose itself removes the
+    # core stack's containers, networks and volumes, every profile.
+    local drc=0 dout
+    dout="$(on "$(primary)" "cd $(ck) && docker compose --profile '*' down -v --remove-orphans" </dev/null 2>&1)" || drc=$?
+    printf '%s\n' "$dout" | redact | tail -5
+    if [ "$drc" != 0 ]; then
+      echo "FAIL: $(primary): docker compose down -v failed" | tee -a "$SUMMARY"
+      rc=1; drop "$(primary)"
+    fi
+  fi
+  # 6. THE check of host care's putback: each host as it is now (before
+  # anything of the harness's own touches it) against `before`. A
+  # difference keeps the marker. The reset and prep below would hide drift
+  # (prep turns the apt timers off again, rewrites its apt drop-in,
+  # reinstalls its packages: what host care changes), so they come after.
+  local clean=()
+  for h in ${ok[@]+"${ok[@]}"}; do
+    if compare_to "$h" putback; then clean+=("$h"); else rc=1; differ+=("$h"); fi
+  done
+  # 7. (vm) the marker removed from the clean hosts only, then the reset of
+  # exactly those and their prep again (the reset removes prep's own files
+  # too: its e2e-ha-* units under /etc/systemd/system), then the harness's
+  # own check `before` / `final`. A failed reset or prep: every host of it
+  # is marked again (the golden fallback).
+  if [ "$TARGET" = vm ] && [ "${#clean[@]}" -gt 0 ]; then
+    for h in "${clean[@]}"; do on "$h" "sudo rm -f $MARKER" </dev/null && echo "$h: the marker removed (host care put back exactly)"; done
+    if ! bash "$SETUP" reset "${clean[@]}"; then
+      echo "FAIL: the reset of ${clean[*]} failed" | tee -a "$SUMMARY"; rc=1; differ+=("${clean[@]}")
+    elif ! bash "$SETUP" prep "${clean[@]}"; then
+      echo "FAIL: the prep of ${clean[*]} after the reset failed" | tee -a "$SUMMARY"; rc=1; differ+=("${clean[@]}")
+    else
+      for h in "${clean[@]}"; do compare_to "$h" final || { rc=1; differ+=("$h"); }; done
+    fi
+  fi
+  for h in ${bad[@]+"${bad[@]}"}; do
+    case " ${differ[*]} " in *" $h "*) ;; *) differ+=("$h") ;; esac
+    echo "FAIL: $h: putback steps 1–5 didn't all succeed (above): not put back" | tee -a "$SUMMARY"
+  done
+  if [ "$TARGET" = vm ] && [ "${#differ[@]}" -gt 0 ]; then
+    for h in "${differ[@]}"; do
+      # shellcheck disable=SC2016
+      if on "$h" "sudo sh -c 'umask 022; printf \"%s\\n\" \"$RUN host-care e2e: not put back\" > $MARKER'" </dev/null; then
+        echo "$h: marked $MARKER again"
+      else
+        echo "FAIL: $h: couldn't be marked again" | tee -a "$SUMMARY"
+      fi
+      echo "$h" >> "$D/hostcare-differ"
+    done
+    echo "golden=needed" >> "${GITHUB_OUTPUT:-/dev/null}"
+  fi
+  return "$rc"
+}
+
+# ── golden (vm) ──────────────────────────────────────────
+golden() {
+  [ "$TARGET" = vm ] || fail "the golden fallback is the VMs'"
+  local list
+  list="$(xargs < "$D/hostcare-differ" 2>/dev/null || true)"
+  [ -n "$list" ] || { echo "golden: nothing to restore"; return 0; }
+  # shellcheck disable=SC2086  # one VM per word
+  bash "$GOLDEN" restore-vms $list || { echo "golden: the restore failed: $list stay marked" | tee -a "$SUMMARY"; return 1; }
+  if [ -s "$D/golden-replaced" ]; then
+    echo "golden: $(cat "$D/golden-replaced") replaced from the golden set (their markers with them)" | tee -a "$SUMMARY"
+  else
+    echo "golden: no matching golden set: $list stay marked ($MARKER)" | tee -a "$SUMMARY"
+  fi
+}
+
+# ── collect ──────────────────────────────────────────────
+collect() {
+  local h out
+  for h in $(hosts); do
+    out="$ART/hostcare-$h"; mkdir -p "$out"
+    on "$h" "sudo journalctl -u 'portcullis-host*' --no-pager -o short-iso-precise --since '6 hours ago' 2>&1 | tail -n 20000" </dev/null > "$out/journal-portcullis-host.log" 2>&1 \
+      || echo "(no answer from $h)" >> "$out/journal-portcullis-host.log"
+    on "$h" "sudo journalctl -u apt-daily-upgrade -u unattended-upgrades --no-pager --since '6 hours ago' 2>&1 | tail -n 3000" </dev/null > "$out/journal-apt.log" 2>&1 || true
+    for f in status.json host.prom; do
+      on "$h" "cat ~/e2e-hostcare/evidence/$f 2>/dev/null || cat $(ck)/$( [ $f = status.json ] && echo hostcare-data/host || echo monitoring/textfile )/$f 2>/dev/null" </dev/null > "$out/$f" 2>/dev/null || rm -f -- "$out/$f"
+    done
+    for f in before frozen after_disable final; do
+      on "$h" "for k in units packages kernel; do echo \"## $f/\$k\"; cat ~/e2e-hostcare/$f/\$k 2>/dev/null; done" </dev/null > "$out/snapshot-$f.txt" 2>/dev/null || true
+    done
+  done
+  [ ! -d "$D" ] || cp "$D"/hostcare-*.txt "$ART/" 2>/dev/null || true
+  local py="${E2E_PY:-python3}"; [ -x "$py" ] || py=python3
+  if [ "$TARGET" = vm ]; then E2E_HA_VM_DIR="$D" "$py" .github/ci/redact_artifacts.py --mark "$ART"
+  else env -u E2E_HA_VM_DIR "$py" .github/ci/redact_artifacts.py --mark "$ART"; fi
+}
+
+# local_guard — the local target changes this machine's apt, host care and
+# kernels, and its prep is never put back: only on a throwaway GitHub-hosted
+# runner (ci.yml pins e2e-hostcare-local to ubuntu-24.04; this is the second
+# guard, so the dev builder or a workstation is refused even by hand).
+local_guard() {
+  [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && return 0
+  echo "FAIL: the local target runs only on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted; here: '${RUNNER_ENVIRONMENT:-unset}'): it changes this machine's apt and host care and its prep isn't put back" >&2
+  exit 1
+}
+
+# local_compose — the job sets COMPOSE_FILE=docker-compose.yml for its image
+# actions (no CI override), but an explicit COMPOSE_FILE makes compose skip
+# docker-compose.override.yml, which hostcare's own runs (COMPOSE_FILE
+# unset) read: the domains testprovider build and its fake zone were lost
+# and init failed (CI run 52751447918). Every local phase runs as they do:
+# the job's value checked (never the CI override), then unset.
+local_compose() {
+  [ "${COMPOSE_FILE-docker-compose.yml}" = docker-compose.yml ] \
+    || fail "COMPOSE_FILE must be docker-compose.yml alone or unset (hostcare's runs see .env and docker-compose.override.yml only)"
+  unset COMPOSE_FILE
+}
+
+case "${1:-}" in
+  exec)
+    [ $# -ge 3 ] || { echo "usage: $0 exec <vm1|vm2|local> <command>" >&2; exit 2; }
+    case "$2" in local) TARGET=local; local_guard; local_compose ;; vm1|vm2) TARGET=vm ;; *) echo "FAIL: exec: $2 isn't vm1, vm2 or local" >&2; exit 2 ;; esac
+    h="$2"; shift 2; on "$h" "$*" ;;
+  vm|local)
+    TARGET="$1"
+    [ "$TARGET" != local ] || { local_guard; local_compose; }
+    case "${2:-}" in
+      prep|snapshot|freeze|install|run|putback|golden|collect) "$2" ;;
+      *) echo "usage: $0 <vm|local> prep|snapshot|freeze|install|run|putback|golden|collect" >&2; exit 2 ;;
+    esac ;;
+  *) echo "usage: $0 <vm|local> <phase> | exec <vm1|vm2|local> <command>" >&2; exit 2 ;;
+esac

@@ -114,7 +114,8 @@ diff <({ binds "$CFG_ALL" | grep -vx 'hub /project true -' | awk '{print $1, $2,
   || { echo "FAIL: docker-compose.podman-selinux.yml must re-declare every project bind (but the Hub's /project root) with the same target / read_only, plus the Hub's map file and monitoring/textfile"; exit 1; }
 echo "$OV_ALL" | jq -e '[.services.hub.volumes[] | select(.target == "/project") | .type] == ["tmpfs"]' >/dev/null \
   || { echo "FAIL: the overlay must turn the Hub's /project root into a tmpfs (never relabel the checkout)"; exit 1; }
-BADLABEL="$(echo "$OV_ALL" | jq -r --arg p "$PWD" '
+selinux_labels() {  # <config json> — every SELinux label that breaks the rules
+  printf '%s' "$1" | jq -r --arg p "$PWD" '
     def inside($a; $b): $a == $b or ($a | startswith($b + "/"));
     [.services | to_entries[] | .key as $s | (.value.volumes // [])[] | select(.type == "bind") | {s: $s, src: .source, lab: (.bind.selinux // null)}] as $all
     | ($all | map(select(.lab != null))) as $lab
@@ -125,7 +126,9 @@ BADLABEL="$(echo "$OV_ALL" | jq -r --arg p "$PWD" '
            or inside($b.src; $p + "/templates") or inside($b.src; $p + "/appfiles")) as $shared
         | select(($shared and .lab != "z") or (($shared | not) and .lab != "Z"))
         | "\(.s) \(.src): \(.lab), want \(if $shared then "z (shared)" else "Z (one service)" end)"),
-      ([.services[].volumes[]? | select(.target == "/var/run/docker.sock") | .bind.selinux // empty][] | "the engine socket is relabelled")')"
+      ([.services[].volumes[]? | select(.target == "/var/run/docker.sock") | .bind.selinux // empty][] | "the engine socket is relabelled")'
+}
+BADLABEL="$(selinux_labels "$OV_ALL")"
 [ -z "$BADLABEL" ] || { echo "FAIL: SELinux labels in docker-compose.podman-selinux.yml:"; echo "$BADLABEL"; exit 1; }
 EXTRA="$(comm -23 <(yq -r '.services | keys | .[]' docker-compose.podman-selinux.yml | sort) <(docker compose -f docker-compose.yml --profile '*' config --services | sort))"
 [ -z "$EXTRA" ] || { echo "FAIL: docker-compose.podman-selinux.yml names services docker-compose.yml lacks: $EXTRA"; exit 1; }
@@ -139,6 +142,26 @@ WEAK="$(echo "$OV_ALL" | jq -r '.services | to_entries[]
     | select((.value.security_opt // [] | index("no-new-privileges:true") | not) or ((.value.cap_drop // []) != ["ALL"])
              or (.value.mem_limit == null) or (.value.pids_limit == null)) | .key')"
 [ -z "$WEAK" ] || { echo "FAIL: with the SELinux overlay, services without no-new-privileges/cap_drop ALL/limits: $WEAK"; exit 1; }
+# Host care's overlays (contract §21.1; runtime_export adds them only while
+# host care is on): the Hub's hostcare-data binds, never creatable by the
+# engine, and nothing else — on the base alone and with the SELinux pair.
+docker compose -f docker-compose.yml -f docker-compose.hostcare.yml --profile '*' config -q
+HC_ALL="$(docker compose -f docker-compose.yml -f docker-compose.hostcare.yml --profile '*' config --format json)"
+HC_OV_ALL="$(docker compose -f docker-compose.yml -f docker-compose.podman-selinux.yml -f docker-compose.hostcare.yml -f docker-compose.hostcare.podman-selinux.yml --profile '*' config --format json)"
+diff <({ binds "$CFG_ALL"; echo "hub /project/hostcare-data/hub false -"; } | sort) <(binds "$HC_ALL") \
+  || { echo "FAIL: docker-compose.hostcare.yml must add exactly the Hub's read-write hostcare-data/hub bind"; exit 1; }
+diff <({ binds "$OV_ALL"; echo "hub /project/hostcare-data/host true Z";echo "hub /project/hostcare-data/hub false Z"; } | sort) <(binds "$HC_OV_ALL") \
+  || { echo "FAIL: the SELinux host-care pair must add hostcare-data/hub and hostcare-data/host (read-only), both Z, to the Hub"; exit 1; }
+without_hostcare() { printf '%s' "$1" | jq -S '.services.hub.volumes |= map(select(.target | startswith("/project/hostcare-data/") | not))'; }
+for pair in HC_ALL:CFG_ALL HC_OV_ALL:OV_ALL; do
+  with="${pair%:*}" base="${pair#*:}"
+  diff <(without_hostcare "${!with}") <(without_hostcare "${!base}") \
+    || { echo "FAIL: the host-care overlays change more than the Hub's hostcare-data binds ($with)"; exit 1; }
+  printf '%s' "${!with}" | jq -e '[.services.hub.volumes[] | select(.target | startswith("/project/hostcare-data/")) | .bind.create_host_path] | length > 0 and all(. == false)' >/dev/null \
+    || { echo "FAIL: every host-care bind needs create_host_path: false ($with)"; exit 1; }
+done
+BADLABEL="$(selinux_labels "$HC_OV_ALL")"
+[ -z "$BADLABEL" ] || { echo "FAIL: SELinux labels with the host-care overlays:"; echo "$BADLABEL"; exit 1; }
 echo "$CFG" | jq -e '.services.traefik.environment.TRAEFIK_PROVIDERS_DOCKER_ENDPOINT == "tcp://socket-proxy-traefik:2375"
     and .services.hub.environment.DOCKER_HOST == "tcp://socket-proxy-hub:2375"
     and .services["socket-proxy-traefik"].environment.POST == "0"

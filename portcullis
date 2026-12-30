@@ -20,7 +20,7 @@ PORTCULLIS_ROOT="${PORTCULLIS_ROOT:-$PORTCULLIS_HOME}"
 PORTCULLIS_CALLER_PWD="$PWD"
 unset _self _dir
 
-for _lib in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link mail ssh worker db stack; do
+for _lib in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link mail ssh worker host db stack; do
   # shellcheck source=/dev/null
   source "$PORTCULLIS_LIB/$_lib.sh"
 done
@@ -86,6 +86,14 @@ Servers:
   worker stop                 Stop one app instance on this worker (break-glass)
   worker start                Start an app instance on this worker again
 
+Host care (opt-in: OS updates, reboots, host health):
+  host enable                 Turn host care on (root via sudo): updates, reboot policy, checks
+  host disable                Turn host care off and restore the package-manager config exactly
+  host status                 Host care: updates, reboot pending / scheduled, kernel errors, checks
+  host run                    Run host care's hourly check now (root via sudo)
+  host reboot                 Ask for a reboot now or in the next window (same safety checks)
+  host clear-hold             Clear a boot-loop hold after an unhealthy reboot
+
 Mail:
   mail enable                 Open the mail slot (certificate) and wire the mail provider
   mail disable                Unwire the mail provider (drains every domain first)
@@ -135,11 +143,12 @@ main() {
     "") help_main >&2; return 2 ;;
   esac
   cd "$PORTCULLIS_ROOT"
-  # A worker server runs only `worker …`, help, version and status (§17.7).
+  # A worker server runs only `worker …`, `host …`, help, version and status
+  # (§17.7, §21.15).
   worker_role_guard "$cmd" "$@"
   cli_lock "$cmd" "$@"
   case "$cmd" in
-    init|up|down|upgrade|status|version|backup|restore|config|dns|vault|pki|keycloak|oidc|invite|cert|signin|vpn|link|mail|ssh|kube|node|ha|worker|db)
+    init|up|down|upgrade|status|version|backup|restore|config|dns|vault|pki|keycloak|oidc|invite|cert|signin|vpn|link|mail|ssh|kube|node|ha|worker|host|db)
       "cmd_$cmd" "$@" ;;
     lldap-ui) cmd_lldap_ui "$@" ;;
     *)
