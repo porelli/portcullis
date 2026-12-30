@@ -26,7 +26,9 @@ SRC=/etc/apt/sources.list.d/e2e-hostcare.sources
 [ "$(id -u)" = 0 ] || { echo "fixture-repo.sh: run as root" >&2; exit 1; }
 
 install_repo() {
-  local code="$1" arch t repo dists v d deb
+  # t is global on purpose: the EXIT trap runs after this function returned,
+  # and under set -u a local would be unbound there (CI run 52714978508).
+  local code="$1" arch repo dists v d deb
   [[ "$code" =~ ^[a-z]+$ ]] || { echo "fixture-repo.sh: bad codename '$code'" >&2; exit 2; }
   arch="$(dpkg --print-architecture)"
   [[ "$arch" =~ ^[a-z0-9]+$ ]] || { echo "fixture-repo.sh: bad dpkg architecture '$arch'" >&2; exit 1; }
