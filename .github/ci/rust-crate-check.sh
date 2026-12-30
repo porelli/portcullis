@@ -11,7 +11,7 @@
 # as `test <name> ... ok` in cargo test's output, else the step fails — the
 # evidence that feature-gated test files compiled and ran. CI gate-rust (group-gate), forwarder-rust (rust-shared/gocompat,
 # forwarder), enroll-rust (enroll), wg-rust (wg-rust.sh: rust-shared/gocompat,
-# wg). Run from the checkout's root.
+# wg), hostcare-rust (hostcare). Run from the checkout's root.
 set -euo pipefail
 dir="${1:?usage: rust-crate-check.sh <crate dir>}"
 shift

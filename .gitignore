@@ -59,4 +59,6 @@ __pycache__/
 /enroll/enroll
 # A local `go build` in nodeadm/.
 /nodeadm/nodeadm
+# A local `cargo build` in hostcare/.
+hostcare/target/
 /.portcullis-db-pin.yml

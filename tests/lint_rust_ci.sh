@@ -4,7 +4,8 @@
 # group-gate/SECURITY.md in its job: gate-rust (fmt, clippy -D warnings,
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
 # image checks), enroll-rust (enroll's crate, lints, deny, image), wg-rust
-# (the same for wg, plus its buildah image), gate-fuzz and wg-fuzz (every
+# (the same for wg, plus its buildah image), hostcare-rust (hostcare's crate,
+# lints, deny, image, the e2e owner checks as root), gate-fuzz and wg-fuzz (every
 # target), build-and-test (the running
 # container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
@@ -108,6 +109,15 @@ need enroll-rust "rust-hardening.sh install-deny"
 need enroll-rust "rust-hardening.sh deny enroll"
 need enroll-rust "rust-hardening.sh deny rust-shared/gocompat"
 need enroll-rust "enroll-image.sh portcullis-enroll:rust-test"
+need hostcare-rust "rust-crate-check.sh hostcare"
+need hostcare-rust "cargo clippy --locked --release --lib --bins -- -D warnings"
+need hostcare-rust "rust-hardening.sh lints hostcare"
+need hostcare-rust "rust-hardening.sh install-deny"
+need hostcare-rust "rust-hardening.sh deny hostcare"
+need hostcare-rust "docker build -t portcullis-hostcare:test ."
+need hostcare-rust "hostcare-image.sh portcullis-hostcare:test"
+need hostcare-rust 'sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"'
+need hostcare-rust "cargo test --offline --locked --features test-hooks --test run_e2e"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need wg-fuzz "rust-hardening.sh install-fuzz"

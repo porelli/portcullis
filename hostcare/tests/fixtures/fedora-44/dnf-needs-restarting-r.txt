@@ -1,0 +1,9 @@
+Core libraries or services have been updated since boot-up:
+  * gnutls
+  * kernel-core
+  * kernel-modules-core
+  * openssl-libs
+  * systemd
+
+Reboot is required to fully utilize these updates.
+More information: https://access.redhat.com/solutions/27943

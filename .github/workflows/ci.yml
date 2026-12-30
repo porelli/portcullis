@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs to run: all, or a comma/space-separated list of unit-tests snr-build domains-tests nodeadm-tests build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
+        description: "Jobs to run: all, or a comma/space-separated list of unit-tests snr-build domains-tests nodeadm-tests hostcare-rust build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
         type: string
         default: all
       # `-f scenarios="4 members_only_list"`: only those scenarios of the e2e
@@ -871,6 +871,69 @@ jobs:
         run: docker build -t portcullis-forwarder:test .
       - name: The image has User 65534:65534, Entrypoint ["/forwarder"], only /forwarder, and runs (no env exit 2; start line, SIGTERM exit 0)
         run: bash .github/ci/forwarder-image.sh portcullis-forwarder:test
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # The host-care binary (hostcare/SECURITY.md, contract §21).
+  hostcare-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',hostcare-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',hostcare-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' hostcare-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' hostcare-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own rustup at hostcare/rust-toolchain.toml's channel (no rustup on the builder: refused).
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh hostcare
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('hostcare/Cargo.lock') }}
+      - name: Format check, Clippy, Tests (hostcare)
+        run: bash .github/ci/rust-crate-check.sh hostcare
+      # The image's build: no test-hooks. The step above lints with them on
+      # (--all-targets unifies the dev-dependency's feature into the lib).
+      - name: Clippy without test-hooks (hostcare, the release build)
+        working-directory: hostcare
+        run: cargo clippy --locked --release --lib --bins -- -D warnings
+      # group-gate/SECURITY.md's hardening: [lints] = rust-lints.toml, cargo
+      # deny (pinned, sha256) with deny.toml.
+      - name: Rust hardening (lints, cargo deny)
+        run: |
+          bash .github/ci/rust-hardening.sh lints hostcare
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny hostcare
+      - name: Build Docker image
+        working-directory: hostcare
+        run: docker build -t portcullis-hostcare:test .
+      - name: The image is the two static binaries alone (root 0555), and they run
+        run: bash .github/ci/hostcare-image.sh portcullis-hostcare:test
+      # The e2e tests' owner checks (read_input's owner refusal, the CLI
+      # lock's fchown) need root; the step above ran them as the runner's
+      # user, where they skip. Its own target dir: nothing root-owned is left
+      # in hostcare/target. --offline: root never fetches into the runner's
+      # CARGO_HOME (the step above fetched everything).
+      - name: Owner checks as root (tests/run_e2e.rs)
+        working-directory: hostcare
+        # Never sudo -E: Ubuntu 26.04's sudo ignores it, and root then had no
+        # toolchain or crate cache (rustup auto-installed, --offline failed).
+        # The runner's cargo / rustup homes are named explicitly instead.
+        run: sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" CARGO_TARGET_DIR="$RUNNER_TEMP/hostcare-root-target" cargo test --offline --locked --features test-hooks --test run_e2e
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

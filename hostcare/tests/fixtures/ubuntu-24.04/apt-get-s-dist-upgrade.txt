@@ -1,0 +1,203 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following NEW packages will be installed:
+  busybox-initramfs cpio device-tree-compiler devio dhcpcd-base dracut-install
+  flash-kernel initramfs-tools initramfs-tools-bin initramfs-tools-core
+  klibc-utils libfdt1 libiniparser1 libklibc liblzo2-2 libubootenv-tool
+  libubootenv0.1 libyaml-0-2 linux-firmware-amd-graphics
+  linux-firmware-amd-misc linux-firmware-broadcom-wireless
+  linux-firmware-intel-graphics linux-firmware-intel-misc
+  linux-firmware-intel-wireless linux-firmware-marvell-prestera
+  linux-firmware-marvell-wireless linux-firmware-mediatek
+  linux-firmware-mellanox-spectrum linux-firmware-misc
+  linux-firmware-netronome linux-firmware-nvidia-graphics
+  linux-firmware-qlogic linux-firmware-qualcomm-graphics
+  linux-firmware-qualcomm-misc linux-firmware-qualcomm-wireless
+  linux-firmware-realtek linux-image-6.8.0-163-generic
+  linux-modules-6.8.0-163-generic linux-modules-extra-6.8.0-163-generic
+  mtd-utils systemd-hwe-hwdb u-boot-tools udev zstd
+The following packages will be upgraded:
+  ca-certificates containerd.io curl docker-ce docker-ce-cli
+  docker-ce-rootless-extras docker-compose-plugin dpkg kmod less libapparmor1
+  libbrotli1 libbsd0 libc-bin libc6 libcurl4t64 libgssapi-krb5-2 libk5crypto3
+  libkmod2 libkrb5-3 libkrb5support0 libldap2 libnghttp2-14 libpopt0
+  libsasl2-2 libsasl2-modules-db libsodium23 libsqlite3-0 libssh-4 linux-base
+  linux-firmware linux-image-generic login openssh-client passwd rsync sudo
+  tzdata vim vim-common vim-runtime wget wireless-regdb
+43 upgraded, 44 newly installed, 0 to remove and 0 not upgraded.
+Inst dpkg [1.22.6ubuntu6.6] (1.22.6ubuntu6.7 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf dpkg (1.22.6ubuntu6.7 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst login [1:4.13+dfsg1-4ubuntu3.2] (1:4.13+dfsg1-4ubuntu3.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf login (1:4.13+dfsg1-4ubuntu3.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libc6 [2.39-0ubuntu8.13] (2.39-0ubuntu8.14 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libc6 (2.39-0ubuntu8.14 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libc-bin [2.39-0ubuntu8.13] (2.39-0ubuntu8.14 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libc-bin (2.39-0ubuntu8.14 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libpopt0 [1.19+dfsg-1build1] (1.19+dfsg-1ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst rsync [3.2.7-1ubuntu1] (3.2.8-0ubuntu0.24.04.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst docker-ce-cli [5:29.10.0-1~ubuntu.24.04~noble] (5:29.10.2-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Inst containerd.io [2.4.2-3~ubuntu.24.04~noble] (2.4.3-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Inst docker-ce [5:29.10.0-1~ubuntu.24.04~noble] (5:29.10.2-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Inst passwd [1:4.13+dfsg1-4ubuntu3.2] (1:4.13+dfsg1-4ubuntu3.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf passwd (1:4.13+dfsg1-4ubuntu3.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst ca-certificates [20240203] (20261130ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Inst dhcpcd-base (1:10.0.6-1ubuntu3.2 Ubuntu:24.04/noble-updates [arm64])
+Inst kmod [31+20240202-2ubuntu7] (31+20240202-2ubuntu7.2 Ubuntu:24.04/noble-security [arm64]) []
+Inst libkmod2 [31+20240202-2ubuntu7] (31+20240202-2ubuntu7.2 Ubuntu:24.04/noble-security [arm64])
+Inst less [590-2ubuntu2] (590-2ubuntu2.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libapparmor1 [4.0.0-beta3-0ubuntu3] (4.0.1really4.0.1-0ubuntu0.24.04.9 Ubuntu:24.04/noble-updates [arm64])
+Inst libbsd0 [0.12.1-1build1] (0.12.1-1build1.1 Ubuntu:24.04/noble-updates [arm64])
+Inst libk5crypto3 [1.20.1-6ubuntu2] (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]) []
+Inst libgssapi-krb5-2 [1.20.1-6ubuntu2] (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]) []
+Inst libkrb5support0 [1.20.1-6ubuntu2] (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]) [libkrb5-3:arm64 ]
+Inst libkrb5-3 [1.20.1-6ubuntu2] (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libsqlite3-0 [3.45.1-1ubuntu2] (3.45.1-1ubuntu2.12 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libyaml-0-2 (0.2.5-1build1 Ubuntu:24.04/noble [arm64])
+Inst sudo [1.9.15p5-3ubuntu5] (1.9.15p5-3ubuntu5.24.04.6 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst udev (255.4-1ubuntu8.19 Ubuntu:24.04/noble-updates [arm64])
+Inst systemd-hwe-hwdb (255.1.7 Ubuntu:24.04/noble-updates [all])
+Inst tzdata [2024a-2ubuntu1] (2026f-0ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Inst vim [2:9.1.0016-1ubuntu7] (2:9.1.0016-1ubuntu7.22 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]) []
+Inst vim-common [2:9.1.0016-1ubuntu7] (2:9.1.0016-1ubuntu7.22 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all]) []
+Inst vim-runtime [2:9.1.0016-1ubuntu7] (2:9.1.0016-1ubuntu7.22 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Inst libsodium23 [1.0.18-1build3] (1.0.18-1ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst cpio (2.15+dfsg-1ubuntu2.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libnghttp2-14 [1.59.0-1build4] (1.59.0-1ubuntu0.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst openssh-client [1:9.6p1-3ubuntu13] (1:9.6p1-3ubuntu13.20 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst wget [1.21.4-1ubuntu4] (1.21.4-1ubuntu4.6 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst busybox-initramfs (1:1.36.1-6ubuntu3.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libbrotli1 [1.1.0-2build2] (1.1.0-2ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libsasl2-modules-db [2.1.28+dfsg1-5ubuntu3] (2.1.28+dfsg1-5ubuntu3.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libsasl2-2 [2.1.28+dfsg1-5ubuntu3] (2.1.28+dfsg1-5ubuntu3.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libldap2 [2.6.7+dfsg-1~exp1ubuntu8] (2.6.10+dfsg-0ubuntu0.24.04.1 Ubuntu:24.04/noble-updates [arm64])
+Inst libssh-4 [0.10.6-2build2] (0.10.6-2ubuntu0.6 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst curl [8.5.0-2ubuntu10] (8.5.0-2ubuntu10.18 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64]) []
+Inst libcurl4t64 [8.5.0-2ubuntu10] (8.5.0-2ubuntu10.18 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst devio (1.2-2build1 Ubuntu:24.04/noble [arm64])
+Inst docker-ce-rootless-extras [5:29.10.0-1~ubuntu.24.04~noble] (5:29.10.2-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Inst docker-compose-plugin [5.7.2-1~ubuntu.24.04~noble] (5.8.1-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Inst dracut-install (060+5-1ubuntu3.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst linux-firmware [20240318.git3b128b60-0ubuntu2] (20240318.git3b128b60.0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-amd-graphics (20240318.git3b128b60-0ubuntu3.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all]) []
+Inst linux-firmware-amd-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-broadcom-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-intel-graphics (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-intel-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-intel-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-marvell-prestera (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-marvell-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-mediatek (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-mellanox-spectrum (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-netronome (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-nvidia-graphics (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-qlogic (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-qualcomm-graphics (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-qualcomm-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-qualcomm-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all]) []
+Inst linux-firmware-realtek (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Inst initramfs-tools-bin (0.142ubuntu25.8 Ubuntu:24.04/noble-updates [arm64])
+Inst libklibc (2.0.13-4ubuntu0.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst klibc-utils (2.0.13-4ubuntu0.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst initramfs-tools-core (0.142ubuntu25.8 Ubuntu:24.04/noble-updates [all])
+Inst linux-base [4.5ubuntu9] (4.5ubuntu9+24.04.2 Ubuntu:24.04/noble-updates [all])
+Inst initramfs-tools (0.142ubuntu25.8 Ubuntu:24.04/noble-updates [all])
+Inst libiniparser1 (4.1-7ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst liblzo2-2 (2.10-2build4 Ubuntu:24.04/noble [arm64])
+Inst mtd-utils (1:2.2.0-1ubuntu2 Ubuntu:24.04/noble [arm64])
+Inst flash-kernel (3.107ubuntu13~24.04.6 Ubuntu:24.04/noble-updates [arm64])
+Inst libubootenv0.1 (0.3.5-0.1build1 Ubuntu:24.04/noble [arm64])
+Inst libubootenv-tool (0.3.5-0.1build1 Ubuntu:24.04/noble [arm64])
+Inst linux-modules-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Inst linux-image-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Inst wireless-regdb [2022.06.06-0ubuntu2] (2026.05.30-0ubuntu1~24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Inst linux-modules-extra-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Inst linux-image-generic [6.8.0-31.31] (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Inst u-boot-tools (2025.10-0ubuntu0.24.04.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst zstd (1.5.5+dfsg2-2ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Inst libfdt1 (1.7.0-2build1 Ubuntu:24.04/noble [arm64])
+Inst device-tree-compiler (1.7.0-2build1 Ubuntu:24.04/noble [arm64])
+Conf libpopt0 (1.19+dfsg-1ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf rsync (3.2.8-0ubuntu0.24.04.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf docker-ce-cli (5:29.10.2-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Conf containerd.io (2.4.3-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Conf docker-ce (5:29.10.2-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Conf ca-certificates (20261130ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Conf dhcpcd-base (1:10.0.6-1ubuntu3.2 Ubuntu:24.04/noble-updates [arm64])
+Conf kmod (31+20240202-2ubuntu7.2 Ubuntu:24.04/noble-security [arm64])
+Conf libkmod2 (31+20240202-2ubuntu7.2 Ubuntu:24.04/noble-security [arm64])
+Conf less (590-2ubuntu2.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libapparmor1 (4.0.1really4.0.1-0ubuntu0.24.04.9 Ubuntu:24.04/noble-updates [arm64])
+Conf libbsd0 (0.12.1-1build1.1 Ubuntu:24.04/noble-updates [arm64])
+Conf libk5crypto3 (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libgssapi-krb5-2 (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libkrb5support0 (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libkrb5-3 (1.20.1-6ubuntu2.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libsqlite3-0 (3.45.1-1ubuntu2.12 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libyaml-0-2 (0.2.5-1build1 Ubuntu:24.04/noble [arm64])
+Conf sudo (1.9.15p5-3ubuntu5.24.04.6 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf udev (255.4-1ubuntu8.19 Ubuntu:24.04/noble-updates [arm64])
+Conf systemd-hwe-hwdb (255.1.7 Ubuntu:24.04/noble-updates [all])
+Conf tzdata (2026f-0ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Conf vim (2:9.1.0016-1ubuntu7.22 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf vim-common (2:9.1.0016-1ubuntu7.22 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Conf vim-runtime (2:9.1.0016-1ubuntu7.22 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Conf libsodium23 (1.0.18-1ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf cpio (2.15+dfsg-1ubuntu2.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libnghttp2-14 (1.59.0-1ubuntu0.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf openssh-client (1:9.6p1-3ubuntu13.20 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf wget (1.21.4-1ubuntu4.6 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf busybox-initramfs (1:1.36.1-6ubuntu3.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libbrotli1 (1.1.0-2ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libsasl2-modules-db (2.1.28+dfsg1-5ubuntu3.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libsasl2-2 (2.1.28+dfsg1-5ubuntu3.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libldap2 (2.6.10+dfsg-0ubuntu0.24.04.1 Ubuntu:24.04/noble-updates [arm64])
+Conf libssh-4 (0.10.6-2ubuntu0.6 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf curl (8.5.0-2ubuntu10.18 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libcurl4t64 (8.5.0-2ubuntu10.18 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf devio (1.2-2build1 Ubuntu:24.04/noble [arm64])
+Conf docker-ce-rootless-extras (5:29.10.2-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Conf docker-compose-plugin (5.8.1-1~ubuntu.24.04~noble Docker CE:noble [arm64])
+Conf dracut-install (060+5-1ubuntu3.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf linux-firmware (20240318.git3b128b60.0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-amd-graphics (20240318.git3b128b60-0ubuntu3.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Conf linux-firmware-amd-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-broadcom-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-intel-graphics (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-intel-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-intel-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-marvell-prestera (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-marvell-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-mediatek (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-mellanox-spectrum (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-netronome (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-nvidia-graphics (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-qlogic (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-qualcomm-graphics (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-qualcomm-misc (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-qualcomm-wireless (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf linux-firmware-realtek (20240318.git3b128b60-0ubuntu3.1 Ubuntu:24.04/noble-updates [all])
+Conf initramfs-tools-bin (0.142ubuntu25.8 Ubuntu:24.04/noble-updates [arm64])
+Conf libklibc (2.0.13-4ubuntu0.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf klibc-utils (2.0.13-4ubuntu0.2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf initramfs-tools-core (0.142ubuntu25.8 Ubuntu:24.04/noble-updates [all])
+Conf linux-base (4.5ubuntu9+24.04.2 Ubuntu:24.04/noble-updates [all])
+Conf initramfs-tools (0.142ubuntu25.8 Ubuntu:24.04/noble-updates [all])
+Conf libiniparser1 (4.1-7ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf liblzo2-2 (2.10-2build4 Ubuntu:24.04/noble [arm64])
+Conf mtd-utils (1:2.2.0-1ubuntu2 Ubuntu:24.04/noble [arm64])
+Conf flash-kernel (3.107ubuntu13~24.04.6 Ubuntu:24.04/noble-updates [arm64])
+Conf libubootenv0.1 (0.3.5-0.1build1 Ubuntu:24.04/noble [arm64])
+Conf libubootenv-tool (0.3.5-0.1build1 Ubuntu:24.04/noble [arm64])
+Conf linux-modules-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Conf linux-image-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Conf wireless-regdb (2026.05.30-0ubuntu1~24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [all])
+Conf linux-modules-extra-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Conf linux-image-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [arm64])
+Conf u-boot-tools (2025.10-0ubuntu0.24.04.4 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf zstd (1.5.5+dfsg2-2ubuntu0.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])
+Conf libfdt1 (1.7.0-2build1 Ubuntu:24.04/noble [arm64])
+Conf device-tree-compiler (1.7.0-2build1 Ubuntu:24.04/noble [arm64])

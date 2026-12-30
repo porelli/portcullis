@@ -2,7 +2,7 @@
 #
 # rust-toolchains-match.sh — every rust-toolchain.toml tracked in the repo
 # is byte-identical. The Rust components (group-gate, forwarder, wg, enroll,
-# rust-shared/gocompat) must share one toolchain version, so the builder
+# hostcare, rust-shared/gocompat) must share one toolchain version, so the builder
 # image, CI runners, and cross-compile mechanics stay in sync. This runs in
 # the CI forwarder-rust job.
 set -euo pipefail

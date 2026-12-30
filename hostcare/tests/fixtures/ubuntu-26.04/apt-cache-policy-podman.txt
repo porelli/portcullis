@@ -1,0 +1,6 @@
+podman:
+  Installed: (none)
+  Candidate: 5.7.0+ds2-3build1
+  Version table:
+     5.7.0+ds2-3build1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/universe arm64 Packages
