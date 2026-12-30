@@ -247,7 +247,9 @@ EOF
   left="$(vmq "$1" 'sudo sh -s' <<'EOF'
 set -eu
 home=$(getent passwd "${SUDO_USER:-ubuntu}" | cut -d: -f6)
+[ -n "$home" ]
 for p in /etc/portcullis-hostcare /var/lib/portcullis-hostcare /usr/local/lib/portcullis/hostcare \
+         /etc/apt/apt.conf.d/52portcullis-hostcare /etc/needrestart/conf.d/50-portcullis-hostcare.conf \
          "$home/portcullis/hostcare-data"; do
   if [ -e "$p" ] || [ -L "$p" ]; then echo "$p"; fi
 done

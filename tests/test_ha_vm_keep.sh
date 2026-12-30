@@ -69,11 +69,14 @@ chmod 755 "$W/bin/ssh"
 # dpkg or passwd database, and reboots without the waiting.
 printf '#!/bin/sh\nexec "$@"\n' > "$W/bin/sudo"
 printf '#!/bin/sh\nexit 0\n' > "$W/bin/sleep"
-printf '#!/bin/sh\necho "u:x:1:1::$FAKE_ROOT/home:/bin/sh"\n' > "$W/bin/getent"
+printf '#!/bin/sh\n[ ! -e "$FAKE_ROOT/no-passwd" ] || exit 2\necho "u:x:1:1::$FAKE_ROOT/home:/bin/sh"\n' > "$W/bin/getent"
 printf '#!/bin/sh\ncat "$FAKE_ROOT/packages"\n' > "$W/bin/dpkg-query"
 cat > "$W/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s: systemctl %s\n' "$FAKE_HOST" "$*" >> "$FAKE_VM/log"
+if [ -e "$FAKE_ROOT/no-bus" ] && [ "$1" = is-enabled ]; then
+  echo "Failed to connect to bus: No such file or directory" >&2; exit 1
+fi
 case "$1" in
   list-unit-files) find "$FAKE_ROOT/etc/systemd/system" -maxdepth 1 -name 'portcullis-host*' -printf '%f enabled\n' ;;
   is-enabled) cat "$FAKE_ROOT/enabled-$2" 2>/dev/null || { echo "Failed to get unit file state for $2: No such file or directory" >&2; exit 1; } ;;
@@ -280,12 +283,17 @@ expect_not_in "reset: a failed disable stops the VM's reset" "$log" "vm2: sudo s
 care vm2 0; ln -s ../portcullis-host.timer "$r/etc/systemd/system/timers.target.wants/portcullis-host.timer"; do_reset
 expect_eq "reset_fails_on_hostcare_leftover: after a disable" "$rc" "1"
 expect_in "reset_fails_on_hostcare_leftover: named" "$out" "vm2: host care is still there, nothing was deleted: $r/etc/systemd/system/timers.target.wants/portcullis-host.timer"
-for p in etc/portcullis-hostcare var/lib/portcullis-hostcare usr/local/lib/portcullis/hostcare etc/systemd/system/portcullis-host.timer home/portcullis/hostcare-data; do
+for p in etc/portcullis-hostcare var/lib/portcullis-hostcare usr/local/lib/portcullis/hostcare etc/systemd/system/portcullis-host.timer home/portcullis/hostcare-data \
+         etc/apt/apt.conf.d/52portcullis-hostcare etc/needrestart/conf.d/50-portcullis-hostcare.conf; do
   rm -rf "$RT"; mkdir -p "$(dirname "$r/$p")"; echo x > "$r/$p"; do_reset
   expect_eq "reset_fails_on_hostcare_leftover: $p without prior.json" "$rc $([ -e "$r/$p" ] && echo kept)" "1 kept"
   expect_in "reset_fails_on_hostcare_leftover: $p named" "$out" "$r/$p"
   expect_not_in "reset_fails_on_hostcare_leftover: $p, no disable run" "$log" "hostcare disable"
 done
+
+rm -rf "$RT"; mkdir -p "$RT/vm2"; : > "$RT/vm2/no-passwd"; do_reset
+expect_eq "reset: no home directory from getent: the leftovers can't be checked" "$rc" "1"
+expect_in "reset: no home directory: says so" "$out" "vm2: can't check for host-care leftovers"
 
 # access_refuses_hostcare_dirty
 acc() {
@@ -343,6 +351,16 @@ expect_in "compare: the unit" "$out" "+apt-daily.timer disabled inactive"
 echo enabled > "$L/root/enabled-apt-daily.timer"; pc snapshot local b; pc compare local a b --ignore-package pc-hc-e2e
 expect_eq "compare --ignore-package: exit 0" "$rc" "0"
 pc compare local a nope; expect_eq "compare, a missing snapshot: exit 2" "$rc" "2"
+for k in files packages; do
+  pc snapshot local b; cp -R "$L/home/e2e-hostcare/b" "$L/home/e2e-hostcare/c"
+  chmod 000 "$L/home/e2e-hostcare/b/$k" "$L/home/e2e-hostcare/c/$k"; pc compare local b c
+  expect_eq "compare, $k unreadable in both: exit 2" "$rc" "2"
+  expect_not_in "compare, $k unreadable: never identical" "$out" "are identical"
+  rm -rf "$L/home/e2e-hostcare/c"
+done
+: > "$L/root/no-bus"; pc snapshot local bus
+expect_eq "snapshot, systemctl can't reach the bus: exit 2, none taken" "$rc $([ -e "$L/home/e2e-hostcare/bus" ] && echo there || echo none)" "2 none"
+rm "$L/root/no-bus"; pc snapshot local b
 rm "$L/home/e2e-hostcare/b/units"; pc compare local a b; expect_eq "compare, a kind missing: exit 2" "$rc" "2"
 printf '#!/bin/sh\nexit 1\n' > "$L/dpkg-query"; chmod 755 "$L/dpkg-query"
 out="$(PATH="$L:$PATH" HOME="$L/home" bash "$L/pc.sh" snapshot local a 2>&1)"; rc=$?

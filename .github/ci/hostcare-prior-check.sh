@@ -60,7 +60,9 @@ walk() {
 word() {
   local out
   out="$(systemctl "$1" "$2" 2>&1 </dev/null)" || true
-  case "$out" in *"No such file or directory"*|*"not found"*) out=not-found ;; esac
+  # Only the answer about a missing unit: "Failed to connect to bus: No such
+  # file or directory" and the like stay errors.
+  case "$out" in "Failed to get unit file state for "*"No such file or directory") out=not-found ;; esac
   [[ "$out" =~ ^[a-z-]+$ ]] || { echo "systemctl $1 $2: $out" >&2; return 1; }
   printf '%s\n' "$out"
 }
@@ -108,9 +110,14 @@ compare() {
       cat "$base/$1/$k"
     fi
   }
+  # Through files, so a failed read is seen: two of them are not "identical".
+  tmp="$(mktemp -d)" || exit 2
+  trap 'rm -rf -- "$tmp"' EXIT
   for k in files units packages kernel; do
+    kind "$a" > "$tmp/a" || exit 2
+    kind "$b" > "$tmp/b" || exit 2
     rc=0
-    diff -u --label "$a/$k" --label "$b/$k" <(kind "$a") <(kind "$b") || rc=$?
+    diff -u --label "$a/$k" --label "$b/$k" "$tmp/a" "$tmp/b" || rc=$?
     case "$rc" in 0) ;; 1) differ=1 ;; *) exit 2 ;; esac
   done
   [ "$differ" = 0 ] || exit 3
