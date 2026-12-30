@@ -8,8 +8,10 @@
 #   access   the VMs' inventory, SSH key and host keys from the job's secrets
 #            (E2E_HA_VM_INVENTORY, E2E_HA_VM_SSH_KEY, E2E_HA_VM_KNOWN_HOSTS)
 #            into $E2E_HA_VM_DIR (0700; the key 0600), every address masked;
-#            each VM answers over SSH with its host key pinned
-#   reset    every VM in parallel: k3s and Portcullis uninstalled, the
+#            each VM answers over SSH with its host key pinned, and none is
+#            marked host-care-dirty (a warning only with vm_base=golden)
+#   reset    every VM in parallel: a marked VM refused; host care put back
+#            (and a leftover of it fails the reset); then k3s and Portcullis uninstalled, the
 #            harness's state wiped (the test disk, faults, fixtures, trust,
 #            hosts lines), then rebooted and back
 #   prep     packages, modules, the harness's host side
@@ -154,6 +156,19 @@ access() {
   for h in $(vms); do
     vm "$h" true || fail "$h doesn't answer over SSH (its host key pinned)"
   done
+  # No run on a VM a host-care run left changed. With vm_base=golden the
+  # restore (after this step) replaces the root volume, the marker with it:
+  # only a warning here, and reset_one refuses a VM still marked.
+  local dirty=0
+  for h in $(vms); do
+    hostcare_dirty "$h" || continue
+    if [ "${E2E_HA_VM_BASE:-}" = golden ]; then
+      echo "::warning::$h was changed by a host-care run that couldn't put it back: the golden restore replaces its root volume"
+    else
+      echo "FAIL: $h $DIRTY_WHY" >&2; dirty=1
+    fi
+  done
+  [ "$dirty" = 0 ] || exit 1
   echo "PASS: the four VMs answer over SSH"
 }
 
@@ -172,8 +187,83 @@ reboot_vm() {
   fail "$1 didn't come back from its reboot"
 }
 
+# The marker a host-care run leaves on a VM it couldn't put back (written
+# by that run's put-back only; hostcare-prior-check.sh compares). It lives
+# outside /var/lib/e2e-ha, so a reset never removes it. A golden restore
+# replaces the root volume, and so removes it by construction.
+DIRTY_WHY="was changed by a host-care run that couldn't put it back: run e2e-ha-vm with vm_base=golden or reset it by hand"
+
+# hostcare_dirty <vm> — 0 when the VM has the marker, 1 when it hasn't; no
+# answer fails.
+hostcare_dirty() {
+  local a
+  a="$(vmq "$1" 'sudo sh -c "if [ -e /var/lib/e2e-hostcare-dirty ] || [ -L /var/lib/e2e-hostcare-dirty ]; then echo dirty; else echo clean; fi"' </dev/null)" || a=""
+  case "$a" in
+    dirty) return 0 ;;
+    clean) return 1 ;;
+    *) fail "$1: can't check for the host-care marker" ;;
+  esac
+}
+
+# hostcare_off <vm> — host care put back before a reset touches anything.
+# With prior.json: `hostcare disable` (the exact restore), then the files it
+# leaves to its carrier (§21.14; the CLI's `host disable` step 6). Then any
+# host-care path still there fails the reset: the rest of the reset would
+# delete it, and hide a broken restore.
+hostcare_off() {
+  local a left
+  a="$(vmq "$1" 'sudo sh -c "if [ -e /var/lib/portcullis-hostcare/prior.json ] || [ -L /var/lib/portcullis-hostcare/prior.json ]; then echo present; else echo absent; fi"' </dev/null)" || a=""
+  case "$a" in
+    present)
+      echo "$1: host care: prior.json is there: hostcare disable"
+      vmq "$1" 'sudo /usr/local/lib/portcullis/hostcare disable' </dev/null \
+        || fail "$1: hostcare disable failed: nothing was reset (fix what it says above, or restore the golden set)"
+      vmq "$1" "sudo sh -s $1" <<'EOF' || fail "$1: the host-care units, config or binary couldn't be removed: nothing was reset"
+set -eu
+say() { echo "$h: host care: removed $1"; }
+h="$1"
+gone=0
+for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
+  f="/etc/systemd/system/$u"
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  systemctl disable --now "$u" </dev/null
+  systemctl disable --runtime "$u" </dev/null
+  rm -f -- "$f"; say "$f"; gone=1
+done
+[ "$gone" = 0 ] || systemctl daemon-reload </dev/null
+f=/etc/portcullis-hostcare/config.json
+if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f"; say "$f"; fi
+d=/etc/portcullis-hostcare
+if [ -d "$d" ] && [ ! -L "$d" ] && rmdir -- "$d"; then say "$d"; fi
+f=/usr/local/lib/portcullis/hostcare
+if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f"; say "$f"; fi
+d=/usr/local/lib/portcullis
+if [ -d "$d" ] && [ ! -L "$d" ] && rmdir -- "$d" 2>/dev/null; then say "$d"; fi
+EOF
+      ;;
+    absent) ;;
+    *) fail "$1: can't check for host care's prior.json" ;;
+  esac
+  left="$(vmq "$1" 'sudo sh -s' <<'EOF'
+set -eu
+home=$(getent passwd "${SUDO_USER:-ubuntu}" | cut -d: -f6)
+for p in /etc/portcullis-hostcare /var/lib/portcullis-hostcare /usr/local/lib/portcullis/hostcare \
+         "$home/portcullis/hostcare-data"; do
+  if [ -e "$p" ] || [ -L "$p" ]; then echo "$p"; fi
+done
+find /etc/systemd/system -name 'portcullis-host*'
+echo end-of-hostcare-check
+EOF
+  )" || left=""
+  [ "${left##*$'\n'}" = end-of-hostcare-check ] || fail "$1: can't check for host-care leftovers"
+  left="${left%end-of-hostcare-check}"
+  [ -z "$left" ] || fail "$1: host care is still there, nothing was deleted: ${left//$'\n'/ }"
+}
+
 reset_one() {
-  # First a boot with nothing started that arms the watchdog: Self Node
+  ! hostcare_dirty "$1" || fail "$1 $DIRTY_WHY"
+  hostcare_off "$1"
+  # Then a boot with nothing started that arms the watchdog: Self Node
   # Remediation pets softdog, and killing k3s under it reboots the node
   # in the middle of the uninstall (seen). k3s, its agent and the
   # nodeagent are disabled, then the node reboots; only then the uninstall.
@@ -213,7 +303,14 @@ EOF
 }
 
 # shellcheck disable=SC2046  # one VM name per word
-reset() { each reset_one $(vms); echo "PASS: the four VMs reset and rebooted"; }
+reset() {
+  each reset_one $(vms)
+  # What was done to host care, in the job log (each VM's log is shown only
+  # when it fails).
+  local h
+  for h in $(vms); do grep -F "$h: host care:" "$D/log-reset_one-$h" || true; done
+  echo "PASS: the four VMs reset and rebooted"
+}
 
 prep_one() {
   local h="$1" pk="jq git wireguard-tools open-iscsi nfs-common curl iptables dmsetup e2fsprogs"
@@ -851,5 +948,8 @@ case "${1:-}" in
   keep-stamp) keep_stamp ;;
   keep-decide) keep_decide "${2:?kept stamp}" "${3:?this stamp}" ;;
   healthy) keep_healthy ;;
-  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|keep-stamp|keep-decide|healthy" >&2; exit 2 ;;
+  # ssh <vm> <command…>: a command on a VM of the inventory, stdin passed
+  # through (hostcare-prior-check.sh).
+  ssh) shift; grep -qxF -- "${1:?vm}" < <(vms) ||{ echo "FAIL: $1 isn't in the inventory" >&2; exit 2; }; vm "$@" ;;
+  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|keep-stamp|keep-decide|healthy|ssh" >&2; exit 2 ;;
 esac

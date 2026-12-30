@@ -4,7 +4,10 @@
 # keep-invalidate; ci.yml input `keep`) against a fake `ssh` on PATH: no VM
 # is reached. The fake answers vm1's kept stamp, `ha status --json` and the
 # kept file list from files in its directory, records every remote command,
-# and swallows stdin. Run by CI unit-tests (GitHub's runner); needs git, jq.
+# and swallows stdin — except the host-care commands, which run for real
+# under a temp root per VM (the put-back, the dirty marker,
+# hostcare-prior-check.sh). Run by CI unit-tests (GitHub's runner, Linux);
+# needs git, jq.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 S=.github/ci/e2e-ha-vm-setup.sh
@@ -44,10 +47,40 @@ case "$cmd" in
   *"ha status"*) echo "High availability: on"; exit 0 ;;
   *"_kube_local_import"*) cat >/dev/null; exit 0 ;;
   *"while IFS= read -r f; do rm -f"*) sed 's/^/gone: /' >> "$F/log"; exit 0 ;;
+  # Host care (the marker, the put-back, the snapshots): the remote script
+  # really runs, its paths under the host's own fake root $F/../roots/<h>.
+  *e2e-hostcare-dirty*|*portcullis-hostcare*|*"portcullis/hostcare"*|*"sudo sh -s"*|"bash -s -- "*)
+    R="${F%/*}/roots/$h"; mkdir -p "$R/etc/systemd/system" "$R/var/lib" "$R/usr/local/lib" "$R/home"
+    export FAKE_ROOT="$R" FAKE_HOST="$h" HOME="$R/home"
+    paths=(-e "s#/var/lib/#$R/var/lib/#g" -e "s#/etc/#$R/etc/#g" -e "s#/usr/local/lib/#$R/usr/local/lib/#g")
+    case "$cmd" in
+      # The snapshot body takes its root from its R= line alone.
+      "bash -s -- "*) sed "s#^R=''\$#R='$R'#" | bash -c "$cmd" ;;
+      *"sh -s"*) sed "${paths[@]}" | bash -c "$(sed "${paths[@]}" <<<"$cmd")" ;;
+      *) bash -c "$(sed "${paths[@]}" <<<"$cmd")" </dev/null ;;
+    esac
+    exit ;;
+  *boot_id*) echo "boot-$RANDOM$RANDOM"; exit 0 ;;
   *) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
 EOF
 chmod 755 "$W/bin/ssh"
+# The VM's tools as the host-care scripts see them: no real sudo, systemd,
+# dpkg or passwd database, and reboots without the waiting.
+printf '#!/bin/sh\nexec "$@"\n' > "$W/bin/sudo"
+printf '#!/bin/sh\nexit 0\n' > "$W/bin/sleep"
+printf '#!/bin/sh\necho "u:x:1:1::$FAKE_ROOT/home:/bin/sh"\n' > "$W/bin/getent"
+printf '#!/bin/sh\ncat "$FAKE_ROOT/packages"\n' > "$W/bin/dpkg-query"
+cat > "$W/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s: systemctl %s\n' "$FAKE_HOST" "$*" >> "$FAKE_VM/log"
+case "$1" in
+  list-unit-files) find "$FAKE_ROOT/etc/systemd/system" -maxdepth 1 -name 'portcullis-host*' -printf '%f enabled\n' ;;
+  is-enabled) cat "$FAKE_ROOT/enabled-$2" 2>/dev/null || { echo "Failed to get unit file state for $2: No such file or directory" >&2; exit 1; } ;;
+  is-active) echo inactive; exit 3 ;;
+esac
+EOF
+chmod 755 "$W/bin/sudo" "$W/bin/sleep" "$W/bin/getent" "$W/bin/dpkg-query" "$W/bin/systemctl"
 export PATH="$W/bin:$PATH" FAKE_VM="$W/vm1" E2E_HA_VM_DIR="$W/d" HUB_SRC="$W/no-hub" RUNNER_TEMP="$W"
 unset GITHUB_STEP_SUMMARY HUB_LOCAL KEYCLOAK_LOCAL
 healthy='{"ha": true, "enable": {"done": [{"step": "status"}]},
@@ -191,6 +224,140 @@ for v in 192.0.2.1 10.0.0.1 10.1.0.4 ha.example.test 10.0.0.0/16 ubuntu; do
 done
 expect_eq "access: every mask before the first other line" \
   "$(awk '!/^::add-mask::/ {seen = 1} /^::add-mask::/ && seen {print "late: " $0}' <<<"$out")" ""
+
+# ── Host care on the VMs ─────────────────────────────────
+RT="$W/roots"
+UNITS="portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service"
+# care <vm> <rc> — host care on: prior.json, config, units, the tree and a
+# fake hostcare binary whose disable removes what the real one does and
+# exits <rc>.
+care() {
+  local r="$RT/$1" u
+  rm -rf "$RT"; mkdir -p "$r/var/lib/portcullis-hostcare" "$r/etc/portcullis-hostcare" "$r/etc/systemd/system/timers.target.wants" \
+    "$r/usr/local/lib/portcullis" "$r/home/portcullis/hostcare-data/hub"
+  echo '{}' > "$r/var/lib/portcullis-hostcare/prior.json"
+  echo '{}' > "$r/etc/portcullis-hostcare/config.json"
+  for u in $UNITS; do echo "[Unit]" > "$r/etc/systemd/system/$u"; done
+  cat > "$r/usr/local/lib/portcullis/hostcare" <<BIN
+#!/bin/sh
+echo "$1: hostcare \$*" >> "\$FAKE_VM/log"
+[ $2 = 0 ] || exit $2
+rm -rf "$r/var/lib/portcullis-hostcare" "$r/home/portcullis/hostcare-data"
+BIN
+  chmod 755 "$r/usr/local/lib/portcullis/hostcare"
+}
+do_reset() { : > "$W/vm1/log"; bash "$S" reset > "$W/said" 2>&1; rc=$?; out="$(cat "$W/said")"; log="$(cat "$W/vm1/log")"; }
+line_of() { grep -nF -m1 -- "$1" <<<"$log" | cut -d: -f1; }
+r="$RT/vm2"
+
+# reset_disables_hostcare_first
+care vm2 0; do_reset
+expect_eq "reset_disables_hostcare_first: exit 0" "$rc" "0"
+a="$(line_of "vm2: hostcare disable")" b="$(line_of "vm2: sudo systemctl disable k3s.service")"
+expect_eq "reset_disables_hostcare_first: before the reset's first step" "$([ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && echo before)" "before"
+for u in $UNITS; do
+  expect_in "reset: $u disabled" "$log" "vm2: systemctl disable --now $u"
+  expect_in "reset: $u's runtime enablement dropped" "$log" "vm2: systemctl disable --runtime $u"
+  expect_in "reset: removing $u is logged" "$out" "vm2: host care: removed $r/etc/systemd/system/$u"
+done
+expect_in "reset: daemon-reload" "$log" "vm2: systemctl daemon-reload"
+for p in "$r/etc/portcullis-hostcare/config.json" "$r/etc/portcullis-hostcare" "$r/usr/local/lib/portcullis/hostcare" "$r/usr/local/lib/portcullis"; do
+  expect_in "reset: removing ${p#"$r"} is logged" "$out" "vm2: host care: removed $p"
+  expect_eq "reset: ${p#"$r"} is gone" "$([ -e "$p" ] && echo there || echo gone)" "gone"
+done
+expect_not_in "reset: a VM without host care has nothing disabled" "$log" "vm3: hostcare"
+
+care vm2 0; echo x > "$RT/vm2/usr/local/lib/portcullis/other"; do_reset
+expect_eq "reset: /usr/local/lib/portcullis with another file is kept" "$rc $([ -e "$r/usr/local/lib/portcullis/other" ] && echo kept)" "0 kept"
+
+care vm2 1; do_reset
+expect_eq "reset: a failed hostcare disable fails the reset" "$rc" "1"
+expect_in "reset: a failed hostcare disable names the VM" "$out" "vm2: hostcare disable failed"
+expect_eq "reset: a failed disable removes nothing" "$([ -e "$r/usr/local/lib/portcullis/hostcare" ] && [ -e "$r/etc/systemd/system/portcullis-host.timer" ] && echo kept)" "kept"
+expect_not_in "reset: a failed disable stops the VM's reset" "$log" "vm2: sudo systemctl disable k3s.service"
+
+# reset_fails_on_hostcare_leftover
+care vm2 0; ln -s ../portcullis-host.timer "$r/etc/systemd/system/timers.target.wants/portcullis-host.timer"; do_reset
+expect_eq "reset_fails_on_hostcare_leftover: after a disable" "$rc" "1"
+expect_in "reset_fails_on_hostcare_leftover: named" "$out" "vm2: host care is still there, nothing was deleted: $r/etc/systemd/system/timers.target.wants/portcullis-host.timer"
+for p in etc/portcullis-hostcare var/lib/portcullis-hostcare usr/local/lib/portcullis/hostcare etc/systemd/system/portcullis-host.timer home/portcullis/hostcare-data; do
+  rm -rf "$RT"; mkdir -p "$(dirname "$r/$p")"; echo x > "$r/$p"; do_reset
+  expect_eq "reset_fails_on_hostcare_leftover: $p without prior.json" "$rc $([ -e "$r/$p" ] && echo kept)" "1 kept"
+  expect_in "reset_fails_on_hostcare_leftover: $p named" "$out" "$r/$p"
+  expect_not_in "reset_fails_on_hostcare_leftover: $p, no disable run" "$log" "hostcare disable"
+done
+
+# access_refuses_hostcare_dirty
+acc() {
+  out="$(E2E_HA_VM_BASE="$1" E2E_HA_VM_DIR="$AD" E2E_HA_VM_INVENTORY="$(cat "$W/d/inventory.json")" E2E_HA_VM_SSH_KEY=k E2E_HA_VM_KNOWN_HOSTS=h bash "$S" access 2>&1)"; rc=$?
+}
+why="vm3 was changed by a host-care run that couldn't put it back: run e2e-ha-vm with vm_base=golden or reset it by hand"
+rm -rf "$RT"; mkdir -p "$RT/vm3/var/lib"; : > "$RT/vm3/var/lib/e2e-hostcare-dirty"
+for base in fresh refresh ''; do
+  acc "$base"
+  expect_eq "access_refuses_hostcare_dirty (vm_base=$base): exit 1" "$rc" "1"
+  expect_in "access_refuses_hostcare_dirty (vm_base=$base): the text" "$out" "$why"
+  expect_not_in "access_refuses_hostcare_dirty (vm_base=$base): no PASS" "$out" "PASS:"
+done
+acc golden
+expect_eq "access, vm_base=golden: exit 0" "$rc" "0"
+expect_in "access, vm_base=golden: warns" "$out" "::warning::vm3 was changed by a host-care run"
+do_reset
+expect_eq "reset after a golden run that restored nothing: a marked VM refused" "$rc" "1"
+expect_in "reset: the marked VM's text" "$out" "$why"
+expect_not_in "reset: nothing done on the marked VM" "$log" "vm3: sudo systemctl"
+expect_eq "reset: the marker stays" "$([ -e "$RT/vm3/var/lib/e2e-hostcare-dirty" ] && echo kept)" "kept"
+
+# ── hostcare-prior-check.sh ──────────────────────────────
+# `local` runs a copy of the script whose root is a temp directory (the
+# copy's `R=''` line only; the script itself takes no such setting); a VM
+# target goes through the setup script's ssh and the fake above.
+PC=.github/ci/hostcare-prior-check.sh
+L="$W/local"; mkdir -p "$L/root" "$L/home"
+sed "s#^R=''\$#R='$L/root'#" "$PC" > "$L/pc.sh"
+export FAKE_ROOT="$L/root" FAKE_HOST=local
+mkdir -p "$L/root/etc/apt/apt.conf.d" "$L/root/etc/systemd/system"
+echo 'a "1";' > "$L/root/etc/apt/apt.conf.d/10a"
+echo 'bash 5.2' > "$L/root/packages"
+echo enabled > "$L/root/enabled-apt-daily.timer"
+pc() { out="$(HOME="$L/home" bash "$L/pc.sh" "$@" 2>&1)"; rc=$?; }
+pc snapshot local a; expect_eq "snapshot local: exit 0" "$rc" "0"
+expect_eq "snapshot: one file per kind" "$(cd "$L/home/e2e-hostcare/a" && echo *)" "files kernel packages units"
+expect_in "snapshot: a file's mode, owner and sha256" "$(cat "$L/home/e2e-hostcare/a/files")" \
+  "/etc/apt/apt.conf.d/10a|regular file|$(stat -c '%a|%u:%g' "$L/root/etc/apt/apt.conf.d/10a")|$(sha256sum < "$L/root/etc/apt/apt.conf.d/10a" | cut -d' ' -f1)"
+expect_in "snapshot: the unit words" "$(cat "$L/home/e2e-hostcare/a/units")" "apt-daily.timer enabled inactive"
+expect_in "snapshot: a fixed host-care unit, absent" "$(cat "$L/home/e2e-hostcare/a/units")" "portcullis-host.timer not-found inactive"
+pc snapshot local b; pc compare local a b
+expect_eq "compare identical: exit 0" "$rc" "0"
+chmod 600 "$L/root/etc/apt/apt.conf.d/10a"; pc snapshot local b; pc compare local a b
+expect_eq "compare, a mode changed: exit 1" "$rc" "1"
+chmod 644 "$L/root/etc/apt/apt.conf.d/10a"; pc snapshot local a
+echo 'a "2";' > "$L/root/etc/apt/apt.conf.d/10a"; mkdir -p "$L/root/etc/portcullis-hostcare"; pc snapshot local b; pc compare local a b
+expect_eq "compare, content changed: exit 1" "$rc" "1"
+expect_in "compare: the diff names the file" "$out" "+/etc/portcullis-hostcare|directory|"
+echo 'a "1";' > "$L/root/etc/apt/apt.conf.d/10a"; rmdir "$L/root/etc/portcullis-hostcare"
+printf 'bash 5.2\npc-hc-e2e 1\n' > "$L/root/packages"; echo disabled > "$L/root/enabled-apt-daily.timer"; pc snapshot local b; pc compare local a b
+expect_eq "compare, a package and a unit word changed: exit 1" "$rc" "1"
+expect_in "compare: the package" "$out" "+pc-hc-e2e 1"
+expect_in "compare: the unit" "$out" "+apt-daily.timer disabled inactive"
+echo enabled > "$L/root/enabled-apt-daily.timer"; pc snapshot local b; pc compare local a b --ignore-package pc-hc-e2e
+expect_eq "compare --ignore-package: exit 0" "$rc" "0"
+pc compare local a nope; expect_eq "compare, a missing snapshot: exit 2" "$rc" "2"
+rm "$L/home/e2e-hostcare/b/units"; pc compare local a b; expect_eq "compare, a kind missing: exit 2" "$rc" "2"
+printf '#!/bin/sh\nexit 1\n' > "$L/dpkg-query"; chmod 755 "$L/dpkg-query"
+out="$(PATH="$L:$PATH" HOME="$L/home" bash "$L/pc.sh" snapshot local a 2>&1)"; rc=$?
+expect_eq "snapshot that fails: exit 2, the older one gone" "$rc $([ -e "$L/home/e2e-hostcare/a" ] && echo there || echo gone)" "2 gone"
+pc snapshot local ../x; expect_eq "a bad snapshot name: exit 2" "$rc" "2"
+
+rm -rf "$RT"; mkdir -p "$RT/vm2/etc/systemd/system"; echo 'bash 5.2' > "$RT/vm2/packages"; echo x > "$RT/vm2/etc/systemd/system/x.service"
+pcv() { out="$(bash "$PC" "$@" 2>&1)"; rc=$?; }
+pcv snapshot vm2 a; expect_eq "snapshot vm2: exit 0 ($out)" "$rc" "0"
+expect_in "snapshot vm2: on the VM's home" "$(cat "$RT/vm2/home/e2e-hostcare/a/files")" "/etc/systemd/system/x.service|regular file|"
+pcv snapshot vm2 b; pcv compare vm2 a b; expect_eq "compare vm2 identical: exit 0" "$rc" "0"
+echo y > "$RT/vm2/etc/systemd/system/x.service"; pcv snapshot vm2 b; pcv compare vm2 a b
+expect_eq "compare vm2 different: exit 1" "$rc" "1"
+pcv compare vm2 a nope; expect_eq "compare vm2, a missing snapshot: exit 2" "$rc" "2"
+pcv compare vm9 a b; expect_eq "compare, a VM not in the inventory: exit 2" "$rc" "2"
 
 echo "$pass passed, $failn failed"
 [ "$failn" = 0 ]
