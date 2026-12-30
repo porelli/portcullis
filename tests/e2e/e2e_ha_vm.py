@@ -3381,10 +3381,17 @@ def hc_step(cmd: str) -> None:
     assert r.returncode == 0, f"{cmd}: exit {r.returncode}: {out.strip()[-600:]}"
 
 
+def hc_unit_ended(log: str) -> bool:
+    """The hostcare unit's own end in its journal: exit 0 ("Deactivated
+    successfully"), or 1 / 101 when its last print hits the gone pipe
+    (T4 m3; R48 m3: a broken pipe ends hostcare with 1)."""
+    return re.search(r"Deactivated successfully|code=exited, status=(?:1|101)/", log) is not None
+
+
 def mid_run_restart(h: str, node: str) -> str:
     """Task 4 VM list 8: nodeagent restarted while its `hostcare run` unit
-    runs. The unit isn't stopped and ends on its own (exit 0, or 101 when
-    its last print hits the gone pipe: T4 m3), the round meanwhile finds it
+    runs. The unit isn't stopped and ends on its own (exit 0, or 1 / 101 when
+    its last print hits the gone pipe: T4 m3, R48 m3), the round meanwhile finds it
     busy, and a later round runs and reports normally."""
     caught = None
     for attempt in range(1, 6):
@@ -3412,7 +3419,7 @@ def mid_run_restart(h: str, node: str) -> str:
     # only lines after the mid-run restart prove this run's own end.
     log = node_hc(h, "unit-log", str(t2), timeout=60)
     assert not re.search(r"Stopp(ing|ed) portcullis-nodeagent-hostcare", log), f"{h}: the hostcare unit was stopped: {log[-600:]}"
-    assert re.search(r"Deactivated successfully|status=101", log), f"{h}: the hostcare unit's end isn't in its journal: {log[-600:]}"
+    assert hc_unit_ended(log), f"{h}: the hostcare unit's end isn't in its journal: {log[-600:]}"
     if still.get("active") == "active":
         busy = vm(h, f"sudo journalctl -u portcullis-nodeagent.service --since @{t2} --no-pager -o cat", timeout=60, check=False)
         assert ("a hostcare unit is still running" in busy) or ("hostcare is busy" in busy), \

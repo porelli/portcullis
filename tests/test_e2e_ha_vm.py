@@ -1020,6 +1020,16 @@ class HostCareHelpers(unittest.TestCase):
         self.assertEqual(m.hc_off_clean({**clean, "markers": {"off_pending": True}}), ["off_pending"])
         self.assertEqual(m.hc_off_clean({}), ["state None"])
 
+    def test_hc_unit_ended(self):
+        # mid_run_restart: exit 0, or 1 / 101 after a broken pipe (R48 m3).
+        unit = "portcullis-nodeagent-hostcare.service"
+        self.assertTrue(m.hc_unit_ended(f"{unit}: Deactivated successfully."))
+        self.assertTrue(m.hc_unit_ended(f"{unit}: Main process exited, code=exited, status=1/FAILURE"))
+        self.assertTrue(m.hc_unit_ended(f"{unit}: Main process exited, code=exited, status=101/n/a"))
+        for other in ("status=2/INVALIDARGUMENT", "status=10/n/a", "status=11/SEGV", "status=6/ABRT", ""):
+            self.assertFalse(m.hc_unit_ended(f"{unit}: Main process exited, code=exited, {other}"), other)
+        self.assertFalse(m.hc_unit_ended(f"{unit}: Main process exited, code=killed, status=1/HUP"))
+
 
 if __name__ == "__main__":
     unittest.main()
