@@ -25,8 +25,8 @@
 #            peers (the local images)
 #   images   the nodeagent, nodeadm and Self Node Remediation images built
 #            here (the Hub's from the hub-image action), loaded into vm1's
-#            Docker (a checked tarball); nodeadm's carries the hostcare
-#            binaries of a test-hooks build (HOSTCARE_TEST_BUILD=1)
+#            Docker (a checked tarball); nodeadm's carries the release
+#            hostcare binaries (no test hooks: every clock stays real, R42)
 #   install  this checkout on vm1 (git archive, three harness-only patches,
 #            below), init on vm1 (it becomes the first node), the backup
 #            destination, vm2 and vm3 joined as servers and vm4 as an agent
@@ -557,7 +557,7 @@ images() {
     [ "$i" = 3 ] && fail "the nodeagent image didn't build"; sleep 20
   done
   for i in 1 2 3; do
-    docker buildx build --load --provenance=false --build-arg HOSTCARE_TEST_BUILD=1 -t portcullis-hostcare:ci hostcare && break
+    docker buildx build --load --provenance=false -t portcullis-hostcare:ci hostcare && break
     [ "$i" = 3 ] && fail "the hostcare image didn't build"; sleep 20
   done
   docker buildx build --load --provenance=false --build-context nodeagent=docker-image://portcullis-nodeagent:ci \
