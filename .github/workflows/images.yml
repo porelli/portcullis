@@ -45,7 +45,7 @@ jobs:
       id-token: write   # keyless cosign signing (GitHub OIDC)
     outputs:
       # <repo>@sha256:<digest> of the pushed image; empty when not pushed.
-      image: ${{ steps.pushed.outputs.image }}
+      ref: ${{ steps.pushed.outputs.image }}
     env:
       IMG_REPO: ghcr.io/${{ github.repository_owner }}/portcullis-hostcare
       ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
@@ -157,7 +157,7 @@ jobs:
       # Hub merge (plan Task 36, ruling P20). Empty until then: the nodeadm
       # image isn't built (no unpinned build context, ever).
       NODEAGENT_IMAGE: ""
-      HOSTCARE_IMAGE: ${{ needs.hostcare.outputs.image }}
+      HOSTCARE_IMAGE: ${{ needs.hostcare.outputs.ref }}
       HOSTCARE_RESULT: ${{ needs.hostcare.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
