@@ -46,7 +46,8 @@
 #                removed;
 #             3. every kernel package not in `before` purged;
 #             4. a reboot when the running kernel isn't `before`'s;
-#             5. ./portcullis down -v on the primary (a failure: the
+#             5. docker compose --profile '*' down -v on the primary
+#                (./portcullis down keeps volumes; a failure: the
 #                primary isn't put back);
 #             6. THE check: hostcare-prior-check.sh compare <host> before
 #                putback on each host whose 1–5 succeeded, before the
@@ -543,7 +544,6 @@ vm_env() {
 local_env() {
   local k
   for k in PORTCULLIS_DOMAIN PORTCULLIS_PUBLIC_IPV4; do [ -n "${!k:-}" ] || fail "$k is empty"; done
-  [ "${COMPOSE_FILE:-}" = docker-compose.yml ] || fail "COMPOSE_FILE must be docker-compose.yml alone (hostcare's runs see .env and docker-compose.override.yml only)"
   {
     printf '%s' "$DOTENV_COMMON"
     printf 'PORTCULLIS_PUBLIC_IPV4=%s\nPORTCULLIS_PUBLIC_IPV6=\n' "$PORTCULLIS_PUBLIC_IPV4"
@@ -705,11 +705,13 @@ putback() {
   # 5. down (a failed one: the primary isn't put back).
   # shellcheck disable=SC2088
   if on "$(primary)" "[ -x $(ck)/portcullis ] && [ -f $(ck)/.env ]" </dev/null; then
+    # `./portcullis down` keeps volumes (no -v): compose itself removes the
+    # core stack's containers, networks and volumes, every profile.
     local drc=0 dout
-    dout="$(on "$(primary)" "~/e2e-hostcare/pc down -v" </dev/null 2>&1)" || drc=$?
+    dout="$(on "$(primary)" "cd $(ck) && docker compose --profile '*' down -v --remove-orphans" </dev/null 2>&1)" || drc=$?
     printf '%s\n' "$dout" | redact | tail -5
     if [ "$drc" != 0 ]; then
-      echo "FAIL: $(primary): ./portcullis down -v failed" | tee -a "$SUMMARY"
+      echo "FAIL: $(primary): docker compose down -v failed" | tee -a "$SUMMARY"
       rc=1; drop "$(primary)"
     fi
   fi
@@ -802,14 +804,26 @@ local_guard() {
   exit 1
 }
 
+# local_compose — the job sets COMPOSE_FILE=docker-compose.yml for its image
+# actions (no CI override), but an explicit COMPOSE_FILE makes compose skip
+# docker-compose.override.yml, which hostcare's own runs (COMPOSE_FILE
+# unset) read: the domains testprovider build and its fake zone were lost
+# and init failed (CI run 52751447918). Every local phase runs as they do:
+# the job's value checked (never the CI override), then unset.
+local_compose() {
+  [ "${COMPOSE_FILE-docker-compose.yml}" = docker-compose.yml ] \
+    || fail "COMPOSE_FILE must be docker-compose.yml alone or unset (hostcare's runs see .env and docker-compose.override.yml only)"
+  unset COMPOSE_FILE
+}
+
 case "${1:-}" in
   exec)
     [ $# -ge 3 ] || { echo "usage: $0 exec <vm1|vm2|local> <command>" >&2; exit 2; }
-    case "$2" in local) TARGET=local; local_guard ;; vm1|vm2) TARGET=vm ;; *) echo "FAIL: exec: $2 isn't vm1, vm2 or local" >&2; exit 2 ;; esac
+    case "$2" in local) TARGET=local; local_guard; local_compose ;; vm1|vm2) TARGET=vm ;; *) echo "FAIL: exec: $2 isn't vm1, vm2 or local" >&2; exit 2 ;; esac
     h="$2"; shift 2; on "$h" "$*" ;;
   vm|local)
     TARGET="$1"
-    [ "$TARGET" != local ] || local_guard
+    [ "$TARGET" != local ] || { local_guard; local_compose; }
     case "${2:-}" in
       prep|snapshot|freeze|install|run|putback|golden|collect) "$2" ;;
       *) echo "usage: $0 <vm|local> prep|snapshot|freeze|install|run|putback|golden|collect" >&2; exit 2 ;;

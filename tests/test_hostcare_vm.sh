@@ -65,7 +65,10 @@ case "$cmd" in
       *"dist-upgrade"*) echo "EFFECT $h" >> "$L"; printf '%s\n' "${FAKE_UPGRADE-Inst pc-hc-e2e}"; exit "${FAKE_UPGRADE_RC:-0}" ;;
     esac; exit 0 ;;
   "[ -x "*) [ -n "${FAKE_CHECKOUT:-}" ] ;;
-  *"pc down -v"*) echo "DOWN $h" >> "$L"; exit "${FAKE_DOWN_RC:-0}" ;;
+  # step 5: compose removes the stack's volumes, every profile
+  # (`./portcullis down` takes no -v).
+  "cd "*" && docker compose --profile '*' down -v --remove-orphans") echo "DOWN $h" >> "$L"; exit "${FAKE_DOWN_RC:-0}" ;;
+  *"pc down"*) echo "BAD-DOWN $h" >> "$L"; exit 2 ;;
   *) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
 EOF
@@ -326,7 +329,7 @@ unset GITHUB_STEP_SUMMARY
 out="$(FAKE_CHECKOUT=1 FAKE_DOWN_RC=1 bash "$H" vm putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
 expect_rc "putback (down -v failed): exit 1" "$rc" 1
-expect_in "putback (down -v failed): says so" "$out" "FAIL: vm1: ./portcullis down -v failed"
+expect_in "putback (down -v failed): says so" "$out" "FAIL: vm1: docker compose down -v failed"
 expect_not_in "putback (down -v failed): vm1 never unmarked" "$log" "UNMARK vm1"
 expect_not_in "putback (down -v failed): no putback compare of vm1" "$log" "PRIOR compare vm1 before putback"
 expect_rc "putback (down -v failed): the reset of vm2 alone" "$(grep -c '^RESET vm2$' <<<"$log")" 1
@@ -412,6 +415,25 @@ for env in unset self-hosted; do
 done
 expect_rc "local guard: the vm target needs no RUNNER_ENVIRONMENT" "$(bash "$H" vm golden >/dev/null 2>&1; echo $?)" 0
 export RUNNER_ENVIRONMENT=github-hosted
+
+# 5c. Local compose: the job's COMPOSE_FILE=docker-compose.yml is unset for
+# every local phase (an explicit COMPOSE_FILE skips
+# docker-compose.override.yml, which hostcare's runs read); any other value
+# (the CI override) is refused before anything runs.
+# shellcheck disable=SC2016  # expanded by the target's shell
+expect_rc "local compose: exec local sees COMPOSE_FILE unset" \
+  "$(COMPOSE_FILE=docker-compose.yml bash "$H" exec local 'echo "[${COMPOSE_FILE-unset}]"' 2>&1)" "[unset]"
+# shellcheck disable=SC2016
+expect_rc "local compose: unset stays unset" \
+  "$(env -u COMPOSE_FILE bash "$H" exec local 'echo "[${COMPOSE_FILE-unset}]"' 2>&1)" "[unset]"
+for ph in "local prep" "local freeze" "exec local true"; do
+  : > "$LOG"
+  # shellcheck disable=SC2086  # the phase's words
+  out="$(COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml bash "$H" $ph 2>&1)"; rc=$?
+  expect_rc "local compose (CI override): $ph → exit 1" "$rc" 1
+  expect_in "local compose (CI override): $ph says why" "$out" "COMPOSE_FILE must be docker-compose.yml alone or unset"
+  expect_rc "local compose (CI override): $ph does nothing" "$(wc -l < "$LOG" | tr -d ' ')" 0
+done
 
 # 6. The local target: no marker at freeze or putback, no reset; putback's
 # body runs here under the fake sudo (nothing changes).

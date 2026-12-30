@@ -7194,7 +7194,7 @@ jobs:
   # site pinned at -1, a fixture repo, the pin's effect checked) → install →
   # the scenarios (tests/e2e/e2e_hostcare.py) → putback (always, per host:
   # 1–4 host care off, the fixture and pin gone, new kernels purged, a
-  # reboot into before's kernel; then ./portcullis down -v; then
+  # reboot into before's kernel; then docker compose down -v; then
   # hostcare-prior-check.sh compare before putback WHILE STILL MARKED; only
   # an identical host is unmarked → e2e-ha-vm-setup.sh reset → prep →
   # compare before final. A difference or a failed step, reset or prep
