@@ -55,7 +55,7 @@ D="${E2E_HA_VM_DIR:-${RUNNER_TEMP:-/tmp}/ha-vm}"
 # starting point for ha_vm_db_upgrade (the same pin as e2e-ha-k3d-phases.sh).
 E2E_HA_VM_PG_OLD="ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453"
 ART="${E2E_ARTIFACTS:-e2e-artifacts}"
-PEBBLE_IMG="${PEBBLE_IMG:-ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199}"
+PEBBLE_IMG="${PEBBLE_IMG:-ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef}"
 RCLONE_IMG="docker.io/rclone/rclone:1.71.2@sha256:3103526c506266a9ecdf064efe99bf3677d92ef6407af124d8c56b4f49cbaa51"
 # Pebble's certificates: 30 days (the front door's RenewBefore) + 12 min,
 # so the front door renews each one about 12 minutes after it was issued

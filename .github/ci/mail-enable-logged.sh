@@ -8,7 +8,8 @@
 # /tmp/mail-instance-logs). On a success it then waits (≤ 300 s) for the
 # instance's restart that the first posted mail key owes when the block
 # has admin_view (contract §19.3: the read-only view pins the key): the
-# Hub's record for <provider> a finished, ok restart; exit 1 otherwise.
+# Hub's record for <provider> a finished, ok restart, then (≤ 60 s) the
+# Hub's mail status reachable; exit 1 otherwise.
 # The Hub: $HUB_API when set (rootless Podman's published port), else its
 # address on the portcullis network; the proxy secret from .env, never
 # printed.
@@ -63,5 +64,16 @@ if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=portcullis-$
   done
   jq -e '.ok == true' "$logs/op.json" >/dev/null || { echo "FAIL: $provider's restart for its first mail key failed: $(head -c 600 "$logs/op.json")"; exit 1; }
   echo "PASS: the first mail key restarted $provider (its admin view pins the key)"
+  # Ready again = the Hub's view says reachable: the adapter keeps its
+  # answer to "is the mail server up" for 10 s (mailctl api
+  # V1.bootstrapped), a "no" from the restart included, so a check right
+  # after the restart could still be told unreachable (run 52518462187:
+  # 7 s after the restart). mail status exits 1 on any problem (the timer
+  # isn't installed yet): only its JSON counts here.
+  for i in $(seq 1 30); do
+    { ./portcullis mail status --json 2>/dev/null || true; } | jq -e '.hub.reachable == true' >/dev/null 2>&1 && break
+    [ "$i" -eq 30 ] && { echo "FAIL: $provider not reachable through the Hub within 60 s of its restart: $({ ./portcullis mail status --json 2>&1 || true; } | head -c 600)"; exit 1; }
+    sleep 2
+  done
 fi
 exit 0

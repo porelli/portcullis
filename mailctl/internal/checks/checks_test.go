@@ -970,8 +970,12 @@ func TestLoopRetriesUntilStalwartReached(t *testing.T) {
 		if d := h.wait(); d != w {
 			t.Fatalf("retry %d: waited %v, want %v", i, d, w)
 		}
-		// The retry runs even within RefreshWithin of the last run.
-		h.fire()
+		// The retry runs even within RefreshWithin of the last run. The
+		// last wait is ended only after Stalwart comes up below: fired
+		// here, its run would race e.up().
+		if i < len(want)-1 {
+			h.fire()
+		}
 	}
 	// mail's 10025: the cert check's STARTTLS once a run, the probe only
 	// in the first run.
@@ -985,6 +989,7 @@ func TestLoopRetriesUntilStalwartReached(t *testing.T) {
 	}
 	e.up()
 	e.f.Fail("x:QueuedMessage", 100) // reached, and a real failure
+	h.fire()
 	if d := h.wait(); d != 6*time.Hour {
 		t.Fatalf("after Stalwart came up: waited %v", d)
 	}

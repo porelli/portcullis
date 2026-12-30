@@ -454,6 +454,17 @@ pub struct UdpProbe {
     pub silent: Vec<u16>,
 }
 
+/// One `probe_tcp` sweep: its addresses, source port, initial sequence
+/// number and the ports asked.
+#[derive(Clone, Copy)]
+struct Probe<'a> {
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    sp: u16,
+    iss: u32,
+    wanted: &'a std::collections::BTreeSet<u16>,
+}
+
 pub struct RawIp {
     pub cl: Client,
     pub ip: Ipv4Addr,
@@ -783,6 +794,15 @@ impl RawIp {
     /// kernel_wg.py probe_tcp: every port open (connected; then closed),
     /// refused (a reset) or silent (nothing within 2 s, the SYN again at
     /// 1 s), 512 at a time.
+    ///
+    /// The answers are read while the SYNs go out too (`drain_probe`):
+    /// the client's UDP socket has Linux's default receive buffer
+    /// (`rmem_default`, 212992 bytes: about 237 small datagrams on
+    /// loopback, and `rmem_max` caps a larger SO_RCVBUF), so the resets of
+    /// a 512-SYN burst left unread until the burst ends were dropped by the
+    /// kernel, and a port whose reset was lost in both bursts showed as
+    /// silent. kernel_wg.py's kernel WireGuard took its answers as they
+    /// came.
     pub async fn probe_tcp(
         &mut self,
         src: Ipv4Addr,
@@ -793,6 +813,13 @@ impl RawIp {
         let sp = self.next_port();
         let iss = self.next_iss();
         let wanted: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+        let probe = Probe {
+            src,
+            dst,
+            sp,
+            iss,
+            wanted: &wanted,
+        };
         // true: open, false: refused.
         let mut state: BTreeMap<u16, bool> = BTreeMap::new();
         for chunk in ports.chunks(512) {
@@ -800,6 +827,7 @@ impl RawIp {
             for &p in chunk {
                 let s = tcp4(src, dst, sp, p, SYN, iss, 0, Some(MSS), &[]);
                 self.send(&s).await;
+                self.drain_probe(&probe, &mut state).await;
             }
             let mut resent = false;
             loop {
@@ -809,9 +837,15 @@ impl RawIp {
                 let resend_at = t0 + Duration::from_secs(1);
                 let end_at = t0 + Duration::from_secs(2);
                 if !resent && Instant::now() >= resend_at {
-                    for &p in chunk.iter().filter(|p| !state.contains_key(p)) {
+                    let missing: Vec<u16> = chunk
+                        .iter()
+                        .copied()
+                        .filter(|p| !state.contains_key(p))
+                        .collect();
+                    for p in missing {
                         let s = tcp4(src, dst, sp, p, SYN, iss, 0, Some(MSS), &[]);
                         self.send(&s).await;
+                        self.drain_probe(&probe, &mut state).await;
                     }
                     resent = true;
                 }
@@ -822,33 +856,55 @@ impl RawIp {
                     }
                     continue;
                 };
-                let t = tcp_of(&ip).filter(|t| {
-                    ip.src == IpAddr::V4(dst)
-                        && ip.dst == IpAddr::V4(src)
-                        && t.dp == sp
-                        && wanted.contains(&t.sp)
-                        && t.ack == iss.wrapping_add(1)
-                });
-                match t {
-                    Some(t) if t.flags & RST != 0 => {
-                        state.entry(t.sp).or_insert(false);
-                    }
-                    Some(t) if t.flags & (SYN | ACK) == SYN | ACK => {
-                        state.entry(t.sp).or_insert(true);
-                        let (s1, r1) = (iss.wrapping_add(1), t.seq.wrapping_add(1));
-                        let a = tcp4(src, dst, sp, t.sp, ACK, s1, r1, None, &[]);
-                        self.send(&a).await;
-                        let f = tcp4(src, dst, sp, t.sp, FIN | ACK, s1, r1, None, &[]);
-                        self.send(&f).await;
-                    }
-                    _ => self.other(&ip).await,
-                }
+                self.probe_answer(&probe, &mut state, &ip).await;
             }
         }
         let open: Vec<u16> = state.iter().filter(|(_, o)| **o).map(|(p, _)| *p).collect();
         let refused = state.values().filter(|o| !**o).count() as u64;
         let silent = ports.len() as u64 - open.len() as u64 - refused;
         Ok((open, refused, silent))
+    }
+
+    /// `probe_tcp`'s answers already queued, read without waiting.
+    async fn drain_probe(&mut self, probe: &Probe<'_>, state: &mut BTreeMap<u16, bool>) {
+        while let Some(p) = self.cl.recv_ip(Duration::ZERO).await {
+            if let Some(ip) = parse(&p) {
+                self.probe_answer(probe, state, &ip).await;
+            }
+        }
+    }
+
+    /// One packet during `probe_tcp`: a reset = refused, a SYN-ACK = open
+    /// (acknowledged and closed), anything else `other`.
+    async fn probe_answer(&mut self, probe: &Probe<'_>, state: &mut BTreeMap<u16, bool>, ip: &Ip) {
+        let Probe {
+            src,
+            dst,
+            sp,
+            iss,
+            wanted,
+        } = *probe;
+        let t = tcp_of(ip).filter(|t| {
+            ip.src == IpAddr::V4(dst)
+                && ip.dst == IpAddr::V4(src)
+                && t.dp == sp
+                && wanted.contains(&t.sp)
+                && t.ack == iss.wrapping_add(1)
+        });
+        match t {
+            Some(t) if t.flags & RST != 0 => {
+                state.entry(t.sp).or_insert(false);
+            }
+            Some(t) if t.flags & (SYN | ACK) == SYN | ACK => {
+                state.entry(t.sp).or_insert(true);
+                let (s1, r1) = (iss.wrapping_add(1), t.seq.wrapping_add(1));
+                let a = tcp4(src, dst, sp, t.sp, ACK, s1, r1, None, &[]);
+                self.send(&a).await;
+                let f = tcp4(src, dst, sp, t.sp, FIN | ACK, s1, r1, None, &[]);
+                self.send(&f).await;
+            }
+            _ => self.other(ip).await,
+        }
     }
 
     /// kernel_wg.py probe_udp: per port unreachable (a port unreachable),

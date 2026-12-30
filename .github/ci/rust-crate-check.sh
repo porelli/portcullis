@@ -22,13 +22,22 @@ cargo fmt --check
 echo "== cargo clippy ($dir)"
 cargo clippy --locked --all-targets "$@" -- -D warnings
 echo "== cargo test ($dir)"
-if [ -z "${RUST_CHECK_REQUIRE_TESTS:-}" ]; then
-  cargo test --locked "$@"
-  exit 0
-fi
-log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
+# The whole test output goes to a log as well, kept when the step fails
+# (its path printed last): a caller that shows only the tail of the
+# output (an agent, a terminal scrollback) still has every panic line.
+# RUST_CHECK_LOG_DIR picks where (default $RUNNER_TEMP, else $TMPDIR).
+log="$(mktemp "${RUST_CHECK_LOG_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}/rust-crate-check.XXXXXX")"
+keep_log_on_failure() {
+  local rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$log"
+  else
+    echo "rust-crate-check.sh: $dir failed (exit $rc): the full cargo test log is kept at $log"
+  fi
+}
+trap keep_log_on_failure EXIT
 cargo test --locked "$@" 2>&1 | tee "$log"
+[ -n "${RUST_CHECK_REQUIRE_TESTS:-}" ] || exit 0
 for t in $RUST_CHECK_REQUIRE_TESTS; do
   grep -qxF "test $t ... ok" "$log" \
     || { echo "::error::rust-crate-check.sh: test $t didn't run in $dir (a feature-gated test file compiled to nothing?)"; exit 1; }
