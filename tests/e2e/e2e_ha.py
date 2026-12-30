@@ -2222,15 +2222,17 @@ class NodeadmAPI:
     this scenario (0700 temp dir, removed by close()), nodeadm's serving
     certificate verified against the node CA as nodeadm.portcullis-nodeadm.svc
     (the Hub's own client does the same). The Hub image has no TLS client,
-    so this is the Hub's view of nodeadm without going through the Hub."""
+    so this is the Hub's view of nodeadm without going through the Hub.
+    ca_file / root_token: e2e_ha_vm.py's (the node CA and Vault root token
+    of vm1's install), else this checkout's certs/ and secrets/."""
 
-    def __init__(self):
+    def __init__(self, ca_file: str = "certs/node-ca.crt", root_token: str | None = None):
         self.f: Forward | None = None
         self.d = tempfile.mkdtemp(prefix="pc-hc-")
         try:
             os.chmod(self.d, 0o700)
-            sign_node_cert("hub.control", self.d, role="node-control")
-            self.ctx = ssl.create_default_context(cafile="certs/node-ca.crt")
+            sign_node_cert("hub.control", self.d, role="node-control", root_token=root_token)
+            self.ctx = ssl.create_default_context(cafile=ca_file)
             self.ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             self.ctx.load_cert_chain(f"{self.d}/cert.pem", f"{self.d}/key.pem")
         except BaseException:
@@ -2419,15 +2421,19 @@ def node_facts(ctx: str | None = None) -> list[dict]:
     return sorted(out, key=lambda x: x["name"])
 
 
-def sign_node_cert(cn: str, d: str, ctx: str | None = None, role: str = "node-cluster") -> None:
+def sign_node_cert(cn: str, d: str, ctx: str | None = None, role: str = "node-cluster",
+                   root_token: str | None = None) -> None:
     """d/key.pem + d/cert.pem: a pki_node certificate of role (node-cluster;
     node-control for hub.control) (Vault pki_node, the root token and the
-    CSR on the vault pod's stdin; the key made here, 0600, never printed)."""
+    CSR on the vault pod's stdin; the key made here, 0600, never printed).
+    The root token: secrets/vault-init.json's, or root_token (e2e_ha_vm.py:
+    read on vm1, masked)."""
     assert role in ("node-cluster", "node-control"), f"role {role!r}"
     subprocess.run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                     "-keyout", f"{d}/key.pem", "-out", f"{d}/csr.pem", "-subj", f"/CN={cn}"], check=True, capture_output=True)
     os.chmod(f"{d}/key.pem", 0o600)
-    root = json.load(open("secrets/vault-init.json"))["root_token"]
+    root = root_token if root_token is not None else json.load(open("secrets/vault-init.json"))["root_token"]
+    assert re.fullmatch(r"[A-Za-z0-9._-]{8,200}", root), "the Vault root token isn't of the expected shape"
     pod = wait_for("an active Vault voter that is raft's leader", vault_signing_pod, 120)
     out = K("-n", NS, "exec", "-i", pod, "-c", "vault", "--", "sh", "-c",
             'IFS= read -r t; VAULT_TOKEN="$t" VAULT_ADDR=http://127.0.0.1:8200 exec vault write -format=json "pki_node/sign/$2" common_name="$1" ttl=48h csr=-',

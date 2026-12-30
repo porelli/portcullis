@@ -110,6 +110,9 @@ expect_eq "keep=false: mode full" "${out%%|*}" "mode=full"
 expect_eq "keep=false: no remote command" "$(cat "$W/vm1/log")" ""
 
 export E2E_HA_VM_KEEP=true
+# keep-save refuses a run that selected a host-care scenario (no list = all):
+# the keep cases below run a list without one (the refusal: further down).
+export E2E_SCENARIOS=ha_vm_partition
 rm -f "$W/vm1/keep.json"
 out="$(check)"
 expect_eq "keep=true, nothing kept: full" "${out%%|*}" "mode=full"
@@ -185,6 +188,60 @@ expect_eq "keep-check, a kept stamp but a workload at 1/2: full (re-verified bef
 printf '%s\n' "$allready" > "$W/vm1/workloads.json"
 expect_eq "keep-check, the kept stamp and every workload ready: reuse" "$(check | cut -d'|' -f1)" "mode=reuse"
 rm -f "$W/vm1/keep.json"
+
+# Plan 05 Task 7: never kept after a run that selected or ran a host-care
+# scenario (nodeadm's host-care settings and window log outlive the put-back).
+for sel in "" "ha_vm_partition,ha_vm_hostcare_node_off" "ha_vm_partition ha_vm_hostcare_enable" ",,"; do
+  rm -f "$W/vm1/keep.json"
+  out="$(E2E_SCENARIOS="$sel" bash "$S" keep-save 2>&1)"; rc=$?
+  expect_eq "keep-save, scenarios '$sel' (host care selected): exit 0, nothing kept" "$rc $([ -e "$W/vm1/keep.json" ] && echo kept || echo none)" "0 none"
+  expect_in "keep-save, scenarios '$sel': says why" "$out" "a host-care scenario was selected"
+done
+: > "$W/d/hostcare-ran"
+bash "$S" keep-save >/dev/null 2>&1
+expect_eq "keep-save after a host-care run (hostcare-ran), scenarios without one: nothing kept" "$([ -e "$W/vm1/keep.json" ] && echo kept || echo none)" "none"
+rm -f "$W/d/hostcare-ran"
+E2E_SCENARIOS="ha_vm_partition,ha_vm_power_off" bash "$S" keep-save >/dev/null 2>&1
+expect_eq "keep-save, a list without host care: kept" "$([ -e "$W/vm1/keep.json" ] && echo kept || echo none)" "kept"
+rm -f "$W/vm1/keep.json"
+
+# hostcare-begin / hostcare-end against a fake e2e-hostcare-vm.sh that logs
+# its calls (E2E_HA_VM_HC) and fails a phase named in $W/hc-fail.
+cat > "$W/hc-vm.sh" <<'EOF'
+echo "HC $*" >> "$HC_LOG"
+[ ! -e "$HC_FAIL_DIR/hc-fail-$2" ] || exit 1
+EOF
+export E2E_HA_VM_HC="$W/hc-vm.sh" HC_LOG="$W/hc.log" HC_FAIL_DIR="$W"
+hc() { : > "$HC_LOG"; : > "$W/vm1/log"; out="$(bash "$S" "$@" 2>&1)"; rc=$?; hclog="$(cat "$HC_LOG")"; }
+printf '%s\n' "$mine" > "$W/vm1/keep.json"
+hc hostcare-begin
+expect_eq "hostcare-begin: exit 0" "$rc" "0"
+expect_eq "hostcare-begin: snapshot then freeze, on the ha target" "$hclog" "$(printf 'HC ha snapshot\nHC ha freeze')"
+expect_eq "hostcare-begin: the kept stamp invalidated" "$([ -e "$W/vm1/keep.json" ] && echo kept || echo none)" "none"
+expect_eq "hostcare-begin: the run marked, the put-back cue written" "$([ -e "$W/d/hostcare-ran" ] && echo ran) $([ -e "$W/d/hostcare-begun" ] && echo begun)" "ran begun"
+hc hostcare-end
+expect_eq "hostcare-end: exit 0, one putback" "$rc $hclog" "0 HC ha putback"
+expect_eq "hostcare-end: the cue gone" "$([ -e "$W/d/hostcare-begun" ] && echo begun || echo none)" "none"
+hc hostcare-end
+expect_eq "hostcare-end without a freeze: exit 0, nothing run" "$rc [$hclog]" "0 []"
+expect_in "hostcare-end without a freeze: says so" "$out" "nothing to put back"
+rm -f "$W/d/hostcare-ran"
+: > "$W/hc-fail-snapshot"
+hc hostcare-begin
+expect_eq "hostcare-begin, the snapshot failed: exit 1, no freeze" "$rc $hclog" "1 HC ha snapshot"
+expect_eq "hostcare-begin, the snapshot failed: no put-back cue (nothing changed), still marked ran" \
+  "$([ -e "$W/d/hostcare-begun" ] && echo begun || echo none) $([ -e "$W/d/hostcare-ran" ] && echo ran)" "none ran"
+rm -f "$W/hc-fail-snapshot"
+: > "$W/hc-fail-freeze"
+hc hostcare-begin
+expect_eq "hostcare-begin, the freeze failed: exit 1, the cue kept for the put-back" "$rc $([ -e "$W/d/hostcare-begun" ] && echo begun)" "1 begun"
+rm -f "$W/hc-fail-freeze"
+: > "$W/hc-fail-putback"
+hc hostcare-end
+expect_eq "hostcare-end, the putback failed: exit 1, the cue gone (never a second putback)" "$rc $([ -e "$W/d/hostcare-begun" ] && echo begun || echo none)" "1 none"
+expect_in "hostcare-end, the putback failed: says the VMs stay marked" "$out" "stay marked"
+rm -f "$W/hc-fail-putback" "$W/d/hostcare-ran"
+unset E2E_HA_VM_HC
 
 # keep-invalidate
 printf '%s\n' "$mine" > "$W/vm1/keep.json"

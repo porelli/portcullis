@@ -3077,6 +3077,601 @@ def member_of(node: str, members: list[str]) -> bool:
     return any(m == node or m.startswith(node + "-") for m in members)
 
 
+# ── host care on the cluster (plan 05 Task 7) ──
+#
+# The VMs are frozen first and put back after (e2e-ha-vm-setup.sh
+# hostcare-begin / hostcare-end: plan 02's snapshot `before`, freeze,
+# putback, compare before final). The node side is tests/e2e/ha/
+# hostcare-node.sh, sent on stdin to `sudo bash -s` (never installed).
+#
+# Time: a mode A / C reboot waits 24 h after hostcare's announcement (and
+# mode C the grace after `reboot.since`). The test build's clock offset
+# can't stand in for that on Kubernetes: hostcare judges nodeagent's
+# running-ops.json (written_at) and maintenance.json (at) by its own clock
+# — more than 10 min old is stale (ops_file_stale, no grant) — and nodeagent
+# writes both at the real time. So every clock stays real: the
+# reboot-required file is dated 2 days back (its mtime is the reason's
+# `since`), and once a run has announced under mode C the announcement is
+# dated 26 h back in hostcare's state.json (hostcare-node.sh age, under
+# nodeagent's host-care lock with the unit inactive). The window is real
+# time for nodeadm and hostcare alike.
+
+HC_NODE_SH = os.path.join(HERE, "ha", "hostcare-node.sh")
+HC_VMS = ["vm1", "vm2", "vm3", "vm4"]
+NODEAGENT = "/usr/local/lib/portcullis/nodeagent"
+PRIOR = ".github/ci/hostcare-prior-check.sh"
+HC_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+ANOTHER_WINDOW = "node {} is in maintenance: one node at a time"  # nodeadm's hcTextAnother
+
+
+def node_hc(h: str, *args: str, timeout: float = 120, check: bool = True) -> str:
+    """tests/e2e/ha/hostcare-node.sh <args> as root on h (the script on stdin)."""
+    with open(HC_NODE_SH) as f:
+        body = f.read()
+    return vm(h, "sudo bash -s -- " + " ".join(args), inp=body, timeout=timeout, check=check)
+
+
+def hc_facts(h: str) -> dict:
+    out = node_hc(h, "facts", timeout=60).strip().splitlines()
+    assert out, f"{h}: hostcare-node.sh facts printed nothing"
+    return json.loads(out[-1])
+
+
+def vm_epoch(h: str) -> int:
+    return int(vm(h, "date -u +%s", timeout=15).strip())
+
+
+def na_cmd(h: str, sub: str, timeout: float = 900) -> tuple[int, str]:
+    """`sudo nodeagent hostcare <sub>` on h: (exit code, its output)."""
+    out = vm(h, f"sudo {NODEAGENT} hostcare {sub} 2>&1; echo \"e2e-rc=$?\"", timeout=timeout)
+    lines = out.rstrip().splitlines()
+    m = re.fullmatch(r"e2e-rc=(\d+)", lines[-1] if lines else "")
+    assert m, f"{h}: nodeagent hostcare {sub}: no exit code in {out[-300:]!r}"
+    return int(m.group(1)), "\n".join(lines[:-1])
+
+
+def restart_nodeagent(h: str) -> None:
+    """A round at once (a fresh process runs hostcare: no run yet)."""
+    vm(h, "sudo systemctl restart portcullis-nodeagent.service", timeout=120)
+
+
+def hc_vm_nodes() -> dict[str, str]:
+    """vm → its node now (nodeagent's own id: the drills before rename and
+    re-join nodes)."""
+    out = {}
+    for h in HC_VMS:
+        n = hc_facts(h).get("node")
+        assert isinstance(n, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,30}", n), f"{h}: nodeagent's id {n!r}"
+        out[h] = n
+    return out
+
+
+def hc_view(node: str) -> dict:
+    """The Hub's GET /api/servers/<node>/hostcare (§21.16)."""
+    code, v = hub("GET", f"/api/servers/{node}/hostcare")
+    assert code == 200 and isinstance(v, dict), f"GET /api/servers/{node}/hostcare: HTTP {code}: {str(v)[:300]}"
+    return v
+
+
+_NA: dict = {}
+
+
+def nodeadm_hc() -> dict:
+    """nodeadm's GET /v1/hostcare as hub.control (e2e_ha.NodeadmAPI, ruling
+    R29): vm1's node CA and Vault root token (masked), a test certificate in
+    a 0700 temp dir that close_nodeadm() removes."""
+    if "api" not in _NA:
+        ca = os.path.join(D, "node-ca.crt")
+        pem = vm("vm1", "cat ~/portcullis/certs/node-ca.crt", timeout=30)
+        assert "BEGIN CERTIFICATE" in pem, "vm1's certs/node-ca.crt isn't a certificate"
+        with open(ca, "w") as f:
+            f.write(pem)
+        tok = secret_read("vm1", "jq -r .root_token ~/portcullis/secrets/vault-init.json").strip()
+        _NA["api"] = e2e_ha.NodeadmAPI(ca_file=ca, root_token=tok)
+    return _NA["api"].hostcare()
+
+
+def close_nodeadm() -> None:
+    api = _NA.pop("api", None)
+    if api is not None:
+        api.close()
+
+
+atexit.register(close_nodeadm)  # the test certificate's key never outlives the run
+
+
+def hc_settings(node: str, mode: str, start: str, grace: int = 1) -> int:
+    """The cluster's settings through an on node (R26): every day from
+    start for 120 min; the seq nodeadm stored."""
+    body = {"mode": mode, "window": {"days": HC_DAYS, "start": start, "minutes": 120}, "grace_days": grace, "updates": "security"}
+    code, out = hub("PUT", f"/api/servers/{node}/hostcare/settings", body)
+    assert code == 200 and isinstance(out, dict) and isinstance(out.get("seq"), int), f"PUT settings: HTTP {code}: {str(out)[:300]}"
+    return out["seq"]
+
+
+def ha_status_whole(doc: dict, nodes: int = 4) -> list[str]:
+    """What keeps `ha status --json` from whole (keep_healthy's rule): ha
+    on, enable done, every checklist item ok, every quorum whole (≥ 3
+    voters, all healthy), every node ready."""
+    why = []
+    if doc.get("ha") is not True:
+        why.append("HA isn't on")
+    if not any(d.get("step") == "status" for d in (doc.get("enable") or {}).get("done") or []):
+        why.append("ha enable isn't done")
+    h = doc.get("hub") or {}
+    why += [f"checklist {c.get('id')} not ok" for c in h.get("checklist") or [] if c.get("ok") is not True]
+    for k, q in (h.get("quorum") or {}).items():
+        if not isinstance(q, dict) or q.get("voters") != q.get("healthy") or (q.get("voters") or 0) < 3:
+            why.append(f"quorum {k}: {q}")
+    ns = h.get("nodes") or []
+    if len(ns) != nodes:
+        why.append(f"{len(ns)} nodes, want {nodes}")
+    why += [f"node {n.get('name')} not ready" for n in ns if n.get("ready") is not True]
+    return why
+
+
+def ha_whole(what: str, timeout: float = 600) -> None:
+    def ok():
+        why = ha_status_whole(json.loads(pc("ha", "status", "--json", timeout=180)))
+        assert not why, "; ".join(why)
+        return True
+    wait_for(f"ha status whole {what}", ok, timeout, 15)
+
+
+def open_windows(ans: dict) -> list[str]:
+    """The nodes with a host-care window open in nodeadm's log."""
+    return sorted({w["node"] for w in ans.get("windows") or [] if w.get("off_at") is None})
+
+
+def window_entries(ans: dict, node: str, since: float) -> list[dict]:
+    """node's window-log entries opened at or after since (epoch s)."""
+    return [w for w in ans.get("windows") or [] if w.get("node") == node and e2e_ha.hc_time(w["on_at"]) >= since]
+
+
+def refused_by(status: dict | None, other: str) -> bool:
+    """A node's §21.6 status refused its window because other holds one
+    (nodeadm's another_window text, in maintenance.why or the postponement)."""
+    st = status or {}
+    text = ANOTHER_WINDOW.format(other)
+    m = st.get("maintenance") or {}
+    if m.get("state") == "refused" and m.get("why") == text:
+        return True
+    p = (st.get("reboot") or {}).get("postponed") or {}
+    return p.get("reason") == "maintenance_refused" and text in (p.get("text") or "")
+
+
+def hc_off_clean(f: dict) -> list[str]:
+    """What of host care a node that reads off still has (U3, P5)."""
+    left = [k for k, v in (f.get("paths") or {}).items() if v is not False]
+    left += [k for k, v in (f.get("markers") or {}).items() if v is not False]
+    if f.get("state") != "off":
+        left.insert(0, f"state {f.get('state')}")
+    return left
+
+
+def hc_wait_off(h: str, timeout: float = 600) -> dict:
+    def off():
+        f = hc_facts(h)
+        left = hc_off_clean(f)
+        assert not left, f"{h}: {left}"
+        return f
+    return wait_for(f"{h} reads off with nothing of host care left", off, timeout, 15)
+
+
+def hc_wait_hub(node: str, want: str, timeout: float = 600) -> dict:
+    def seen():
+        v = hc_view(node)
+        assert v.get("state") == want, f"{node}: the Hub shows {v.get('state')}"
+        return v
+    return wait_for(f"the Hub shows {node} {want}", seen, timeout, 15)
+
+
+def hc_ensure_on(h: str) -> None:
+    if hc_facts(h).get("state") != "on":
+        rc, out = na_cmd(h, "enable")
+        assert rc == 0, f"{h}: nodeagent hostcare enable: exit {rc}: {out[-300:]}"
+    assert hc_facts(h).get("state") == "on", f"{h}: host care isn't on after enable"
+
+
+def image_hostcare_sha(arch: str) -> str:
+    out = K("-n", e2e_ha.NODEADM_NS, "exec", "deploy/nodeadm", "--", "sha256sum", f"/usr/local/lib/portcullis/hostcare-{arch}", timeout=60)
+    sha = out.split()[0] if out.split() else ""
+    assert re.fullmatch(r"[0-9a-f]{64}", sha), f"the nodeadm image's hostcare-{arch}: {out[:120]!r}"
+    return sha
+
+
+def vm_arch(h: str) -> str:
+    m = {"x86_64": "amd64", "aarch64": "arm64"}.get(vm(h, "uname -m", timeout=15).strip())
+    assert m, f"{h}: no hostcare binary for its CPU"
+    return m
+
+
+def mid_run_restart(h: str, node: str) -> str:
+    """Task 4 VM list 8: nodeagent restarted while its `hostcare run` unit
+    runs. The unit isn't stopped and ends on its own (exit 0, or 101 when
+    its last print hits the gone pipe: T4 m3), the round meanwhile finds it
+    busy, and a later round runs and reports normally."""
+    t1 = vm_epoch(h)
+    caught = None
+    for attempt in range(1, 6):
+        restart_nodeagent(h)
+        end = time.time() + 120
+        while time.time() < end:
+            u = json.loads(node_hc(h, "unit", timeout=30).strip().splitlines()[-1])
+            if u.get("active") == "active" and u.get("run"):
+                caught = attempt
+                break
+            time.sleep(1)
+        if caught:
+            break
+        # The run ended between two looks (or the round wasn't due): wait for
+        # the unit to be gone before the next try.
+        wait_for(f"{h}'s hostcare unit gone", lambda: json.loads(node_hc(h, "unit", timeout=30).strip().splitlines()[-1]).get("active")
+                 in ("inactive", "failed", "unknown"), 600, 5)
+    assert caught, f"{h}: `hostcare run` never seen running in 5 nodeagent restarts"
+    t2 = vm_epoch(h)
+    restart_nodeagent(h)  # mid-run
+    still = json.loads(node_hc(h, "unit", timeout=30).strip().splitlines()[-1])
+    wait_for(f"{h}'s hostcare run ended on its own", lambda: json.loads(node_hc(h, "unit", timeout=30).strip().splitlines()[-1]).get("active")
+             in ("inactive", "failed", "unknown"), 1800, 5)
+    log = node_hc(h, "unit-log", str(t1), timeout=60)
+    assert not re.search(r"Stopp(ing|ed) portcullis-nodeagent-hostcare", log), f"{h}: the hostcare unit was stopped: {log[-600:]}"
+    assert re.search(r"Deactivated successfully|status=101", log), f"{h}: the hostcare unit's end isn't in its journal: {log[-600:]}"
+    if still.get("active") == "active":
+        busy = vm(h, f"sudo journalctl -u portcullis-nodeagent.service --since @{t2} --no-pager -o cat", timeout=60, check=False)
+        assert ("a hostcare unit is still running" in busy) or ("hostcare is busy" in busy), \
+            f"{h}: nodeagent's rounds after the restart don't say the unit was busy: {busy[-600:]}"
+
+    def reported():
+        n = e2e_ha.hc_node(nodeadm_hc(), node)
+        return n.get("reported_at") and e2e_ha.hc_time(n["reported_at"]) > t2 + 5
+    wait_for(f"{node} reports again after the mid-run restart (a later round runs)", reported, 720, 15)
+    return f"caught on try {caught}, {'busy' if still.get('active') == 'active' else 'already ended'} at the restart"
+
+
+def ha_vm_hostcare_enable() -> None:
+    """Plan 05 Task 7: the VMs frozen (hostcare-begin: before, then freeze),
+    systemd-run's behaviour as nodeagent uses it (vm2), a busy unit refusing
+    an enable with 6 and nothing changed (vm4), then ./portcullis host enable
+    on vm1 (mode B: never reboots by itself) and sudo nodeagent hostcare
+    enable on vm2 and vm3 (U2). Within 10 min vm1–vm3 have prior.json, the
+    nodeadm image's binary, holds_core only on vm1, and are on in the Hub;
+    vm4 stays off with nothing of host care (U3, P5). The Hub's running ops
+    reach nodeadm (a fresh round writes an empty running-ops.json: not busy);
+    nodeagent restarted mid-run leaves the run to finish (Task 4 item 8)."""
+    sh("bash", ".github/ci/e2e-ha-vm-setup.sh", "hostcare-begin", timeout=3600)
+    nodes = hc_vm_nodes()
+    for h in HC_VMS:
+        assert hc_off_clean(hc_facts(h)) == [], f"{h}: host care isn't off before the enable: {hc_off_clean(hc_facts(h))}"
+    probe = node_hc("vm2", "probe", timeout=300)
+    note(f"ha_vm_hostcare_enable: vm2 {probe.strip().splitlines()[-1][:240]}")
+    # A unit already running: enable refuses with 6 before any change.
+    node_hc("vm4", "hold-unit", timeout=60)
+    try:
+        rc, out = na_cmd("vm4", "enable", timeout=300)
+    finally:
+        node_hc("vm4", "release-unit", timeout=60)
+    assert rc == 6, f"vm4: enable with the unit busy: exit {rc} (want 6): {out[-300:]}"
+    assert hc_off_clean(hc_facts("vm4")) == [], f"vm4: a busy enable left {hc_off_clean(hc_facts('vm4'))}"
+    out = pc("host", "enable", "--mode", "B", "2>&1", timeout=1800)
+    note(f"ha_vm_hostcare_enable: vm1 host enable: {redact(out).strip().splitlines()[-1][:200] if out.strip() else '(no output)'}")
+    for h in ("vm2", "vm3"):
+        rc, out = na_cmd(h, "enable")
+        assert rc == 0, f"{h}: nodeagent hostcare enable: exit {rc}: {out[-300:]}"
+    shas = {a: image_hostcare_sha(a) for a in {vm_arch(h) for h in ("vm1", "vm2", "vm3")}}
+
+    def on_everywhere():
+        for h in ("vm1", "vm2", "vm3"):
+            f = hc_facts(h)
+            assert f.get("state") == "on" and (f.get("paths") or {}).get("prior") is True, f"{h}: {f.get('state')}, paths {f.get('paths')}"
+            assert f.get("sha256") == shas[vm_arch(h)], f"{h}: the binary's sha256 isn't the nodeadm image's"
+            assert f.get("holds_core") is (h == "vm1"), f"{h}: holds_core {f.get('holds_core')}"
+            v = hc_view(nodes[h])
+            assert v.get("state") == "on" and (v.get("status") or {}).get("server") == nodes[h], f"{h}: the Hub shows {v.get('state')}"
+        return True
+    wait_for("host care on on vm1–vm3 (prior.json, the image's binary, holds_core on vm1 only, on in the Hub)", on_everywhere, 600, 15)
+    assert hc_off_clean(hc_facts("vm4")) == [], f"vm4: {hc_off_clean(hc_facts('vm4'))}"
+    assert hc_view(nodes["vm4"]).get("state") == "off", "the Hub doesn't show vm4 off"
+    ans = nodeadm_hc()
+    assert [n["node"] for n in ans["nodes"] if n.get("enabled")] == sorted(nodes[h] for h in ("vm1", "vm2", "vm3")), \
+        f"nodeadm's on nodes: {[n['node'] for n in ans['nodes'] if n.get('enabled')]}"
+    # The Hub pushes its running ops while a node is on (≤ 60 s): a round of
+    # vm2 then writes an empty list (no cluster_busy op).
+    time.sleep(60)
+    t = vm_epoch("vm2")
+    restart_nodeagent("vm2")
+
+    def not_busy():
+        f = hc_facts("vm2")
+        assert f.get("ops") == [] and f.get("ops_at") and e2e_ha.hc_time(f["ops_at"]) >= t - 5, f"vm2's running-ops: {f.get('ops')} at {f.get('ops_at')}"
+        return True
+    wait_for("vm2's running-ops.json empty and fresh (nodeadm has the Hub's ops: not busy)", not_busy, 180, 5)
+    how = mid_run_restart("vm2", nodes["vm2"])
+    state["hc_on"] = True
+    state["hc_nodes"] = nodes
+    note(f"ha_vm_hostcare_enable: vm1–vm3 on, vm4 off and clean, not busy; mid-run restart: {how}")
+
+
+def ha_vm_hostcare_node_off() -> None:
+    """The Hub turns vm3 off (PUT …/hostcare/node {"enabled": false}): within
+    10 min vm3 reads off with its directory, config, state and binary gone
+    (P5), as frozen (the prior compare, the fixture package aside), and the
+    Hub and `hub hostcare status` show "turned off by admin at <time>". A
+    local enable afterwards stays on over two more polls (the old order,
+    still in the answer, is seen). A local disable (exit 0) shows off in the
+    Hub within 10 min with the earlier last_off unchanged and no off-pending
+    marker left; then on again."""
+    needs("hc_on")
+    nodes = state["hc_nodes"]
+    n3 = nodes["vm3"]
+    t_off = time.time()
+    code, out = hub("PUT", f"/api/servers/{n3}/hostcare/node", {"enabled": False})
+    assert code == 204, f"PUT …/hostcare/node off: HTTP {code}: {str(out)[:300]}"
+    hc_wait_off("vm3", 600)
+    sh("bash", PRIOR, "snapshot", "vm3", "node_off", timeout=300)
+    r = subprocess.run(["bash", PRIOR, "compare", "vm3", "frozen", "node_off", "--ignore-package", "pc-hc-e2e"],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, f"vm3 off isn't as frozen (compare exit {r.returncode}): {r.stdout[-1500:]}"
+    v = hc_wait_hub(n3, "off")
+    lo = v.get("last_off") or {}
+    assert lo.get("actor") == "admin" and t_off - 5 <= e2e_ha.hc_time(lo.get("at") or "") <= time.time() + 5, f"the Hub's last_off: {lo}"
+    line = f"{n3}: off (turned off by admin at {lo['at']})"
+    st = e2e_ha.hub_exec("hub", "hostcare", "status")
+    assert line in st.splitlines(), f"hub hostcare status lacks {line!r}: {st[-400:]}"
+    na = e2e_ha.hc_node(nodeadm_hc(), n3)
+    assert na.get("enabled") is False and na.get("last_off") == {"actor": "admin", "at": lo["at"]}, f"nodeadm: {na}"
+    # On again locally: the old order (kept 7 days) is never acted on again.
+    rc, out = na_cmd("vm3", "enable")
+    assert rc == 0, f"vm3: enable after the off: exit {rc}: {out[-300:]}"
+    hc_wait_hub(n3, "on")
+    end = time.time() + 11 * 60  # two polls (5 min) and a margin
+    while time.time() < end:
+        f = hc_facts("vm3")
+        assert f.get("state") == "on", f"vm3 went {f.get('state')} after the local enable (the old off order acted on again)"
+        time.sleep(60)
+    assert e2e_ha.hc_node(nodeadm_hc(), n3).get("enabled") is True, "nodeadm doesn't list vm3 on after two polls"
+    # A local off.
+    rc, out = na_cmd("vm3", "disable")
+    assert rc == 0, f"vm3: nodeagent hostcare disable: exit {rc}: {out[-300:]}"
+    hc_wait_off("vm3", 600)  # the off-pending marker included: the notice was delivered
+    v = hc_wait_hub(n3, "off")
+    assert v.get("last_off") == lo, f"a local off changed the Hub's last_off: {v.get('last_off')} (was {lo})"
+    rc, out = na_cmd("vm3", "enable")
+    assert rc == 0, f"vm3: enable after the local off: exit {rc}: {out[-300:]}"
+    hc_wait_hub(n3, "on")
+    note(f"ha_vm_hostcare_node_off: {n3} off from the Hub (as frozen, 'turned off by admin'), on again and kept on, off locally, on again")
+
+
+def window_start(h: str, lead: int = 180) -> tuple[int, str]:
+    """(begin epoch, HH:MM on h's clock) of a window lead s from now, on a
+    whole minute."""
+    begin = (vm_epoch(h) + lead + 59) // 60 * 60
+    return begin, vm(h, f"date -d @{begin} +%H:%M", timeout=15).strip()
+
+
+def announce_then_age(hs: list[str], nodes: dict, seq: int) -> None:
+    """A run under the new settings on each host (a nodeagent restart: the
+    first round runs at once) announces the reboot; then the announcement is
+    dated 26 h back (the note above)."""
+    for h in hs:
+        node_hc(h, "reboot-required", str(vm_epoch(h) - 2 * 86400), timeout=60)
+        restart_nodeagent(h)
+
+    def announced():
+        for h in hs:
+            st = hc_view(nodes[h]).get("status") or {}
+            eff = ((st.get("settings") or {}).get("effective") or {})
+            rb = st.get("reboot") or {}
+            assert (st.get("settings") or {}).get("seq") == seq and eff.get("mode") == "C", f"{h}: settings {st.get('settings')}"
+            assert rb.get("required") is True and (rb.get("scheduled") or {}).get("announced_at"), f"{h}: reboot {rb}"
+        return True
+    wait_for(f"{', '.join(hs)} announced the reboot under the new settings", announced, 600, 15)
+    for h in hs:
+        out = node_hc(h, "age", str(vm_epoch(h) - 26 * 3600), timeout=120)
+        note(f"  {h}: {out.strip().splitlines()[-1][:160]}")
+
+
+def hc_back_mode_b() -> None:
+    """The cluster's settings back to mode B (no automatic reboot), through
+    any node still on."""
+    nodes = state.get("hc_nodes") or {}
+    for h in ("vm1", "vm2", "vm3"):
+        if h in nodes:
+            try:
+                if hc_view(nodes[h]).get("state") == "on":
+                    hc_settings(nodes[h], "B", "03:00")
+                    return
+            except AssertionError:
+                continue
+
+
+def ha_vm_hostcare_reboot_one_at_a_time() -> None:
+    """Mode C, grace 1, a daily window from now + 3 min for 120 min (real
+    time), a reboot required on vm2 and vm3 (the clocks: the note above).
+    Both ask in the same minute (their nodeagents restarted together once
+    the window is open: each round reads busy false, so each run asks):
+    nodeadm grants one and refuses the other with its another_window text
+    (review focus "two nodes want a window in the same minute"). At no 10 s
+    sample do two nodes hold a window or stand cordoned; each reboots once,
+    cordoned in its window, its status ends healthy, its window ends, ha
+    status is whole after each; nodeadm's window log has one entry each
+    (why window, off_at set) and the Hub shows them (U4). The refused node
+    stops asking until its next run (≤ 1 h) and reads busy while the other's
+    window is open: once that window ends its nodeagent is restarted (a run
+    at once) and it gets its own."""
+    needs("hc_on")
+    nodes = state["hc_nodes"]
+    pair = ("vm2", "vm3")
+    for h in pair:
+        hc_ensure_on(h)
+    tz = {h: (hc_view(nodes[h]).get("status") or {}).get("tz") for h in pair}
+    assert tz["vm2"] and tz["vm2"] == tz["vm3"], f"vm2 / vm3 report different zones: {tz}"
+    begin, start = window_start("vm2")
+    seq = hc_settings(nodes["vm2"], "C", start, grace=1)
+    try:
+        announce_then_age(list(pair), nodes, seq)
+        assert vm_epoch("vm2") < begin + 50 * 60, "the window was nearly over before the reboots were asked"
+        wait_for("the window opened", lambda: vm_epoch("vm2") >= begin + 30, 900, 10)
+        t0 = time.time()
+        b0 = {h: boot_id(h) for h in pair}
+        assert all(b0.values()), f"boot ids unreadable: {b0}"
+        errs: list[str] = []
+
+        def kick(h: str) -> None:
+            try:
+                restart_nodeagent(h)
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{h}: {type(e).__name__}: {e}")
+
+        ts = [threading.Thread(target=kick, args=(h,)) for h in pair]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(150)
+        assert not errs and not any(t.is_alive() for t in ts), f"the concurrent nodeagent restarts: {errs or 'still running after 150 s'}"
+        seen = {h: {"boots": [], "cordoned": False, "done": False} for h in pair}
+        order: list[str] = []      # the VMs in the order their windows opened
+        refused: list[str] = []    # "<vm> refused while <other> held its window"
+        kicked: set[str] = set()
+        misses, end = 0, time.time() + 80 * 60
+        while not all(s["done"] for s in seen.values()):
+            assert time.time() < end, f"the two reboots didn't finish in 80 min: {seen}, windows in order {order}"
+            try:  # a node rebooting may hold the Hub or nodeadm: look again
+                ans = nodeadm_hc()
+                cordoned = [n["metadata"]["name"] for n in Kj("get", "nodes")["items"] if n["spec"].get("unschedulable")]
+                views = {h: hc_view(nodes[h]) for h in pair}
+            except Exception as e:  # noqa: BLE001
+                misses += 1
+                assert misses < 60, f"nodeadm / the Hub / the API unreadable for 10 min: {type(e).__name__}: {e}"
+                time.sleep(10)
+                continue
+            misses = 0
+            ow = open_windows(ans)
+            assert len(ow) <= 1, f"two host-care windows open at once: {ow}"
+            assert len(cordoned) <= 1, f"two nodes cordoned at once: {cordoned}"
+            for h in pair:
+                s, other = seen[h], pair[1 - pair.index(h)]
+                if nodes[h] in ow and h not in order:
+                    order.append(h)
+                if nodes[h] in cordoned and nodes[h] in ow:
+                    s["cordoned"] = True
+                if nodes[other] in ow and refused_by(views[h].get("status"), nodes[other]) and h not in refused:
+                    refused.append(h)
+                try:  # unreachable while it reboots
+                    b = boot_id(h)
+                except Exception:  # noqa: BLE001
+                    b = ""
+                if b and b != b0[h] and b not in s["boots"]:
+                    s["boots"].append(b)
+            for h in pair:
+                s, other = seen[h], pair[1 - pair.index(h)]
+                if s["done"] or not s["boots"]:
+                    continue
+                last = ((views[h].get("status") or {}).get("reboot") or {}).get("last") or {}
+                closed = [w for w in window_entries(ans, nodes[h], t0 - 120) if w.get("off_at")]
+                if last.get("result") == "healthy" and e2e_ha.hc_time(last.get("at") or "") >= t0 - 60 and closed and nodes[h] not in ow:
+                    s["done"] = True
+                    note(f"ha_vm_hostcare_reboot_one_at_a_time: {h} rebooted, healthy, its window closed")
+                    ha_whole(f"after {h}'s reboot")
+                    if not seen[other]["boots"] and other not in kicked:
+                        restart_nodeagent(other)  # refused: it asks again at its next run; that run now
+                        kicked.add(other)
+            time.sleep(10)
+        assert len(order) == 2, f"windows opened for {order} only"
+        winner, loser = order
+        assert loser in refused, f"{loser}'s status never showed nodeadm's another_window refusal while {winner} held its window"
+        ans = nodeadm_hc()
+        for h in pair:
+            s = seen[h]
+            assert len(s["boots"]) == 1 and boot_id(h) == s["boots"][0], f"{h} booted {len(s['boots'])} times: {s['boots']}"
+            assert s["cordoned"], f"{h} was never seen cordoned in its window"
+            ws = window_entries(ans, nodes[h], t0 - 120)
+            assert len(ws) == 1 and ws[0].get("why") == "window" and ws[0].get("off_at"), f"{h}'s window log: {ws}"
+            hub_ws = hc_view(nodes[h]).get("windows") or []
+            assert any(w.get("on_at") == ws[0]["on_at"] and w.get("off_at") == ws[0]["off_at"] for w in hub_ws), \
+                f"the Hub doesn't show {h}'s window {ws[0]}: {hub_ws}"
+        note(f"ha_vm_hostcare_reboot_one_at_a_time: {winner} then {loser}, one window at a time, {loser} refused meanwhile")
+    finally:
+        for h in pair:
+            node_hc(h, "reboot-required-off", timeout=60, check=False)
+        hc_back_mode_b()
+
+
+def backups_vm1() -> tuple[int, int]:
+    """(how many, the newest's mtime) under vm1's ~/portcullis/backups."""
+    out = vm("vm1", "n=$(ls -1 ~/portcullis/backups 2>/dev/null | wc -l); "
+             "t=$(ls -1t ~/portcullis/backups 2>/dev/null | head -1); "
+             "echo \"$n $( [ -n \"$t\" ] && stat -c %Y ~/portcullis/backups/\"$t\" || echo 0)\"", timeout=30).split()
+    return int(out[0]), int(out[1])
+
+
+def ha_vm_hostcare_install_host() -> None:
+    """vm1 (the install host, holds_core) needs a reboot: a core backup is
+    made before its window is asked, it reboots once in the window, admin's
+    sign-in works again, its status ends healthy, the window ends and ha
+    status is whole."""
+    needs("hc_on")
+    nodes = state["hc_nodes"]
+    h, n1 = "vm1", nodes["vm1"]
+    hc_ensure_on(h)
+    count0, _ = backups_vm1()
+    begin, start = window_start(h)
+    seq = hc_settings(n1, "C", start, grace=1)
+    try:
+        announce_then_age([h], nodes, seq)
+        wait_for("vm1's window opened", lambda: vm_epoch(h) >= begin + 30, 900, 10)
+        t0 = time.time()
+        b0 = boot_id(h)
+        assert b0, f"{h}'s boot id unreadable"
+        restart_nodeagent(h)
+        b1 = wait_for(f"{h} rebooted in its window (the backup first)", lambda: (lambda b: b if b and b != b0 else None)(boot_id(h)), 3600, 15)
+        back_after_reboot(h, b0)
+
+        def healthy():
+            st = hc_view(n1).get("status") or {}
+            last = (st.get("reboot") or {}).get("last") or {}
+            assert last.get("result") == "healthy" and e2e_ha.hc_time(last.get("at") or "") >= t0 - 60, f"reboot.last {last}"
+            ws = [w for w in window_entries(nodeadm_hc(), n1, t0 - 120) if w.get("off_at")]
+            assert ws, "vm1's window isn't closed"
+            return ws
+        ws = wait_for("vm1's status healthy and its window closed", healthy, 1200, 15)
+        assert len(ws) == 1 and ws[0].get("why") == "window", f"vm1's window log: {ws}"
+        count1, newest = backups_vm1()
+        assert count1 > count0, f"no core backup made ({count0} → {count1})"
+        assert t0 - 120 <= newest <= e2e_ha.hc_time(ws[0]["on_at"]) + 60, \
+            f"the newest backup ({newest}) isn't from before the window was asked ({ws[0]['on_at']})"
+        s: Session = state["session"]
+        wait_for("admin signs in again after vm1's reboot", s.signin, 600, 15)
+        ha_whole("after vm1's reboot")
+        assert boot_id(h) == b1, f"{h} booted a second time"
+        note("ha_vm_hostcare_install_host: a core backup, then one reboot in the window, healthy, sign-in back")
+    finally:
+        node_hc(h, "reboot-required-off", timeout=60, check=False)
+        hc_back_mode_b()
+
+
+def ha_vm_hostcare_disable() -> None:
+    """./portcullis host disable --all-nodes on vm1: every node reads off with
+    no host-care directory, state, config or binary left (U3, P5), nodeadm
+    lists none on, and the put-back's compare before final passes on every
+    VM (hostcare-end: plan 02's putback, hostcare-prior-check.sh)."""
+    needs("hc_on")
+    nodes = state["hc_nodes"]
+    out = pc("host", "disable", "--all-nodes", "2>&1", timeout=1800)
+    note(f"ha_vm_hostcare_disable: {redact(out).strip().splitlines()[-1][:200] if out.strip() else '(no output)'}")
+    for h in HC_VMS:
+        hc_wait_off(h, 900)
+    ans = nodeadm_hc()
+    on = [n["node"] for n in ans["nodes"] if n.get("enabled")]
+    assert not on, f"nodeadm still lists host care on for {on}"
+    for h in HC_VMS:
+        assert hc_view(nodes[h]).get("state") == "off", f"the Hub doesn't show {h} off"
+    close_nodeadm()
+    sh("bash", ".github/ci/e2e-ha-vm-setup.sh", "hostcare-end", timeout=3600)
+    state.pop("hc_on", None)
+    note("ha_vm_hostcare_disable: every node off and clean; every VM put back (compare before final identical)")
+
+
 def needs(*keys: str) -> None:
     missing = [k for k in keys if k not in state]
     assert not missing, f"needs {', '.join(missing)} (an earlier scenario failed)"
@@ -3128,6 +3723,13 @@ def main() -> int:
         check("ha_vm_revoke_restarts: revoke an agent then a server; restarts, reboots and credentials all healthy", ha_vm_revoke_restarts)
         check("ha_vm_etcd_remove_member: the revoked server's etcd member removed (the real member list)", ha_vm_etcd_remove_member)
         check("ha_vm_cut_list_at_start: a node that missed a revoke drops the peer at its start, from nodeadm's signed cut list", ha_vm_cut_list_at_start)
+        # Host care last (plan 05 Task 7): it reboots nodes; hostcare-begin
+        # (in the enable scenario) invalidates keep and freezes every VM.
+        check("ha_vm_hostcare_enable: host care on through nodeadm on vm2 / vm3, one binary, the probe, a held unit refused", ha_vm_hostcare_enable)
+        check("ha_vm_hostcare_node_off: one node off through the Hub, nothing of host care left on it", ha_vm_hostcare_node_off)
+        check("ha_vm_hostcare_reboot_one_at_a_time: two nodes ask in one minute: one window at a time, the other refused", ha_vm_hostcare_reboot_one_at_a_time)
+        check("ha_vm_hostcare_install_host: the install host: a core backup first, one reboot in its window, sign-in back", ha_vm_hostcare_install_host)
+        check("ha_vm_hostcare_disable: host care off on every node, nothing left, the VMs put back", ha_vm_hostcare_disable)
 
         if "session" in state:
             state["session"].close()

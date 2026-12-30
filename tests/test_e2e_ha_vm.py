@@ -144,8 +144,12 @@ class ScenarioSelection(unittest.TestCase):
            "ha_vm_maintenance_nodeadm_node", "ha_vm_maintenance_reboot", "ha_vm_pg_primary_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
            "ha_vm_relay_silent_pair", "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_wan_no_flap", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
-           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start"]
-    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"}}
+           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start",
+           "ha_vm_hostcare_enable", "ha_vm_hostcare_node_off", "ha_vm_hostcare_reboot_one_at_a_time",
+           "ha_vm_hostcare_install_host", "ha_vm_hostcare_disable"]
+    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"},
+              "ha_vm_hostcare_node_off": {"ha_vm_hostcare_enable"}, "ha_vm_hostcare_reboot_one_at_a_time": {"ha_vm_hostcare_enable"},
+              "ha_vm_hostcare_install_host": {"ha_vm_hostcare_enable"}, "ha_vm_hostcare_disable": {"ha_vm_hostcare_enable"}}
 
     def run_main(self, subset):
         import contextlib
@@ -824,6 +828,85 @@ class RelayDrillHelpers(unittest.TestCase):
                 self.assertEqual(len(rules[h]), 2 * len(ips))
             m.silence_pair("vm2", "vm4", False)
             self.assertEqual(rules, {"vm2": [], "vm4": []})
+
+
+class HostCareHelpers(unittest.TestCase):
+    """plan 05 Task 7: the host-care scenarios' pure helpers."""
+
+    def whole(self):
+        return {"ha": True, "enable": {"done": [{"step": "install"}, {"step": "status"}]},
+                "hub": {"checklist": [{"id": "a", "ok": True}],
+                        "quorum": {"etcd": {"voters": 3, "healthy": 3}, "vault": {"voters": 3, "healthy": 3}},
+                        "nodes": [{"name": f"n{i}", "ready": True} for i in range(4)]}}
+
+    def test_ha_status_whole(self):
+        self.assertEqual(m.ha_status_whole(self.whole()), [])
+        d = self.whole()
+        d["ha"] = False
+        self.assertEqual(m.ha_status_whole(d), ["HA isn't on"])
+        d = self.whole()
+        d["enable"]["done"] = [{"step": "install"}]
+        self.assertEqual(m.ha_status_whole(d), ["ha enable isn't done"])
+        d = self.whole()
+        d["hub"]["checklist"].append({"id": "b", "ok": False})
+        d["hub"]["checklist"].append({"id": "c"})
+        self.assertEqual(m.ha_status_whole(d), ["checklist b not ok", "checklist c not ok"])
+        d = self.whole()
+        d["hub"]["quorum"]["etcd"] = {"voters": 3, "healthy": 2}
+        d["hub"]["quorum"]["vault"] = {"voters": 2, "healthy": 2}
+        why = m.ha_status_whole(d)
+        self.assertEqual(len(why), 2)
+        self.assertTrue(why[0].startswith("quorum etcd") and why[1].startswith("quorum vault"), why)
+        d = self.whole()
+        d["hub"]["quorum"]["x"] = None
+        self.assertEqual(len(m.ha_status_whole(d)), 1)
+        d = self.whole()
+        d["hub"]["nodes"][2]["ready"] = "true"
+        self.assertEqual(m.ha_status_whole(d), ["node n2 not ready"])
+        d = self.whole()
+        d["hub"]["nodes"].pop()
+        self.assertEqual(m.ha_status_whole(d), ["3 nodes, want 4"])
+        self.assertEqual(m.ha_status_whole(d, nodes=3), [])
+        self.assertEqual(len(m.ha_status_whole({})), 3)
+
+    WIN = {"windows": [{"node": "a", "on_at": "2026-12-30T10:00:00Z", "off_at": "2026-12-30T10:20:00Z", "why": "window"},
+                       {"node": "b", "on_at": "2026-12-30T10:21:00Z", "off_at": None, "why": "window"},
+                       {"node": "a", "on_at": "2026-12-29T10:00:00Z", "off_at": "2026-12-29T10:20:00Z", "why": "window"},
+                       {"node": "c", "on_at": "2026-12-30T10:22:00Z"}]}
+
+    def test_open_windows(self):
+        self.assertEqual(m.open_windows(self.WIN), ["b", "c"])
+        self.assertEqual(m.open_windows({}), [])
+        self.assertEqual(m.open_windows({"windows": None}), [])
+
+    def test_window_entries(self):
+        since = m.e2e_ha.hc_time("2026-12-30T00:00:00Z")
+        self.assertEqual([w["on_at"] for w in m.window_entries(self.WIN, "a", since)], ["2026-12-30T10:00:00Z"])
+        self.assertEqual(len(m.window_entries(self.WIN, "a", 0)), 2)
+        self.assertEqual(m.window_entries(self.WIN, "z", 0), [])
+        with self.assertRaises(AssertionError):  # a malformed time fails, never counts as old
+            m.window_entries({"windows": [{"node": "a", "on_at": "yesterday"}]}, "a", 0)
+
+    def test_refused_by(self):
+        text = "node vm2-x is in maintenance: one node at a time"
+        self.assertEqual(m.ANOTHER_WINDOW.format("vm2-x"), text)
+        self.assertTrue(m.refused_by({"maintenance": {"state": "refused", "why": text}}, "vm2-x"))
+        self.assertTrue(m.refused_by({"reboot": {"postponed": {"reason": "maintenance_refused", "text": f"nodeadm: {text}"}}}, "vm2-x"))
+        self.assertFalse(m.refused_by({"maintenance": {"state": "refused", "why": text}}, "vm3-x"))
+        self.assertFalse(m.refused_by({"maintenance": {"state": "wanted", "why": text}}, "vm2-x"))
+        self.assertFalse(m.refused_by({"reboot": {"postponed": {"reason": "nodeadm_busy", "text": text}}}, "vm2-x"))
+        self.assertFalse(m.refused_by({"maintenance": {"state": "refused", "why": "drain failed"}}, "vm2-x"))
+        self.assertFalse(m.refused_by(None, "vm2-x"))
+        self.assertFalse(m.refused_by({"maintenance": None, "reboot": {"postponed": None}}, "vm2-x"))
+
+    def test_hc_off_clean(self):
+        clean = {"state": "off", "paths": {"binary": False, "dir": False}, "markers": {"disabling": False}}
+        self.assertEqual(m.hc_off_clean(clean), [])
+        self.assertEqual(m.hc_off_clean({**clean, "state": "on"}), ["state on"])
+        self.assertEqual(m.hc_off_clean({**clean, "paths": {"binary": True, "dir": False}}), ["binary"])
+        self.assertEqual(m.hc_off_clean({**clean, "paths": {"dir": None}}), ["dir"])  # unknown is not absent
+        self.assertEqual(m.hc_off_clean({**clean, "markers": {"off_pending": True}}), ["off_pending"])
+        self.assertEqual(m.hc_off_clean({}), ["state None"])
 
 
 if __name__ == "__main__":
