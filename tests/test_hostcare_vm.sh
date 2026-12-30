@@ -53,6 +53,8 @@ first="$(printf '%s' "$cmd" | head -1)"
 printf '%s: %s\n' "$h" "$first" >> "$L"
 case "$cmd" in
   *"> /var/lib/e2e-hostcare-dirty"*) echo "MARK $h $(grep -o '[0-9A-Za-z-]* host-care e2e[^"]*' <<<"$cmd" | head -1)" >> "$L"; exit 0 ;;
+  # freeze's scratch reset: a stdin body for the operator's sh.
+  "sh -s") body="$(cat)"; echo "SCRATCH $h $(printf '%s' "$body" | tr '\n' ';')" >> "$L"; exit 0 ;;
   # The unmark: the rm a stdin body for root's sh (never in the ssh string).
   "sudo sh -s") body="$(cat)"; [ "$body" = "rm -f /var/lib/e2e-hostcare-dirty" ] && echo "UNMARK $h" >> "$L"; exit 0 ;;
   ". /etc/os-release"*) printf noble; exit 0 ;;
@@ -167,6 +169,8 @@ expect_rc "freeze: exit 0" "$rc" 0
 for v in vm1 vm2; do
   expect_rc "freeze: $v's first command is the marker" "$(grep "^$v: " <<<"$log" | head -1 | grep -c 'e2e-hostcare-dirty')" 1
   expect_in "freeze: $v's marker names the run" "$log" "MARK $v 4242-2 host-care e2e in progress"
+  expect_in "freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
+  expect_not_in "freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
 done
 expect_in "freeze: vm1 downloads the kernels" "$log" "DEBS vm1"
 expect_not_in "freeze: vm2 downloads none" "$log" "DEBS vm2"
@@ -522,6 +526,8 @@ expect_rc "ha freeze: exit 0" "$rc" 0
 for v in vm1 vm2 vm3 vm4; do
   expect_rc "ha freeze: $v's first command is the marker" "$(grep "^$v: " <<<"$log" | head -1 | grep -c 'e2e-hostcare-dirty')" 1
   expect_in "ha freeze: $v pinned" "$log" "PINBODY $v $A_PLAIN"
+  expect_in "ha freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
+  expect_not_in "ha freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
   expect_in "ha freeze: $v's frozen snapshot" "$log" "PRIOR snapshot $v frozen"
 done
 expect_not_in "ha freeze: no kernel .debs" "$log" "DEBS"

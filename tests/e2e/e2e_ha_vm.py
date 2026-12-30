@@ -425,6 +425,20 @@ def part_skip(name: str) -> bool:
     return False
 
 
+SETUP_CHECK = "admin signs in (a setup link, a virtual passkey) through a main ingress node"
+
+
+def hostcare_blocked(name: str) -> str | None:
+    """Why an ha_vm_hostcare_* check can't run (R41 N1): this run's setup
+    check (the sign-in and its settle) didn't pass, so the host-care
+    scenarios fail named and nothing is frozen; None when it may run."""
+    if not name.split(":", 1)[0].startswith(HC_PREFIX):
+        return None
+    if state.get("setup_ok") is True:
+        return None
+    return "not run: this run's setup (admin's sign-in and the settle after it) didn't pass: nothing frozen, nothing changed"
+
+
 def hostcare_wanted() -> bool:
     """Whether E2E_SCENARIOS selects any ha_vm_hostcare_* scenario."""
     from pathlib import Path
@@ -436,6 +450,12 @@ def check(name: str, fn) -> None:
     if scenarios.skip(name) or scenarios.stopped(name):
         return
     if part_skip(name):  # R39: the other ci.yml step's scenario
+        return
+    blocked = hostcare_blocked(name)
+    if blocked:
+        results.append((name, False, blocked))
+        print(f"FAIL: {name}: {blocked}", flush=True)
+        scenarios.failed(name)
         return
     t0 = time.time()
     ok = False
@@ -3280,11 +3300,18 @@ def refused_by(status: dict | None, other: str) -> bool:
 def non_daemonset_pods(items: list[dict], node: str) -> list[str]:
     """ns/name of the pods on node a drain must have moved: everything but
     DaemonSet and mirror pods (and finished ones), as nodeadm's drainPods
-    picks them; a terminating pod still counts (nodeadm waits for it gone;
-    its own pod, kept through the drain, moves right after: leaveNode)."""
+    picks them; a terminating pod still counts (nodeadm waits for it gone).
+    nodeadm's own pod is left out like drainPods' keepSelf (nodes.go
+    isSelf): leaveNode evicts it only after SelfMove and, refused, lets it
+    go down with the reboot. From outside it is the pod of the nodeadm
+    Deployment (one replica, so the drainer itself): namespace
+    portcullis-nodeadm, label portcullis.io/component=nodeadm."""
     out = []
     for p in items:
         if (p.get("spec") or {}).get("nodeName") != node:
+            continue
+        md = p.get("metadata") or {}
+        if md.get("namespace") == e2e_ha.NODEADM_NS and (md.get("labels") or {}).get("portcullis.io/component") == "nodeadm":
             continue
         if (p.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
             continue
@@ -3819,7 +3846,8 @@ def main() -> int:
             addr = next(a for _, site, a in ingress_public() if site == "main")
             state["session"] = Session(pw, addr)
             assert state["session"].portal_ok(), "admin's session doesn't open the portal"
-        check("admin signs in (a setup link, a virtual passkey) through a main ingress node", signed_in)
+        check(SETUP_CHECK, signed_in)
+        state["setup_ok"] = any(n == SETUP_CHECK and ok for n, ok, _ in results)  # R41 N1: host care needs it
 
         check("ha_vm_pebble_issue_sni: the front door issues from Pebble; every ingress node serves it by SNI", ha_vm_pebble_issue_sni)
         check("ha_vm_db_upgrade: core PostgreSQL 18 → 19 on CNPG under the sign-in loop; outage bounded to the window, nothing lost", ha_vm_db_upgrade)

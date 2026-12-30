@@ -959,6 +959,49 @@ class HostCareHelpers(unittest.TestCase):
         term = pod("leaving", owner="ReplicaSet")
         term["metadata"]["deletionTimestamp"] = "2026-12-30T10:00:00Z"
         self.assertEqual(m.non_daemonset_pods([term], "vm2"), ["portcullis/leaving"])  # terminating still counts
+        # nodeadm's own pod (drainPods' keepSelf): left out by its namespace
+        # and label; the label elsewhere, or another pod there, still counts.
+        na = pod("nodeadm-abc", owner="ReplicaSet", ns="portcullis-nodeadm")
+        na["metadata"]["labels"] = {"portcullis.io/component": "nodeadm"}
+        self.assertEqual(m.non_daemonset_pods([na], "vm2"), [])
+        other_ns = pod("nodeadm-x", owner="ReplicaSet", ns="portcullis")
+        other_ns["metadata"]["labels"] = {"portcullis.io/component": "nodeadm"}
+        unlabelled = pod("helper", owner="ReplicaSet", ns="portcullis-nodeadm")
+        self.assertEqual(m.non_daemonset_pods([na, other_ns, unlabelled], "vm2"), ["portcullis-nodeadm/helper", "portcullis/nodeadm-x"])
+
+    def test_hostcare_blocked_without_setup(self):
+        # R41 N1: the host-care part's setup (sign-in + settle) failed: each
+        # ha_vm_hostcare_* check fails named and its scenario never runs
+        # (nothing frozen); the drills are untouched by this gate.
+        saved = m.state.get("setup_ok", "absent")
+        n0 = len(m.results)
+        ran = []
+        try:
+            for ok in (False, None):
+                m.state["setup_ok"] = ok
+                self.assertIn("nothing frozen", m.hostcare_blocked("ha_vm_hostcare_enable: x"))
+                self.assertIsNone(m.hostcare_blocked("ha_vm_partition: x"))
+                self.assertIsNone(m.hostcare_blocked(m.SETUP_CHECK))
+            m.state.pop("setup_ok")
+            self.assertIsNotNone(m.hostcare_blocked("ha_vm_hostcare_disable: x"))
+            m.state["setup_ok"] = True
+            self.assertIsNone(m.hostcare_blocked("ha_vm_hostcare_enable: x"))
+            m.state["setup_ok"] = False
+            with mock.patch.dict(os.environ, {m.PART_ENV: "hostcare"}), mock.patch("builtins.print"):
+                os.environ.pop(m.scenarios.ENV, None)
+                m.scenarios._WANT = None
+                m.check("ha_vm_hostcare_enable: the freeze", lambda: ran.append(1))
+            self.assertEqual(ran, [])
+            self.assertEqual(len(m.results), n0 + 1)
+            name, ok, why = m.results[-1]
+            self.assertEqual((name, ok), ("ha_vm_hostcare_enable: the freeze", False))
+            self.assertIn("didn't pass", why)
+        finally:
+            del m.results[n0:]
+            if saved == "absent":
+                m.state.pop("setup_ok", None)
+            else:
+                m.state["setup_ok"] = saved
 
     def test_part_skip(self):
         cases = {"": (False, False, False), "drills": (False, False, True), "hostcare": (False, True, False)}

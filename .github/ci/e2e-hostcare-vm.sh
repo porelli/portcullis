@@ -324,7 +324,10 @@ freeze_one() {
       || fail "$h: the dirty marker couldn't be written: nothing was changed"
     echo "$h: marked $MARKER ($RUN) before any change"
   fi
-  on "$h" 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence; mkdir -p ~/e2e-hostcare' </dev/null
+  # The harness's own scratch on the host, as the operator: a stdin body
+  # (never an rm in the ssh string, like unmark).
+  # shellcheck disable=SC2088  # ~ is expanded by the host's sh
+  printf '%s\n' 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence' 'mkdir -p ~/e2e-hostcare' | on "$h" "sh -s"
   # Only when hc_old_kernels runs (no other scenario needs its state):
   # without the .debs it fails closed (its dpkg -i finds none). The vm
   # target's only (e2e_hostcare.py); ha has no such scenario.
