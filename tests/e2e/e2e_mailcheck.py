@@ -54,9 +54,14 @@ SWITCH_REASON = re.compile(r"the mail server changed on (\d{4}-\d{2}-\d{2}): cre
 
 
 def switch_voided_problem(rows: list, days: set, must: tuple = ()) -> str | None:
-    """None when there are rows, each one is voided by a provider change
-    on one of days (UTC YYYY-MM-DD), and every label in must is among
-    them; else what is wrong."""
+    """None when there are rows, each one is voided by a provider change,
+    every label in must is among them and voided on one of days (UTC
+    YYYY-MM-DD: this switch's), and every other row on one of days or on
+    a day from its own creation (created_at) up to the last of days: an
+    earlier switch voided it, and a void never changes its date again
+    (e2e-mail job 161355728112: rows made at 23:57 and voided before
+    midnight by the run's earlier switch, this one at 00:00:42); else
+    what is wrong."""
     if not rows:
         return "no rows"
     for r in rows:
@@ -66,8 +71,12 @@ def switch_voided_problem(rows: list, days: set, must: tuple = ()) -> str | None
         m = SWITCH_REASON.fullmatch(r.get("voided_reason") or "")
         if not m:
             return f"{label!r}: reason {r.get('voided_reason')!r} (want the mail server changed)"
-        if m.group(1) not in days:
-            return f"{label!r}: voided on {m.group(1)} (want one of {sorted(days)})"
+        day = m.group(1)
+        if day in days:
+            continue
+        made = (r.get("created_at") or "")[:10]
+        if label in must or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", made) or not made <= day <= max(days):
+            return f"{label!r}: voided on {day} (want one of {sorted(days)}, or for an older row a day from its creation {made or '?'})"
     labels = {r.get("label") for r in rows}
     missing = [x for x in must if x not in labels]
     if missing:
