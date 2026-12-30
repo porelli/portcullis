@@ -490,6 +490,19 @@ func (s *Server) hostCareMaintOn(ctx context.Context, n nodeIdentity) (*hcGrant,
 	if err != nil || repeat != nil {
 		return repeat, false, err
 	}
+	// Check 8 in §20.2's order (R45 M1): db_upgrade and being_removed
+	// before host care's server rule (quorum_lost); maintenanceOnFor and
+	// hostCareSoloOn check both again under their own load / mutate.
+	if err := s.refuseDBHeld(ctx, "maintenance window"); err != nil {
+		return nil, false, hcFitPassed(err, id)
+	}
+	st, err := s.load(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if rec := st.Nodes[id]; (rec != nil && rec.Removed) || st.Ops[id] != nil {
+		return nil, false, hcFitPassed(errKind(http.StatusConflict, "being_removed", "%s is being removed: no maintenance", id), id)
+	}
 	if err := s.hcServersReady(ctx, cl, id); err != nil {
 		return nil, false, hcFitPassed(err, id)
 	}
@@ -525,8 +538,10 @@ func (s *Server) hostCareMaintOn(ctx context.Context, n nodeIdentity) (*hcGrant,
 // hcConfirmedBy names a host-care grant's confirmation in its audit line.
 const hcConfirmedBy = "hostcare opt-in"
 
-// hcTextServerDown: R8's condition 2, host care's stricter server rule.
-const hcTextServerDown = "server %s is not Ready: host care takes a server out only while every other server is Ready"
+// hcTextServerDown: R8's condition 2, host care's stricter server rule. A
+// server counts as down when it isn't Ready or isn't an etcd member (its
+// record removed or an etcd removal pending), so the text names neither.
+const hcTextServerDown = "server %s isn't a working etcd member (Ready, not being removed): host care takes a server out only while every other server is one"
 
 // hcServersReady is R8's condition 2: a server is taken out by host care
 // only while EVERY other server is Ready and an etcd member (a server

@@ -167,7 +167,8 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) error
 
 // maintenanceOnFor turns id's maintenance on for opener: the admin route
 // (openerAdmin, its confirm) and host care's node route (openerHostCare,
-// never a confirm), which adds its own refusals before it. A window it
+// with hostCareConfirmBelow3: ruling R8, the admin's host-care opt-in is
+// the below-3-servers confirmation), which adds its own refusals before it. A window it
 // creates records its opener; an admin "on" over a window host care opened
 // takes it over (§20.2 "Who opened a window": the opener becomes admin and
 // its log entry gets its off_at, so host care's off no longer ends it).

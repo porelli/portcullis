@@ -129,7 +129,7 @@ func TestHostCareServerNeedsEveryOtherServerReady(t *testing.T) {
 		setReady(t, h, "n3", false)
 		n["n1"].report(t, h, "UTC")
 		text := wantRefusal(t, n["n1"].on(h), "quorum_lost")
-		if text != "server n3 is not Ready: host care takes a server out only while every other server is Ready" {
+		if text != "server n3 isn't a working etcd member (Ready, not being removed): host care takes a server out only while every other server is one" {
 			t.Fatalf("%d servers: text %q", size, text)
 		}
 		wantNothingGranted(t, h, "n1")
@@ -142,6 +142,27 @@ func TestHostCareServerNeedsEveryOtherServerReady(t *testing.T) {
 	if w := h.internal(clientHub, "POST", "/v1/nodes/n1/maintenance", map[string]any{"on": true, "confirm": false}); w.Code != 200 {
 		t.Fatalf("admin route: %d %s", w.Code, w.Body)
 	}
+}
+
+// R45 M1: check 8's order (§20.2) — db_upgrade and being_removed come
+// before host care's server rule, so a held DB upgrade or a removal with
+// a server down answers db_upgrade / being_removed, not quorum_lost.
+func TestHostCareCheck8OrderBeforeServerRule(t *testing.T) {
+	h, n := hcNodeCluster(t, hcServers(3)...)
+	setReady(t, h, "n3", false)
+	n["n1"].report(t, h, "UTC")
+	h.putState(t, func(st *nodeadmState) {
+		st.DBHold = &dbHold{Since: h.s.now().Add(-time.Minute), Until: h.s.now().Add(time.Hour)}
+		st.Ops["n1"] = &revokeOp{Node: "n1", Role: "server"}
+	})
+	wantRefusal(t, n["n1"].on(h), "db_upgrade")
+	wantNothingGranted(t, h, "n1")
+	h.putState(t, func(st *nodeadmState) { st.DBHold = nil })
+	wantRefusal(t, n["n1"].on(h), "being_removed")
+	wantNothingGranted(t, h, "n1")
+	h.putState(t, func(st *nodeadmState) { delete(st.Ops, "n1") })
+	wantRefusal(t, n["n1"].on(h), "quorum_lost")
+	wantNothingGranted(t, h, "n1")
 }
 
 // Condition 3: an off order that arrives after checks 1–7 (here during the

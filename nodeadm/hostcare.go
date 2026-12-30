@@ -1392,6 +1392,14 @@ func (s *Server) handleHostCareOff(w http.ResponseWriter, r *http.Request) error
 	if !hcValidActor(actor) {
 		return hcAPIError(hcFault("bad_actor"), "")
 	}
+	// Which names had a record before the cluster is listed (R45 M6): one
+	// whose record is gone by the mutation (a removal finished meanwhile)
+	// or marked removed gets no order. A name that never had one (the
+	// first node) still does. No cluster read under hcMu.
+	before, err := s.load(r.Context())
+	if err != nil {
+		return err
+	}
 	var nodes []string
 	if target == "*" {
 		cl, err := s.clusterNodes(r.Context())
@@ -1420,23 +1428,37 @@ func (s *Server) handleHostCareOff(w http.ResponseWriter, r *http.Request) error
 	now := s.now()
 	s.hcMu.Lock()
 	defer s.hcMu.Unlock()
+	var done, gone []string
 	if err := s.mutate(r.Context(), func(st *nodeadmState) error {
+		done, gone = nil, nil // fn runs again on a conflict
 		hc := st.hostCare()
 		pruneOffs(hc, now)
 		for i, n := range nodes {
+			rec := st.Nodes[n]
+			if (rec == nil && before.Nodes[n] != nil) || (rec != nil && rec.Removed) {
+				gone = append(gone, n)
+				continue
+			}
 			hc.Offs[n] = offOrder{ID: ids[i], Actor: actor, At: now}
 			hc.LastOff[n] = offRecord{Actor: actor, At: now}
 			delete(hc.PinnedTZ, n)
+			done = append(done, n)
+		}
+		if target != "*" && len(done) == 0 {
+			return errUnknownNode(target)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	for _, n := range nodes {
+	for _, n := range done {
 		delete(s.hcStatus, n)
 		delete(s.hcRequests, n)
 	}
-	s.log.Info("host care turned off", "nodes", strings.Join(nodes, ","))
+	if len(gone) > 0 {
+		s.log.Info("host care: no off order for removed nodes", "nodes", strings.Join(gone, ","))
+	}
+	s.log.Info("host care turned off", "nodes", strings.Join(done, ","))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

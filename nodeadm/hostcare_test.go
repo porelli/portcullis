@@ -14,6 +14,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // Host care on Kubernetes (contract §20.2 "NEW (host care)", §21): nodeadm's
@@ -782,6 +785,45 @@ func TestHostCareOffUnknownNode404(t *testing.T) {
 	}
 	if st := h.state(t); st.HostCare != nil && len(st.HostCare.Offs)+len(st.HostCare.LastOff) != 0 {
 		t.Fatal("an unknown node's off changed the state")
+	}
+}
+
+// R45 M6: a name whose record goes (a removal finishing) between the
+// cluster list and the mutation, or is marked removed, gets no off order
+// and no last off; the others do. A single named node gone so is 404.
+func TestHostCareOffSkipsRemovedNodes(t *testing.T) {
+	h := newHarness(t)
+	for _, n := range []string{"n1", "n2", "n3"} {
+		report(t, h, n, "UTC")
+	}
+	h.putState(t, func(st *nodeadmState) {
+		st.Nodes["n2"] = &nodeRecord{Role: "server"}
+		st.Nodes["n3"] = &nodeRecord{Role: "server", Removed: true}
+	})
+	var once sync.Once
+	h.kube.PrependReactor("list", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		once.Do(func() { h.putState(t, func(st *nodeadmState) { delete(st.Nodes, "n2") }) })
+		return false, nil, nil
+	})
+	if w := hcOff(h, "*", "cli:pc"); w.Code != 204 {
+		t.Fatalf("off *: %d %s", w.Code, w.Body)
+	}
+	hc := h.state(t).HostCare
+	for _, n := range []string{"n2", "n3"} {
+		if _, ok := hc.Offs[n]; ok {
+			t.Fatalf("%s: an off order for a removed node", n)
+		}
+		if _, ok := hc.LastOff[n]; ok {
+			t.Fatalf("%s: a last off for a removed node", n)
+		}
+	}
+	if hc.Offs["n1"].Actor != "cli:pc" || hc.LastOff["n1"].Actor != "cli:pc" {
+		t.Fatalf("n1: order %+v, last off %+v", hc.Offs["n1"], hc.LastOff["n1"])
+	}
+	// A single named node marked removed: 404, nothing written.
+	wantErr(t, hcOff(h, "n3", "alice"), 404, "unknown_node")
+	if _, ok := h.state(t).HostCare.Offs["n3"]; ok {
+		t.Fatal("n3: an off order after the 404")
 	}
 }
 
