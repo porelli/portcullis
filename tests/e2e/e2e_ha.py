@@ -1579,7 +1579,8 @@ class Session:
         self.auth = e2e_login.Authenticator(self.page)
         link = e2e_login.mint_setup_link(user, "portal")
         e2e_login.setup_link_signin(self.page, link, who=user, mint=lambda: e2e_login.mint_setup_link(user, "portal"),
-                                    until=f"https://{DOMAIN}/", label=f"ha-{user}", expect_stepups=1)
+                                    until=f"https://{DOMAIN}/", label=f"ha-{user}", expect_stepups=1,
+                                    import_first=False)  # no compose Keycloak publish on k3d
 
     def portal_ok(self) -> bool:
         """The portal opens in a page of the session (a navigation: the

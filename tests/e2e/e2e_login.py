@@ -162,14 +162,42 @@ def _note_retry(text: str) -> None:
             f.write(f"- ⚠️ {text}\n")
 
 
+def keycloak_imported(user: str, timeout: float = 60) -> None:
+    """Have Keycloak import `user` from LLDAP before the setup link is
+    redeemed (flaky-tests #20/#21, #27). A person's first Keycloak lookup
+    imports it; a second lookup at the same moment (the Hub's doctor lists
+    every user, its UI's nav counts on each Hub page load) can commit the
+    import between the other's database read and its LDAP read, and
+    Keycloak's LDAP search then drops the person as "already local":
+    enroll's exact search on the redeem finds nobody and answers "The
+    sign-in service is not reachable right now" (PAGE_KEYCLOAK; the link is
+    not consumed). Imported first, every later search finds the person in
+    Keycloak's own database. The admin API on the 127.0.0.1:8080 publish
+    (docker-compose.yml), password from the env."""
+    q = urllib.parse.urlencode({"exact": "true", "username": user})
+    deadline = time.time() + timeout
+    while True:
+        found = kc_admin("GET", f"/admin/realms/portcullis/users?{q}") or []
+        if len(found) == 1:
+            return
+        if time.time() > deadline:
+            raise AssertionError(f"Keycloak never listed {user} ({len(found)} found)")
+        time.sleep(1)
+
+
 def setup_link_signin(page: Page, link: str, *, who: str, mint, until: str, label: str, expect_stepups: int,
-                      stepups: list | None = None) -> None:
+                      stepups: list | None = None, import_first: bool = True) -> None:
     """Open a setup link and run passkey_flow. A setup link is single-use,
     so when the attempt ends on a Chromium error page (net::
     ERR_NETWORK_CHANGED: a container start or network attach on the runner
     aborted the navigation) mint() gives a NEW link for the same person and
     the sign-in runs once more, noted in the job summary. Any other failure
-    (a password field, a Keycloak error, a wrong page) fails at once."""
+    (a password field, a Keycloak error, a wrong page) fails at once.
+    import_first (default): keycloak_imported(who) first; False only where
+    the caller has no compose Keycloak publish (the HA harnesses) or
+    imported the person itself."""
+    if import_first:
+        keycloak_imported(who)
     for attempt in (1, 2):
         try:
             page.goto(link, wait_until="domcontentloaded")
@@ -229,6 +257,10 @@ def passkey_flow(page: Page, *, until: str, label: str, expect_stepups: int, ste
         pw = page.locator("input[type=password]")
         if pw.count() and pw.first.is_visible():
             raise AssertionError(f"password prompt at {page.url}")
+        if page.locator("#invite-retry").is_visible():
+            # enroll's warn page (PAGE_KEYCLOAK and its kind): matched by
+            # nothing below, it used to spin here until the 90 s deadline.
+            raise AssertionError(f"setup-link error page: {page.locator('.pc-card').first.inner_text()[:300]!r}")
         if page.locator("#invite-continue").is_visible():
             page.click("#invite-continue")
             continue
