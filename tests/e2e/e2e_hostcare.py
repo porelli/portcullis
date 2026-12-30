@@ -11,7 +11,12 @@ phases, on one of two targets (E2E_HOSTCARE_TARGET):
          swapped in after every ./portcullis host enable (ruling R24); its
          clock offset file is read by portcullis-host.service only (a
          drop-in): portcullis-host-boot.service runs without it, so the
-         post-boot health wait is real. Reboots are real.
+         post-boot health wait is real. Every scenario keeps the offset at
+         0 (#257): hostcare's clock moved on reads the Hub's
+         running-ops.json, written at the real time, as stale
+         (ops_file_stale, no reboot), so the reboot scenarios move
+         state.json's times back instead (backdate_state, under the run
+         lock). Reboots are real.
   local  ci.yml job e2e-hostcare-local: this GitHub-hosted runner, the
          release binary, no clock hook, never a reboot: only the scenarios
          below marked "both".
@@ -42,8 +47,9 @@ Scenarios (check names; E2E_SCENARIOS picks a subset, tests/e2e/scenarios.py):
   hc_old_kernels           (vm) three older kernels (.debs from freeze) →
                            after a run only the keep set is installed
   hc_reboot_window         (vm) mode C, grace 1, a window from now + 2 min;
-                           /var/run/reboot-required; the clock at grace + 24 h
-                           → a backup, the reboot, healthy, no hold
+                           /var/run/reboot-required; the announcement and the
+                           grace start moved 2 days back in state.json → in
+                           the window a backup, the reboot, healthy, no hold
   hc_cli_reboot_unlimited  (vm, U1) ./portcullis host reboot --at now reboots
                            (a backup first, healthy) despite the 24 h limit;
                            then a Hub-written reboot_now → rate_limited,
@@ -56,10 +62,12 @@ Scenarios (check names; E2E_SCENARIOS picks a subset, tests/e2e/scenarios.py):
                            is down, status exit 1, unhealthy, the hold; a
                            request then waits on the hold; clear-hold clears it
   hc_hub_reboot_request    (vm, plan 03) the Hub's reboot request (a fresh
-                           sign-in proof): a daily window opened 5 min ago;
-                           first rate_limited (U1), accepted, no reboot; with
-                           hostcare's clock 24 h on, it reboots in the next
-                           day's window, the request done, never expired
+                           sign-in proof); then a daily window from 2-3 min
+                           on: scheduled at its start; in it first
+                           rate_limited (U1), accepted, no reboot; with the
+                           last reboot moved 25 h back in state.json, it
+                           reboots in that window, the request done, never
+                           expired
 
 Environment: E2E_HOSTCARE_TARGET (vm|local), E2E_HA_VM_DIR (vm: the
 inventory, the SSH config), E2E_DOMAIN, E2E_ARTIFACTS, E2E_FIXTURE (the
@@ -301,6 +309,50 @@ def clock_off() -> None:
     if exists(DROPIN_DIR):
         on(f"sudo rm -f {DROPIN} && sudo rmdir {DROPIN_DIR} && sudo systemctl daemon-reload")
     on(f"sudo rm -f {OFFSET}")
+
+
+STATE = "/var/lib/portcullis-hostcare/state.json"
+RUN_LOCK = "/run/portcullis-hostcare.lock"
+# Run on the VM as root under hostcare's run lock: the named state.json
+# times (a time, or a map of times) moved back by argv[1] seconds, written
+# 0600 next to it and renamed over it. Nothing of the state is printed.
+STATE_BACKDATE = r'''
+import datetime, json, os, sys
+path, back = sys.argv[1], datetime.timedelta(seconds=int(sys.argv[2]))
+fmt = "%Y-%m-%dT%H:%M:%SZ"
+def move(v):
+    return (datetime.datetime.strptime(v, fmt) - back).strftime(fmt)
+with open(path, "rb") as f:
+    st = json.load(f)
+for k in sys.argv[3:]:
+    v = st.get(k)
+    if isinstance(v, str):
+        st[k] = move(v)
+    elif isinstance(v, dict) and v:
+        st[k] = {r: move(t) for r, t in v.items()}
+    else:
+        sys.exit(f"state.json {k}: no time to move back ({type(v).__name__})")
+tmp = path + ".e2e-backdate"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(st, f, separators=(",", ":"))
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, path)
+'''
+
+
+def backdate_state(secs: int, *fields: str) -> None:
+    """state.json's `fields` moved `secs` back, under hostcare's run lock (a
+    run in flight is waited for, so it can't save over the change). This
+    replaces a clock offset (#257): with hostcare's clock moved on, the
+    Hub's running-ops.json, written at the real time, reads as stale and
+    every reboot is postponed ops_file_stale. A malformed result is a
+    rebuilt state with a hold: the scenario fails on it, visibly."""
+    assert TARGET == "vm", "the reboot scenarios are the VM's"
+    assert fields, "no state.json field named"
+    on(f"sudo test -f {RUN_LOCK} && sudo flock -w 900 {RUN_LOCK} python3 -I - {STATE} {int(secs)} "
+       + " ".join(shlex.quote(f) for f in fields), inp=STATE_BACKDATE, timeout=960)
 
 
 def run_once() -> None:
@@ -737,26 +789,26 @@ def hc_old_kernels() -> None:
 
 def hc_reboot_window() -> None:
     # The window: daily, from the VM's local time + 2 min (the next whole
-    # minute + 2), 60 min; hostcare's clock moves by whole days, so the
-    # window opens at the same wall-clock time for it.
+    # minute + 2), 60 min. hostcare's clock stays the host's (#257: moved
+    # on, it reads the Hub's running-ops.json as stale): the grace start
+    # and the announcement are moved 2 days back in state.json instead.
     begin = (host_now() // 60 + 3) * 60
     start = out(f"date -d @{begin} +%H:%M").strip()
     fresh_on(f"--mode C --grace 1 --window daily@{start}+60")
     clock(0)
     on("sudo touch /var/run/reboot-required")
-    run_once()  # the announcement, at hostcare's real now
+    run_once()  # the announcement
     st = status()
     assert reboot_of(st).get("required") is True, f"reboot not required: {reboot_of(st)}"
     n_backups = backups()
-    clock((1 + 1) * 86400)  # grace (1 day) + the 24 h announcement
-    assert host_now() < begin + 50 * 60, "the window was nearly over before the clock moved (enable took too long)"
+    backdate_state((1 + 1) * 86400, "announced_at", "reasons_seen")  # grace (1 day) + the 24 h announcement
+    assert host_now() < begin + 50 * 60, "the window was nearly over before the state moved (enable took too long)"
     wait(lambda: host_now() >= begin + 30, 600, "the window opened", every=10)
     b0 = boot_id()
     run_no_block()
     wait_reboot(b0)
     last = last_result()
     assert last["result"] == "healthy", f"reboot.last: {last}"
-    clock(0)
     st = status()
     assert reboot_of(st).get("hold") is None, f"a hold after a healthy reboot: {reboot_of(st).get('hold')}"
     assert backups() > n_backups, "no new backup before the window reboot"
@@ -921,12 +973,18 @@ def hc_hub_reboot_request() -> None:
     ensure_on()
     clock(0)
     hub_healthy()
-    # A daily window that opened 5 min ago (hostcare's clock = the host's).
-    start = out("date -d '-5 min' +%H:%M").strip()
     days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-    code, saved = hubapi("PUT", "/api/servers/primary/hostcare/settings",
-                         {"mode": "B", "window": {"days": days, "start": start, "minutes": 120}, "grace_days": 14, "updates": "security"})
-    assert code == 200, f"PUT settings: {code} {saved}"
+
+    def put_window(start: str) -> dict:
+        code, saved = hubapi("PUT", "/api/servers/primary/hostcare/settings",
+                             {"mode": "B", "window": {"days": days, "start": start, "minutes": 120}, "grace_days": 14,
+                              "updates": "security"})
+        assert code == 200, f"PUT settings: {code} {saved}"
+        return saved
+
+    # Any daily window not open now; the request's own is set once its
+    # `at` is known.
+    saved = put_window(out("date -d '+6 hours' +%H:%M").strip())
     run_once()
     assert status()["settings"]["seq"] == saved["seq"], "the Hub's settings didn't apply"
     from playwright.sync_api import sync_playwright
@@ -948,6 +1006,18 @@ def hc_hub_reboot_request() -> None:
     assert code == 202 and isinstance(acc, dict) and re.fullmatch(r"[0-9a-f]{16}", acc.get("request_id", "")), \
         f"POST reboot: {code} {acc if code != 202 else ''}"
     rid = acc["request_id"]
+    # The request's window is the first one starting after its `at`
+    # (§21.4): a daily one from 2-3 min on. hostcare's clock stays the
+    # host's (#257: moved on, it reads the Hub's running-ops.json as stale).
+    begin = (host_now() // 60 + 3) * 60
+    saved = put_window(out(f"date -d @{begin} +%H:%M").strip())
+    run_finished()
+    run_once()
+    st = status()
+    assert st["settings"]["seq"] == saved["seq"], "the Hub's second settings didn't apply"
+    sch = reboot_of(st).get("scheduled") or {}
+    assert sch.get("at") == iso(begin) and sch.get("kind") == "requested", f"reboot.scheduled {sch} (want {iso(begin)})"
+    wait(lambda: host_now() >= begin + 30, 600, "the window opened", every=10)
     # U1: the Hub's request inside the 24 h limit (the earlier reboots).
     run_finished()
     run_once()
@@ -955,21 +1025,18 @@ def hc_hub_reboot_request() -> None:
     req = reboot_of(st).get("request") or {}
     assert req.get("id") == rid and req.get("state") == "accepted", f"reboot.request {req}"
     no_reboot(b0)
-    # hostcare's clock a day on: inside the next day's window, past the limit.
-    try:
-        clock(86400)
-        run_no_block()
-        wait_reboot(b0)
+    # Past the limit: the last reboot moved 25 h back; the same window.
+    backdate_state(25 * 3600, "last_reboot_at")
+    run_no_block()
+    wait_reboot(b0)
 
-        def done():
-            r = reboot_of(status()).get("request") or {}
-            assert r.get("state") != "expired", f"the request expired: {r}"
-            return r if r.get("id") == rid and r.get("state") == "done" else None
-        wait(done, 1500, "the Hub's request done", every=20)
-        last = last_result()
-        assert last["result"] == "healthy", f"reboot.last after the Hub's request: {last}"
-    finally:
-        clock(0)
+    def done():
+        r = reboot_of(status()).get("request") or {}
+        assert r.get("state") != "expired", f"the request expired: {r}"
+        return r if r.get("id") == rid and r.get("state") == "done" else None
+    wait(done, 1500, "the Hub's request done", every=20)
+    last = last_result()
+    assert last["result"] == "healthy", f"reboot.last after the Hub's request: {last}"
     status_ok()
 
 
