@@ -758,6 +758,8 @@ case "$1" in
     echo "supported debian ubuntu 24.04" ;;
   enable)
     cat > "$HE_STDIN"
+    # A failure that left host changes and prior.json behind (run.rs).
+    [ "${HE_LEAVE_PRIOR:-0}" = 0 ] || { mkdir -p "$HE_SYS/var/lib/portcullis-hostcare"; : > "$HE_SYS/var/lib/portcullis-hostcare/prior.json"; }
     [ "${HE_ENABLE_RC:-0}" = 0 ] || { echo "${HE_ENABLE_ERR:-the run lock is busy}" >&2; exit "$HE_ENABLE_RC"; } ;;
   status) echo "Host care (stub status)" ;;
   *) exit 2 ;;
@@ -786,6 +788,7 @@ cat > "$HE/bin/sudo" <<'STUB'
 echo "sudo $*" >> "$HE_LOG"
 [ "$1" = -n ] || exit 1   # never an interactive sudo in the tests
 shift
+[ "$1" != test ] || [ "${HE_TEST_FAIL:-0}" = 0 ] || exit 1
 [ "${HE_SUDO:-ok}" = ok ] || { echo "sudo: a password is required" >&2; exit 1; }
 exec "$@"
 STUB
@@ -847,7 +850,7 @@ he() {
         done
         HOST_BIN="$HE_SYS/usr/local/lib/portcullis/hostcare" HOST_LIB_DIR="$HE_SYS/usr/local/lib/portcullis"
         HOST_ETC_DIR="$HE_SYS/etc/portcullis-hostcare" HOST_UNIT_DIR="$HE_SYS/etc/systemd/system"
-        HOST_SYSTEMD_RUN="$HE_SYS/run/systemd/system"
+        HOST_SYSTEMD_RUN="$HE_SYS/run/systemd/system" HOST_PRIOR="$HE_SYS/var/lib/portcullis-hostcare/prior.json"
         # A rootless Podman map (unused under docker): 0 → 1000, 1… → 100000….
         _RT_UID_OP=1000 _RT_UID_START=100000 _RT_UID_N=65536 _RT_GID_OP=1000 _RT_GID_START=100000 _RT_GID_N=65536
         '"$1" ) >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
@@ -864,7 +867,7 @@ he_steps() {
     /^sudo -n install -o 0 -g 0 -m 0755 / { print "binary"; next }
     /^sudo -n install .*config\.json/ { print "config"; next }
     /^sudo -n install .*portcullis-host\.service/ { print "units"; next }
-    /^sudo -n chown 0:0 / { print "chown"; next }
+    /^sudo -n chown -h 0:0 / { print "chown"; next }
     /^sudo -n systemctl daemon-reload/ { print "daemon-reload"; next }
     /^sudo -n .*hostcare enable --settings-stdin$/ { print "hostcare-enable"; next }
     /^sudo -n systemctl enable --now portcullis-host.timer portcullis-host-request.path$/ { print "enable-now"; next }
@@ -885,7 +888,7 @@ expect_eq "host_enable_as_operator_uses_sudo: every root step through sudo -n" \
 expect_eq "host_enable_makes_hostcare_data_and_recreates_hub: the tree's modes" \
   "$(file_mode "$HE/root/hostcare-data") $(file_mode "$HE/root/hostcare-data/hub") $(file_mode "$HE/root/hostcare-data/host")" "755 750 755"
 expect_eq "host_enable_makes_hostcare_data_and_recreates_hub: hub/ via ct_own 10001:10001, host/ chowned 0:0" \
-  "$(grep -c "^docker run .*src=$HE/root/hostcare-data/hub,.*chown 10001:10001 /t/0$" "$HE/log"):$(grep -c "^sudo -n chown 0:0 $HE/root/hostcare-data/host$" "$HE/log")" "1:1"
+  "$(grep -c "^docker run .*src=$HE/root/hostcare-data/hub,.*chown 10001:10001 /t/0$" "$HE/log"):$(grep -c "^sudo -n chown -h 0:0 $HE/root/hostcare-data/host$" "$HE/log")" "1:1"
 expect_eq "host_enable_makes_hostcare_data_and_recreates_hub: rt_up_service hub with the overlay in COMPOSE_FILE" \
   "$(grep '^docker compose hub ' "$HE/log")" "docker compose hub [$HE/root/docker-compose.yml:$HE/root/docker-compose.hostcare.yml]"
 expect_eq "host enable: the image built from the checkout's hostcare/ and the amd64 binary copied out" \
@@ -937,7 +940,7 @@ install -d -o 0 -g 0 -m 0755 'ROOT/hostcare-data/host'
 install -d -m 0755 'SYS/usr/local/lib/portcullis'
 install -o 0 -g 0 -m 0755 'ROOT/tmp/hostcare-install/hostcare' 'SYS/usr/local/lib/portcullis/hostcare'
 install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/portcullis-host.service' 'ROOT/tmp/hostcare-install/portcullis-host.timer' 'ROOT/tmp/hostcare-install/portcullis-host-request.path' 'ROOT/tmp/hostcare-install/portcullis-host-boot.service' 'SYS/etc/systemd/system/'
-chown 0:0 'ROOT/hostcare-data/host'
+chown -h 0:0 'ROOT/hostcare-data/host'
 systemctl daemon-reload
 'SYS/usr/local/lib/portcullis/hostcare' enable --settings-stdin < 'ROOT/tmp/hostcare-install/settings.json'
 systemctl enable --now portcullis-host.timer portcullis-host-request.path
@@ -1004,6 +1007,27 @@ he_reset; he_mk_on '{"v":1,"settings":{"seq":4}}'
 HE_ENABLE_RC=1 he 'cmd_host enable'
 expect_eq "host_enable_second_failure_keeps_state: exit 1, stays-on message, nothing removed, the tree kept" \
   "$RC:$(printf '%s' "$ERR" | grep -c "host care stays on with its previous settings: fix the cause and run ./portcullis host enable again"):$(grep -c '^sudo -n rm' "$HE/log" || true):$([ -x "$HE_INSTALLED" ] && echo bin):$(he_tree):$(grep -c '^docker compose' "$HE/log" || true)" "1:1:0:bin:tree:0"
+# R4b: a second enable whose new config hostcare refuses (exit 5) puts the
+# previous config.json back, root-owned 0644.
+he_reset; he_mk_on '{"v":1,"settings":{"seq":4}}'
+HE_ENABLE_RC=5 HE_ENABLE_ERR=bad_in_dir he 'cmd_host enable'
+expect_eq "host_enable_second_refused_config_restored: exit 1, the message, the old config back (0644, via sudo install -o 0 -g 0)" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "hostcare refused config.json: bad_in_dir. The previous config.json was put back. host care stays on"):$(cat "$HE_ETC/config.json"):$(file_mode "$HE_ETC/config.json"):$(grep -c "^sudo -n install -o 0 -g 0 -m 0644 $HE/root/tmp/hostcare\.[^/]*/config.prev $HE_ETC/config.json$" "$HE/log")" \
+  "1:1:old:644:1"
+he_reset; he_mk_on '{"v":1,"settings":{"seq":4}}'
+HE_ENABLE_RC=1 he 'cmd_host enable'
+expect_eq "host enable again: a non-5 failure leaves the new config (no restore)" "$RC:$(grep -c 'config.prev' "$HE/log" || true)" "1:0"
+# R4b: a failed first enable that left prior.json (host changes it couldn't
+# put back), or whose check can't be made, keeps everything for disable.
+for case_ in "HE_LEAVE_PRIOR=1|prior.json left" "HE_TEST_FAIL=1|the check failing"; do
+  he_reset
+  export "${case_%%|*}"
+  HE_ENABLE_RC=1 he 'cmd_host enable'
+  unset HE_LEAVE_PRIOR HE_TEST_FAIL
+  expect_eq "host_enable_first_failure_keeps_for_disable (${case_#*|}): exit 1, the disable message, binary / config / units / tree kept, nothing removed, no Hub recreate" \
+    "$RC:$(printf '%s' "$ERR" | grep -c "host care's enable didn't finish: run ./portcullis host disable to put the host back"):$([ -x "$HE_INSTALLED" ] && echo bin):$([ -f "$HE_ETC/config.json" ] && echo cfg):$(find "$HE_UNITS" -name 'portcullis-host*' | wc -l | tr -d ' '):$(he_tree):$(grep -cE '^sudo -n (rm|rmdir)|^docker compose' "$HE/log" || true)" \
+    "1:1:bin:cfg:4:tree:0"
+done
 for bad in '{"settings":{"seq":"4"}}' '{"settings":{"seq":4.5}}' '{"settings":{"seq":0}}' 'not json' '{"settings":null}'; do
   he_reset; he_mk_on "$bad"
   he 'cmd_host enable'

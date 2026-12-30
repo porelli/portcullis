@@ -22,6 +22,7 @@ HOST_LIB_DIR=/usr/local/lib/portcullis
 HOST_ETC_DIR=/etc/portcullis-hostcare
 HOST_UNIT_DIR=/etc/systemd/system
 HOST_SYSTEMD_RUN=/run/systemd/system
+HOST_PRIOR=/var/lib/portcullis-hostcare/prior.json
 HOST_IMAGE=portcullis-hostcare:local
 HOST_UNITS="portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service"
 HOST_STAYS_ON_MSG="host care stays on with its previous settings: fix the cause and run ./portcullis host enable again"
@@ -212,7 +213,7 @@ _host_checkout() {
     return 1
   }
   [[ "$root" =~ ^/[A-Za-z0-9._/@+-]*$ ]] && [ "$root" != / ] && _host_clean_abs "$root/hostcare-data/host" || {
-    echo "host care: the checkout path $root must be at most 230 bytes of letters, digits and . _ - @ + only" >&2
+    echo "host care: the checkout path $root must be at most 237 bytes of letters, digits and . _ - @ + only" >&2
     return 1
   }
   printf '%s\n' "$root"
@@ -515,7 +516,7 @@ _host_print_install() {
     "install -d -m 0755 $(_sq "$HOST_LIB_DIR")" \
     "install -o 0 -g 0 -m 0755 $(_sq "$stage/hostcare") $(_sq "$HOST_BIN")" \
     "install -o 0 -g 0 -m 0644$units $(_sq "$HOST_UNIT_DIR/")" \
-    "chown 0:0 $(_sq "$c/hostcare-data/host")" \
+    "chown -h 0:0 $(_sq "$c/hostcare-data/host")" \
     "systemctl daemon-reload" \
     "$(_sq "$HOST_BIN") enable --settings-stdin < $(_sq "$stage/settings.json")" \
     "systemctl enable --now portcullis-host.timer portcullis-host-request.path" \
@@ -534,7 +535,7 @@ _host_install() {
     && _host_root install -o 0 -g 0 -m 0755 "$_HOST_TMP/hostcare" "$HOST_BIN" \
     && _host_root install -o 0 -g 0 -m 0644 "$_HOST_TMP/config.json" "$HOST_ETC_DIR/config.json" \
     && _host_root install -o 0 -g 0 -m 0644 "${units[@]}" "$HOST_UNIT_DIR/" \
-    && _host_root chown 0:0 "$c/hostcare-data/host" \
+    && _host_root chown -h 0:0 "$c/hostcare-data/host" \
     && _host_root systemctl daemon-reload
 }
 
@@ -554,7 +555,7 @@ _host_uninstall() {
 
 # host_enable — turn host care on for this primary (§21.15 "enable").
 host_enable() {
-  local checkout user first=true seq hu hg lib_made=false etc_made=false rc=0 msg err
+  local checkout user first=true seq hu hg lib_made=false etc_made=false rc=0 msg err prev
   # Plans 04 / 05 wire these in (ruling R10); no need_env on a worker (R14).
   [ "$(worker_role)" != worker ] || fail "host care on a worker isn't wired in yet"
   ! _host_kube || fail "host care on Kubernetes isn't wired in yet"
@@ -600,6 +601,11 @@ host_enable() {
   # Steps 6–7, as root.
   [ -d "$HOST_LIB_DIR" ] || lib_made=true
   [ -d "$HOST_ETC_DIR" ] || etc_made=true
+  # A second enable keeps a copy of the config step 6 replaces (ruling R4b).
+  prev=""
+  if [ "$first" = false ] && cp -- "$HOST_ETC_DIR/config.json" "$_HOST_TMP/config.prev" 2>/dev/null; then
+    prev="$_HOST_TMP/config.prev"
+  fi
   rc=0 err="$_HOST_TMP/enable.err"
   if ! _host_install "$checkout"; then
     rc=-1 msg="installing hostcare's files failed"
@@ -613,7 +619,21 @@ host_enable() {
     esac
   fi
   if [ "$rc" != 0 ]; then
-    [ "$first" = true ] || fail "$msg. $HOST_STAYS_ON_MSG"
+    if [ "$first" = false ]; then
+      [ "$rc" = 5 ] || fail "$msg. $HOST_STAYS_ON_MSG"
+      # hostcare refused the new config: the previous one goes back.
+      if [ -n "$prev" ] && _host_root install -o 0 -g 0 -m 0644 "$prev" "$HOST_ETC_DIR/config.json"; then
+        fail "$msg. The previous config.json was put back. $HOST_STAYS_ON_MSG"
+      fi
+      fail "$msg. The previous config.json couldn't be put back: $HOST_ETC_DIR/config.json is the refused one, so host care's runs stop until it is fixed; run ./portcullis host enable again"
+    fi
+    # A failure that may have left host changes behind keeps every file,
+    # so `host disable` can put the host back (ruling R4b): only a
+    # prior.json confirmed absent lets the CLI uninstall.
+    if [ "$rc" != 5 ] && [ "$rc" != 6 ] && ! _host_root test ! -e "$HOST_PRIOR" -a ! -L "$HOST_PRIOR"; then
+      _HOST_KEEP_TREE=true
+      fail "$msg. host care's enable didn't finish: run ./portcullis host disable to put the host back"
+    fi
     _host_uninstall "$lib_made" "$etc_made"
     fail "$msg: nothing of host care was left installed"
   fi
