@@ -1404,6 +1404,23 @@ jobs:
           done
           echo "FAIL: LLDAP not ready"; exit 1
 
+      - name: LLDAP healthcheck passes and fails correctly
+        run: |
+          # The container's own healthcheck test (as compose handed it to
+          # the engine) passes against the live LLDAP, and fails when HTTP
+          # or LDAP doesn't answer, or something other than LDAP answers.
+          c=$(docker compose ps -q lldap)
+          t=$(docker inspect "$c" --format '{{index .Config.Healthcheck.Test 1}}')
+          docker compose exec -T lldap sh -c "$t" || { echo "FAIL: the LLDAP healthcheck fails on a healthy LLDAP"; exit 1; }
+          for v in "s#127.0.0.1:17170/#127.0.0.1:17999/#" "s#127.0.0.1 3890#127.0.0.1 3999#" "s#127.0.0.1 3890#127.0.0.1 17170#"; do
+            bad=$(printf '%s' "$t" | sed "$v")
+            [ "$bad" != "$t" ] || { echo "FAIL: '$v' changed nothing"; exit 1; }
+            if docker compose exec -T lldap sh -c "$bad" >/dev/null 2>&1; then
+              echo "FAIL: the LLDAP healthcheck passes with $v"; exit 1
+            fi
+          done
+          echo "LLDAP healthcheck: passes when healthy, fails on each broken check"
+
       - name: Initialize Vault PKI
         run: |
           # Root token is read from secrets/vault-init.json by the CLI.
