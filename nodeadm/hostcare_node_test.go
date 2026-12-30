@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http/httptest"
 	"os"
 	"reflect"
@@ -602,13 +601,16 @@ func TestMaintenanceRefusalOrder(t *testing.T) {
 	wantGrant(t, n4.on(h), hcNodeNow.Add(maintMax), false)
 }
 
+// Ruling R8: the host-care route passes confirm=true (the admin's opt-in to
+// host care is the confirmation), so confirm_needed is no longer reachable
+// from it; a 3-server cluster is granted while both others are Ready, and
+// quorum_lost / last_server still refuse.
 func TestMaintenancePassesQuorumRefusals(t *testing.T) {
 	cases := []struct {
 		name     string
 		notReady []string
 		kind     string
 	}{
-		{"3 servers: below 3 left needs a confirm a node never gives", nil, "confirm_needed"},
 		{"one other server down: quorum", []string{"n3"}, "quorum_lost"},
 		{"both other servers down: the last", []string{"n2", "n3"}, "last_server"},
 	}
@@ -625,7 +627,7 @@ func TestMaintenancePassesQuorumRefusals(t *testing.T) {
 			}
 		})
 	}
-	t.Run("4 servers: granted without a confirm", func(t *testing.T) {
+	t.Run("4 servers: granted", func(t *testing.T) {
 		n6 := nodeSpec{"n6", "server", "home", "main", "10.215.0.6", nil, nil, true, false}
 		h, n := hcNodeCluster(t, baseNodes[0], baseNodes[1], baseNodes[2], n6)
 		n["n1"].report(t, h, "UTC")
@@ -634,6 +636,23 @@ func TestMaintenancePassesQuorumRefusals(t *testing.T) {
 			t.Fatal("a non-solo window isn't cordoned")
 		}
 	})
+}
+
+// Ruling R8 (hostCareConfirmBelow3): a server of a 3-server cluster with
+// both other servers Ready is granted (2 left), never confirm_needed.
+func TestHostCareGrantsServerOfThreeServerCluster(t *testing.T) {
+	if !hostCareConfirmBelow3 {
+		t.Fatal("ruling R8: the host-care route confirms a below-3-servers window")
+	}
+	h, n := hcNodeCluster(t, baseNodes...)
+	n["n1"].report(t, h, "UTC")
+	wantGrant(t, n["n1"].on(h), h.s.now().Add(maintMax), false)
+	if !unschedulable(t, h, "n1") {
+		t.Fatal("a non-solo window isn't cordoned")
+	}
+	if w := hcWindowOf(t, h, "n1"); w == nil || w.Opener != openerHostCare {
+		t.Fatalf("window %+v", w)
+	}
 }
 
 func TestMaintenanceRefusalTextFitsWhy(t *testing.T) {
@@ -1308,56 +1327,11 @@ func TestHostCareNodeVectors(t *testing.T) {
 			continue
 		}
 		n++
-		if hcVectorDisagreements[c.Name] {
-			t.Run(c.Name, func(t *testing.T) { replayDisagreement(t, c) })
-			continue
-		}
 		t.Run(c.Name, func(t *testing.T) { replayNodeHostCare(t, c) })
 	}
 	if n < 40 {
 		t.Fatalf("only %d node-route cases", n)
 	}
-}
-
-// hcVectorDisagreements: the cases that grant a server of a 3-server
-// cluster a window. The contract's check 8 is maintenanceOn with confirm
-// false, and the controller's ruling keeps confirm_needed a refusal for
-// host care (2 servers left < 3), so nodeadm answers 409 confirm_needed
-// where the vector says 200. Reported back to plan 00 (the vectors are
-// never edited here); replayDisagreement pins nodeadm's answer meanwhile.
-var hcVectorDisagreements = map[string]bool{
-	"maintenance on: outside the window, a reboot request pending":             true,
-	"maintenance on: the last host-care window 24 h ago":                       true,
-	"maintenance on: in the window (granted)":                                  true,
-	"maintenance on: in the window by the pinned zone, the last report in UTC": true,
-}
-
-// replayDisagreement: the case's state, nodeadm's answer confirm_needed and
-// nothing changed; with the node an agent instead (no quorum check), the
-// vector's own answer and after.
-func replayDisagreement(t *testing.T, c hcRouteCase) {
-	t.Helper()
-	if c.Status != 200 {
-		t.Fatalf("%s isn't a grant any more: drop it from hcVectorDisagreements", c.Name)
-	}
-	h := hcSetup(t, c)
-	node := hcEnrolNode(t, h, *c.Node, "server")
-	before := hcView(t, h)
-	wantRefusal(t, node.on(h), "confirm_needed")
-	if after := hcView(t, h); !reflect.DeepEqual(after, before) {
-		t.Fatal("a confirm_needed refusal changed the state")
-	}
-	// The rest of the case holds: the same state with n1 an agent.
-	var nodes []map[string]any
-	json.Unmarshal(c.State["nodes"], &nodes)
-	for _, nd := range nodes {
-		if nd["name"] == *c.Node {
-			nd["role"] = "agent"
-		}
-	}
-	c.State = maps.Clone(c.State)
-	c.State["nodes"], _ = json.Marshal(nodes)
-	replayNodeHostCare(t, c)
 }
 
 // replayNodeHostCare runs a node-route case: the case's state, its node

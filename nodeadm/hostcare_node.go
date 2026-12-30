@@ -465,21 +465,33 @@ func (s *Server) handleNodeHostCareMaintenance(w http.ResponseWriter, r *http.Re
 	return nil
 }
 
+// hostCareConfirmBelow3 is the confirm the host-care route gives
+// maintenanceOnFor. Ruling R8: the admin's opt-in to host care is the
+// confirmation of a window that leaves fewer than 3 servers working, so a
+// server of a 3-server cluster can be granted; last_server, quorum_lost and
+// every other refusal still refuse. Set false to revert (confirm_needed).
+const hostCareConfirmBelow3 = true
+
 // hostCareMaintOn is §20.2's "Maintenance on", its checks in their order,
-// then the window (solo, or maintenanceOnFor with no confirm: a node never
-// accepts a below-3-servers window), then the grant recorded. The caller
+// then the window (solo, or maintenanceOnFor with confirm=true: ruling R8,
+// the admin's opt-in to host care is the below-3-servers confirmation;
+// last_server, quorum_lost, db_upgrade, being_removed and every other
+// refusal still refuse), then the grant recorded. The caller
 // holds opMu. moves: nodeadm runs on the node and leaves it after the
 // answer (as the admin route).
 func (s *Server) hostCareMaintOn(ctx context.Context, n nodeIdentity) (*hcGrant, bool, error) {
 	id := n.ID
 	now := s.now()
-	repeat, why, err := s.hcMaintChecks(ctx, n, now)
-	if err != nil || repeat != nil {
-		return repeat, false, err
-	}
 	cl, err := s.clusterNodes(ctx)
 	if err != nil {
 		return nil, false, err
+	}
+	repeat, why, err := s.hcMaintChecks(ctx, n, cl, now)
+	if err != nil || repeat != nil {
+		return repeat, false, err
+	}
+	if err := s.hcServersReady(ctx, cl, id); err != nil {
+		return nil, false, hcFitPassed(err, id)
 	}
 	g := &hcGrant{}
 	moves := false
@@ -490,7 +502,7 @@ func (s *Server) hostCareMaintOn(ctx context.Context, n nodeIdentity) (*hcGrant,
 		}
 		g.Until, g.Solo = rfc3339(until), true
 	} else {
-		ans, err := s.maintenanceOnFor(ctx, id, openerHostCare, false)
+		ans, err := s.maintenanceOnFor(ctx, id, openerHostCare, hostCareConfirmBelow3)
 		if err != nil {
 			return nil, false, hcFitPassed(err, id)
 		}
@@ -500,13 +512,64 @@ func (s *Server) hostCareMaintOn(ctx context.Context, n nodeIdentity) (*hcGrant,
 		s.rollbackMaint(ctx, id)
 		return nil, false, err
 	}
-	s.log.Info("host care: a maintenance window granted", "node", id, "until", g.Until, "solo", g.Solo, "why", why)
+	if g.Solo {
+		s.log.Info("host care: a maintenance window granted", "node", id, "until", g.Until, "solo", true, "why", why)
+	} else {
+		// R8: the confirmation is the admin's host-care opt-in, never a person.
+		s.log.Info("host care: a maintenance window granted", "node", id, "until", g.Until, "solo", false, "why", why,
+			"confirmed", hcConfirmedBy)
+	}
 	return g, moves, nil
+}
+
+// hcConfirmedBy names a host-care grant's confirmation in its audit line.
+const hcConfirmedBy = "hostcare opt-in"
+
+// hcTextServerDown: R8's condition 2, host care's stricter server rule.
+const hcTextServerDown = "server %s is not Ready: host care takes a server out only while every other server is Ready"
+
+// hcServersReady is R8's condition 2: a server is taken out by host care
+// only while EVERY other server is Ready and an etcd member (a server
+// record neither removed nor with an etcd removal pending), stricter than
+// the admin route's majority rule. No other server working at all is left
+// to maintenanceOnFor's last_server. Agents: no check.
+func (s *Server) hcServersReady(ctx context.Context, cl []clusterNode, id string) error {
+	self := false
+	for _, c := range cl {
+		if c.Name == id {
+			self = c.Role == "server"
+		}
+	}
+	if !self {
+		return nil
+	}
+	st, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	var down []string
+	working := 0
+	for _, c := range cl {
+		if c.Role != "server" || c.Name == id {
+			continue
+		}
+		rec := st.Nodes[c.Name]
+		member := rec == nil || (!rec.Removed && rec.EtcdPending == "")
+		if c.Ready && member {
+			working++
+		} else {
+			down = append(down, c.Name)
+		}
+	}
+	if len(down) == 0 || working == 0 {
+		return nil
+	}
+	return hcRefusal("quorum_lost", hcTextServerDown, down[0])
 }
 
 // hcMaintChecks runs checks 1–7 under hcMu: a refusal, or the node's own
 // open host-care window (repeat), or the grant's why (window | request).
-func (s *Server) hcMaintChecks(ctx context.Context, n nodeIdentity, now time.Time) (*hcGrant, string, error) {
+func (s *Server) hcMaintChecks(ctx context.Context, n nodeIdentity, cl []clusterNode, now time.Time) (*hcGrant, string, error) {
 	id := n.ID
 	s.hcMu.Lock()
 	defer s.hcMu.Unlock()
@@ -546,10 +609,28 @@ func (s *Server) hcMaintChecks(ctx context.Context, n nodeIdentity, now time.Tim
 	if w != nil {
 		return nil, "", hcRefusal("admin_window", hcTextAdmin, id)
 	}
-	// 7. One node at a time (this route's rule only).
+	// 7. One node at a time (this route's rule only; R8 condition 1):
+	// another node holding a window (admin or host care), cordoned, or
+	// with a node op under way (a drain-and-remove, a revoke: st.Ops, or a
+	// removal not yet finished).
 	var others []string
 	for o := range st.Windows {
 		if o != id {
+			others = append(others, o)
+		}
+	}
+	for _, c := range cl {
+		if c.Name != id && c.Node != nil && c.Node.Spec.Unschedulable {
+			others = append(others, c.Name)
+		}
+	}
+	for o := range st.Ops {
+		if o != id {
+			others = append(others, o)
+		}
+	}
+	for o, rec := range st.Nodes {
+		if o != id && rec.Removed {
 			others = append(others, o)
 		}
 	}
