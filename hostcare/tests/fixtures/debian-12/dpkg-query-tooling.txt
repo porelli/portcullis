@@ -1,0 +1,2 @@
+needrestart	3.6-4+deb12u4	install ok installed
+unattended-upgrades	2.9.1+nmu3	install ok installed

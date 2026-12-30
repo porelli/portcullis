@@ -19,8 +19,39 @@ KUBECONFORM_SHA256=9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287
 K8S_SCHEMA_COMMIT=2bfaff3898a7a4fa4e4760da3d2656211c9b4c71
 K8S_VERSION=1.33.0
 
+# `cache-key`: the Actions cache key of the downloaded schemas (ci.yml
+# restores KUBECONFORM_CACHE under it before this step): the pins above.
+if [ "${1:-}" = cache-key ]; then
+  echo "kubeconform-schemas-$K8S_SCHEMA_COMMIT-$K8S_VERSION-$KUBECONFORM_VERSION"; exit 0
+fi
+
 TOOLS="${RUNNER_TEMP:-/tmp}/k8s-tools"
 mkdir -p "$TOOLS"
+# The pinned schemas come from raw.githubusercontent.com, which drops
+# downloads now and then (kubeconform gives up after 3 attempts and fails the
+# resource). They are cached (`-cache`, restored by ci.yml from the Actions
+# cache), and a run whose every failed resource failed on a download runs
+# again, ≤ KUBECONFORM_TRIES times in all: the last run's exit status is the
+# result, so a schema that never downloads still fails, and an invalid
+# resource fails at once. Never skipped, never another schema source.
+KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-$TOOLS/kubeconform-cache}"
+KUBECONFORM_TRIES="${KUBECONFORM_TRIES:-3}"
+mkdir -p "$KUBECONFORM_CACHE"
+kconform() { # kconform <kubeconform args…>: with the cache, retried on download failures only
+  local try=1 rc out="$TOOLS/kubeconform.out"
+  while :; do
+    rc=0
+    "$KUBECONFORM" -cache "$KUBECONFORM_CACHE" "$@" > "$out" 2>&1 || rc=$?
+    cat "$out"
+    # Again only when every failed resource failed on a download.
+    [ "$rc" -ne 0 ] && [ "$try" -lt "$KUBECONFORM_TRIES" ] && grep -q 'failed downloading schema' "$out" \
+      && ! awk '/ is invalid: | failed validation: / && !/failed downloading schema/ { f = 1 } END { exit !f }' "$out" \
+      || return "$rc"
+    echo "kubeconform: a schema download failed (attempt $try of $KUBECONFORM_TRIES), retrying in $((try * 15)) s"
+    sleep "$((try * 15))"
+    try=$((try + 1))
+  done
+}
 fetch() { # fetch <url> <sha256> <out>
   curl -fsSL --retry 3 -o "$3" "$1"
   echo "$2  $3" | sha256sum -c --quiet - || { echo "FAIL: $1 doesn't match its pinned sha256"; exit 1; }
@@ -126,24 +157,24 @@ for combo in "--set renderNamespaces=true" \
              "--set renderNamespaces=true -f tests/k8s-ci-values-ha.yaml -f tests/k8s-ci-values-backup.yaml"; do
   # shellcheck disable=SC2086  # the combo's flags
   "$HELM" template portcullis charts/portcullis -n portcullis -f tests/k8s-ci-values.yaml -f "$IMGV" $combo > "$TOOLS/rendered.yaml"
-  "$KUBECONFORM" -strict -summary -kubernetes-version "$K8S_VERSION" \
+  kconform -strict -summary -kubernetes-version "$K8S_VERSION" \
     -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$K8S_SCHEMA_COMMIT/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
     -schema-location "$SCHEMAS/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
     "$TOOLS/rendered.yaml"
 done
 for os in dns-tool hub; do
   "$HELM" template portcullis charts/portcullis -n portcullis -f tests/k8s-ci-values.yaml -f "$IMGV" --set-string "oneshot=$os" --show-only templates/oneshot.yaml > "$TOOLS/oneshot.yaml"
-  "$KUBECONFORM" -strict -summary -kubernetes-version "$K8S_VERSION" \
+  kconform -strict -summary -kubernetes-version "$K8S_VERSION" \
     -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$K8S_SCHEMA_COMMIT/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
     "$TOOLS/oneshot.yaml"
 done
 # The operator's render (its CRDs are the schemas above: no schema for a CRD).
-"$KUBECONFORM" -strict -summary -skip CustomResourceDefinition -kubernetes-version "$K8S_VERSION" \
+kconform -strict -summary -skip CustomResourceDefinition -kubernetes-version "$K8S_VERSION" \
   -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$K8S_SCHEMA_COMMIT/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
   -schema-location "$SCHEMAS/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
   "$TOOLS/cnpg.yaml"
 # The HA renders (CRDs skipped: their schemas are above) and fencing's CRs.
-"$KUBECONFORM" -strict -summary -skip CustomResourceDefinition -kubernetes-version "$K8S_VERSION" \
+kconform -strict -summary -skip CustomResourceDefinition -kubernetes-version "$K8S_VERSION" \
   -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$K8S_SCHEMA_COMMIT/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
   -schema-location "$SCHEMAS/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
   "$TOOLS"/ha-longhorn.yaml "$TOOLS"/ha-snapshotter.yaml "$TOOLS"/ha-fencing.yaml "$TOOLS"/ha-certmanager.yaml "$TOOLS"/ha-barman.yaml kube/ha/fencing/config.yaml
@@ -151,7 +182,7 @@ done
 # the params' keys).
 KUBE_FILES=()
 while IFS= read -r f; do KUBE_FILES+=("$f"); done < <(ls kube/priorityclasses.yaml kube/probe/*.yaml kube/storage/*.yaml kube/ha/cnpg/rbac.yaml kube/ha/coredns/small.yaml; find kube/admission -name '*.yaml' ! -name '*.tmpl.yaml' | sort)
-"$KUBECONFORM" -strict -summary -kubernetes-version "$K8S_VERSION" \
+kconform -strict -summary -kubernetes-version "$K8S_VERSION" \
   -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$K8S_SCHEMA_COMMIT/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
   "${KUBE_FILES[@]}"
 echo "::endgroup::"

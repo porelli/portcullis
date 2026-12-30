@@ -1,0 +1,11 @@
+linux-image-6.8.0-31-generic	6.8.0-31.31	install ok installed
+linux-image-7.0.0-42-generic	7.0.0-42.42~24.04.1	deinstall ok config-files
+linux-image-7.0.0-43-generic	7.0.0-43.43~24.04.1	install ok installed
+linux-image-7.0.0-44-generic	7.0.0-44.44~24.04.1	install ok installed
+linux-image-7.0.0-56-generic	7.0.0-56.56~24.04.1	install ok installed
+linux-image-generic	6.8.0-31.31	install ok installed
+linux-image-unsigned-6.8.0-31-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-42-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-43-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-44-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-56-generic		unknown ok not-installed

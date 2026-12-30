@@ -1,0 +1,233 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following NEW packages will be installed:
+  3cpio busybox-initramfs device-tree-compiler devio dhcpcd-base
+  dracut-install flash-kernel initramfs-tools initramfs-tools-bin
+  initramfs-tools-core klibc-utils libfdt1 libiniparser4 libklibc liblzo2-2
+  libubootenv-tool libubootenv0.1 libyaml-0-2 linux-image-7.0.0-56-generic
+  linux-main-modules-zfs-7.0.0-56-generic linux-modules-7.0.0-56-generic
+  mtd-utils systemd-hwe-hwdb u-boot-tools udev zstd
+The following packages will be upgraded:
+  apt bsdutils ca-certificates containerd.io curl docker-ce docker-ce-cli
+  docker-ce-rootless-extras docker-compose-plugin dpkg gpgv libapparmor1
+  libapt-pkg7.0 libblkid1 libbrotli1 libc-bin libc-gconv-modules-extra libc6
+  libcurl4t64 libexpat1 libgnutls30t64 libgssapi-krb5-2 libk5crypto3 libkrb5-3
+  libkrb5support0 libldap-common libldap2 libmount1 libnghttp2-14 libpopt0
+  libsasl2-2 libsasl2-modules-db libsmartcols1 libsqlite3-0 libssh2-1t64
+  libssl3t64 libuuid1 libzstd1 linux-firmware-amd-graphics
+  linux-firmware-amd-misc linux-firmware-broadcom-wireless
+  linux-firmware-intel-graphics linux-firmware-intel-misc
+  linux-firmware-intel-wireless linux-firmware-marvell-prestera
+  linux-firmware-marvell-wireless linux-firmware-mediatek
+  linux-firmware-mellanox-spectrum linux-firmware-misc
+  linux-firmware-netronome linux-firmware-nvidia-graphics
+  linux-firmware-qlogic linux-firmware-qualcomm-graphics
+  linux-firmware-qualcomm-misc linux-firmware-qualcomm-wireless
+  linux-firmware-realtek linux-image-generic login login.defs mount
+  openssh-client openssl openssl-provider-legacy passwd rsync rust-coreutils
+  sudo tar tzdata util-linux vim vim-common vim-runtime wget wireless-regdb
+75 upgraded, 26 newly installed, 0 to remove and 0 not upgraded.
+Inst libc-gconv-modules-extra [2.43-2ubuntu2.7] (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [libc6:arm64 ]
+Conf libc-gconv-modules-extra (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [libc6:arm64 ]
+Inst libc6 [2.43-2ubuntu2.7] (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libc6 (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst openssl-provider-legacy [3.5.5-1ubuntu3.7] (3.5.5-1ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf openssl-provider-legacy (3.5.5-1ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libzstd1 [1.5.7+dfsg-3] (1.5.7+dfsg-3ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libzstd1 (1.5.7+dfsg-3ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libssl3t64 [3.5.5-1ubuntu3.7] (3.5.5-1ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libssl3t64 (3.5.5-1ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libapt-pkg7.0 [3.2.1ubuntu0.1] (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Conf libapt-pkg7.0 (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst tar [1.35+dfsg-4ubuntu0.4] (1.35+dfsg-4ubuntu0.5 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf tar (1.35+dfsg-4ubuntu0.5 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst dpkg [1.23.7ubuntu1] (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf dpkg (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libuuid1 [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 on libuuid1:arm64] [util-linux:arm64 ]
+Conf libuuid1 (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 ]
+Inst libblkid1 [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 on libblkid1:arm64] [util-linux:arm64 on libuuid1:arm64] [mount:arm64 on libblkid1:arm64] [libmount1:arm64 util-linux:arm64 mount:arm64 ]
+Conf libblkid1 (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [libmount1:arm64 util-linux:arm64 mount:arm64 ]
+Inst libmount1 [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 on libblkid1:arm64] [util-linux:arm64 on libmount1:arm64] [util-linux:arm64 on libuuid1:arm64] [mount:arm64 on libblkid1:arm64] [mount:arm64 on libmount1:arm64] [util-linux:arm64 mount:arm64 ]
+Conf libmount1 (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 mount:arm64 ]
+Inst libsmartcols1 [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 on libblkid1:arm64] [util-linux:arm64 on libmount1:arm64] [util-linux:arm64 on libsmartcols1:arm64] [util-linux:arm64 on libuuid1:arm64] [mount:arm64 on libblkid1:arm64] [mount:arm64 on libmount1:arm64] [mount:arm64 on libsmartcols1:arm64] [util-linux:arm64 mount:arm64 ]
+Conf libsmartcols1 (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [util-linux:arm64 mount:arm64 ]
+Inst util-linux [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [mount:arm64 on libblkid1:arm64] [mount:arm64 on libmount1:arm64] [mount:arm64 on libsmartcols1:arm64] [mount:arm64 ]
+Conf util-linux (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [mount:arm64 ]
+Inst mount [2.41.3-3ubuntu2.2] (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libc-bin [2.43-2ubuntu2.7] (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libc-bin (2.43-2ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst gpgv [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [arm64])
+Conf gpgv (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [arm64])
+Inst apt [3.2.1ubuntu0.1] (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Conf apt (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst login [1:4.16.0-2+really2.41.3-3ubuntu2.2] (1:4.16.0-2+really2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libexpat1 [2.7.4-1] (2.7.4-1ubuntu0.6 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libapparmor1 [5.0.0~beta1-0ubuntu7] (5.0.2-0ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst sudo [1.9.17p2-1ubuntu3] (1.9.17p2-1ubuntu3.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst docker-ce-cli [5:29.10.0-1~ubuntu.26.04~resolute] (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Inst containerd.io [2.4.2-3~ubuntu.26.04~resolute] (2.4.3-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Inst docker-ce [5:29.10.0-1~ubuntu.26.04~resolute] (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Inst login.defs [1:4.17.4-2ubuntu3] (1:4.17.4-2ubuntu3.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Conf login.defs (1:4.17.4-2ubuntu3.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Inst passwd [1:4.17.4-2ubuntu3] (1:4.17.4-2ubuntu3.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf passwd (1:4.17.4-2ubuntu3.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst tzdata [2026a-3ubuntu1] (2026f-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Inst rust-coreutils [0.10.0-1ubuntu2~26.04.1] (0.10.0-1ubuntu2~26.04.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf rust-coreutils (0.10.0-1ubuntu2~26.04.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst bsdutils [1:2.41.3-3ubuntu2.2] (1:2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst openssl [3.5.5-1ubuntu3] (3.5.5-1ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst ca-certificates [20260223] (20261130ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Inst dhcpcd-base (1:10.3.0-7 Ubuntu:26.04/resolute [arm64])
+Inst libgnutls30t64 [3.8.12-2ubuntu1] (3.8.12-2ubuntu1.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libk5crypto3 [1.22.1-2ubuntu4] (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) []
+Inst libgssapi-krb5-2 [1.22.1-2ubuntu4] (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) []
+Inst libkrb5support0 [1.22.1-2ubuntu4] (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) [libkrb5-3:arm64 ]
+Inst libkrb5-3 [1.22.1-2ubuntu4] (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libpopt0 [1.19+dfsg-2build1] (1.19+dfsg-2ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libsqlite3-0 [3.46.1-9] (3.46.1-9ubuntu0.5 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libyaml-0-2 (0.2.5-2build3 Ubuntu:26.04/resolute [arm64])
+Inst udev (259.9-0ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst systemd-hwe-hwdb (259.5.3ubuntu Ubuntu:26.04/resolute [all])
+Inst vim [2:9.1.2141-1ubuntu4] (2:9.1.2141-1ubuntu4.12 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) []
+Inst vim-common [2:9.1.2141-1ubuntu4] (2:9.1.2141-1ubuntu4.12 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all]) []
+Inst vim-runtime [2:9.1.2141-1ubuntu4] (2:9.1.2141-1ubuntu4.12 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Inst libnghttp2-14 [1.68.0-2] (1.68.0-2ubuntu0.3 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst openssh-client [1:10.2p1-2ubuntu3] (1:10.2p1-2ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst rsync [3.4.1+ds1-7] (3.5.2+ds1-2ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst wget [1.25.0-2ubuntu4] (1.25.0-2ubuntu4.5 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst 3cpio (0.14.0-1ubuntu1 Ubuntu:26.04/resolute [arm64])
+Inst busybox-initramfs (1:1.37.0-7ubuntu1 Ubuntu:26.04/resolute [arm64])
+Inst libbrotli1 [1.2.0-3build1] (1.2.0-3ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libsasl2-modules-db [2.1.28+dfsg1-9ubuntu3] (2.1.28+dfsg1-9ubuntu3.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libsasl2-2 [2.1.28+dfsg1-9ubuntu3] (2.1.28+dfsg1-9ubuntu3.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libldap-common [2.6.10+dfsg-1ubuntu5] (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [all])
+Inst libldap2 [2.6.10+dfsg-1ubuntu5] (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [arm64])
+Inst libssh2-1t64 [1.11.1-1build2] (1.11.1-1ubuntu0.26.04.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst curl [8.18.0-1ubuntu2] (8.18.0-1ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64]) []
+Inst libcurl4t64 [8.18.0-1ubuntu2] (8.18.0-1ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst devio (1.2-5 Ubuntu:26.04/resolute [arm64])
+Inst docker-ce-rootless-extras [5:29.10.0-1~ubuntu.26.04~resolute] (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Inst docker-compose-plugin [5.7.2-1~ubuntu.26.04~resolute] (5.8.1-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Inst dracut-install (110-11ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst linux-firmware-amd-misc [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-amd-graphics [20260319.git217ca6e4-0ubuntu3] (20260319.git217ca6e4-0ubuntu3.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-realtek [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-qualcomm-wireless [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-qualcomm-misc [20260319.git217ca6e4-0ubuntu2] (20260319.git217ca6e4-0ubuntu2.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-qualcomm-graphics [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-qlogic [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-nvidia-graphics [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-netronome [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-misc [20260319.git217ca6e4-0ubuntu2] (20260319.git217ca6e4-0ubuntu2.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-mellanox-spectrum [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-mediatek [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-marvell-wireless [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-marvell-prestera [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-intel-wireless [20260319.git217ca6e4-0ubuntu2] (20260319.git217ca6e4-0ubuntu2.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-intel-misc [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-intel-graphics [20260319.git217ca6e4-0ubuntu2] (20260319.git217ca6e4-0ubuntu2.1 Ubuntu:26.04/resolute-updates [all])
+Inst linux-firmware-broadcom-wireless [20260319.git217ca6e4-0ubuntu1] (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Inst initramfs-tools-bin (0.151ubuntu1 Ubuntu:26.04/resolute [arm64])
+Inst libklibc (2.0.14-1ubuntu2 Ubuntu:26.04/resolute [arm64])
+Inst klibc-utils (2.0.14-1ubuntu2 Ubuntu:26.04/resolute [arm64])
+Inst initramfs-tools-core (0.151ubuntu1 Ubuntu:26.04/resolute [all])
+Inst initramfs-tools (0.151ubuntu1 Ubuntu:26.04/resolute [all])
+Inst libiniparser4 (4.2.6-1build1 Ubuntu:26.04/resolute [arm64])
+Inst liblzo2-2 (2.10-3build2 Ubuntu:26.04/resolute [arm64])
+Inst mtd-utils (1:2.3.0-1ubuntu2 Ubuntu:26.04/resolute [arm64])
+Inst flash-kernel (3.110ubuntu2.3 Ubuntu:26.04/resolute-updates [arm64])
+Inst libubootenv0.1 (0.3.5-0.2 Ubuntu:26.04/resolute [arm64])
+Inst libubootenv-tool (0.3.5-0.2 Ubuntu:26.04/resolute [arm64])
+Inst linux-main-modules-zfs-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64]) []
+Inst wireless-regdb [2026.02.04-0ubuntu1] (2026.05.30-0ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all]) []
+Inst linux-modules-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64]) []
+Inst linux-image-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Inst linux-image-generic [7.0.0-14.14] (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Inst u-boot-tools (2025.10-0ubuntu2.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst zstd (1.5.7+dfsg-3ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Inst libfdt1 (1.7.2-2ubuntu1 Ubuntu:26.04/resolute [arm64])
+Inst device-tree-compiler (1.7.2-2ubuntu1 Ubuntu:26.04/resolute [arm64])
+Conf mount (2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf login (1:4.16.0-2+really2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libexpat1 (2.7.4-1ubuntu0.6 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libapparmor1 (5.0.2-0ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [arm64])
+Conf sudo (1.9.17p2-1ubuntu3.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf docker-ce-cli (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Conf containerd.io (2.4.3-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Conf docker-ce (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Conf tzdata (2026f-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Conf bsdutils (1:2.41.3-3ubuntu2.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf openssl (3.5.5-1ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf ca-certificates (20261130ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Conf dhcpcd-base (1:10.3.0-7 Ubuntu:26.04/resolute [arm64])
+Conf libgnutls30t64 (3.8.12-2ubuntu1.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libk5crypto3 (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libgssapi-krb5-2 (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libkrb5support0 (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libkrb5-3 (1.22.1-2ubuntu4.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libpopt0 (1.19+dfsg-2ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libsqlite3-0 (3.46.1-9ubuntu0.5 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libyaml-0-2 (0.2.5-2build3 Ubuntu:26.04/resolute [arm64])
+Conf udev (259.9-0ubuntu0.1 Ubuntu:26.04/resolute-updates [arm64])
+Conf systemd-hwe-hwdb (259.5.3ubuntu Ubuntu:26.04/resolute [all])
+Conf vim (2:9.1.2141-1ubuntu4.12 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf vim-common (2:9.1.2141-1ubuntu4.12 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Conf vim-runtime (2:9.1.2141-1ubuntu4.12 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Conf libnghttp2-14 (1.68.0-2ubuntu0.3 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf openssh-client (1:10.2p1-2ubuntu3.8 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf rsync (3.5.2+ds1-2ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf wget (1.25.0-2ubuntu4.5 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf 3cpio (0.14.0-1ubuntu1 Ubuntu:26.04/resolute [arm64])
+Conf busybox-initramfs (1:1.37.0-7ubuntu1 Ubuntu:26.04/resolute [arm64])
+Conf libbrotli1 (1.2.0-3ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libsasl2-modules-db (2.1.28+dfsg1-9ubuntu3.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libsasl2-2 (2.1.28+dfsg1-9ubuntu3.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libldap-common (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [all])
+Conf libldap2 (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [arm64])
+Conf libssh2-1t64 (1.11.1-1ubuntu0.26.04.4 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf curl (8.18.0-1ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libcurl4t64 (8.18.0-1ubuntu2.9 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf devio (1.2-5 Ubuntu:26.04/resolute [arm64])
+Conf docker-ce-rootless-extras (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Conf docker-compose-plugin (5.8.1-1~ubuntu.26.04~resolute Docker CE:resolute [arm64])
+Conf dracut-install (110-11ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf linux-firmware-amd-misc (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-amd-graphics (20260319.git217ca6e4-0ubuntu3.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-realtek (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-qualcomm-wireless (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-qualcomm-misc (20260319.git217ca6e4-0ubuntu2.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-qualcomm-graphics (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-qlogic (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-nvidia-graphics (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-netronome (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-misc (20260319.git217ca6e4-0ubuntu2.2 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-mellanox-spectrum (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-mediatek (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-marvell-wireless (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-marvell-prestera (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-intel-wireless (20260319.git217ca6e4-0ubuntu2.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-intel-misc (20260319.git217ca6e4-0ubuntu1.2 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-intel-graphics (20260319.git217ca6e4-0ubuntu2.1 Ubuntu:26.04/resolute-updates [all])
+Conf linux-firmware-broadcom-wireless (20260319.git217ca6e4-0ubuntu1.1 Ubuntu:26.04/resolute-updates [all])
+Conf initramfs-tools-bin (0.151ubuntu1 Ubuntu:26.04/resolute [arm64])
+Conf libklibc (2.0.14-1ubuntu2 Ubuntu:26.04/resolute [arm64])
+Conf klibc-utils (2.0.14-1ubuntu2 Ubuntu:26.04/resolute [arm64])
+Conf initramfs-tools-core (0.151ubuntu1 Ubuntu:26.04/resolute [all])
+Conf initramfs-tools (0.151ubuntu1 Ubuntu:26.04/resolute [all])
+Conf libiniparser4 (4.2.6-1build1 Ubuntu:26.04/resolute [arm64])
+Conf liblzo2-2 (2.10-3build2 Ubuntu:26.04/resolute [arm64])
+Conf mtd-utils (1:2.3.0-1ubuntu2 Ubuntu:26.04/resolute [arm64])
+Conf flash-kernel (3.110ubuntu2.3 Ubuntu:26.04/resolute-updates [arm64])
+Conf libubootenv0.1 (0.3.5-0.2 Ubuntu:26.04/resolute [arm64])
+Conf libubootenv-tool (0.3.5-0.2 Ubuntu:26.04/resolute [arm64])
+Conf linux-main-modules-zfs-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Conf wireless-regdb (2026.05.30-0ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [all])
+Conf linux-modules-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Conf linux-image-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Conf linux-image-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [arm64])
+Conf u-boot-tools (2025.10-0ubuntu2.2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf zstd (1.5.7+dfsg-3ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [arm64])
+Conf libfdt1 (1.7.2-2ubuntu1 Ubuntu:26.04/resolute [arm64])
+Conf device-tree-compiler (1.7.2-2ubuntu1 Ubuntu:26.04/resolute [arm64])

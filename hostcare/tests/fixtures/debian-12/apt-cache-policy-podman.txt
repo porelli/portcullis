@@ -1,0 +1,6 @@
+podman:
+  Installed: (none)
+  Candidate: 4.3.1+ds1-8+deb12u1+b3
+  Version table:
+     4.3.1+ds1-8+deb12u1+b3 500
+        500 http://deb.debian.org/debian bookworm/main arm64 Packages

@@ -1,0 +1,2 @@
+needrestart		unknown ok not-installed
+unattended-upgrades	2.12ubuntu9	install ok installed

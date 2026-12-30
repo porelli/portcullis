@@ -1,0 +1,12 @@
+linux-image-7.0.0-14-generic	7.0.0-14.14	install ok installed
+linux-image-7.0.0-44-generic	7.0.0-44.44	deinstall ok config-files
+linux-image-7.0.0-48-generic	7.0.0-48.48	install ok installed
+linux-image-7.0.0-56-generic	7.0.0-56.56	install ok installed
+linux-image-7.3.0-23-generic	7.3.0-23.23~26.04.1	install ok installed
+linux-image-fb-generic		unknown ok not-installed
+linux-image-generic	7.0.0-14.14	install ok installed
+linux-image-unsigned-7.0.0-14-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-44-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-48-generic		unknown ok not-installed
+linux-image-unsigned-7.0.0-56-generic		unknown ok not-installed
+linux-image-unsigned-7.3.0-23-generic		unknown ok not-installed

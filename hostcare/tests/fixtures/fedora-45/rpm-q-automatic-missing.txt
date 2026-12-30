@@ -1,0 +1,1 @@
+package dnf5-plugin-automatic is not installed

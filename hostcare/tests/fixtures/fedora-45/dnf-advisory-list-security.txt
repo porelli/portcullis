@@ -1,0 +1,24 @@
+Name                   Type     Severity                                                     Package              Issued
+FEDORA-2026-30581e33eb security None                                      rsync-3.5.2-2.fc45.aarch64 2026-11-08 17:08:59
+FEDORA-2026-37b304a832 security Low                                      curl-8.21.0-13.fc45.aarch64 2026-12-11 01:33:01
+FEDORA-2026-37b304a832 security Low                                   libcurl-8.21.0-13.fc45.aarch64 2026-12-11 01:33:01
+FEDORA-2026-3dc7e56d1e security Important                                 pcre2-10.49-1.fc45.aarch64 2026-11-08 17:08:59
+FEDORA-2026-3dc7e56d1e security Important                           pcre2-syntax-10.49-1.fc45.noarch 2026-11-08 17:08:59
+FEDORA-2026-468290e984 security Important  bind-libs-32:9.18.51^git20261003.d0a87358-12.fc45.aarch64 2026-11-05 00:58:42
+FEDORA-2026-468290e984 security Important bind-utils-32:9.18.51^git20261003.d0a87358-12.fc45.aarch64 2026-11-05 00:58:42
+FEDORA-2026-47958caa3e security Moderate                           rpm-sequoia-1.10.3-2.fc45.aarch64 2026-12-03 01:00:14
+FEDORA-2026-4a1f77f0d2 security Important                          sqlite-libs-3.54.1-2.fc45.aarch64 2026-11-21 00:58:50
+FEDORA-2026-61d65ce769 security Moderate                              openssl-1:4.0.4-1.fc45.aarch64 2026-12-13 01:07:03
+FEDORA-2026-61d65ce769 security Moderate                         openssl-libs-1:4.0.4-1.fc45.aarch64 2026-12-13 01:07:03
+FEDORA-2026-63fdd1732c security Important                                expat-2.11.0-1.fc45.aarch64 2026-12-13 01:07:03
+FEDORA-2026-679c43d99e security Important                               libzstd-1.6.0-1.fc45.aarch64 2026-11-27 01:37:26
+FEDORA-2026-679c43d99e security Important                                  zstd-1.6.0-1.fc45.aarch64 2026-11-27 01:37:26
+FEDORA-2026-6c94f2c915 security Moderate                               p11-kit-0.26.6-1.fc45.aarch64 2026-11-18 01:04:32
+FEDORA-2026-6c94f2c915 security Moderate                         p11-kit-trust-0.26.6-1.fc45.aarch64 2026-11-18 01:04:32
+FEDORA-2026-8226b937ab security Important                            krb5-libs-1.22.3-1.fc45.aarch64 2026-11-28 02:08:54
+FEDORA-2026-844fdf9ca7 security Moderate                               openssh-10.6p1-1.fc45.aarch64 2026-11-25 00:29:06
+FEDORA-2026-844fdf9ca7 security Moderate                       openssh-clients-10.6p1-1.fc45.aarch64 2026-11-25 00:29:06
+FEDORA-2026-946f33e2c8 security Moderate                           libmodulemd-2.15.4-1.fc45.aarch64 2026-11-10 01:06:09
+FEDORA-2026-a14ab01c47 security Important                       shadow-utils-2:4.20.5-1.fc45.aarch64 2026-12-18 01:30:15
+FEDORA-2026-a1f5e7d867 security Moderate                               tpm2-tss-4.2.3-1.fc45.aarch64 2026-11-30 01:46:28
+FEDORA-2026-aa6a1888c9 security Moderate                              sudo-1.9.17-19.p2.fc45.aarch64 2026-12-18 01:30:15
