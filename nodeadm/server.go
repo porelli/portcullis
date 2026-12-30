@@ -207,7 +207,7 @@ type Server struct {
 	opGen    atomic.Uint64
 	inflight atomic.Int64
 	upMu     sync.Mutex
-	upgraded map[string]sentSums
+	upgraded map[string]string
 	// probe confirms the removed-node params (removedparams.go);
 	// removedMu serialises their writes, removedProven is the last
 	// generation/resourceVersion every API server confirmed.

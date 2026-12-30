@@ -271,8 +271,9 @@ func TestUpgradeAgents(t *testing.T) {
 	if len(got) != 2 || got[0] != want {
 		t.Fatalf("hostcare sums %v, want %s", got, want)
 	}
-	h.s.cfg.HostcareSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": hc["arm64"]}
-	h.s.upgradeAgents(ctx, cl, h.state(t))
+	cfg := h.s.cfg // new sums arrive with a new nodeadm process
+	cfg.HostcareSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": hc["arm64"]}
+	h.wire(t, cfg, loadVectors(t)).upgradeAgents(ctx, cl, h.state(t))
 	h.agents.mu.Lock()
 	n := len(h.agents.hostcareUpgrades)
 	h.agents.mu.Unlock()

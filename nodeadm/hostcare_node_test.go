@@ -1468,9 +1468,12 @@ func TestUpgradeAgentsNeedsEverySum(t *testing.T) {
 
 // P4: a hostcare-only upgrade doesn't restart the nodeagent, so nothing
 // waits for a new version and no survivor step is held; a new nodeagent
-// still waits until the agent is back with another version.
+// still waits until the agent is back with another version. The sums are
+// fixed per process, so each new set is a new Server over the same state,
+// and only a nodeagent seen back is recorded there.
 func TestHostcareOnlyUpgradeDoesNotWait(t *testing.T) {
 	h := newHarness(t)
+	vs := loadVectors(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	joined := h.now.Load().(time.Time)
@@ -1504,29 +1507,65 @@ func TestHostcareOnlyUpgradeDoesNotWait(t *testing.T) {
 		}
 	}
 	h.agents.mu.Unlock()
-	round := func(want int) int {
+	sumsOf := func(c string) map[string]string {
+		return map[string]string{"amd64": strings.Repeat(c, 64), "arm64": strings.Repeat(c, 64)}
+	}
+	// round: a new process serving these sums reconciles once.
+	cfg, want := h.s.cfg, 0
+	round := func(ctx context.Context, agent, hostcare string) (*Server, int) {
 		t.Helper()
-		h.s.upgradeAgents(ctx, cl, h.state(t))
+		next := cfg
+		next.AgentSHA256, next.HostcareSHA256 = sumsOf(agent), sumsOf(hostcare)
+		s := h.wire(t, next, vs)
+		s.upgradeAgents(ctx, cl, h.state(t))
+		want++
 		h.agents.mu.Lock()
 		defer h.agents.mu.Unlock()
-		if len(h.agents.upgrades) != want || ctx.Err() != nil {
-			t.Fatalf("upgrades %v (want %d), ctx %v", h.agents.upgrades, want, ctx.Err())
+		if len(h.agents.upgrades) != want {
+			t.Fatalf("upgrades %v, want %d", h.agents.upgrades, want)
 		}
-		return polls
+		return s, polls
 	}
+	recorded := func(want string) {
+		t.Helper()
+		if want != "" {
+			want = strings.Repeat(want, 128)
+		}
+		if got := h.state(t).Nodes["n2"].AgentSums; got != want {
+			t.Fatalf("recorded nodeagent sums %q, want %q", got, want)
+		}
+	}
+
 	setRound(3)
-	if got := round(1); got < 3 {
+	if _, got := round(ctx, "1", "2"); got < 3 {
 		t.Fatalf("the first upgrade didn't wait for the new version (%d polls)", got)
 	}
+	recorded("1")
+
 	setRound(-1)
-	h.s.cfg.HostcareSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": strings.Repeat("f", 64)}
-	gen := h.s.opGen.Load()
-	if got := round(2); got != 0 || h.s.opGen.Load() != gen {
-		t.Fatalf("hostcare only: %d health polls after it, op generation %d → %d", got, gen, h.s.opGen.Load())
+	s, got := round(ctx, "1", "3")
+	if got != 0 || s.opGen.Load() != 0 {
+		t.Fatalf("hostcare only: %d health polls after it, op generation %d", got, s.opGen.Load())
 	}
+	recorded("1")
+
+	// Never seen back: nothing is recorded, not even the older sums (the
+	// node may run either binary).
+	setRound(-1)
+	short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer stop()
+	if _, got := round(short, "4", "3"); got == 0 {
+		t.Fatal("a new nodeagent didn't wait")
+	}
+	recorded("")
+
 	setRound(3)
-	h.s.cfg.AgentSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": strings.Repeat("f", 64)}
-	if got := round(3); got < 3 || h.s.opGen.Load() == gen {
-		t.Fatalf("a new nodeagent didn't wait (%d polls, op generation %d)", got, h.s.opGen.Load())
+	s, got = round(ctx, "4", "3")
+	if got < 3 || s.opGen.Load() == 0 {
+		t.Fatalf("a new nodeagent not yet seen back didn't wait (%d polls, op generation %d)", got, s.opGen.Load())
+	}
+	recorded("4")
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
 	}
 }

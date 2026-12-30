@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
@@ -298,9 +299,9 @@ func (s *Server) reconcile(ctx context.Context) {
 // then the hostcare binary's (which a node replaces only where it is).
 var upgradeSumKeys = []string{"amd64", "arm64", "hostcare_amd64", "hostcare_arm64"}
 
-// sentSums: the sums a node last took, the nodeagent's apart from the
-// hostcare binary's (only a new nodeagent restarts anything, P4).
-type sentSums struct{ agent, hostcare string }
+// errNotSeenBack: the nodeagent answered `upgraded` but wasn't then seen
+// with another version, so it isn't known to run what was sent.
+var errNotSeenBack = errors.New("the upgraded nodeagent wasn't seen back")
 
 // upgradeAgents (Task 30 fix round 1): every Ready node nodeadm enrolled
 // (joined, not removed, no op) takes the nodeagent this nodeadm serves —
@@ -308,52 +309,81 @@ type sentSums struct{ agent, hostcare string }
 // their sums (cfg.AgentSHA256 / HostcareSHA256, from the digest-pinned
 // image). Asked once per node per process (and again after a failure); one
 // unreachable node never blocks the others. The first node isn't nodeadm's
-// (no record): the CLI upgrades it.
+// (no record): the CLI upgrades it. The record keeps the nodeagent sums the
+// node was seen running (AgentSums): with those unchanged only the hostcare
+// binary can differ, which the nodeagent replaces without restarting (P4),
+// so there is no new version to wait for and no survivor step.
 func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nodeadmState) {
 	sums := map[string]string{"amd64": s.cfg.AgentSHA256["amd64"], "arm64": s.cfg.AgentSHA256["arm64"],
 		"hostcare_amd64": s.cfg.HostcareSHA256["amd64"], "hostcare_arm64": s.cfg.HostcareSHA256["arm64"]}
+	key := ""
 	for _, k := range upgradeSumKeys {
 		if len(sums[k]) != 64 {
 			return
 		}
+		key += sums[k]
 	}
-	now := sentSums{agent: sums["amd64"] + sums["arm64"], hostcare: sums["hostcare_amd64"] + sums["hostcare_arm64"]}
+	agent := sums["amd64"] + sums["arm64"]
 	for _, c := range nodes {
 		rec := st.Nodes[c.Name]
 		if rec == nil || rec.Removed || rec.JoinedAt == nil || st.Ops[c.Name] != nil || !c.Ready || c.Mesh == "" {
 			continue
 		}
 		s.upMu.Lock()
-		last := s.upgraded[c.Name]
+		done := s.upgraded[c.Name] == key
 		s.upMu.Unlock()
-		if last == now {
+		if done {
 			continue
+		}
+		// Recorded for this enrolment only.
+		record := func(v string) error {
+			return s.mutate(ctx, func(st *nodeadmState) error {
+				if n := st.Nodes[c.Name]; n != nil && !n.Removed && n.EnrolledAt.Equal(rec.EnrolledAt) {
+					n.AgentSums = v
+				}
+				return nil
+			})
+		}
+		hostcareOnly := rec.AgentSums == agent
+		if !hostcareOnly && rec.AgentSums != "" {
+			// Forgotten before other sums go out: an upgrade not seen back
+			// may still land, and going back to these must then wait.
+			if err := record(""); err != nil {
+				s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
+				continue
+			}
 		}
 		uctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		var state string
 		var err error
-		if last.agent == now.agent {
-			// Only the hostcare binary is new: the nodeagent replaces it
-			// without restarting (P4), so there is no new version to wait
-			// for and nothing a survivor runs changes. After a restart of
-			// nodeadm last is unknown: the bounded wait below covers it.
+		if hostcareOnly {
 			state, err = s.agents.UpgradeAgent(uctx, c.Name, c.Mesh, sums)
 		} else {
 			state, err = s.upgradeAgent(uctx, c, sums)
 		}
 		cancel()
-		if err != nil {
+		unseen := errors.Is(err, errNotSeenBack)
+		if err != nil && !unseen {
 			s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
 			continue
 		}
 		s.upMu.Lock()
 		if s.upgraded == nil {
-			s.upgraded = map[string]sentSums{}
+			s.upgraded = map[string]string{}
 		}
-		s.upgraded[c.Name] = now
+		s.upgraded[c.Name] = key
 		s.upMu.Unlock()
+		if unseen {
+			s.log.Warn(err.Error(), "node", c.Name)
+			continue
+		}
+		if !hostcareOnly {
+			if err := record(agent); err != nil {
+				s.log.Warn("the node's nodeagent sums aren't recorded", "node", c.Name, "err", err.Error())
+			}
+		}
 		if state == "upgraded" {
-			if last.agent == now.agent {
+			if hostcareOnly {
 				s.log.Info("node's hostcare upgraded", "node", c.Name)
 			} else {
 				s.log.Info("node's nodeagent upgraded", "node", c.Name)
@@ -365,7 +395,8 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 // upgradeAgent asks one nodeagent to upgrade itself. A survivor-affecting
 // step (M3-c/d) until the agent is seen back: its /v1/health answering
 // with another version than before when it upgraded, answering at all when
-// it was current; bounded by ctx.
+// it was current; bounded by ctx. errNotSeenBack: it upgraded and no other
+// version was seen (none known before, or ctx ran out).
 func (s *Server) upgradeAgent(ctx context.Context, c clusterNode, sums map[string]string) (string, error) {
 	done := s.survivorStep()
 	defer done()
@@ -382,10 +413,15 @@ func (s *Server) upgradeAgent(ctx context.Context, c clusterNode, sums map[strin
 		h, herr := s.agents.Health(hc, c.Name, c.Mesh)
 		cancel()
 		if herr == nil && (state != "upgraded" || before == "" || h.Version != before) {
+			if state == "upgraded" && before == "" {
+				return state, errNotSeenBack
+			}
 			return state, nil
 		}
 		if sleepCtx(ctx, s.timing.Poll) != nil {
-			s.log.Warn("the upgraded nodeagent wasn't seen back in time", "node", c.Name)
+			if state == "upgraded" {
+				return state, errNotSeenBack
+			}
 			return state, nil
 		}
 	}

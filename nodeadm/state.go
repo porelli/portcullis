@@ -94,6 +94,9 @@ type nodeRecord struct {
 	// Forward: the forwarded public UDP endpoint its code named (a NATed
 	// node's way in from the other sites; the Hub plans and confirms it).
 	Forward string `json:"forward,omitempty"`
+	// AgentSums: the nodeagent sums (amd64 then arm64) the node was last
+	// seen running (upgradeAgents); "" = unknown.
+	AgentSums string `json:"agent_sums,omitempty"`
 }
 
 type nodeadmState struct {
