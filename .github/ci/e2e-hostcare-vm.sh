@@ -71,9 +71,12 @@
 # e2e-ha-vm-setup.sh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-# E2E_HC_SETUP / E2E_HC_PRIOR: tests/test_hostcare_vm.sh's fakes only.
+# E2E_HC_SETUP / E2E_HC_PRIOR / E2E_HC_APT: tests/test_hostcare_vm.sh's
+# fakes and fixtures only.
 SETUP="${E2E_HC_SETUP:-.github/ci/e2e-ha-vm-setup.sh}"
 PRIOR="${E2E_HC_PRIOR:-.github/ci/hostcare-prior-check.sh}"
+APT="${E2E_HC_APT:-/etc/apt}"
+[[ "$APT" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "FAIL: E2E_HC_APT isn't an absolute path of the expected shape" >&2; exit 2; }
 GOLDEN=.github/ci/e2e-ha-vm-golden.sh
 FIXTURE=tests/e2e/hostcare/fixture-repo.sh
 ART="${E2E_ARTIFACTS:-e2e-artifacts}"
@@ -143,18 +146,63 @@ snapshot() {
 # Each body below goes to `bash -s` on stdin: one brace group (bash has read
 # all of it before anything runs) whose first command takes stdin away from
 # every command in it (a command reading stdin would eat the script).
+#
+# The pin's sources: every URI of <apt>/sources.list.d/ubuntu.sources (deb822
+# URIs:) and <apt>/sources.list (deb / deb-src lines), <apt> = its $1
+# (default /etc/apt; E2E_HC_APT: tests/test_hostcare_vm.sh's fixtures only).
+# http(s)://<host>[:port][/…] pins <host>; mirror+file:<path> (GitHub's
+# hosted runners: mirror+file:/etc/apt/apt-mirrors.txt) pins every http(s)
+# mirror host its list names (one URI per line, tab-separated metadata
+# after it, # comments). Anything else — a remote mirror list (mirror:,
+# mirror+http(s):, never fetched here), file:, cdrom:, an unreadable or
+# empty list, a mirror that isn't http(s) — fails the freeze closed, naming
+# it and printing every URIs / deb line read.
 PIN_BODY='{
 exec </dev/null
 set -euo pipefail
 export LC_ALL=C
-sites="$( { { grep -h -E "^[[:space:]]*URIs:" /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true; } | sed -E "s/^[[:space:]]*URIs://" | tr " " "\n"
-            { grep -h -E "^[[:space:]]*deb(-src)?[[:space:]]" /etc/apt/sources.list 2>/dev/null || true; } | sed -E "s/\[[^]]*\]//" | awk "{print \$2}"; } \
-  | sed -n -E "s#^[a-z+]+://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?\$#\1#p" | sort -u)"
-[ -n "$sites" ] || { echo "no Ubuntu archive site in ubuntu.sources / sources.list: nothing to pin" >&2; exit 1; }
+a="${1:-/etc/apt}"
+[[ "$a" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "pin: a bad apt root $a" >&2; exit 2; }
+lines="$( { grep -h -E "^[[:space:]]*URIs:" "$a/sources.list.d/ubuntu.sources" 2>/dev/null || true
+            grep -h -E "^[[:space:]]*deb(-src)?[[:space:]]" "$a/sources.list" 2>/dev/null || true; } )"
+refuse() {
+  echo "pin: $1: nothing pinned" >&2
+  echo "pin: the URIs / deb lines read from $a/sources.list.d/ubuntu.sources and $a/sources.list:" >&2
+  if [ -n "$lines" ]; then printf "%s\n" "$lines" | sed "s/^/pin:   /" >&2; else echo "pin:   (none)" >&2; fi
+  exit 1
+}
+host_of() { printf "%s\n" "$1" | sed -n -E "s#^https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?\$#\1#p"; }
+uris="$(printf "%s\n" "$lines" | sed -E -e "s/^[[:space:]]*URIs://" \
+  -e "s/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?([^[:space:]]+).*/\3/" | tr "\t" " ")"
+sites=""
+for u in $uris; do
+  case "$u" in
+    mirror+file:*)
+      f="${u#mirror+file:}"; f="${f#//}"
+      [[ "$f" =~ ^/[A-Za-z0-9._/-]+$ ]] || refuse "the mirror list of $u isn'"'"'t an absolute path"
+      [ -f "$f" ] && [ -r "$f" ] || refuse "the mirror list $f ($u) is missing or unreadable"
+      n=0
+      while read -r m _; do
+        case "$m" in ""|"#"*) continue ;; esac
+        s="$(host_of "$m")"
+        [ -n "$s" ] || refuse "the mirror $m in $f ($u) isn'"'"'t an http(s) URI"
+        sites="$sites $s"; n=$((n + 1))
+      done < "$f"
+      [ "$n" -gt 0 ] || refuse "the mirror list $f ($u) names no mirror"
+      ;;
+    *)
+      s="$(host_of "$u")"
+      [ -n "$s" ] || refuse "$u isn'"'"'t an http(s) archive URI or a mirror+file: list"
+      sites="$sites $s"
+      ;;
+  esac
+done
+sites="$(printf "%s\n" $sites | sed "/^\$/d" | sort -u)"
+[ -n "$sites" ] || refuse "no Ubuntu archive site in ubuntu.sources / sources.list"
 t="$(mktemp)"
 { echo "# e2e-hostcare freeze (.github/ci/e2e-hostcare-vm.sh): no Ubuntu archive version is ever a candidate"
   for s in $sites; do printf "\nPackage: *\nPin: origin \"%s\"\nPin-Priority: -1\n" "$s"; done; } > "$t"
-sudo install -m 0644 "$t" /etc/apt/preferences.d/90-e2e-hostcare
+sudo install -m 0644 "$t" "$a/preferences.d/90-e2e-hostcare"
 rm -f "$t"
 echo "pinned at -1: $(echo $sites)"
 }'
@@ -218,7 +266,10 @@ freeze_one() {
   elif [ "$h" = vm1 ]; then
     echo "$h: hc_old_kernels not selected (E2E_SCENARIOS): no kernel .debs, no installed-kernel refusal"
   fi
-  on "$h" "bash -s" <<<"$PIN_BODY" || fail "$h: the pin"
+  # A failed pin stops the freeze (vm2 isn't frozen then: fail closed; the
+  # always() putback puts back what vm1's freeze did and leaves the
+  # untouched vm2 as it was).
+  on "$h" "bash -s -- $APT" <<<"$PIN_BODY" || fail "$h: the pin (its sources above)"
   code="$(on "$h" '. /etc/os-release && printf %s "$VERSION_CODENAME"' </dev/null)"
   [[ "$code" =~ ^[a-z]+$ ]] || fail "$h: no VERSION_CODENAME"
   on_root_script "$h" "$FIXTURE" install "$code" || fail "$h: the fixture repo"

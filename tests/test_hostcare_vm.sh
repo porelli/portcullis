@@ -49,17 +49,14 @@ case "$cmd" in
   ". /etc/os-release"*) printf noble; exit 0 ;;
   "uname -r") echo 6.8.0-1001-aws; exit 0 ;;
   "cat ~/e2e-hostcare/before/kernel") echo 6.8.0-1001-aws; exit 0 ;;
-  "bash -s -- "*)
-    body="$(cat)"
-    case "$body" in *putback-ok*)
-      echo "putback: steps on $h"
-      v="FAKE_PUTBACK_FAIL_$h"; [ -n "${!v:-}" ] && { echo "putback: FAILED: 2. the fixture repo removed"; exit 0; }
-      echo putback-ok; exit 0 ;;
-    esac; exit 0 ;;
-  "bash -s")
-    body="$(cat)"
+  "bash -s"|"bash -s -- "*)
+    body="$(cat)"; arg="${cmd#bash -s}"; arg="${arg# -- }"
     case "$body" in
-      *Pin-Priority*) echo "PINBODY $h" >> "$L"; PATH="$FAKE_SUDO_DIR:$PATH" bash -c "$body"; exit $? ;;
+      *putback-ok*)
+        echo "putback: steps on $h"
+        v="FAKE_PUTBACK_FAIL_$h"; [ -n "${!v:-}" ] && { echo "putback: FAILED: 2. the fixture repo removed"; exit 0; }
+        echo putback-ok; exit 0 ;;
+      *Pin-Priority*) echo "PINBODY $h $arg" >> "$L"; PATH="$FAKE_SUDO_DIR:$PATH" bash -c "$body" pin "$arg"; exit $? ;;
       *"apt-get download"*) echo "DEBS $h" >> "$L"; exit 0 ;;
     esac; exit 0 ;;
   "[ -x "*) [ -n "${FAKE_CHECKOUT:-}" ] ;;
@@ -85,7 +82,7 @@ cat > "$W/sudo/sudo" <<'EOF'
 #!/usr/bin/env bash
 echo "SUDO $*" >> "${FAKE_LOG:?}"
 case "$1" in
-  install) for a in "$@"; do last="$a"; done; [ "$last" = /etc/apt/preferences.d/90-e2e-hostcare ] && cp "${@: -2:1}" "$FAKE_PIN"; exit 0 ;;
+  install) for a in "$@"; do last="$a"; done; case "$last" in */preferences.d/90-e2e-hostcare) cp "${@: -2:1}" "$FAKE_PIN"; echo "PIN-TO $last" >> "$FAKE_LOG" ;; esac; exit 0 ;;
   test) exit 1 ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
@@ -95,6 +92,35 @@ for t in docker apt-get systemctl; do printf '#!/usr/bin/env bash\necho "%s $*" 
 chmod 755 "$W/setup.sh" "$W/prior.sh" "$W/sudo/"*
 export E2E_HC_SETUP="$W/setup.sh" E2E_HC_PRIOR="$W/prior.sh" E2E_HA_VM_DIR="$W/d" FAKE_LOG="$LOG" FAKE_SUDO_DIR="$W/sudo" FAKE_PIN="$W/pin"
 export GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=2 E2E_ARTIFACTS="$W/art"
+# The pin's apt roots: fixtures written here, never this host's /etc/apt.
+# apt_root <name> — $W/apt-<name> with sources.list.d/ and preferences.d/.
+apt_root() { mkdir -p "$W/apt-$1/sources.list.d" "$W/apt-$1/preferences.d"; printf '%s' "$W/apt-$1"; }
+A_PLAIN="$(apt_root plain)"
+printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/ http://us-west-2.ec2.archive.ubuntu.com/ubuntu/' \
+  'Suites: noble noble-updates' 'Components: main' 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+  'Types: deb' 'URIs: https://security.ubuntu.com:443/ubuntu' 'Suites: noble-security' 'Components: main' \
+  > "$A_PLAIN/sources.list.d/ubuntu.sources"
+A_MIRROR="$(apt_root mirror)"
+printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n# a comment\n\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\n' > "$W/apt-mirrors.txt"
+printf '%s\n' 'Types: deb' "URIs: mirror+file:$W/apt-mirrors.txt" 'Suites: noble noble-updates' 'Components: main' '' \
+  'Types: deb' 'URIs: http://security.ubuntu.com/ubuntu' 'Suites: noble-security' 'Components: main' \
+  > "$A_MIRROR/sources.list.d/ubuntu.sources"
+A_LEGACY="$(apt_root legacy)"
+printf '%s\n' '# legacy' 'deb http://archive.ubuntu.com/ubuntu jammy main' \
+  'deb [ arch=amd64 signed-by=/usr/share/keyrings/x.gpg ] http://mirror.example.net:8080/ubuntu jammy-updates main' \
+  'deb-src http://security.ubuntu.com/ubuntu jammy-security main' '# deb http://commented.example.org/ubuntu jammy main' \
+  > "$A_LEGACY/sources.list"
+A_BAD="$(apt_root bad)"
+printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu/ file:/srv/e2e-local-repo' 'Suites: noble' 'Components: main' \
+  > "$A_BAD/sources.list.d/ubuntu.sources"
+A_REMOTE="$(apt_root remote)"
+printf '%s\n' 'Types: deb' 'URIs: mirror+http://mirrors.example.org/list.txt' 'Suites: noble' 'Components: main' \
+  > "$A_REMOTE/sources.list.d/ubuntu.sources"
+A_NOLIST="$(apt_root nolist)"
+printf '%s\n' 'Types: deb' "URIs: mirror+file:$W/no-such-mirrors.txt" 'Suites: noble' 'Components: main' \
+  > "$A_NOLIST/sources.list.d/ubuntu.sources"
+A_EMPTY="$(apt_root empty)"
+export E2E_HC_APT="$A_PLAIN"
 unset GITHUB_STEP_SUMMARY GITHUB_OUTPUT FAKE_DIFF
 
 # 1. vm freeze: the marker is each VM's first command, with the run id.
@@ -112,16 +138,49 @@ expect_in "freeze: the frozen snapshot of vm2" "$log" "PRIOR snapshot vm2 frozen
 expect_not_in "freeze: vm3 never touched" "$log" "vm3:"
 expect_not_in "freeze: vm4 never touched" "$log" "vm4:"
 expect_rc "freeze: the marker before the pin on vm1" "$(( $(line_of "$log" "MARK vm1") < $(line_of "$log" "PINBODY vm1") ))" 1
-if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+expect_in "freeze: the pin body gets the apt root" "$log" "PINBODY vm1 $A_PLAIN"
+expect_in "freeze: the pin written under the apt root" "$log" "PIN-TO $A_PLAIN/preferences.d/90-e2e-hostcare"
+# pin_case <name> <apt root> — one vm freeze on that root; sets prc, pout, pin.
+pin_case() {
+  : > "$LOG"; rm -f "$W/pin"
+  pout="$(E2E_HC_APT="$2" bash "$H" vm freeze 2>&1)"; prc=$?
   pin="$(cat "$W/pin" 2>/dev/null)"
-  for s in $(grep -h -E '^[[:space:]]*URIs:' /etc/apt/sources.list.d/ubuntu.sources | sed -E 's/^[[:space:]]*URIs://' | tr ' ' '\n' | sed -n -E 's#^[a-z+]+://([A-Za-z0-9.-]+).*#\1#p' | sort -u); do
-    expect_in "pin: $s at -1" "$pin" "Pin: origin \"$s\""
-  done
-  expect_in "pin: priority -1" "$pin" "Pin-Priority: -1"
-  expect_not_in "pin: no other priority" "$(grep 'Pin-Priority' <<<"$pin" | grep -v -- '-1$')" "Pin-Priority"
-else
-  echo "skip: this host has no ubuntu.sources (the pin's own check)"
-fi
+}
+# pin_sites <label> <site>… — the pin holds exactly these origins, all at -1.
+pin_sites() {
+  local label="$1"; shift
+  expect_rc "$label: exit 0" "$prc" 0
+  expect_rc "$label: exactly the sites" "$(grep -o 'Pin: origin "[^"]*"' <<<"$pin" | sed -E 's/Pin: origin "(.*)"/\1/' | sort | xargs)" "$(printf '%s\n' "$@" | sort | xargs)"
+  expect_rc "$label: every entry at -1" "$(grep -c '^Pin-Priority: -1$' <<<"$pin")" "$#"
+  expect_rc "$label: no other priority" "$(grep 'Pin-Priority' <<<"$pin" | grep -vc -- '-1$')" 0
+}
+pin_case plain "$A_PLAIN"
+pin_sites "pin (deb822, plain URIs)" archive.ubuntu.com us-west-2.ec2.archive.ubuntu.com security.ubuntu.com
+pin_case mirror "$A_MIRROR"
+pin_sites "pin (deb822, mirror+file)" azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com
+expect_not_in "pin (deb822, mirror+file): the list's path isn't a site" "$pin" "apt-mirrors"
+pin_case legacy "$A_LEGACY"
+pin_sites "pin (sources.list)" archive.ubuntu.com mirror.example.net security.ubuntu.com
+expect_not_in "pin (sources.list): a commented line isn't read" "$pin" "commented.example.org"
+# Fail closed: nothing pinned, the URI named, every line read printed,
+# vm1 marked (first) and vm2 never frozen.
+for c in "bad|$A_BAD|file:/srv/e2e-local-repo isn't an http(s) archive URI|URIs: http://archive.ubuntu.com/ubuntu/ file:/srv/e2e-local-repo" \
+         "remote mirror list|$A_REMOTE|mirror+http://mirrors.example.org/list.txt isn't an http(s) archive URI|URIs: mirror+http://mirrors.example.org/list.txt" \
+         "missing mirror list|$A_NOLIST|the mirror list $W/no-such-mirrors.txt|URIs: mirror+file:$W/no-such-mirrors.txt" \
+         "no sources|$A_EMPTY|no Ubuntu archive site|(none)"; do
+  IFS='|' read -r label root why line <<<"$c"
+  pin_case "$label" "$root"
+  expect_rc "pin ($label): freeze fails" "$prc" 1
+  expect_in "pin ($label): names it" "$pout" "pin: $why"
+  expect_in "pin ($label): prints the lines read" "$pout" "pin:   $line"
+  expect_in "pin ($label): says the freeze stopped" "$pout" "FAIL: vm1: the pin"
+  [ ! -e "$W/pin" ] && ok "pin ($label): nothing pinned" || bad "pin ($label): a pin was written"
+  expect_in "pin ($label): vm1 marked before the pin" "$(cat "$LOG")" "MARK vm1"
+  expect_not_in "pin ($label): vm2 not frozen (fail closed)" "$(cat "$LOG")" "vm2:"
+done
+pin_case badroot "/etc/apt;x"
+expect_rc "pin: a bad E2E_HC_APT → exit 2" "$prc" 2
+expect_rc "pin: nothing done for a bad E2E_HC_APT" "$(wc -l < "$LOG" | tr -d ' ')" 0
 # hc_old_kernels not selected: no kernel .debs (nor their refusal).
 : > "$LOG"
 out="$(E2E_SCENARIOS=hc_enable_restore,hc_boot_hold bash "$H" vm freeze 2>&1)"; rc=$?
@@ -268,10 +327,17 @@ expect_rc "golden: refused on local" "$rc" 1
 
 # 6. The local target: no marker at freeze or putback, no reset; putback's
 # body runs here under the fake sudo (nothing changes).
-export PATH="$W/sudo:$PATH" HOME="$W/home"
-uname -r > "$W/home/e2e-hostcare/before/kernel"
-dpkg-query -W -f '${Package} ${Version}\n' 2>/dev/null | sort > "$W/home/e2e-hostcare/before/packages" || true
-[ -s "$W/home/e2e-hostcare/before/packages" ] || echo "base-files 1" > "$W/home/e2e-hostcare/before/packages"
+# This host's dpkg and kernel are faked too (dpkg -s: not installed;
+# dpkg-query: $FAKE_DPKG; uname -r: a fixed release), so nothing here reads
+# its package database.
+printf '#!/usr/bin/env bash\nexit 1\n' > "$W/sudo/dpkg"
+printf '#!/usr/bin/env bash\ncat "${FAKE_DPKG:?}"\n' > "$W/sudo/dpkg-query"
+printf '#!/usr/bin/env bash\n[ "${1:-}" = -r ] && { echo 6.8.0-1001-aws; exit 0; }\necho Linux\n' > "$W/sudo/uname"
+chmod 755 "$W/sudo/dpkg" "$W/sudo/dpkg-query" "$W/sudo/uname"
+printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nbase-files ii 13ubuntu10\n' > "$W/dpkg"
+export PATH="$W/sudo:$PATH" HOME="$W/home" FAKE_DPKG="$W/dpkg"
+echo 6.8.0-1001-aws > "$W/home/e2e-hostcare/before/kernel"
+printf 'base-files 13ubuntu10\nlinux-image-6.8.0-1001-aws 6.8.0-1001.1\n' > "$W/home/e2e-hostcare/before/packages"
 : > "$LOG"
 bash "$H" local freeze >/dev/null 2>&1
 log="$(cat "$LOG")"
@@ -287,6 +353,14 @@ expect_in "local putback: compare local before putback" "$log" "PRIOR compare lo
 expect_not_in "local putback: no prep, no final (the putback compare is the check)" "$log" "final"
 expect_in "local putback: the fixture removed (as root)" "$log" "fixture-repo.sh remove"
 expect_in "local putback: the pin removed" "$log" "SUDO rm -f /etc/apt/preferences.d/90-e2e-hostcare"
+expect_in "local putback: no kernel beyond before (the faked dpkg)" "$out" "3. no kernel package beyond before"
+expect_in "local putback: the kernel is before's (the faked uname)" "$out" "running 6.8.0-1001-aws = before"
+# A kernel this job added (only in the faked dpkg): purged through sudo.
+printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nlinux-image-6.8.0-900-aws ii 6.8.0-900.1\n' > "$W/dpkg"
+: > "$LOG"
+out="$(bash "$H" local putback 2>&1)"
+expect_in "local putback: an added kernel purged" "$(cat "$LOG")" "purge -y -qq linux-image-6.8.0-900-aws"
+printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nbase-files ii 13ubuntu10\n' > "$W/dpkg"
 : > "$LOG"
 out="$(FAKE_DIFF=local bash "$H" local putback 2>&1)"; rc=$?
 expect_rc "local putback (differs): exit 1" "$rc" 1
