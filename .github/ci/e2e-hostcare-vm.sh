@@ -390,9 +390,16 @@ PY
     || fail "the CI keys into .env on $h"
   on "$h" "cd $(ck) && printf 'tls:\n  certificates:\n    - certFile: /certs/server.crt\n      keyFile: /certs/server.key\n' > traefik/dynamic/ci-certs.yml" </dev/null
   local t0; t0=$(date +%s)
+  # --skip-dns: init writes the records before it starts the stack, and the
+  # fake provider's zone is served by the domains service itself (not up
+  # yet: "no route to host", CI run 52766035423); the records go in with
+  # dns setup once the stack runs (e2e-mail's order).
   # shellcheck disable=SC2088
-  on "$h" "~/e2e-hostcare/pc init --runtime docker --non-interactive --no-config-repo" </dev/null 2>&1 | redact | tail -30
+  on "$h" "~/e2e-hostcare/pc init --runtime docker --non-interactive --no-config-repo --skip-dns" </dev/null 2>&1 | redact | tail -30
   [ "${PIPESTATUS[0]}" = 0 ] || fail "init on $h"
+  # shellcheck disable=SC2088
+  on "$h" "~/e2e-hostcare/pc dns setup --yes" </dev/null 2>&1 | redact | tail -20
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "dns setup on $h (the fake provider's records)"
   echo "init: $(( $(date +%s) - t0 )) s" | tee -a "$SUMMARY"
   status_wait "$h" 600
   echo "PASS: installed on $h (Docker, single server, ./portcullis status exit 0)"

@@ -19,6 +19,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 H=.github/ci/e2e-hostcare-vm.sh
+# CI's workflow-wide COMPOSE_FILE (docker-compose.yml:docker-compose.ci.yml)
+# would be refused by every local phase (local_compose): the cases that
+# need a value set it themselves (5c).
+unset COMPOSE_FILE
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 pass=0 failn=0
 ok() { pass=$((pass + 1)); echo "ok: $1"; }
