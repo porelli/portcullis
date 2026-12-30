@@ -286,14 +286,32 @@ NOT_IN_DIRECTORY = "t in the directory; ask your administrator"
 KEYCLOAK_LOCAL = "http://127.0.0.1:8080"
 
 
+def _core_env(key: str, default: str | None = None) -> str:
+    """key from the step env, else from core's .env in the checkout
+    (parsed, never sourced: some steps keep secrets out of their env)."""
+    if os.environ.get(key):
+        return os.environ[key]
+    try:
+        with open(".env") as f:
+            for line in f:
+                if line.startswith(key + "="):
+                    v = line[len(key) + 1:].rstrip("\n")
+                    return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"" else v
+    except FileNotFoundError:
+        pass
+    if default is not None:
+        return default
+    raise KeyError(key)
+
+
 def kc_admin(method: str, path: str, body=None):
-    """The Keycloak admin API (master admin-cli, password from the env,
-    never argv): the parsed JSON answer, None for no content; `body` is
-    sent as JSON."""
+    """The Keycloak admin API (master admin-cli, password from the env or
+    core's .env, never argv): the parsed JSON answer, None for no content;
+    `body` is sent as JSON."""
     import urllib.request
     form = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
-                                   "username": os.environ.get("KEYCLOAK_ADMIN", "admin"),
-                                   "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"]}).encode()
+                                   "username": _core_env("KEYCLOAK_ADMIN", "admin"),
+                                   "password": _core_env("KEYCLOAK_ADMIN_PASSWORD")}).encode()
     with urllib.request.urlopen(KEYCLOAK_LOCAL + "/realms/master/protocol/openid-connect/token", form, timeout=30) as r:
         token = json.load(r)["access_token"]
     headers = {"Authorization": f"Bearer {token}"}

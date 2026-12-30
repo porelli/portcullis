@@ -6636,6 +6636,10 @@ jobs:
       # The builder's runner already deleted a kept cluster that is past its
       # 6 h TTL or isn't this job's to reuse (keep-gc.sh, its job-started
       # hook, before any step); this decides reuse (keep=true) or a fresh one.
+      - name: The builder's kept k3d cluster (keep=true reuses a compatible one)
+        id: keep
+        if: github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'
+        run: bash .github/ci/builder-keep.sh k3d-start
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -6643,10 +6647,6 @@ jobs:
         uses: ./.github/actions/ghcr-login
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: The builder's kept k3d cluster (keep=true reuses a compatible one)
-        id: keep
-        if: github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'
-        run: bash .github/ci/builder-keep.sh k3d-start
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
