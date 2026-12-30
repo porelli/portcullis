@@ -42,6 +42,7 @@ _host_defaults() {
   HOST_HUB_ONLY=false
   HOST_AT=window
   HOST_JSON=false
+  HOST_SETTINGS_GIVEN=false   # a settings option was given (R32)
 }
 
 # host_window_parse <spec> — "<days>@<HH:MM>[+<minutes>]" (§21.15) as the
@@ -1101,8 +1102,7 @@ host_clear_hold() {
 # binary (P5). KUBE_NODEAGENT_BIN / KUBE_NODEAGENT_STATE are node.sh's.
 
 HOST_KUBE_DIR=/var/lib/portcullis/nodeagent/hostcare   # <in> = <out> (§21.1)
-HOST_KUBE_OFF_WAIT=900   # seconds: `disable --all-nodes` waits for every node
-HOST_KUBE_OFF_POLL=15
+HOST_KUBE_READ_TIMEOUT=30   # seconds: a read of the Hub's host-care status
 HOST_KUBE_NOT_NODE_MSG="host care on Kubernetes runs on the cluster's own nodes: run this on the install host"
 
 # _host_kube_is_node — this host is a node of the cluster (k3s's unit).
@@ -1115,9 +1115,10 @@ _host_kube_self_name() {
     | sed -n "s/^[[:space:]]*'--node-name=\([a-z][a-z0-9-]*\)'.*/\1/p" | head -n1 || true
 }
 
-# _host_kube_self — this node's id from nodeagent's state.json (root 0600;
-# the id nodeagent pins config.json's server to) in _HK_ID, and that it is
-# the adopted first node (holds_core). Returns 1 with the reason in _HK_WHY.
+# _host_kube_self [any] — this node's id from nodeagent's state.json (root
+# 0600; the id nodeagent pins config.json's server to) in _HK_ID, and that
+# it is the adopted first node (holds_core; not checked with "any": a
+# disable needs only the id). Returns 1 with the reason in _HK_WHY.
 _host_kube_self() {
   local st
   _HK_ID="" _HK_WHY=""
@@ -1126,6 +1127,7 @@ _host_kube_self() {
   [ "${#st}" -le 65536 ] || { _HK_WHY="nodeagent's state.json is larger than 64 KiB"; return 1; }
   _HK_ID="$(printf '%s' "$st" | jq -er 'if type == "object" and .v == 1 and (.id | type == "string") then .id else error("bad") end' 2>/dev/null)" \
     && [[ "$_HK_ID" =~ $NODE_ID_RE ]] || { _HK_ID="" _HK_WHY="nodeagent's state.json holds no valid node id"; return 1; }
+  [ "${1:-}" != any ] || return 0
   printf '%s' "$st" | jq -e '.adopted == true' >/dev/null 2>&1 \
     || { _HK_WHY="this node ($_HK_ID) isn't the cluster's first node, which holds the core: run ./portcullis host enable on the install host"; return 1; }
 }
@@ -1135,15 +1137,25 @@ _host_kube_self() {
 # refused, 2 usage, 3 not answered; kubectl's own failures as theirs) with
 # its stderr, minus kubectl's "command terminated" line, in _HK_ERR. In a
 # subshell, so a missing context fails the call, not the command (off never
-# depends on the Hub). Call it directly, not in $(…).
+# depends on the Hub). Call it directly, not in $(…). --read: a read,
+# bounded to HOST_KUBE_READ_TIMEOUT seconds (kubectl under timeout).
 _host_kube_hub() {
-  local ef rc=0
+  local ef rc=0 t=""
   _HK_ERR=""
+  if [ "${1:-}" = --read ]; then t="$HOST_KUBE_READ_TIMEOUT"; shift; fi
   ef="$(mktemp)" || { _HK_ERR="no scratch file for the Hub's answer"; return 1; }
-  ( kube_ctl -n "$(kube_ns)" exec -i "$(_node_hub_ref)" -c hub -- hub hostcare "$@" ) 2>"$ef" || rc=$?
+  # shellcheck disable=SC2030,SC2031  # the subshell's own ref
+  ( kube_ctx
+    ref="$(_node_hub_ref)"
+    if [ -n "$t" ]; then
+      timeout -k 5 "$t" kubectl --context "$PORTCULLIS_KUBE_CONTEXT" -n "$(kube_ns)" exec -i "$ref" -c hub -- hub hostcare "$@"
+    else
+      kube_ctl -n "$(kube_ns)" exec -i "$ref" -c hub -- hub hostcare "$@"
+    fi ) 2>"$ef" || rc=$?
   _HK_ERR="$(grep -v '^command terminated with exit code [0-9]*$' "$ef" | tr '\n' ' ' | tr -d '[:cntrl:]')" || true
   _HK_ERR="${_HK_ERR% }"
   rm -f -- "$ef"
+  [ "$rc" != 124 ] || [ -z "$t" ] || _HK_ERR="no answer within $t s${_HK_ERR:+ ($_HK_ERR)}"
   [ "$rc" = 0 ] || [ -n "$_HK_ERR" ] || _HK_ERR="no answer (exit $rc)"
   return "$rc"
 }
@@ -1174,7 +1186,7 @@ _host_kube_nodes_json() {
   local f rc=0
   env_load 2>/dev/null || true
   f="$(mktemp)" || return 1
-  _host_kube_hub status --json </dev/null >"$f" || rc=$?
+  _host_kube_hub --read status --json </dev/null >"$f" || rc=$?
   if [ "$rc" != 0 ]; then
     rm -f -- "$f"
     echo "host care: the Hub's node status can't be read (hub hostcare status): $_HK_ERR" >&2
@@ -1184,6 +1196,30 @@ _host_kube_nodes_json() {
   rm -f -- "$f"
   [ "$rc" = 0 ] || echo "host care: the Hub's node status isn't a valid answer" >&2
   return "$rc"
+}
+
+# _host_kube_has_settings — whether the cluster holds settings yet, from the
+# Hub's `status --json` "settings" (R34: the §21.3 document nodeadm stores,
+# or null): 0 yes, 1 none yet, 2 unknown (the answer unreadable, missing
+# the key, or not one of the two; _HK_ERR says why).
+_host_kube_has_settings() {
+  local f rc=0 a
+  f="$(mktemp)" || { _HK_ERR="no scratch file for the Hub's answer"; return 2; }
+  _host_kube_hub --read status --json </dev/null >"$f" || rc=$?
+  if [ "$rc" != 0 ]; then rm -f -- "$f"; return 2; fi
+  a="$(jq -r '
+    def int: type == "number" and . == floor and . >= 1;
+    if type == "object" and has("settings") and has("nodes") then
+      .settings | if . == null then "none"
+        elif type == "object" and .v == 1 and (.seq | int) and (.mode | type == "string") and (.actor | type == "string") then "some"
+        else "bad" end
+    else "bad" end' "$f" 2>/dev/null)" || a=bad
+  rm -f -- "$f"
+  case "$a" in
+    some) return 0 ;;
+    none) return 1 ;;
+    *) _HK_ERR="the Hub's answer doesn't say whether the cluster holds settings"; return 2 ;;
+  esac
 }
 
 # _host_kube_status_lines <all> — one Host block per node, this node first.
@@ -1231,39 +1267,67 @@ _host_kube_node_lines() {
   _host_doc_lines "$st" "$3"
 }
 
+HOST_KUBE_KEPT_MSG="the cluster's settings are kept (change them on the Hub; they apply to every node)"
+_HK_SEND=true
+HOST_KUBE_ON_HUB_MSG="the settings options weren't applied: on Kubernetes the settings are the cluster's; change them on the Hub (they apply to every node)"
+
+# _host_kube_settings_plan — whether `host enable` sends the settings (R32):
+# _HK_SEND=true when a settings option was given or the cluster holds none
+# yet (the defaults then); false keeps the cluster's. An unreadable answer
+# refuses (exit 1, nothing sent).
+_host_kube_settings_plan() {
+  local rc=0
+  _HK_SEND=true
+  [ "$HOST_SETTINGS_GIVEN" = false ] || return 0
+  _host_kube_has_settings || rc=$?
+  case "$rc" in
+    0) _HK_SEND=false ;;
+    1) ;;
+    *) fail "can't tell whether the cluster holds host-care settings yet (hub hostcare status): $_HK_ERR. Nothing was sent or changed" ;;
+  esac
+}
+
 # _host_kube_enable — `host enable` on the install host (§21.15): step 0
 # nodeagent's state; only an off node goes on: the settings to the cluster
-# (hub hostcare settings), then `nodeagent hostcare enable --config-stdin`
-# with this host's config (holds_core). A failed enable removes config.json
-# only when it is byte-equal to the config handed in (the node was off:
-# U3); the cluster's settings stay.
+# when R32 says so (hub hostcare settings), then `nodeagent hostcare enable
+# --config-stdin` with this host's config (holds_core). A failed enable
+# removes config.json only when it is byte-equal to the config handed in
+# (the node was off: U3); the cluster's settings stay.
 _host_kube_enable() {
-  local user out rc=0 err
+  local user out rc=0 err state
   need_env
   user="$(_host_user)" || exit 1
   [ "$(id -u)" != 0 ] || fail "run ./portcullis host enable as the operator (the account that runs ./portcullis), not as root: host care runs ./portcullis as that account; root steps go through sudo"
   _host_checkout >/dev/null || exit 1
   _host_kube_is_node || fail "$HOST_KUBE_NOT_NODE_MSG"
-  _host_root_probe || fail "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. On a Kubernetes node host enable reads this node's state and id as root (sudo $KUBE_NODEAGENT_BIN hostcare state, its state.json) before anything is sent: run ./portcullis host enable again where sudo works"
+  _host_root_probe || _host_kube_enable_print "$user"
 
   # Step 0: this node's state (nodeagent re-checks it under its lock).
   out="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null)" || fail "this node's host-care state can't be read (sudo nodeagent hostcare state): nothing was changed"
   case "$out" in
-    on) ok "host care is already on"; return 0 ;;
+    on)
+      ok "host care is already on"
+      [ "$HOST_SETTINGS_GIVEN" = false ] || info "$HOST_KUBE_ON_HUB_MSG"
+      return 0 ;;
     incomplete) fail "an earlier enable or disable didn't finish; run sudo nodeagent hostcare disable" ;;
     off) ;;
     *) fail "nodeagent hostcare state answered '${out//[[:cntrl:]]/?}': nothing was changed" ;;
   esac
   _host_kube_self || fail "host care: $_HK_WHY: nothing was changed"
+  _host_kube_settings_plan
 
   _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
   host_config_json kubernetes "$_HK_ID" > "$_HOST_TMP/config.json" || exit 1
-  # The Hub picks seq and written_at itself (§21.16): the 1 is a placeholder.
-  host_settings_json "$HOST_MODE" "$HOST_WINDOW" "$HOST_GRACE" "$HOST_UPDATES" 1 "cli:$user" > "$_HOST_TMP/settings.json" || exit 1
 
-  # Step 1: the cluster's settings.
-  _host_kube_hub settings < "$_HOST_TMP/settings.json" >/dev/null \
-    || fail "the Hub didn't take the settings (hub hostcare settings): $_HK_ERR. Nothing was changed on this node"
+  # Step 1: the cluster's settings (R32), the Hub picking seq and
+  # written_at itself (§21.16: the 1 is a placeholder).
+  if [ "$_HK_SEND" = true ]; then
+    host_settings_json "$HOST_MODE" "$HOST_WINDOW" "$HOST_GRACE" "$HOST_UPDATES" 1 "cli:$user" > "$_HOST_TMP/settings.json" || exit 1
+    _host_kube_hub settings < "$_HOST_TMP/settings.json" >/dev/null \
+      || fail "the Hub didn't take the settings (hub hostcare settings): $_HK_ERR. Nothing was changed on this node"
+  else
+    info "$HOST_KUBE_KEPT_MSG"
+  fi
 
   # Step 2: nodeagent writes config.json, installs hostcare and turns it on.
   err="$_HOST_TMP/enable.err"
@@ -1271,12 +1335,60 @@ _host_kube_enable() {
   if [ "$rc" != 0 ]; then
     _host_kube_drop_config "$_HOST_TMP/config.json"
     [ ! -s "$err" ] || sed 's/[[:cntrl:]]/?/g' "$err" >&2
+    # What is left is the node's own state, read again (M1).
+    state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
+    [ "$state" = off ] || fail "nodeagent hostcare enable failed (exit $rc) and this node's host care reads ${state//[^a-z]/?}: run sudo nodeagent hostcare disable (the cluster's settings stay)"
     [ "$rc" != 6 ] || fail "nodeagent hostcare enable is busy (exit 6): nothing of host care was left on this node; try again in a few minutes"
     fail "nodeagent hostcare enable failed (exit $rc): nothing of host care was left on this node (the cluster's settings stay)"
   fi
   [ -z "$out" ] || printf '%s\n' "$out" | sed 's/[[:cntrl:]]/?/g'
-  ok "Host care is on on this node ($_HK_ID): mode $HOST_MODE, window $(_host_window_text "$HOST_WINDOW"), grace $HOST_GRACE days, $HOST_UPDATES updates (the cluster's settings)"
+  if [ "$_HK_SEND" = true ]; then
+    ok "Host care is on on this node ($_HK_ID): mode $HOST_MODE, window $(_host_window_text "$HOST_WINDOW"), grace $HOST_GRACE days, $HOST_UPDATES updates (the cluster's settings)"
+  else
+    ok "Host care is on on this node ($_HK_ID), with the cluster's settings"
+  fi
   info "Other nodes are turned on on each node itself: sudo nodeagent hostcare enable there, or join it with --hostcare"
+}
+
+# _host_kube_hub_cmd — the `kubectl … exec -i <the Hub pod> -c hub -- hub
+# hostcare` prefix print mode shows (the pod _node_hub_ref finds now).
+_host_kube_hub_cmd() {
+  local ref
+  ref="$( (_node_hub_ref) 2>/dev/null)" || ref=""
+  [ -n "$ref" ] || ref=deploy/hub
+  printf 'kubectl --context %s -n %s exec -i %s -c hub -- hub hostcare' \
+    "$(_sq "${PORTCULLIS_KUBE_CONTEXT:-<context>}")" "$(_sq "$(kube_ns)")" "$(_sq "$ref")"
+}
+
+# _host_kube_enable_print <user> — no root (§21.15 "Root"): change nothing,
+# stage the files in tmp/hostcare-install and print the exact commands with
+# who runs each. The config is staged with a placeholder server, which the
+# printed jq replaces with this node's id (state.json is root's).
+_host_kube_enable_print() {
+  local user="$1" stage k
+  _host_kube_settings_plan
+  stage="$(_host_stage)"
+  _host_stage_clear || exit 1
+  [ -d "$PORTCULLIS_ROOT/tmp" ] || mkdir -m 0700 "$PORTCULLIS_ROOT/tmp" || fail "could not make $PORTCULLIS_ROOT/tmp"
+  mkdir -m 0700 "$stage" || fail "could not make $stage"
+  host_config_json kubernetes node > "$stage/config.json" || { _host_stage_clear || true; exit 1; }
+  if [ "$_HK_SEND" = true ]; then
+    host_settings_json "$HOST_MODE" "$HOST_WINDOW" "$HOST_GRACE" "$HOST_UPDATES" 1 "cli:$user" > "$stage/settings.json" || { _host_stage_clear || true; exit 1; }
+  fi
+  k="$(_host_kube_hub_cmd)"
+  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these in this order:"
+  echo "# step 0 (root): this node's state; go on only when it prints off"
+  echo "sudo $(_sq "$KUBE_NODEAGENT_BIN") hostcare state"
+  if [ "$_HK_SEND" = true ]; then
+    echo "# step 1 (operator): the cluster's settings"
+    echo "$k settings < $(_sq "$stage/settings.json")"
+  else
+    echo "# step 1: none ($HOST_KUBE_KEPT_MSG)"
+  fi
+  echo "# step 2 (root): nodeagent writes config.json with this node's id and turns host care on"
+  echo "id=\"\$(sudo cat $(_sq "$KUBE_NODEAGENT_STATE/state.json") | jq -r .id)\""
+  echo "jq -c --arg id \"\$id\" '.server = \$id' $(_sq "$stage/config.json") | sudo $(_sq "$KUBE_NODEAGENT_BIN") hostcare enable --config-stdin"
+  exit 1
 }
 
 # _host_kube_drop_config <handed config> — a failed enable's backstop
@@ -1294,8 +1406,10 @@ _host_kube_drop_config() {
 # --node ID the Hub's off for that node only; else the Hub's off (this node,
 # or --all-nodes every node) FIRST, then `sudo nodeagent hostcare disable`
 # here, whatever the Hub answered. A failing local disable's code wins (1,
-# 6); else a failed Hub off is exit 1; else --all-nodes waits for every
-# node. The CLI never writes or removes config.json (nodeagent's step 6).
+# 6); else a failed Hub off is exit 1. --all-nodes doesn't wait for the
+# nodes (R31): it says how to check. The CLI never writes or removes
+# config.json (nodeagent's step 6).
+HOST_KUBE_ALL_OFF_MSG="every node has an off order; each nodeagent turns host care off at its next poll (≤ 5 min); check with ./portcullis host status"
 _host_kube_disable() {
   local user hub_ok=true hub_err="" rc=0
   env_load || true   # no need_env: off never depends on the cluster's checks
@@ -1312,8 +1426,7 @@ _host_kube_disable() {
       return 0
     fi
     _host_kube_off cluster "$user" || fail "the Hub's off for every node failed (hub hostcare cluster off): $_HK_ERR"
-    _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
-    _host_kube_wait_off || exit 1
+    ok "$HOST_KUBE_ALL_OFF_MSG"
     return 0
   fi
   _host_root_probe || _host_kube_disable_print "$user"
@@ -1321,7 +1434,7 @@ _host_kube_disable() {
   # The Hub's off first: nodeadm records who and when (U2).
   if [ "$HOST_ALL_NODES" = true ]; then
     _host_kube_off cluster "$user" || { hub_ok=false hub_err="the Hub's off for every node failed (hub hostcare cluster off): $_HK_ERR"; }
-  elif _host_kube_self; then
+  elif _host_kube_self any; then
     _host_kube_off node "$_HK_ID" "$user" || { hub_ok=false hub_err="the Hub's off for this node failed (hub hostcare node $_HK_ID off): $_HK_ERR"; }
   else
     hub_ok=false hub_err="the Hub's off wasn't asked: $_HK_WHY"
@@ -1337,41 +1450,15 @@ _host_kube_disable() {
     exit "$rc"
   fi
   [ "$hub_ok" = true ] || fail "$hub_err (host care is off on this node)"
-  if [ "$HOST_ALL_NODES" = true ]; then
-    _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
-    _host_kube_wait_off || exit 1
-  fi
   ok "Host care is off on this node"
-}
-
-# _host_kube_wait_off — after `cluster off`: up to HOST_KUBE_OFF_WAIT for
-# every node to show off in `hub hostcare status --json`; 1 naming each node
-# that remains (or why the status can't be read).
-_host_kube_wait_off() {
-  local end=$((SECONDS + HOST_KUBE_OFF_WAIT)) f="$_HOST_TMP/nodes.json" left why n
-  info "Waiting up to $((HOST_KUBE_OFF_WAIT / 60)) min for every node to show host care off (each nodeagent acts at its next poll, ≤ 5 min)..."
-  while :; do
-    left="" why=""
-    if _host_kube_hub status --json </dev/null >"$f"; then
-      left="$(jq -r "$_HK_NODES_JQ"' | [.nodes[] | select(.enabled) | .node | gsub("[^a-z0-9-]"; "?")] | join(" ")' "$f" 2>/dev/null)" \
-        || { left="" why="the Hub's nodes answer isn't valid"; }
-      [ -n "$left" ] || [ -n "$why" ] || { ok "Every node shows host care off"; return 0; }
-    else
-      why="the nodes' status can't be read (hub hostcare status): $_HK_ERR"
-    fi
-    [ "$SECONDS" -lt "$end" ] || break
-    sleep "$HOST_KUBE_OFF_POLL"
-  done
-  [ -z "$why" ] || warn "$why"
-  for n in $left; do warn "$n still shows host care on"; done
-  fail "not every node showed host care off within $((HOST_KUBE_OFF_WAIT / 60)) min: each turns it off at its next poll; check with ./portcullis host status"
+  [ "$HOST_ALL_NODES" = false ] || ok "$HOST_KUBE_ALL_OFF_MSG"
 }
 
 # _host_kube_disable_print <user> — no root: change nothing, print the steps
 # with who runs each.
 _host_kube_disable_print() {
   local user="$1" k
-  k="kubectl --context $(_sq "${PORTCULLIS_KUBE_CONTEXT:-<context>}") -n $(_sq "$(kube_ns)") exec -i deploy/hub -c hub -- hub hostcare"
+  k="$(_host_kube_hub_cmd)"
   warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these in this order:"
   if [ "$HOST_ALL_NODES" = true ]; then
     echo "# step 1 (operator): the Hub's off for every node"
@@ -1550,6 +1637,16 @@ host_status_json() {
     --args ${_HS_EXTRA[@]+"${_HS_EXTRA[@]}"}
 }
 
+# host_status_fallback_json — status --json's `host` when host_status_json
+# failed, in the shape this install's host_status_json gives (M4).
+host_status_fallback_json() {
+  if _host_kube; then
+    printf '%s\n' '{"nodes":null,"problems":["the nodes'\'' host care can'\''t be read from the Hub (hub hostcare status)"]}'
+  else
+    printf '%s\n' '{"enabled":true,"status":null,"stale":true,"problems":["host care'\''s state can'\''t be read"]}'
+  fi
+}
+
 # host_status_lines [all] — the Host block; "all" lists every kernel group,
 # else the first 5. Off: one line, no heading.
 host_status_lines() {
@@ -1623,6 +1720,9 @@ cmd_host() {
   local fn="${sub//-/_}" updates=""
   _host_defaults
   while [ $# -gt 0 ]; do
+    case "$sub:$1" in
+      enable:--mode|enable:--window|enable:--grace|enable:--all-updates|enable:--security-only) HOST_SETTINGS_GIVEN=true ;;
+    esac
     case "$sub:$1" in
       *:-h|*:--help) "help_host_$fn"; return 0 ;;
       enable:--mode)
