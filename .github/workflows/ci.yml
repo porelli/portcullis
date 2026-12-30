@@ -323,11 +323,29 @@ jobs:
       # charts/portcullis (Task 13): helm lint, kubeconform -strict (pinned
       # schemas + Traefik CRDs), parity with compose, the NetworkPolicy
       # matrix, the hardening baseline, the Hub's byte copies (K13).
+      # kubeconform's downloaded schemas (the pinned commit's, immutable),
+      # keyed on the script's pins; saved by push runs on main only.
+      - name: Kubernetes schema cache key
+        id: kc-key
+        run: echo "key=$(bash .github/ci/unit-tests-kube-static.sh cache-key)" >> "$GITHUB_OUTPUT"
+      - name: Restore the kubeconform schema cache
+        id: kc-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kubeconform-cache
+          key: ${{ steps.kc-key.outputs.key }}
       - name: Kubernetes chart static checks
         timeout-minutes: 10
         env:
           REF: ${{ github.head_ref || github.ref_name }}
+          KUBECONFORM_CACHE: ${{ runner.temp }}/kubeconform-cache
         run: bash .github/ci/unit-tests-kube-static.sh
+      - name: Save the kubeconform schema cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.kc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kubeconform-cache
+          key: ${{ steps.kc-key.outputs.key }}
       # The HA forwardAuth loopback (Task 33b ruling (a)) on the pinned
       # Traefik with the chart's rendered HA values: the auth service and
       # the app see the same request as without it, a timed-out auth leg is
