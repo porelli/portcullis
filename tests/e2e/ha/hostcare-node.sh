@@ -18,12 +18,15 @@
 #                      included), at most 200 lines
 #   probe              systemd-run with nodeagent's flags (R17: --wait
 #                      --pipe --collect --quiet, a fixed unit name) on a
-#                      unit of its own (e2e-hc-probe): exit 6 and 1 come
-#                      back as 6 and 1, stdin reaches the unit, its stdout
-#                      and stderr come back, the unit isn't sandboxed (no
-#                      NoNewPrivs, /home visible), --collect leaves no unit
-#                      after a failure, and systemd-run's refusal of a
-#                      name already loaded (its wording printed)
+#                      unit of its own (e2e-hc-probe), not nodeagent's own
+#                      call: exit 6 and 1 come back as 6 and 1, stdin
+#                      reaches the unit, its stdout and stderr come back,
+#                      NoNewPrivs is 0 and /home is visible in it (only
+#                      those two of the sandbox), no unit is left after
+#                      exit 1 (--collect), and systemd-run's refusal of a
+#                      name already loaded holds "already exists" or
+#                      "already loaded" (the texts nodeagent maps to busy;
+#                      the wording printed)
 #   hold-unit | release-unit   the hostcare unit's name taken by a sleep of
 #                      the harness's own (/bin/sleep 1171), so nodeagent
 #                      finds it busy; release stops only that sleep
@@ -120,7 +123,9 @@ probe() {
   rc=0; out="$(sdr /bin/true 2>&1)" || rc=$?
   systemctl stop "$u.service" >/dev/null 2>&1 || true
   [ "$rc" != 0 ] || fail "probe: a second unit of a loaded name ran"
-  echo "probe ok: exit 6 → 6, exit 1 → 1, stdin / stdout / stderr through --pipe, unsandboxed, --collect leaves nothing"
+  [[ "$out" == *"already exists"* || "$out" == *"already loaded"* ]] \
+    || fail "probe: systemd-run's refusal of a loaded name has neither text nodeagent maps to busy: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+  echo "probe ok: exit 6 → 6, exit 1 → 1, stdin / stdout / stderr through --pipe, NoNewPrivs 0 and /home visible, no unit left after exit 1, a loaded name refused with a text nodeagent maps to busy"
   echo "probe: systemd-run on a loaded name (exit $rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
 }
 

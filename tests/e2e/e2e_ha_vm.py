@@ -397,8 +397,45 @@ def write_settled(d: str, last_ok, commit: str) -> None:
         os.remove(p)
 
 
+# Ruling R39: ci.yml runs this file twice, the drills then the host-care
+# scenarios (.github/ci/e2e-ha-vm-chaos.sh scenarios drills|hostcare), each
+# its own step and timeout; the setup check runs in both. Empty = both (the
+# unit tests, a run by hand).
+PART_ENV = "E2E_HA_VM_PART"
+HC_PREFIX = "ha_vm_hostcare_"
+
+
+def run_part() -> str:
+    p = os.environ.get(PART_ENV, "")
+    if p not in ("", "drills", "hostcare"):
+        print(f"FAIL: {PART_ENV}={p!r}: drills, hostcare or empty", file=sys.stderr, flush=True)
+        sys.exit(2)
+    return p
+
+
+def part_skip(name: str) -> bool:
+    """True (and says so) when name belongs to the other part."""
+    key = name.split(":", 1)[0]
+    p = run_part()
+    if not p or not key.startswith("ha_vm_"):
+        return False
+    if (p == "drills") == key.startswith(HC_PREFIX):
+        print(f"SKIP: {name} ({PART_ENV}={p}: the other step's)", flush=True)
+        return True
+    return False
+
+
+def hostcare_wanted() -> bool:
+    """Whether E2E_SCENARIOS selects any ha_vm_hostcare_* scenario."""
+    from pathlib import Path
+    names = scenarios.known([Path(os.path.abspath(__file__))])["e2e_ha_vm.py"]
+    return any(scenarios.wanted(n) for n in names if n.startswith(HC_PREFIX))
+
+
 def check(name: str, fn) -> None:
     if scenarios.skip(name) or scenarios.stopped(name):
+        return
+    if part_skip(name):  # R39: the other ci.yml step's scenario
         return
     t0 = time.time()
     ok = False
@@ -3240,6 +3277,25 @@ def refused_by(status: dict | None, other: str) -> bool:
     return p.get("reason") == "maintenance_refused" and text in (p.get("text") or "")
 
 
+def non_daemonset_pods(items: list[dict], node: str) -> list[str]:
+    """ns/name of the pods on node a drain must have moved: everything but
+    DaemonSet and mirror pods (and finished ones), as nodeadm's drainPods
+    picks them; a terminating pod still counts (nodeadm waits for it gone;
+    its own pod, kept through the drain, moves right after: leaveNode)."""
+    out = []
+    for p in items:
+        if (p.get("spec") or {}).get("nodeName") != node:
+            continue
+        if (p.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+            continue
+        if ((p.get("metadata") or {}).get("annotations") or {}).get("kubernetes.io/config.mirror"):
+            continue
+        if any(o.get("kind") == "DaemonSet" for o in (p.get("metadata") or {}).get("ownerReferences") or []):
+            continue
+        out.append(f"{p['metadata'].get('namespace')}/{p['metadata'].get('name')}")
+    return sorted(out)
+
+
 def hc_off_clean(f: dict) -> list[str]:
     """What of host care a node that reads off still has (U3, P5)."""
     left = [k for k, v in (f.get("paths") or {}).items() if v is not False]
@@ -3286,12 +3342,23 @@ def vm_arch(h: str) -> str:
     return m
 
 
+def hc_step(cmd: str) -> None:
+    """e2e-ha-vm-setup.sh hostcare-begin | hostcare-end, its per-VM lines
+    (snapshot, marker, pin, put-back steps, compares) printed into the log
+    (M4), redacted; a non-zero exit fails with its last lines."""
+    r = subprocess.run(["bash", ".github/ci/e2e-ha-vm-setup.sh", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=3600)
+    out = redact(r.stdout or "")
+    for line in out.splitlines():
+        print(f"  {cmd}: {line}", flush=True)
+    assert r.returncode == 0, f"{cmd}: exit {r.returncode}: {out.strip()[-600:]}"
+
+
 def mid_run_restart(h: str, node: str) -> str:
     """Task 4 VM list 8: nodeagent restarted while its `hostcare run` unit
     runs. The unit isn't stopped and ends on its own (exit 0, or 101 when
     its last print hits the gone pipe: T4 m3), the round meanwhile finds it
     busy, and a later round runs and reports normally."""
-    t1 = vm_epoch(h)
     caught = None
     for attempt in range(1, 6):
         restart_nodeagent(h)
@@ -3314,7 +3381,9 @@ def mid_run_restart(h: str, node: str) -> str:
     still = json.loads(node_hc(h, "unit", timeout=30).strip().splitlines()[-1])
     wait_for(f"{h}'s hostcare run ended on its own", lambda: json.loads(node_hc(h, "unit", timeout=30).strip().splitlines()[-1]).get("active")
              in ("inactive", "failed", "unknown"), 1800, 5)
-    log = node_hc(h, "unit-log", str(t1), timeout=60)
+    # Since t2 (M2): the earlier tries' runs ended in this journal too, so
+    # only lines after the mid-run restart prove this run's own end.
+    log = node_hc(h, "unit-log", str(t2), timeout=60)
     assert not re.search(r"Stopp(ing|ed) portcullis-nodeagent-hostcare", log), f"{h}: the hostcare unit was stopped: {log[-600:]}"
     assert re.search(r"Deactivated successfully|status=101", log), f"{h}: the hostcare unit's end isn't in its journal: {log[-600:]}"
     if still.get("active") == "active":
@@ -3330,8 +3399,12 @@ def mid_run_restart(h: str, node: str) -> str:
 
 
 def ha_vm_hostcare_enable() -> None:
-    """Plan 05 Task 7: the VMs frozen (hostcare-begin: before, then freeze),
-    systemd-run's behaviour as nodeagent uses it (vm2), a busy unit refusing
+    """Plan 05 Task 7: every VM off and clean first, then frozen
+    (hostcare-begin: before, then freeze, its per-VM lines noted);
+    systemd-run with nodeagent's flags on a probe unit of the harness's
+    (vm2: exit codes, stdin / stdout / stderr, NoNewPrivs and /home, no unit
+    left, the loaded-name refusal's text — not nodeagent's own call, which
+    the mid-run restart and the busy enable exercise), a busy unit refusing
     an enable with 6 and nothing changed (vm4), then ./portcullis host enable
     on vm1 (mode B: never reboots by itself) and sudo nodeagent hostcare
     enable on vm2 and vm3 (U2). Within 10 min vm1–vm3 have prior.json, the
@@ -3339,10 +3412,13 @@ def ha_vm_hostcare_enable() -> None:
     vm4 stays off with nothing of host care (U3, P5). The Hub's running ops
     reach nodeadm (a fresh round writes an empty running-ops.json: not busy);
     nodeagent restarted mid-run leaves the run to finish (Task 4 item 8)."""
-    sh("bash", ".github/ci/e2e-ha-vm-setup.sh", "hostcare-begin", timeout=3600)
-    nodes = hc_vm_nodes()
+    # M5: every VM off and clean before anything changes (a VM with host
+    # care left on would make `before` a wrong baseline).
     for h in HC_VMS:
-        assert hc_off_clean(hc_facts(h)) == [], f"{h}: host care isn't off before the enable: {hc_off_clean(hc_facts(h))}"
+        left = hc_off_clean(hc_facts(h))
+        assert left == [], f"{h}: host care isn't off and clean before the freeze: {left}"
+    hc_step("hostcare-begin")
+    nodes = hc_vm_nodes()
     probe = node_hc("vm2", "probe", timeout=300)
     note(f"ha_vm_hostcare_enable: vm2 {probe.strip().splitlines()[-1][:240]}")
     # A unit already running: enable refuses with 6 before any change.
@@ -3496,9 +3572,12 @@ def ha_vm_hostcare_reboot_one_at_a_time() -> None:
     cordoned in its window, its status ends healthy, its window ends, ha
     status is whole after each; nodeadm's window log has one entry each
     (why window, off_at set) and the Hub shows them (U4). The refused node
-    stops asking until its next run (≤ 1 h) and reads busy while the other's
-    window is open: once that window ends its nodeagent is restarted (a run
-    at once) and it gets its own."""
+    doesn't ask again by itself soon: its refused maintenance.json stays
+    fresh for 10 min (decide.rs) and nodeagent re-asks only on wanted /
+    granted (hostcare_loop.go). So once the other's window has ended its
+    nodeagent is restarted (a run at once) every 5 min until its own window
+    opens (ruling R38), each nudge noted, and the window must open before the
+    scenario's 120-min window ends."""
     needs("hc_on")
     nodes = state["hc_nodes"]
     pair = ("vm2", "vm3")
@@ -3529,10 +3608,13 @@ def ha_vm_hostcare_reboot_one_at_a_time() -> None:
         for t in ts:
             t.join(150)
         assert not errs and not any(t.is_alive() for t in ts), f"the concurrent nodeagent restarts: {errs or 'still running after 150 s'}"
-        seen = {h: {"boots": [], "cordoned": False, "done": False} for h in pair}
+        seen = {h: {"boots": [], "cordoned": False, "drained": False, "left": None, "done": False} for h in pair}
         order: list[str] = []      # the VMs in the order their windows opened
         refused: list[str] = []    # "<vm> refused while <other> held its window"
-        kicked: set[str] = set()
+        nudges: dict[str, list[float]] = {h: [] for h in pair}
+        # The scenario's window ends (on this runner's clock): a node must
+        # have its own window by then; nudges stop there.
+        win_end = time.time() + (begin + 120 * 60 - vm_epoch("vm2"))
         misses, end = 0, time.time() + 80 * 60
         while not all(s["done"] for s in seen.values()):
             assert time.time() < end, f"the two reboots didn't finish in 80 min: {seen}, windows in order {order}"
@@ -3540,6 +3622,7 @@ def ha_vm_hostcare_reboot_one_at_a_time() -> None:
                 ans = nodeadm_hc()
                 cordoned = [n["metadata"]["name"] for n in Kj("get", "nodes")["items"] if n["spec"].get("unschedulable")]
                 views = {h: hc_view(nodes[h]) for h in pair}
+                pod_items = Kj("get", "pods", "-A")["items"] if cordoned else []
             except Exception as e:  # noqa: BLE001
                 misses += 1
                 assert misses < 60, f"nodeadm / the Hub / the API unreadable for 10 min: {type(e).__name__}: {e}"
@@ -3555,6 +3638,9 @@ def ha_vm_hostcare_reboot_one_at_a_time() -> None:
                     order.append(h)
                 if nodes[h] in cordoned and nodes[h] in ow:
                     s["cordoned"] = True
+                    if not s["boots"]:  # drained before its boot changes (the drain stays until uncordon)
+                        s["left"] = non_daemonset_pods(pod_items, nodes[h])
+                        s["drained"] = s["drained"] or not s["left"]
                 if nodes[other] in ow and refused_by(views[h].get("status"), nodes[other]) and h not in refused:
                     refused.append(h)
                 try:  # unreachable while it reboots
@@ -3573,9 +3659,20 @@ def ha_vm_hostcare_reboot_one_at_a_time() -> None:
                     s["done"] = True
                     note(f"ha_vm_hostcare_reboot_one_at_a_time: {h} rebooted, healthy, its window closed")
                     ha_whole(f"after {h}'s reboot")
-                    if not seen[other]["boots"] and other not in kicked:
-                        restart_nodeagent(other)  # refused: it asks again at its next run; that run now
-                        kicked.add(other)
+            # R38: the other node, its window not yet opened while this one's
+            # is done: a nodeagent restart every 5 min (a run at once that
+            # asks again) until its window opens, within the scenario window.
+            for h in pair:
+                other = pair[1 - pair.index(h)]
+                if not seen[other]["done"] or h in order or seen[h]["boots"]:
+                    continue
+                assert time.time() < win_end, \
+                    f"{h}'s window never opened before the scenario's window ended ({len(nudges[h])} nudges)"
+                if not nudges[h] or time.time() - nudges[h][-1] >= 300:
+                    restart_nodeagent(h)
+                    nudges[h].append(time.time())
+                    note(f"ha_vm_hostcare_reboot_one_at_a_time: nudge {len(nudges[h])}: {h}'s nodeagent restarted "
+                         f"(its window not open yet; {max(0, int(win_end - time.time()))} s of the window left)")
             time.sleep(10)
         assert len(order) == 2, f"windows opened for {order} only"
         winner, loser = order
@@ -3585,6 +3682,7 @@ def ha_vm_hostcare_reboot_one_at_a_time() -> None:
             s = seen[h]
             assert len(s["boots"]) == 1 and boot_id(h) == s["boots"][0], f"{h} booted {len(s['boots'])} times: {s['boots']}"
             assert s["cordoned"], f"{h} was never seen cordoned in its window"
+            assert s["drained"], f"{h} was never seen drained (only DaemonSet pods) before its reboot; last seen on it: {s['left']}"
             ws = window_entries(ans, nodes[h], t0 - 120)
             assert len(ws) == 1 and ws[0].get("why") == "window" and ws[0].get("off_at"), f"{h}'s window log: {ws}"
             hub_ws = hc_view(nodes[h]).get("windows") or []
@@ -3607,9 +3705,14 @@ def backups_vm1() -> tuple[int, int]:
 
 def ha_vm_hostcare_install_host() -> None:
     """vm1 (the install host, holds_core) needs a reboot: a core backup is
-    made before its window is asked, it reboots once in the window, admin's
-    sign-in works again, its status ends healthy, the window ends and ha
-    status is whole."""
+    made before its window opens (strictly before nodeadm's on_at), vm1 is
+    seen drained (only DaemonSet / mirror pods) before its boot id changes,
+    it reboots once in the window, admin's sign-in works again, its status
+    ends healthy, the window ends and ha status is whole.
+
+    vm1's reboot also restarts the harness's own services there (Pebble,
+    the S3 fake, the fake DNS zone): accepted (ruling R40, M8) only because
+    the host-care scenarios run last, after every drill that uses them."""
     needs("hc_on")
     nodes = state["hc_nodes"]
     h, n1 = "vm1", nodes["vm1"]
@@ -3624,7 +3727,27 @@ def ha_vm_hostcare_install_host() -> None:
         b0 = boot_id(h)
         assert b0, f"{h}'s boot id unreadable"
         restart_nodeagent(h)
-        b1 = wait_for(f"{h} rebooted in its window (the backup first)", lambda: (lambda b: b if b and b != b0 else None)(boot_id(h)), 3600, 15)
+        drain = {"drained": False, "left": None}
+
+        def rebooted():
+            # M6: drained before the boot id changes (the drain stays until
+            # the uncordon after the boot, so a 15 s sample sees it).
+            try:
+                b = boot_id(h)
+            except Exception:  # noqa: BLE001 (unreachable while it reboots)
+                b = ""
+            if b and b != b0:
+                return b
+            try:
+                node = next((x for x in Kj("get", "nodes")["items"] if x["metadata"]["name"] == n1), None)
+                if node and node["spec"].get("unschedulable") and not drain["drained"]:
+                    drain["left"] = non_daemonset_pods(Kj("get", "pods", "-A")["items"], n1)
+                    drain["drained"] = not drain["left"]
+            except Exception:  # noqa: BLE001 (the API may blink while vm1 goes down)
+                pass
+            return None
+        b1 = wait_for(f"{h} rebooted in its window (the backup first)", rebooted, 3600, 15)
+        assert drain["drained"], f"{h} was never seen drained (only DaemonSet pods) before its reboot; last seen on it: {drain['left']}"
         back_after_reboot(h, b0)
 
         def healthy():
@@ -3638,8 +3761,8 @@ def ha_vm_hostcare_install_host() -> None:
         assert len(ws) == 1 and ws[0].get("why") == "window", f"vm1's window log: {ws}"
         count1, newest = backups_vm1()
         assert count1 > count0, f"no core backup made ({count0} → {count1})"
-        assert t0 - 120 <= newest <= e2e_ha.hc_time(ws[0]["on_at"]) + 60, \
-            f"the newest backup ({newest}) isn't from before the window was asked ({ws[0]['on_at']})"
+        assert t0 - 120 <= newest < e2e_ha.hc_time(ws[0]["on_at"]), \
+            f"the newest backup ({newest}) isn't from strictly before the window opened ({ws[0]['on_at']})"
         s: Session = state["session"]
         wait_for("admin signs in again after vm1's reboot", s.signin, 600, 15)
         ha_whole("after vm1's reboot")
@@ -3667,7 +3790,7 @@ def ha_vm_hostcare_disable() -> None:
     for h in HC_VMS:
         assert hc_view(nodes[h]).get("state") == "off", f"the Hub doesn't show {h} off"
     close_nodeadm()
-    sh("bash", ".github/ci/e2e-ha-vm-setup.sh", "hostcare-end", timeout=3600)
+    hc_step("hostcare-end")
     state.pop("hc_on", None)
     note("ha_vm_hostcare_disable: every node off and clean; every VM put back (compare before final identical)")
 
@@ -3678,7 +3801,12 @@ def needs(*keys: str) -> None:
 
 
 def main() -> int:
-    write_settled(D, None, "")  # R36-13: never an earlier run's marker
+    part = run_part()
+    if part == "hostcare" and not hostcare_wanted():
+        print(f"host care: no ha_vm_hostcare_* scenario selected ({scenarios.ENV}): nothing to run", flush=True)
+        return 0
+    if part != "hostcare":  # the drills' marker: keep-save refuses a host-care run anyway
+        write_settled(D, None, "")  # R36-13: never an earlier run's marker
     e2e_ha.SECRET = _hub_secret()  # masked by secret_read
     retarget_api()  # kubectl over an SSH tunnel to a server that answers
     fixtures_ok()
@@ -3733,8 +3861,9 @@ def main() -> int:
 
         if "session" in state:
             state["session"].close()
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    write_settled(D, SETTLED["last"], commit)
+    if part != "hostcare":
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        write_settled(D, SETTLED["last"], commit)
     return e2e_ha.report()
 
 

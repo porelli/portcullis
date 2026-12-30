@@ -111,6 +111,9 @@ on() {
   local h="$1"; shift
   if [ "$h" = local ]; then bash -c "$*"; else bash "$SETUP" ssh "$h" "$*"; fi
 }
+# unmark <host> — the dirty marker removed: the rm is a stdin body for
+# root's sh, never part of an ssh string.
+unmark() { printf 'rm -f %s\n' "$MARKER" | on "$1" "sudo sh -s"; }
 # on_root_script <host> <script> <args…> — the script as root on the host
 # (args: plain words).
 on_root_script() {
@@ -790,7 +793,7 @@ putback() {
   done
   if [ "$TARGET" = ha ]; then
     for h in ${clean[@]+"${clean[@]}"}; do
-      on "$h" "sudo rm -f $MARKER" </dev/null && echo "$h: the marker removed (host care put back exactly)"
+      unmark "$h" && echo "$h: the marker removed (host care put back exactly)"
     done
   fi
   # 7. (vm) the marker removed from the clean hosts only, then the reset of
@@ -799,7 +802,7 @@ putback() {
   # own check `before` / `final`. A failed reset or prep: every host of it
   # is marked again (the golden fallback).
   if [ "$TARGET" = vm ] && [ "${#clean[@]}" -gt 0 ]; then
-    for h in "${clean[@]}"; do on "$h" "sudo rm -f $MARKER" </dev/null && echo "$h: the marker removed (host care put back exactly)"; done
+    for h in "${clean[@]}"; do unmark "$h" && echo "$h: the marker removed (host care put back exactly)"; done
     if ! bash "$SETUP" reset "${clean[@]}"; then
       echo "FAIL: the reset of ${clean[*]} failed" | tee -a "$SUMMARY"; rc=1; differ+=("${clean[@]}")
     elif ! bash "$SETUP" prep "${clean[@]}"; then

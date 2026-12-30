@@ -7159,7 +7159,8 @@ jobs:
     concurrency:
       group: e2e-ha-vm-test-vms
       cancel-in-progress: false
-    timeout-minutes: 390
+    # 390 + the host-care step's 180 (ruling R39; self-hosted: no 6 h cap).
+    timeout-minutes: 570
     # id-token: vm_base golden / refresh only (the HA VM role, OIDC).
     permissions:
       contents: read
@@ -7295,13 +7296,27 @@ jobs:
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           /tmp/e2e-venv/bin/playwright install chromium
       - name: The HA VM drills (tests/e2e/e2e_ha_vm.py)
+        id: drills
         if: env.E2E_HA_VM_BASE != 'refresh'
         timeout-minutes: 270
         run: |
           # keep=true: the drills change the install, so the kept marker
           # goes first (keep-save writes it again only after a healthy end).
           [ "$E2E_HA_VM_KEEP" != true ] || bash .github/ci/e2e-ha-vm-setup.sh keep-invalidate
-          bash .github/ci/e2e-ha-vm-chaos.sh scenarios
+          bash .github/ci/e2e-ha-vm-chaos.sh scenarios drills
+      - name: Host care on the HA VMs (tests/e2e/e2e_ha_vm.py, the ha_vm_hostcare_* scenarios)
+        # Ruling R39: their own step and timeout (≈ 2–2.5 h of real windows
+        # and reboots), after the drills (they reboot nodes), the same
+        # scenarios input (none of them selected: a no-op). Only where the
+        # drills step ran (never after a failed install, never on refresh);
+        # after a failed drill only without fail fast (E2E_FAIL_FAST stops
+        # the run at the first failure).
+        id: hostcare
+        if: >-
+          !cancelled() && (steps.drills.outcome == 'success'
+          || (steps.drills.outcome == 'failure' && env.E2E_FAIL_FAST != 'true'))
+        timeout-minutes: 180
+        run: bash .github/ci/e2e-ha-vm-chaos.sh scenarios hostcare
       - name: Host care put back on every VM (when a host-care scenario froze them)
         # Plan 05 Task 7: ha_vm_hostcare_disable puts them back itself; this
         # catches a run that failed or stopped before it (a no-op otherwise).

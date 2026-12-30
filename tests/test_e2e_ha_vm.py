@@ -151,10 +151,15 @@ class ScenarioSelection(unittest.TestCase):
               "ha_vm_hostcare_node_off": {"ha_vm_hostcare_enable"}, "ha_vm_hostcare_reboot_one_at_a_time": {"ha_vm_hostcare_enable"},
               "ha_vm_hostcare_install_host": {"ha_vm_hostcare_enable"}, "ha_vm_hostcare_disable": {"ha_vm_hostcare_enable"}}
 
-    def run_main(self, subset):
+    def run_main(self, subset, part=None):
         import contextlib
         import types
         ran = []
+        old_part = os.environ.get(m.PART_ENV)
+        if part is None:
+            os.environ.pop(m.PART_ENV, None)
+        else:
+            os.environ[m.PART_ENV] = part
         saved = {k: getattr(m, k) for k in ("check", "_hub_secret", "retarget_api", "fixtures_ok", "helper_image")}
         saved_report = m.e2e_ha.report
         pw = types.ModuleType("playwright.sync_api")
@@ -175,7 +180,7 @@ class ScenarioSelection(unittest.TestCase):
                 key = name.split(":")[0]
                 if key.startswith("ha_vm_"):
                     self.assertEqual(fn.__name__, key, f"check {key!r} runs {fn.__name__}")
-                if not m.scenarios.skip(name):
+                if not m.scenarios.skip(name) and not m.part_skip(name):  # check()'s own two gates
                     ran.append(key)
             m.check = check
             m._hub_secret = lambda: "x"
@@ -198,6 +203,10 @@ class ScenarioSelection(unittest.TestCase):
                 os.environ.pop(m.scenarios.ENV, None)
             else:
                 os.environ[m.scenarios.ENV] = old_env
+            if old_part is None:
+                os.environ.pop(m.PART_ENV, None)
+            else:
+                os.environ[m.PART_ENV] = old_part
             m.scenarios._WANT = None
         return ran
 
@@ -214,6 +223,40 @@ class ScenarioSelection(unittest.TestCase):
         for n in self.ALL:
             with self.subTest(n):
                 self.assertEqual(self.run_main([n]), self.expect([n]))
+
+    SETUP = "admin signs in (a setup link, a virtual passkey) through a main ingress node"
+
+    def test_parts(self):
+        # Ruling R39: two ci.yml steps, E2E_HA_VM_PART drills | hostcare.
+        hc = [n for n in self.ALL if n.startswith("ha_vm_hostcare_")]
+        drills = [n for n in self.ALL if not n.startswith("ha_vm_hostcare_")]
+        self.assertEqual(len(hc), 5)
+        self.assertEqual(self.run_main([], part="drills"), [self.SETUP] + drills)
+        self.assertEqual(self.run_main([], part="hostcare"), [self.SETUP] + hc)
+        self.assertEqual(self.run_main(["ha_vm_partition", "ha_vm_hostcare_disable"], part="drills"), [self.SETUP, "ha_vm_partition"])
+        self.assertEqual(self.run_main(["ha_vm_partition", "ha_vm_hostcare_disable"], part="hostcare"),
+                         [self.SETUP, "ha_vm_hostcare_enable", "ha_vm_hostcare_disable"])
+        # The host-care step with none of them selected: nothing at all, not
+        # even the setup sign-in (exit 0).
+        self.assertEqual(self.run_main(["ha_vm_partition"], part="hostcare"), [])
+        # The drills step with only host care selected: the setup alone.
+        self.assertEqual(self.run_main(["ha_vm_hostcare_node_off"], part="drills"), [self.SETUP])
+
+    def test_check_gates_the_part(self):
+        # The stub above mirrors check()'s gates: the real one must have both.
+        import inspect
+        src = inspect.getsource(m.check)
+        self.assertIn("if scenarios.skip(name) or scenarios.stopped(name):", src)
+        self.assertIn("if part_skip(name):", src)
+
+    def test_bad_part_refused(self):
+        os.environ[m.PART_ENV] = "all"
+        try:
+            with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as cm:
+                m.run_part()
+            self.assertEqual(cm.exception.code, 2)
+        finally:
+            os.environ.pop(m.PART_ENV, None)
 
     def test_run_8_subset_and_prefixes(self):
         six = ["ha_vm_power_off", "ha_vm_disk_kill", "ha_vm_front_door_nodeadm_one_node",
@@ -898,6 +941,32 @@ class HostCareHelpers(unittest.TestCase):
         self.assertFalse(m.refused_by({"maintenance": {"state": "refused", "why": "drain failed"}}, "vm2-x"))
         self.assertFalse(m.refused_by(None, "vm2-x"))
         self.assertFalse(m.refused_by({"maintenance": None, "reboot": {"postponed": None}}, "vm2-x"))
+
+    def test_non_daemonset_pods(self):
+        def pod(name, node="vm2", owner=None, phase="Running", mirror=False, ns="portcullis"):
+            md = {"name": name, "namespace": ns}
+            if owner:
+                md["ownerReferences"] = [{"kind": owner, "name": "x"}]
+            if mirror:
+                md["annotations"] = {"kubernetes.io/config.mirror": "abc"}
+            return {"metadata": md, "spec": {"nodeName": node}, "status": {"phase": phase}}
+        items = [pod("ds", owner="DaemonSet"), pod("mirror", mirror=True), pod("done", owner="Job", phase="Succeeded"),
+                 pod("failed", phase="Failed"), pod("elsewhere", node="vm3", owner="ReplicaSet"),
+                 pod("hub-1", owner="ReplicaSet"), pod("pg-2", owner="StatefulSet", ns="cnpg-system"), pod("bare")]
+        self.assertEqual(m.non_daemonset_pods(items, "vm2"), ["cnpg-system/pg-2", "portcullis/bare", "portcullis/hub-1"])
+        self.assertEqual(m.non_daemonset_pods(items[:5], "vm2"), [])
+        self.assertEqual(m.non_daemonset_pods([], "vm2"), [])
+        term = pod("leaving", owner="ReplicaSet")
+        term["metadata"]["deletionTimestamp"] = "2026-12-30T10:00:00Z"
+        self.assertEqual(m.non_daemonset_pods([term], "vm2"), ["portcullis/leaving"])  # terminating still counts
+
+    def test_part_skip(self):
+        cases = {"": (False, False, False), "drills": (False, False, True), "hostcare": (False, True, False)}
+        for p, (setup, drill, hc) in cases.items():
+            with self.subTest(part=p), mock.patch.dict(os.environ, {m.PART_ENV: p}), mock.patch("builtins.print"):
+                self.assertIs(m.part_skip("admin signs in (a setup link, a virtual passkey) through a main ingress node"), setup)
+                self.assertIs(m.part_skip("ha_vm_partition: x"), drill)
+                self.assertIs(m.part_skip("ha_vm_hostcare_enable: x"), hc)
 
     def test_hc_off_clean(self):
         clean = {"state": "off", "paths": {"binary": False, "dir": False}, "markers": {"disabling": False}}

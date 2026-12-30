@@ -53,7 +53,8 @@ first="$(printf '%s' "$cmd" | head -1)"
 printf '%s: %s\n' "$h" "$first" >> "$L"
 case "$cmd" in
   *"> /var/lib/e2e-hostcare-dirty"*) echo "MARK $h $(grep -o '[0-9A-Za-z-]* host-care e2e[^"]*' <<<"$cmd" | head -1)" >> "$L"; exit 0 ;;
-  "sudo rm -f /var/lib/e2e-hostcare-dirty") echo "UNMARK $h" >> "$L"; exit 0 ;;
+  # The unmark: the rm a stdin body for root's sh (never in the ssh string).
+  "sudo sh -s") body="$(cat)"; [ "$body" = "rm -f /var/lib/e2e-hostcare-dirty" ] && echo "UNMARK $h" >> "$L"; exit 0 ;;
   ". /etc/os-release"*) printf noble; exit 0 ;;
   "uname -r") echo 6.8.0-1001-aws; exit 0 ;;
   "cat ~/e2e-hostcare/before/kernel") echo 6.8.0-1001-aws; exit 0 ;;
@@ -297,6 +298,7 @@ for v in vm1 vm2; do
   expect_rc "putback: $v's putback compare before its marker goes" \
     "$(( $(line_of "$log" "PRIOR compare $v before putback") < $(line_of "$log" "UNMARK $v") ))" 1
   expect_in "putback: $v unmarked" "$log" "UNMARK $v"
+  expect_not_in "putback: $v's unmark has no rm in its ssh string" "$(grep "^$v: " <<<"$log")" "rm -f /var/lib/e2e-hostcare-dirty"
 done
 expect_rc "putback: down -v before the putback snapshots" "$(( $(line_of "$log" "DOWN vm1") < $(line_of "$log" "PRIOR snapshot vm1 putback") ))" 1
 expect_in "putback: the reset of both" "$log" "RESET vm1 vm2"
@@ -531,6 +533,7 @@ for v in vm1 vm2 vm3 vm4; do
   expect_rc "ha putback: $v with the kubernetes carrier, no checkout" "$(grep -c "^PUTBACK $v \$HOME/no-checkout $A_PLAIN kubernetes\$" <<<"$log")" 1
   expect_in "ha putback: compare $v before final" "$log" "PRIOR compare $v before final"
   expect_rc "ha putback: $v compared before its marker goes" "$(( $(line_of "$log" "PRIOR compare $v before final") < $(line_of "$log" "UNMARK $v") ))" 1
+  expect_not_in "ha putback: $v's unmark has no rm in its ssh string" "$(grep "^$v: " <<<"$log")" "rm -f /var/lib/e2e-hostcare-dirty"
 done
 expect_not_in "ha putback: no putback-named compare" "$log" "before putback"
 for x in DOWN RESET PREP BAD-DOWN; do expect_not_in "ha putback: no $x" "$log" "$x"; done
