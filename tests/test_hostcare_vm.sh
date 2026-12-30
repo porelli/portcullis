@@ -98,12 +98,18 @@ case "$1" in
   test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *) exit 1 ;; esac ;;
   /usr/local/lib/portcullis/hostcare) exit "${FAKE_HC_DISABLE_RC:-0}" ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
+  # apt-get update fails its first FAKE_APT_UPDATE_FAILS calls (counted in
+  # $FAKE_APT_N): the harness's apt_update retry.
+  apt-get) case " $* " in *" update "*)
+      n=$(( $(cat "$FAKE_APT_N" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_APT_N"
+      [ "$n" -gt "${FAKE_APT_UPDATE_FAILS:-0}" ] || exit 100 ;; esac; exit 0 ;;
 esac
 exit 0
 EOF
 for t in docker apt-get systemctl; do printf '#!/usr/bin/env bash\necho "%s $*" >> "${FAKE_LOG:?}"\nexit 0\n' "$t" > "$W/sudo/$t"; done
 chmod 755 "$W/setup.sh" "$W/prior.sh" "$W/sudo/"*
 export E2E_HC_SETUP="$W/setup.sh" E2E_HC_PRIOR="$W/prior.sh" E2E_HA_VM_DIR="$W/d" FAKE_LOG="$LOG" FAKE_SUDO_DIR="$W/sudo" FAKE_PIN="$W/pin"
+export E2E_HC_APT_PAUSE=0 FAKE_APT_N="$W/apt-n"
 export GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=2 E2E_ARTIFACTS="$W/art"
 # The pin's apt roots: fixtures written here, never this host's /etc/apt.
 # apt_root <name> — $W/apt-<name> with sources.list.d/ and preferences.d/.
@@ -456,6 +462,26 @@ printf 'base-files 13ubuntu10\nlinux-image-6.8.0-1001-aws 6.8.0-1001.1\n' > "$W/
 bash "$H" local freeze >/dev/null 2>&1
 log="$(cat "$LOG")"
 expect_not_in "local freeze: no marker" "$log" "e2e-hostcare-dirty"
+# R41 minor 3: apt-get update is tried up to 3 times (20 s apart; 0 here),
+# then fails closed.
+APT_UPD="SUDO apt-get -o DPkg::Lock::Timeout=600 update -qq"
+APT_INST="install -y -qq pc-hc-e2e=1.0"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=2 bash "$H" local freeze 2>&1)"
+log="$(cat "$LOG")"
+expect_rc "apt update retry (2 failures): 3 attempts" "$(grep -cxF "$APT_UPD" <<<"$log")" 3
+expect_in "apt update retry (2 failures): says attempt 1" "$out" "apt-get update failed (attempt 1 of 3): again in 0 s"
+expect_in "apt update retry (2 failures): says attempt 2" "$out" "apt-get update failed (attempt 2 of 3): again in 0 s"
+expect_in "apt update retry (2 failures): then the install" "$log" "$APT_INST"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=3 bash "$H" local freeze 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "apt update retry (3 failures): freeze fails" "$rc" 1
+expect_rc "apt update retry (3 failures): 3 attempts, no more" "$(grep -cxF "$APT_UPD" <<<"$log")" 3
+expect_in "apt update retry (3 failures): says so" "$out" "apt-get update failed 3 times"
+expect_not_in "apt update retry (3 failures): no install" "$log" "$APT_INST"
+expect_not_in "apt update retry (3 failures): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
+rm -f "$W/apt-n"
 : > "$LOG"; export GITHUB_OUTPUT="$W/out4"; : > "$GITHUB_OUTPUT"
 out="$(bash "$H" local putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
@@ -470,6 +496,15 @@ expect_in "local putback: the pin removed under the freeze's apt root" "$log" "S
 expect_not_in "local putback: never this host's pin path" "$log" "SUDO rm -f /etc/apt/preferences.d/90-e2e-hostcare"
 expect_in "local putback: no kernel beyond before (the faked dpkg)" "$out" "3. no kernel package beyond before"
 expect_in "local putback: the kernel is before's (the faked uname)" "$out" "running 6.8.0-1001-aws = before"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=1 bash "$H" local putback 2>&1)"; rc=$?
+expect_rc "local putback (one apt update failure): retried, exit 0" "$rc:$(grep -cxF "$APT_UPD" "$LOG")" "0:2"
+expect_in "local putback (one apt update failure): the lists refreshed" "$out" "putback: 2. the package lists refreshed"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=3 bash "$H" local putback 2>&1)"; rc=$?
+expect_rc "local putback (apt update always failing): 3 attempts, exit 1" "$rc:$(grep -cxF "$APT_UPD" "$LOG")" "1:3"
+expect_in "local putback (apt update always failing): the step failed" "$out" "putback: FAILED: 2. the package lists refreshed"
+rm -f "$W/apt-n"
 # No CLI, prior.json there: hostcare disable, then its files; a failed
 # disable keeps every file and fails the host.
 : > "$LOG"

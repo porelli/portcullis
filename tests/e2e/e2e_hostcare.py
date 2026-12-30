@@ -462,6 +462,18 @@ def installed_runtime() -> list[str]:
     return [p for p in RUNTIME_ORDER if p in ii]
 
 
+def apt_update(tries: int = 3, pause: float = 20) -> None:
+    """apt-get update on the host, up to 3 attempts 20 s apart (R41 minor 3: a
+    flaky third-party source), then a failure (fail closed). The harness's
+    apt_update does the same in its own bodies."""
+    for i in range(1, tries + 1):
+        rc, _ = on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800, check=i == tries)
+        if rc == 0:
+            return
+        print(f"apt-get update failed (attempt {i} of {tries}): again in {pause:.0f} s", flush=True)
+        time.sleep(pause)
+
+
 def hc_enable_restore() -> None:
     if TARGET == "vm":
         clock_off()
@@ -520,7 +532,7 @@ def hc_enable_restore() -> None:
         return len(st) == 2 and all(s in ("inactive", "failed") for s in st) and busy == 1
 
     wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
-    on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800)
+    apt_update()
     ver = ""
     for _ in range(3):
         wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)

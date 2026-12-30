@@ -91,6 +91,25 @@ MARKER=/var/lib/e2e-hostcare-dirty
 RUN="${GITHUB_RUN_ID:-manual}-${GITHUB_RUN_ATTEMPT:-1}"
 [[ "$RUN" =~ ^[A-Za-z0-9-]+$ ]] || { echo "FAIL: a bad run id" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# APT_UPDATE_FN — the bash function `apt_update [sudo]` that every remote
+# body / command line defines first (ruling R41 minor 3): apt-get update,
+# up to 3 attempts 20 s apart (a flaky third-party source), then a failure
+# (fail closed). The sources are never narrowed. E2E_HC_APT_PAUSE:
+# tests/test_hostcare_vm.sh only.
+APT_PAUSE="${E2E_HC_APT_PAUSE:-20}"
+[[ "$APT_PAUSE" =~ ^[0-9]{1,3}$ ]] || { echo "FAIL: E2E_HC_APT_PAUSE must be 0 to 999 seconds" >&2; exit 2; }
+APT_UPDATE_FN="apt_update() {
+  local i
+  for i in 1 2 3; do
+    \"\$@\" apt-get -o DPkg::Lock::Timeout=600 update -qq && return 0
+    [ \"\$i\" = 3 ] && break
+    echo \"apt-get update failed (attempt \$i of 3): again in $APT_PAUSE s\" >&2
+    sleep $APT_PAUSE
+  done
+  echo \"apt-get update failed 3 times\" >&2
+  return 1
+}
+"
 redact() { sed -u -E 's#(https?://[^ ]*/invite/)[A-Za-z0-9_-]+#\1<redacted>#g'; }
 
 # on <host> <command> — a command on the host as the operator (stdin passed
@@ -115,7 +134,7 @@ ck() { if [ "$TARGET" = local ]; then printf '%q' "$PWD"; else printf '%s' '$HOM
 # ── prep (local) ─────────────────────────────────────────
 prep() {
   [ "$TARGET" = local ] || fail "the VMs are prepared by e2e-ha-vm-setup.sh prep vm1 vm2"
-  sudo bash -s <<'EOF'
+  { printf '%s\n' "$APT_UPDATE_FN"; cat <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
@@ -131,12 +150,13 @@ printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' > /etc/apt/apt.conf.d/9
 missing=""
 for p in unattended-upgrades needrestart gnupg; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
 if [ -n "$missing" ]; then
-  apt-get -o DPkg::Lock::Timeout=600 update -qq
+  apt_update
   # shellcheck disable=SC2086  # one package per word
   apt-get -o DPkg::Lock::Timeout=600 install -y -qq $missing >/dev/null
 fi
 echo "prepared: apt timers off, no automatic reboot, tooling:${missing:- already there}"
 EOF
+  } | sudo bash -s
 }
 
 snapshot() {
@@ -263,7 +283,7 @@ inst="$(dpkg-query -W -f "\${Package} \${db:Status-Abbrev}\n" "linux-image-[0-9]
 floor="$abi" n_old=0
 for v in $inst; do if older_than "$v" "$abi"; then n_old=$((n_old + 1)); older_than "$v" "$floor" && floor="$v"; fi; done
 [ "$n_old" -le 1 ] || { echo "$n_old kernels older than $run are installed: host care would remove the host'"'"'s own (hc_old_kernels needs at most one)" >&2; exit 1; }
-sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt_update sudo
 older=""
 for v in $(apt-cache pkgnames linux-image- | sed -n -E "s/^linux-image-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-$fl\$/\1/p" | sort -u -V); do
   if older_than "$v" "$floor"; then older="$older $v"; fi
@@ -309,7 +329,7 @@ freeze_one() {
   # Only when hc_old_kernels runs (no other scenario needs its state):
   # without the .debs it fails closed (its dpkg -i finds none).
   if [ "$h" = vm1 ] && old_kernels_wanted; then
-    on "$h" "bash -s" <<<"$DEBS_BODY" || fail "$h: the kernel .debs"
+    on "$h" "bash -s" <<<"$APT_UPDATE_FN$DEBS_BODY" || fail "$h: the kernel .debs"
   elif [ "$h" = vm1 ]; then
     echo "$h: hc_old_kernels not selected (E2E_SCENARIOS): no kernel .debs, no installed-kernel refusal"
   fi
@@ -320,7 +340,7 @@ freeze_one() {
   code="$(on "$h" '. /etc/os-release && printf %s "$VERSION_CODENAME"' </dev/null)"
   [[ "$code" =~ ^[a-z]+$ ]] || fail "$h: no VERSION_CODENAME"
   on_root_script "$h" "$FIXTURE" install "$code" || fail "$h: the fixture repo"
-  on "$h" 'set -e; sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+  on "$h" "$APT_UPDATE_FN"'set -e; apt_update sudo
     sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=600 install -y -qq pc-hc-e2e=1.0 >/dev/null
     [ "$(dpkg-query -W -f "\${Version}" pc-hc-e2e)" = 1.0 ]
     apt-cache policy pc-hc-e2e | grep -q -E "^[[:space:]]+Candidate: 1\.1$"' </dev/null \
@@ -631,7 +651,7 @@ fi
 if dpkg -s pc-hc-e2e >/dev/null 2>&1; then step "2. pc-hc-e2e purged" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq pc-hc-e2e; fi
 step "2. the fixture repo removed" sudo bash -c "$(cat "$HOME/e2e-hostcare/fixture-repo.sh")" fixture-repo.sh remove
 step "2. the pin removed" sudo rm -f "$apt/preferences.d/90-e2e-hostcare"
-step "2. the package lists refreshed" sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+step "2. the package lists refreshed" apt_update sudo
 # 3. every kernel package not in before.
 b="$HOME/e2e-hostcare/before/packages"
 if [ -s "$b" ]; then
@@ -650,7 +670,7 @@ rm -rf "$HOME/e2e-hostcare/debs"
 putback_one() { # putback_one <host> — steps 1–4; 0 when all succeeded
   local h="$1" out k b
   on "$h" 'mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/fixture-repo.sh' < "$FIXTURE" || return 1
-  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT" <<<"$PUTBACK_BODY" 2>&1)" || true
+  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)" || true
   printf '%s\n' "$out" | sed "s/^/$h: /" | redact
   [ "${out##*$'\n'}" = putback-ok ] || return 1
   # 4. the kernel before's (a reboot on a VM; never on the runner).
