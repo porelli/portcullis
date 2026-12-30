@@ -97,6 +97,12 @@ type Config struct {
 	ScriptSHA256   string            // sha256 of Script (the code's script_sha256)
 	AgentFiles     map[string]string // arch → path of nodeagent-<arch>
 	AgentSHA256    map[string]string // arch → sha256
+	// HostcareFiles / HostcareSHA256: the hostcare binaries in the image
+	// (hostcare-<arch>) and their sums, computed once at start (R3): the
+	// one source of GET /node/v1/hostcare's hostcare_sha256 and of what
+	// GET /node/hostcare-<arch> serves.
+	HostcareFiles  map[string]string
+	HostcareSHA256 map[string]string
 	// AllowDocAddrs admits the documentation ranges as public addresses
 	// (tests only, like the front door's testprovider build).
 	AllowDocAddrs bool

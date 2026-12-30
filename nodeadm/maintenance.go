@@ -59,9 +59,19 @@ type maintWindow struct {
 	LHEvicted bool      `json:"lh_evicted,omitempty"`
 	// Opener: who opened the window, admin (POST /v1/nodes/{id}/
 	// maintenance) or hostcare (the node's host-care route) (§20.2 "Who
-	// opened a window").
+	// opened a window"). An admin "on" over a host-care window takes it
+	// over (the opener becomes admin, its log entry ends).
 	Opener string `json:"opener"`
+	// Solo: host care's window on a single-node cluster, opened without a
+	// cordon or a drain, so its end lifts no cordon either.
+	Solo bool `json:"solo,omitempty"`
 }
+
+// The openers of a maintenance window.
+const (
+	openerAdmin    = "admin"
+	openerHostCare = "hostcare"
+)
 
 // MaintEvent is one window that ended on its own.
 type MaintEvent struct {
@@ -138,7 +148,7 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) error
 	defer cancel()
 	var ans *MaintenanceAnswer
 	if req.On {
-		ans, err = s.maintenanceOn(ctx, id, req.Confirm)
+		ans, err = s.maintenanceOnFor(ctx, id, openerAdmin, req.Confirm)
 	} else {
 		ans, err = s.maintenanceEnd(ctx, id, "off")
 	}
@@ -155,7 +165,13 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
-func (s *Server) maintenanceOn(ctx context.Context, id string, confirm bool) (*MaintenanceAnswer, error) {
+// maintenanceOnFor turns id's maintenance on for opener: the admin route
+// (openerAdmin, its confirm) and host care's node route (openerHostCare,
+// never a confirm), which adds its own refusals before it. A window it
+// creates records its opener; an admin "on" over a window host care opened
+// takes it over (§20.2 "Who opened a window": the opener becomes admin and
+// its log entry gets its off_at, so host care's off no longer ends it).
+func (s *Server) maintenanceOnFor(ctx context.Context, id, opener string, confirm bool) (*MaintenanceAnswer, error) {
 	if err := s.refuseDBHeld(ctx, "maintenance window"); err != nil {
 		return nil, err
 	}
@@ -179,9 +195,13 @@ func (s *Server) maintenanceOn(ctx context.Context, id string, confirm bool) (*M
 	until := now.Add(maintMax)
 	if err := s.mutate(ctx, func(st *nodeadmState) error {
 		w := st.Windows[id]
-		if w == nil {
-			w = &maintWindow{Since: now, Opener: "admin"}
+		switch {
+		case w == nil:
+			w = &maintWindow{Since: now, Opener: opener}
 			st.Windows[id] = w
+		case opener == openerAdmin && w.Opener == openerHostCare:
+			w.Opener, w.Solo = openerAdmin, false
+			hcCloseWindowLog(st, id, now)
 		}
 		w.Until = until
 		return nil
@@ -338,10 +358,14 @@ func (s *Server) maintenanceEnd(ctx context.Context, id, why string) (*Maintenan
 	if w == nil && !st.Maintenance[id] {
 		return &MaintenanceAnswer{Node: id}, nil
 	}
-	if err := s.patchNode(ctx, id, map[string]any{"spec": map[string]any{"unschedulable": false}}); err != nil {
-		var ae *apiError
-		if !(errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
-			return nil, err
+	// A solo window never cordoned the node: its end lifts nothing (an
+	// admin's own cordon stays).
+	if w == nil || !w.Solo {
+		if err := s.patchNode(ctx, id, map[string]any{"spec": map[string]any{"unschedulable": false}}); err != nil {
+			var ae *apiError
+			if !(errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
+				return nil, err
+			}
 		}
 	}
 	if w != nil && w.LHEvicted && s.dyn != nil {
@@ -354,6 +378,10 @@ func (s *Server) maintenanceEnd(ctx context.Context, id, why string) (*Maintenan
 	if err := s.mutate(ctx, func(st *nodeadmState) error {
 		delete(st.Windows, id)
 		delete(st.Maintenance, id)
+		// Every end of a window host care opened sets its log entry's
+		// off_at: host care's off, an admin's early end, maintMax, a
+		// refused start (§20.2 "The window log").
+		hcCloseWindowLog(st, id, at)
 		if why == "expired" {
 			st.MaintSeq++
 			st.MaintExpired = append(st.MaintExpired, MaintEvent{Seq: st.MaintSeq, Node: id, At: rfc3339(at)})

@@ -1206,6 +1206,12 @@ func hcBody(r *http.Request, keys ...string) ([]byte, map[string]*jnode, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	return hcParseBody(b, keys...)
+}
+
+// hcParseBody is hcBody's check of bytes already read (a signed route
+// reads and verifies the body first).
+func hcParseBody(b []byte, keys ...string) ([]byte, map[string]*jnode, error) {
 	root, err := hcParse(b, maxBody)
 	if err != nil {
 		return nil, nil, hcAPIError(err, "")
@@ -1497,9 +1503,21 @@ func (s *Server) handleHostCareRunningOps(w http.ResponseWriter, r *http.Request
 // envelope check: refused while node has an unread off order (409
 // hostcare_off, nothing stored); the first report stored after the node
 // turned on pins its tz (P6); a held request the report gives as done,
-// refused or expired is cleared. The caller (the signed route) has proven
-// the node's identity.
+// refused or expired is cleared. The caller has proven the node's
+// identity; holds (when set) re-checks it under hcMu, on the state the
+// write is judged on, so an identity verified just before a removal, a
+// re-enrolment or a confirmed renewal stores nothing and pins nothing.
 func (s *Server) recordHostStatus(ctx context.Context, node string, raw []byte) error {
+	return s.recordHostStatusAs(ctx, node, raw, nil)
+}
+
+// recordHostStatusFor is the signed route's recordHostStatus: n's identity
+// re-checked inside the hcMu section.
+func (s *Server) recordHostStatusFor(ctx context.Context, n nodeIdentity, raw []byte) error {
+	return s.recordHostStatusAs(ctx, n.ID, raw, func(st *nodeadmState) bool { return st.identityHolds(n) })
+}
+
+func (s *Server) recordHostStatusAs(ctx context.Context, node string, raw []byte, holds func(*nodeadmState) bool) error {
 	tz, err := checkStatusEnvelope(raw, node)
 	if err != nil {
 		return hcAPIError(err, "status")
@@ -1512,12 +1530,18 @@ func (s *Server) recordHostStatus(ctx context.Context, node string, raw []byte) 
 	if err != nil {
 		return err
 	}
+	if holds != nil && !holds(st) {
+		return errUnsigned
+	}
 	hc := st.hostCare()
 	if hcOffUnread(hc, node, now) {
 		return offUnread
 	}
 	if _, pinned := hc.PinnedTZ[node]; !pinned {
 		if err := s.mutate(ctx, func(st *nodeadmState) error {
+			if holds != nil && !holds(st) {
+				return errUnsigned
+			}
 			hc := st.hostCare()
 			if hcOffUnread(hc, node, now) {
 				return offUnread
@@ -1531,23 +1555,31 @@ func (s *Server) recordHostStatus(ctx context.Context, node string, raw []byte) 
 		}
 	}
 	s.hcStatus[node] = nodeStatus{At: now, Raw: append([]byte(nil), raw...)}
-	if held, ok := s.hcRequests[node]; ok {
-		var rep struct {
-			Reboot struct {
-				Request *struct {
-					ID    string `json:"id"`
-					State string `json:"state"`
-				} `json:"request"`
-			} `json:"reboot"`
-		}
-		if json.Unmarshal(raw, &rep) == nil && rep.Reboot.Request != nil && rep.Reboot.Request.ID == held.ID {
-			switch rep.Reboot.Request.State {
-			case "done", "refused", "expired":
-				delete(s.hcRequests, node)
-			}
-		}
+	if held, ok := s.hcRequests[node]; ok && hcReportClosesRequest(raw, held.ID) {
+		delete(s.hcRequests, node)
 	}
 	return nil
+}
+
+// hcReportClosesRequest: the report gives request id as done, refused or
+// expired (read leniently: an unreadable report closes nothing).
+func hcReportClosesRequest(raw []byte, id string) bool {
+	var rep struct {
+		Reboot struct {
+			Request *struct {
+				ID    string `json:"id"`
+				State string `json:"state"`
+			} `json:"request"`
+		} `json:"reboot"`
+	}
+	if json.Unmarshal(raw, &rep) != nil || rep.Reboot.Request == nil || rep.Reboot.Request.ID != id {
+		return false
+	}
+	switch rep.Reboot.Request.State {
+	case "done", "refused", "expired":
+		return true
+	}
+	return false
 }
 
 // ── the metrics (§21.10) ──

@@ -472,11 +472,34 @@ func newHarness(t testing.TB, nodes ...nodeSpec) *harness {
 		os.WriteFile(p, []byte("nodeagent "+a), 0o644)
 		cfg.AgentFiles[a] = p
 	}
+	// The hostcare binaries (R3: their sums computed once at start, like
+	// the nodeagent's): the harness's are fixed files with fixed sums.
+	cfg.HostcareFiles, cfg.HostcareSHA256 = map[string]string{}, map[string]string{}
+	for _, a := range []string{"amd64", "arm64"} {
+		p := dir + "/hostcare-" + a
+		os.WriteFile(p, []byte("hostcare "+a), 0o644)
+		sum := sha256.Sum256([]byte("hostcare " + a))
+		cfg.HostcareFiles[a], cfg.HostcareSHA256[a] = p, hex.EncodeToString(sum[:])
+	}
+	h.probe = &fakeProbe{kube: h.kube}
+	h.quorum = &fakeQuorum{}
+	h.s = h.wire(t, cfg, vs)
+	other := newTestCA(t, "another CA")
+	h.clients["other-ca"], _ = other.client(clientHub)
+	return h
+}
+
+// restart replaces nodeadm by a new process on the same state, cluster and
+// fakes (its memory gone: reports, running ops, requests, nonces).
+func (h *harness) restart(t testing.TB) {
+	h.s = h.wire(t, h.s.cfg, loadVectors(t))
+}
+
+// wire makes a Server on the harness's fakes.
+func (h *harness) wire(t testing.TB, cfg Config, vs *apiVectors) *Server {
 	s := newServer(cfg)
 	s.kube, s.store, s.enroll, s.agents, s.bootstrap, s.leader = h.kube, h.store, h.enroll, h.agents, h.boot, h.leader
-	h.probe = &fakeProbe{kube: h.kube}
 	s.probe = h.probe
-	h.quorum = &fakeQuorum{}
 	s.quorum = h.quorum
 	s.limit = newLimiter(1000, 1000, 1000, 1000)
 	s.now = func() time.Time { return h.now.Load().(time.Time) }
@@ -494,13 +517,12 @@ func newHarness(t testing.TB, nodes ...nodeSpec) *harness {
 	// vectors' CA key isn't in the vectors), trusted next to it.
 	s.pki.pool.AddCert(h.ca.cert)
 	for _, cn := range []string{clientHub, clientFrontdoor} {
-		c, _ := h.ca.client(cn)
-		h.clients[cn] = c
+		if h.clients[cn] == nil {
+			c, _ := h.ca.client(cn)
+			h.clients[cn] = c
+		}
 	}
-	other := newTestCA(t, "another CA")
-	h.clients["other-ca"], _ = other.client(clientHub)
-	h.s = s
-	return h
+	return s
 }
 
 // do sends one request: client "none" = no TLS, else a verified-looking

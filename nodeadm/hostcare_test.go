@@ -393,7 +393,14 @@ func hcSetup(t *testing.T, c hcRouteCase) *harness {
 		h.s.hcRequests[n] = r
 	}
 	if vs.RunningOps != nil {
-		o, err := decodeRunningOps(hcDocBytes(t, vs.RunningOps.Doc), hcTime(t, vs.RunningOps.ReceivedAt))
+		// The copy as the case holds it, decoded at its own written_at: a
+		// copy that reads stale or ahead at the case's now (the clock moved
+		// since the PUT) is the state the case tests.
+		var head struct {
+			WrittenAt string `json:"written_at"`
+		}
+		json.Unmarshal(vs.RunningOps.Doc, &head)
+		o, err := decodeRunningOps(hcDocBytes(t, vs.RunningOps.Doc), hcTime(t, head.WrittenAt))
 		if err != nil {
 			t.Fatalf("the case's running ops: %v", err)
 		}

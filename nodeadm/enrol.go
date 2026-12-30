@@ -246,17 +246,26 @@ func (s *Server) handleJoinScript(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-// GET /node/nodeagent-{arch}
+// GET /node/nodeagent-{arch}, GET /node/hostcare-{arch} (unsigned: join.sh
+// fetches them before the node has a certificate). Only the files whose
+// sums nodeadm computed at start are served.
 func (s *Server) handleAgentBinary(w http.ResponseWriter, r *http.Request) error {
-	arch, ok := strings.CutPrefix(r.PathValue("file"), "nodeagent-")
-	path := s.cfg.AgentFiles[arch]
-	if !ok || (arch != "amd64" && arch != "arm64") || path == "" {
+	file := r.PathValue("file")
+	name, arch, _ := strings.Cut(file, "-")
+	var path string
+	switch name {
+	case "nodeagent":
+		path = s.cfg.AgentFiles[arch]
+	case "hostcare":
+		path = s.cfg.HostcareFiles[arch]
+	}
+	if (arch != "amd64" && arch != "arm64") || path == "" {
 		w.WriteHeader(http.StatusNotFound)
 		return nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("the nodeagent binary for %s: %w", arch, err)
+		return fmt.Errorf("the %s binary for %s: %w", name, arch, err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
@@ -264,7 +273,7 @@ func (s *Server) handleAgentBinary(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeContent(w, r, "nodeagent-"+arch, st.ModTime(), f)
+	http.ServeContent(w, r, file, st.ModTime(), f)
 	return nil
 }
 
@@ -602,31 +611,57 @@ func (s *Server) verifySigned(r *http.Request, body []byte, st *nodeadmState) (s
 
 // verifySignedAs: verifySigned; firstNode also admits the first node (the
 // CLI adopted it: no nodeadm record) by a serial its ConfigMap lists
-// (item C's cut list only).
+// (item C's cut list, host care's node routes).
 func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, firstNode bool) (string, error) {
+	n, err := s.verifySignedNode(r, body, st, firstNode)
+	return n.ID, err
+}
+
+// nodeIdentity is what a verified signed request proved: the node's id,
+// the certificate serial nodeadm accepted, and whether it was the first
+// node's (no record, a serial its ConfigMap lists).
+type nodeIdentity struct {
+	ID, Serial string
+	First      bool
+}
+
+// identityHolds: the identity verifySignedNode accepted is still the
+// node's in st (a route that writes per-node state re-checks it under its
+// lock: a removal, a re-enrolment or a confirmed renewal in between
+// refuses it).
+func (st *nodeadmState) identityHolds(n nodeIdentity) bool {
+	rec := st.Nodes[n.ID]
+	if rec == nil {
+		return n.First
+	}
+	return !rec.Removed && rec.serialOK(n.Serial)
+}
+
+// verifySignedNode: verifySignedAs, answering the whole identity.
+func (s *Server) verifySignedNode(r *http.Request, body []byte, st *nodeadmState, firstNode bool) (nodeIdentity, error) {
 	h := r.Header
 	certB64, tm, nonce, sigB64 := h.Get("Portcullis-Node-Cert"), h.Get("Portcullis-Node-Time"), h.Get("Portcullis-Node-Nonce"), h.Get("Portcullis-Node-Signature")
 	if certB64 == "" || tm == "" || nonce == "" || sigB64 == "" {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	der, err := base64.StdEncoding.DecodeString(certB64)
 	if err != nil {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	pool := s.pki.caPool()
 	now := s.now()
 	if pool == nil {
 		// nodeadm's own CA not loaded (a start): it can't judge, not "unsigned".
-		return "", errUnavailable
+		return nodeIdentity{}, errUnavailable
 	}
 	// The leaf's validity with certSkew either side (a node's clock may be
 	// off a little); the chain checked at that clamped instant.
 	if now.Before(cert.NotBefore.Add(-certSkew)) || now.After(cert.NotAfter.Add(certSkew)) {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	at := now
 	if at.Before(cert.NotBefore) {
@@ -636,11 +671,11 @@ func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, 
 		at = cert.NotAfter
 	}
 	if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	id, ok := strings.CutSuffix(cert.Subject.CommonName, "."+clusterDomain)
 	if !ok || !serverIDRe.MatchString(id) {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	rec := st.Nodes[id]
 	// The recorded serial, or a pending renewal's (both valid until the
@@ -648,29 +683,29 @@ func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, 
 	switch {
 	case rec != nil:
 		if rec.Removed || !rec.serialOK(certSerial(cert)) {
-			return "", errUnsigned
+			return nodeIdentity{}, errUnsigned
 		}
 	case firstNode:
 		serials, err := s.firstNodeSerials(r.Context(), id)
 		if err != nil {
-			return "", errUnavailable
+			return nodeIdentity{}, errUnavailable
 		}
 		if !slices.Contains(serials, certSerial(cert)) {
-			return "", errUnsigned
+			return nodeIdentity{}, errUnsigned
 		}
 	default:
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	t, err := time.Parse(time.RFC3339, tm)
 	if err != nil || t.Sub(now) > signedSkew || now.Sub(t) > signedSkew {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	if nb, err := base64.RawURLEncoding.DecodeString(nonce); err != nil || len(nb) != 16 {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
 	if err != nil {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	path := r.RequestURI
 	if path == "" {
@@ -680,7 +715,7 @@ func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, 
 	digest := sha256.Sum256(canonicalBytes(signedCanon{id, r.Method, path, tm, nonce, hex.EncodeToString(sum[:])}))
 	pk, ok := cert.PublicKey.(*ecdsa.PublicKey)
 	if !ok || !ecdsa.VerifyASN1(pk, digest[:], sig) {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	// The nonce: refused for 5 min after its first use (only a verified
 	// request spends one).
@@ -692,10 +727,10 @@ func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, 
 		}
 	}
 	if _, used := s.joinNonces[nonce]; used {
-		return "", errUnsigned
+		return nodeIdentity{}, errUnsigned
 	}
 	s.joinNonces[nonce] = now
-	return id, nil
+	return nodeIdentity{ID: id, Serial: certSerial(cert), First: rec == nil}, nil
 }
 
 type joinReq struct {
