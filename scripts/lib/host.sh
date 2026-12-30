@@ -545,19 +545,28 @@ HOST_READ_TIMEOUT=10     # seconds
 # as base64, which keeps NULs (a shell variable would drop them silently).
 # Call it directly, not in $(…). GNU coreutils.
 _host_read_capped() {
-  local f="$1" cap="$2" b64 n m rc=0
+  local f="$1" cap="$2" b64 n m rc=0 try
   _HOST_READ="" _HOST_READ_WHY=""
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then _HOST_READ_WHY="it is missing"; return 1; fi
   if [ -L "$f" ] || [ ! -f "$f" ]; then _HOST_READ_WHY="it isn't a regular file"; return 1; fi
   if [ ! -r "$f" ]; then _HOST_READ_WHY="it can't be read (permissions)"; return 1; fi
-  # shellcheck disable=SC2016  # $1, $2 are the inner shell's
-  b64="$(set -o pipefail
-    timeout -k 2 "$HOST_READ_TIMEOUT" bash -c '
-      exec 3<"$1" || exit 3
-      [ -f /dev/fd/3 ] || exit 4
-      fd=$(stat -L -c %d:%i /dev/fd/3) && at=$(stat -c %d:%i -- "$1") && [ "$fd" = "$at" ] || exit 4
-      exec head -c "$2" <&3
-    ' bash "$f" "$((cap + 1))" 2>/dev/null | base64 -w0)" || rc=$?
+  # R39: hostcare replaces status.json by an atomic rename, which can land
+  # between the open and the identity check (exit 4). Only that outcome is
+  # tried again, 3 attempts in all, 0.1 s apart; the last one's answer
+  # stands (fail closed). A timeout or a read failure is never retried.
+  for try in 1 2 3; do
+    rc=0
+    # shellcheck disable=SC2016  # $1, $2 are the inner shell's
+    b64="$(set -o pipefail
+      timeout -k 2 "$HOST_READ_TIMEOUT" bash -c '
+        exec 3<"$1" || exit 3
+        [ -f /dev/fd/3 ] || exit 4
+        fd=$(stat -L -c %d:%i /dev/fd/3) && at=$(stat -c %d:%i -- "$1") && [ "$fd" = "$at" ] || exit 4
+        exec head -c "$2" <&3
+      ' bash "$f" "$((cap + 1))" 2>/dev/null | base64 -w0)" || rc=$?
+    [ "$rc" = 4 ] && [ "$try" -lt 3 ] || break
+    sleep 0.1
+  done
   case "$rc" in
     0) ;;
     4|124|137) _HOST_READ_WHY="it isn't a regular file"; return 1 ;;

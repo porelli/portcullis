@@ -1955,6 +1955,32 @@ for tool in timeout stat; do
     expect_eq "host_read_swap ($tool, $how): refused, nothing of the other file" "$RC:$OUT:$([ -e "$HE/sys/swapped" ] && echo swapped)" "1::swapped"
   done
 done
+# R39: hostcare's own atomic rename landing between the open and the
+# identity check (the first attempt only) is read again: the new file.
+hs_on; jq -c '.settings.seq = 99' "$HS_STATUS" > "$HS_STATUS.new"
+hs_shim stat '[ -e "$HE_SYS/swapped" ] || { mv -f "$PORTCULLIS_ROOT/hostcare-data/host/status.json.new" "$PORTCULLIS_ROOT/hostcare-data/host/status.json"; : > "$HE_SYS/swapped"; }'
+hs_seq
+expect_eq "host_read_retry: a rename between the open and the check on the first attempt → read again, the new seq" \
+  "$RC:$OUT:$([ -e "$HE/sys/swapped" ] && echo swapped)" "0:99:swapped"
+# One that always mismatches: three attempts, then refused.
+hs_on
+hs_shim stat 'case "$*" in "-c %d:%i -- "*) echo "$*" >> "$HE_SYS/stat-calls"; echo 0:0; exit 0 ;; esac'
+hs_seq
+expect_eq "host_read_retry: an identity that never matches → 3 attempts, refused" "$RC:$OUT:$(grep -c . "$HE/sys/stat-calls")" "1::3"
+he "$HS_WITH"'cmd_host status --json'
+expect_eq "host_read_retry: then the same message" "$(hs_problems | head -n1)" "host care's status.json is unreadable: it isn't a regular file"
+# Missing, symlink, oversized: never retried (one identity check at most).
+for what in missing symlink big; do
+  hs_on; rm -f "$HE/sys/stat-calls"
+  case "$what" in
+    missing) rm -f "$HS_STATUS" ;;
+    symlink) mv "$HS_STATUS" "$HS_STATUS.real"; ln -s "$HS_STATUS.real" "$HS_STATUS" ;;
+    big) head -c 70000 /dev/zero | tr '\0' ' ' >> "$HS_STATUS" ;;
+  esac
+  hs_shim stat 'case "$*" in "-c %d:%i -- "*) echo "$*" >> "$HE_SYS/stat-calls" ;; esac'
+  hs_seq
+  expect_eq "host_read_retry: $what → refused without a retry" "$RC:$(cat "$HE/sys/stat-calls" 2>/dev/null | grep -c . || true)" "1:$([ "$what" = big ] && echo 1 || echo 0)"
+done
 hs_on; hs_other
 hs_shim timeout 'f="$PORTCULLIS_ROOT/hostcare-data/host/status.json"
 case "$*" in *status.json*) ln -sfn "$f.other" "$f" ;; esac'
