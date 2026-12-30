@@ -483,8 +483,26 @@ def hc_enable_restore() -> None:
     # itself, what apt-daily-upgrade.service runs, without apt.systemd.daily's
     # once-a-day stamp): pc-hc-e2e 1.0 → 1.1, nothing else.
     on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800)
-    on("sudo unattended-upgrade -v >/dev/null 2>&1", timeout=3600, check=False)
-    ver = out("dpkg-query -W -f '${Version}' pc-hc-e2e").strip()
+    # The timers host care just turned on may fire at once (Persistent: a
+    # missed run), and unattended-upgrade has no lock wait: one started by
+    # hand while apt-daily-upgrade.service runs exits "Lock file is already
+    # taken" (CI run 52788078617). Wait for the automatic tool to be idle,
+    # run it, and once more if it lost the lock; an upgrade done by the
+    # timer's own run counts (it is the same tool and configuration).
+    # (Both are oneshot services: "activating" for the whole run, which
+    # systemctl is-active doesn't count as active, so ActiveState itself.)
+    def apt_idle() -> bool:
+        st = out("systemctl show -p ActiveState --value apt-daily.service apt-daily-upgrade.service", timeout=30).split()
+        return len(st) == 2 and all(s in ("inactive", "failed") for s in st)
+
+    ver = ""
+    for _ in range(3):
+        wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
+        on("sudo unattended-upgrade -v >/dev/null 2>&1", timeout=3600, check=False)
+        ver = out("dpkg-query -W -f '${Version}' pc-hc-e2e").strip()
+        if ver == "1.1" or "Lock file is already taken" not in out(
+                "sudo tail -n 3 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || true", check=False):
+            break
     assert ver == "1.1", f"pc-hc-e2e is {ver} after the automatic run (want 1.1): " \
         + out("sudo tail -n 30 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || true", check=False)
     now = dict(line.split(" ", 1) for line in out("dpkg-query -W -f '${Package} ${Version}\\n' | sort").splitlines() if " " in line)
