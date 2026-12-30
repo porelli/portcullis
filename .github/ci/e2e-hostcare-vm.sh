@@ -162,9 +162,15 @@ snapshot() {
 # skipped) and every deb / deb-src line of <apt>/sources.list and
 # <apt>/sources.list.d/*.list. http(s)://<host>[:port][/…] pins <host>;
 # mirror+file:<path> (GitHub's hosted runners:
-# mirror+file:/etc/apt/apt-mirrors.txt) pins every http(s) mirror host its
-# list names (one URI per line, tab-separated metadata after it, #
-# comments). Anything else — a remote mirror list (mirror:, mirror+http(s):,
+# mirror+file:/etc/apt/apt-mirrors.txt) pins origin "": apt records no host
+# as such an index's site (measured: a Pin: origin "<mirror host>" leaves
+# them at 500, CI run 52735531137 upgraded the runner's own packages), and
+# "" is what it matches. Its list must still be readable and name only
+# http(s) mirrors (one URI per line, tab-separated metadata after it, #
+# comments). origin "" also matches the fixture's file: source, so the pin
+# always ends with the one specific record Package: pc-hc-e2e, origin "",
+# 500 (a specific record beats every general one; no archive has that
+# package). Anything else — a remote mirror list (mirror:, mirror+http(s):,
 # never fetched here), file:, cdrom:, an unreadable or empty list, a mirror
 # that isn't http(s) — fails the freeze closed, naming it and printing every
 # URIs / deb line read.
@@ -198,7 +204,7 @@ refuse() {
 host_of() { printf "%s\n" "$1" | sed -n -E "s#^https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?\$#\1#p"; }
 uris="$(printf "%s\n" "$lines" | sed -E -e "s/^[Uu][Rr][Ii][Ss]://" \
   -e "s/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?([^[:space:]]+).*/\3/" | tr "\t" " ")"
-sites=""
+sites="" local_site=0
 set -f  # the words below are URIs, never globs
 for u in $uris; do
   case "$u" in
@@ -211,9 +217,10 @@ for u in $uris; do
         case "$m" in ""|"#"*) continue ;; esac
         s="$(host_of "$m")"
         [ -n "$s" ] || refuse "the mirror $m in $f ($u) isn'"'"'t an http(s) URI"
-        sites="$sites $s"; n=$((n + 1))
+        n=$((n + 1))
       done < "$f"
       [ "$n" -gt 0 ] || refuse "the mirror list $f ($u) names no mirror"
+      local_site=1
       ;;
     *)
       s="$(host_of "$u")"
@@ -223,13 +230,16 @@ for u in $uris; do
   esac
 done
 sites="$(printf "%s\n" $sites | sed "/^\$/d" | sort -u)"
-[ -n "$sites" ] || refuse "no archive site in any apt source"
+[ -n "$sites" ] || [ "$local_site" = 1 ] || refuse "no archive site in any apt source"
 t="$(mktemp)"
 { echo "# e2e-hostcare freeze (.github/ci/e2e-hostcare-vm.sh): no version from these sites is ever a candidate"
-  for s in $sites; do printf "\nPackage: *\nPin: origin \"%s\"\nPin-Priority: -1\n" "$s"; done; } > "$t"
+  for s in $sites; do printf "\nPackage: *\nPin: origin \"%s\"\nPin-Priority: -1\n" "$s"; done
+  if [ "$local_site" = 1 ]; then printf "\n# mirror+file: sources (apt records no host for them)\nPackage: *\nPin: origin \"\"\nPin-Priority: -1\n"; fi
+  printf "\n# the fixture (file:, origin \"\"): the one package that may move\nPackage: pc-hc-e2e\nPin: origin \"\"\nPin-Priority: 500\n"; } > "$t"
 sudo install -m 0644 "$t" "$a/preferences.d/90-e2e-hostcare"
 rm -f "$t"
-echo "pinned at -1: $(echo $sites)"
+if [ "$local_site" = 1 ]; then sites="$sites origin-\"\"(mirror+file)"; fi
+echo "pinned at -1: $(echo $sites); pc-hc-e2e at 500"
 }'
 
 # The kernels hc_old_kernels installs: three of this flavour older than

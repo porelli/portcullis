@@ -173,19 +173,34 @@ pin_case() {
   pout="$(E2E_HC_APT="$2" bash "$H" vm freeze 2>&1)"; prc=$?
   pin="$(cat "$W/pin" 2>/dev/null)"
 }
-# pin_sites <label> <site>… — the pin holds exactly these origins, all at -1.
+# pin_records — one "<package>|<origin>|<priority>" line per record of the
+# pin (origin "" as <local>).
+pin_records() {
+  awk '/^Package: /{p=$2} /^Pin: origin /{o=substr($0, 13); gsub(/"/, "", o); if (o == "") o = "<local>"} /^Pin-Priority: /{print p "|" o "|" $2}' <<<"$pin"
+}
+# pin_sites <label> <site>… — the pin's general records hold exactly these
+# origins (<local> = origin "", the mirror+file sources), all at -1, and its
+# one other record is the fixture's: pc-hc-e2e, origin "", 500.
 pin_sites() {
   local label="$1"; shift
   expect_rc "$label: exit 0" "$prc" 0
-  expect_rc "$label: exactly the sites" "$(grep -o 'Pin: origin "[^"]*"' <<<"$pin" | sed -E 's/Pin: origin "(.*)"/\1/' | sort | xargs)" "$(printf '%s\n' "$@" | sort | xargs)"
-  expect_rc "$label: every entry at -1" "$(grep -c '^Pin-Priority: -1$' <<<"$pin")" "$#"
-  expect_rc "$label: no other priority" "$(grep 'Pin-Priority' <<<"$pin" | grep -vc -- '-1$')" 0
+  expect_rc "$label: exactly the sites" "$(pin_records | awk -F'|' '$1 == "*" {print $2}' | sort | xargs)" "$(printf '%s\n' "$@" | sort | xargs)"
+  expect_rc "$label: every site at -1" "$(pin_records | awk -F'|' '$1 == "*" && $3 != "-1"' | grep -c . || true)" 0
+  expect_rc "$label: the one other record is the fixture's" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500"
 }
 pin_case plain "$A_PLAIN"
 pin_sites "pin (deb822, plain URIs)" archive.ubuntu.com us-west-2.ec2.archive.ubuntu.com security.ubuntu.com
 pin_case mirror "$A_MIRROR"
-pin_sites "pin (deb822, mirror+file)" azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com
+pin_sites "pin (deb822, mirror+file)" '<local>' security.ubuntu.com
 expect_not_in "pin (deb822, mirror+file): the list's path isn't a site" "$pin" "apt-mirrors"
+expect_not_in "pin (deb822, mirror+file): no mirror host (apt never matches one for these)" "$pin" "azure.archive"
+expect_in "pin (deb822, mirror+file): says so" "$pout" 'origin-""(mirror+file)'
+# A runner with the mirror list as its only source still pins (origin "").
+A_MONLY="$(apt_root monly)"
+printf '%s\n' 'Types: deb' "URIs: mirror+file:$W/apt-mirrors.txt" 'Suites: noble noble-updates noble-security' 'Components: main' \
+  > "$A_MONLY/sources.list.d/ubuntu.sources"
+pin_case monly "$A_MONLY"
+pin_sites "pin (mirror+file only)" '<local>'
 pin_case legacy "$A_LEGACY"
 pin_sites "pin (sources.list)" archive.ubuntu.com mirror.example.net security.ubuntu.com
 expect_not_in "pin (sources.list): a commented line isn't read" "$pin" "commented.example.org"
