@@ -17,7 +17,7 @@ OLD=18
 NEW="$(sed -n 's#^    image: docker\.io/library/postgres:\([0-9]*\)\..*#\1#p' docker-compose.yml)"
 [[ "$NEW" =~ ^[0-9]+$ ]] && [ "$NEW" -gt "$OLD" ] || { echo "FAIL: docker-compose.yml's postgres major is '$NEW', not newer than $OLD"; exit 1; }
 redact() { sed -E 's#(/invite/)[A-Za-z0-9_-]+#\1<redacted>#g'; }
-# What failed, in this step's own log (flaky-tests #32: a failure here left
+# What failed, in this step's own log (flaky-tests #35: a failure here left
 # no trace when the job's log was lost): the phase, the line and command
 # of a set -e exit, the CLI's last output and the containers' states, each
 # read bounded (a wedged engine can't hang the step).

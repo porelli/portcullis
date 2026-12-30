@@ -5471,7 +5471,7 @@ jobs:
         timeout-minutes: 5
         if: failure()
         run: |
-          # Every command bounded (flaky-tests #31: a hung docker compose
+          # Every command bounded (flaky-tests #34: a hung docker compose
           # here ate the job's 45 min, and the job's log with it).
           mkdir -p e2e-artifacts
           timeout -k 5 30 sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
