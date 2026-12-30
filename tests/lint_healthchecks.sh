@@ -11,7 +11,11 @@
 # And the other compose options Podman's compat API treats differently:
 #   - a tmpfs option outside size / mode / ro / rw / noexec / nosuid / nodev
 #     (uid= / gid=: "unknown mount option" at create);
-#   - bind propagation, volume nocopy, volume / network driver_opts, sysctls.
+#   - bind propagation, volume nocopy, volume / network driver_opts, sysctls;
+#   - a healthcheck start_interval in a file set with a Podman overlay
+#     (compose refuses it below Engine API 1.44, and Podman 5 reports 1.41:
+#     docker-compose.podman.yml resets it), or anywhere without a
+#     start_period (compose refuses that at create).
 # Also scans the compose overrides written inline in the workflows for an
 # exec-form test with a spaced argument. Used by CI unit-tests and
 # tests/test_cli.sh.
@@ -52,6 +56,14 @@ for files in "${sets[@]}"; do
       ((.volumes // {}) | to_entries[] | select(.value.driver_opts != null) | "\($f): volume \(.key): driver_opts"),
       ((.networks // {}) | to_entries[] | select(.value.driver_opts != null) | "\($f): network \(.key): driver_opts")')"
   [ -z "$out2" ] || { echo "$out2"; bad=1; }
+  podman=false
+  case " $files " in *podman*) podman=true ;; esac
+  out3="$(printf '%s' "$cfg" | jq -r --arg f "$files" --argjson podman "$podman" '
+      .services | to_entries[] | .key as $s | (.value.healthcheck // {}) as $h | select($h.start_interval != null)
+      | if $podman then "\($f): \($s): healthcheck start_interval on Podman (compose refuses it below API 1.44: reset it in the Podman overlay)"
+        elif $h.start_period == null then "\($f): \($s): healthcheck start_interval without a start_period (compose refuses it)"
+        else empty end')"
+  [ -z "$out3" ] || { echo "$out3"; bad=1; }
 done
 inline=""
 while IFS= read -r hit; do

@@ -60,7 +60,8 @@ class Precheck(unittest.TestCase):
         self.assertEqual(pre_jobs, ss_jobs,
                          "a job publishing :80 / :443 needs both the pre-check step and the ss line in its failure logs")
         # The jobs this was decided for (a new one joins by having both).
-        for n in ("build-and-test", "e2e", "e2e-podman", "e2e-k3s", "e2e-servers", "e2e-servers-podman", "e2e-ssh", "e2e-fxa"):
+        for n in ("build-and-test", "e2e", "e2e-podman", "e2e-k3s", "e2e-servers", "e2e-servers-podman", "e2e-ssh", "e2e-fxa",
+                  "e2e-hostcare-local"):
             self.assertIn(n, pre_jobs, n)
 
     def test_right_after_checkout(self):
@@ -75,7 +76,7 @@ class Precheck(unittest.TestCase):
             self.assertEqual(sum(has_precheck({"steps": [s]}) for s in steps), 1, f"{n}: one pre-check")
 
     def test_not_on_self_hosted_only_jobs(self):
-        for n in ("e2e-ha-vm", "e2e-ha-k3d-ec2"):
+        for n in ("e2e-ha-vm", "e2e-ha-k3d-ec2", "e2e-hostcare-vm"):
             self.assertFalse(has_precheck(JOBS[n]), n)
 
     def test_the_script_is_shared(self):

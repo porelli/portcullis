@@ -341,15 +341,21 @@ status_run() {
   if [ -n "$mail_json" ] && [ "$(printf '%s' "$mail_json" | jq -r '.problem')" = true ]; then problems=1; fi
 
   if [ "$json" = true ]; then
+    # Host care (contract §21.15): reported only, never part of $problems.
+    local host_json=""
+    if declare -F host_status_json >/dev/null; then
+      host_json="$(host_status_json)" || host_json='{"enabled":true,"status":null,"stale":true,"problems":["host care'\''s state can'\''t be read"]}'
+    fi
     jq -n --arg d "${PORTCULLIS_DOMAIN:-}" --argjson s "$services" --argjson v "$vault_json" --argjson vpn "$vpn_json" --argjson srv "$servers_json" --argjson ssh "$ssh_json" \
       --argjson k "$kc" --argjson l "$lldap" --arg t "$traefik" --argjson p "$problems" --arg sh "$shadows" --arg mr "$mcp_refusing" --arg dn "$dns_json" \
-      --argjson rt "$rt_json" --argjson kx "$kx" --arg ck "$clock" --arg ml "$mail_json" \
+      --argjson rt "$rt_json" --argjson kx "$kx" --arg ck "$clock" --arg ml "$mail_json" --slurpfile host <(printf '%s' "$host_json") \
       '{domain: $d, ok: ($p == 0), problems: $p, runtime: $rt,
         system: {clock_synced: (if $ck == "true" then true elif $ck == "false" then false else "unknown" end)}, services: $s, vault: $v, keycloak: $k, lldap: $l, traefik: {state: $t},
         dns_shadows: [$sh | split("\n")[] | select(. != "") | capture("^(?<container>[^ ]+) (?<name>.+)$")],
         mcp_gate: {refusing: (if $mr == "" then null else $mr end)},
         dns: (if $dn == "" then null else ($dn | fromjson) end), vpn: $vpn, servers: $srv, ssh: $ssh} + ($kx | del(.dns_shadows))
-        + (if $ml == "" then {} else {mail: ($ml | fromjson)} end)'
+        + (if $ml == "" then {} else {mail: ($ml | fromjson)} end)
+        + (if ($host | length) == 0 then {} else {host: $host[0]} end)'
     return "$problems"
   fi
 
@@ -359,7 +365,7 @@ status_run() {
         "kubernetes \(.version // "?") (context \(.context // "?"))"
       elif .name == "podman" then
         "podman \(.version // "?") rootless, uid \(.uid), subuid \(.subuid_start // "?")+\(.subuid_count // "?"), ports ≥ \(.port_start)"
-      else "docker \(.version // "?")" end')"
+      else "docker \(.version // "?")\(if .api_version then " (API \(.api_version))" else "" end)" end')"
   local rst rtext
   while IFS=$'\t' read -r rst rtext; do
     case "$rst" in warn|fail) _st_line "$rst" "$rtext" ;; esac
@@ -488,6 +494,8 @@ status_run() {
   if declare -F link_status_lines >/dev/null; then link_status_lines "$servers_json"; fi
   if declare -F ssh_status_lines >/dev/null; then ssh_status_lines "$ssh_json"; fi
   if declare -F mail_status_lines >/dev/null; then mail_status_lines "$mail_json"; fi
+  # Host care (contract §21.15): never changes the exit status.
+  if declare -F host_status_lines >/dev/null; then host_status_lines || true; fi
 
   printf '\n%sDomain: %s — run with --json for machine-readable output%s\n\n' "$C_DIM" "${PORTCULLIS_DOMAIN:-?}" "$C_NC"
   return "$problems"
@@ -773,6 +781,8 @@ state, records that aren't Portcullis'; a warning if the domains service
 isn't running). Exits 1 if a core service is down/unhealthy, Vault is not
 active, or DNS has a problem (a wrong or missing record, DNSSEC bogus or DS
 mismatch, CAA locking out Traefik's account), 0 otherwise.
+The Host block (host care, `host{}` in --json; see `host status --help`)
+never changes the exit status.
 
 Options:
   --json       machine-readable output (same exit status)

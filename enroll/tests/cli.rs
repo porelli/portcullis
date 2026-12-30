@@ -66,6 +66,24 @@ use std::time::{Duration, Instant};
 use enroll::cli;
 use zeroize::Zeroizing;
 
+/// A loopback port nothing listens on while the returned socket lives: it
+/// is bound (without SO_REUSEADDR) but never listening, so a connect is
+/// refused and no other test's `bind("127.0.0.1:0")` can be given it. A
+/// listener bound and dropped frees its port at once: the tests run in
+/// parallel, and another test's listener could get it before the connect
+/// (seen in CI: "connection reset by peer" from a listener dropped with the
+/// connection in its backlog). Linux answers a SYN to a bound, not
+/// listening socket with a reset (macOS drops it; the expected texts are
+/// Linux's errno texts anyway).
+fn closed_port() -> (socket2::Socket, SocketAddr) {
+    use socket2::{Domain, Socket, Type};
+    let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    s.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .unwrap();
+    let addr = s.local_addr().unwrap().as_socket().unwrap();
+    (s, addr)
+}
+
 fn vectors() -> serde_json::Value {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/cli_invite.json");
@@ -288,10 +306,7 @@ fn post_to_decompresses_gzip() {
 fn cli_refused_is_gos_text() {
     let v = vectors();
     let r = &v["refused"];
-    let addr = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
+    let (_held, addr) = closed_port();
     let post = |b: &[u8]| cli::post_to(addr, b);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = cli::run_invite_io(&args_of(r), &post, &mut out, &mut err);
@@ -338,10 +353,7 @@ fn healthcheck_ok_and_down() {
     assert_eq!(cli::healthcheck_at(e500, limit), 1);
     let junk = serve_forever(Some(b"SSH-2.0-OpenSSH\r\n"));
     assert_eq!(cli::healthcheck_at(junk, limit), 1);
-    let closed = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
+    let (_held, closed) = closed_port();
     assert_eq!(cli::healthcheck_at(closed, limit), 1);
     let silent = serve_forever(None);
     let t = Instant::now();

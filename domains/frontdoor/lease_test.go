@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	coordv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	"k8s.io/utils/clock"
@@ -300,5 +301,68 @@ func TestFenceNoLeaseNoCreate(t *testing.T) {
 	go func() { _ = f.Run(ctx) }()
 	if eventually(1500*time.Millisecond, f.Leading) {
 		t.Fatal("led without a Lease")
+	}
+}
+
+// hangingClient's Lease updates hang until their context ends while
+// hang > 0 (one each): an update the API server sent to an etcd leader
+// lost with its node, which etcd answers only at its request timeout.
+type hangingClient struct {
+	*fake.Clientset
+	hang *atomic.Int32
+}
+
+func (c hangingClient) CoordinationV1() coordv1client.CoordinationV1Interface {
+	return hangingCoord{c.Clientset.CoordinationV1(), c.hang}
+}
+
+type hangingCoord struct {
+	coordv1client.CoordinationV1Interface
+	hang *atomic.Int32
+}
+
+func (c hangingCoord) Leases(ns string) coordv1client.LeaseInterface {
+	return hangingLeases{c.CoordinationV1Interface.Leases(ns), c.hang}
+}
+
+type hangingLeases struct {
+	coordv1client.LeaseInterface
+	hang *atomic.Int32
+}
+
+func (l hangingLeases) Update(ctx context.Context, lease *coordv1.Lease, opts metav1.UpdateOptions) (*coordv1.Lease, error) {
+	if l.hang.Add(-1) >= 0 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return l.LeaseInterface.Update(ctx, lease, opts)
+}
+
+// TestFenceSurvivesAHungRenewal (flaky-tests #6, k3d run 52714978508):
+// one renewal that never answers (the etcd leader cut off) is cut short at
+// RequestTimeout and the next one renews: the fence never stands by.
+// Without the bound the hung update held the attempt for the whole
+// RenewDeadline and the fence stood down.
+func TestFenceSurvivesAHungRenewal(t *testing.T) {
+	var hang atomic.Int32
+	cs := hangingClient{leaseClient(true), &hang}
+	f := newFence(cs, testNS, "fd-a", clock.RealClock{}, 1500*time.Millisecond, time.Second, 200*time.Millisecond)
+	f.reqT = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = f.Run(ctx) }()
+	if !eventually(3*time.Second, f.Leading) {
+		t.Fatal("never led with the Lease free")
+	}
+	hang.Store(2)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !f.Leading() {
+			t.Fatalf("stood by after a hung renewal (%d hangs left)", hang.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hang.Load() > 0 {
+		t.Fatal("the hung renewals were never tried")
 	}
 }

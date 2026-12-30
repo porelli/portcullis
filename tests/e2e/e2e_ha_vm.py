@@ -698,7 +698,8 @@ class Session:
         self.auth = e2e_login.Authenticator(self.page)
         link = mint_vm("admin", "portal")
         e2e_login.setup_link_signin(self.page, link, who="admin", mint=lambda: mint_vm("admin", "portal"),
-                                    until=f"https://{DOMAIN}/", label="ha-vm-admin", expect_stepups=1)
+                                    until=f"https://{DOMAIN}/", label="ha-vm-admin", expect_stepups=1,
+                                    import_first=False)  # no compose Keycloak publish on the VMs
 
     def reroute(self, ip: str) -> None:
         rules = f"MAP {DOMAIN} {ip},MAP *.{DOMAIN} {ip}"

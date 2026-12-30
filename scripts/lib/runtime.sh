@@ -18,6 +18,10 @@ RT_PORT_START_MAX=80
 # With the mail profile: 25 / 465 / 587 are published too (contract §19.4).
 RT_PORT_START_MAX_MAIL=25
 RT_MIN_IDS=65536
+# Docker Engine 25 (API 1.44): core's healthchecks set start_interval, which
+# compose refuses on an older engine API.
+RT_DOCKER_MIN_MAJOR=25
+RT_DOCKER_MIN_API="1.44"
 
 # runtime_name — docker|podman|kubernetes from CONTAINER_RUNTIME; anything
 # else fails.
@@ -48,7 +52,7 @@ _rt_is_podman() {
 _rt_engine_probe() {
   local comps out
   _rt_docker_only
-  _RT_ENGINE="" _RT_ENGINE_VERSION=""
+  _RT_ENGINE="" _RT_ENGINE_VERSION="" _RT_ENGINE_API=""
   if [ -n "${1:-}" ]; then
     comps="$(DOCKER_HOST="$1" docker version --format '{{json .Server.Components}}' 2>/dev/null)" || return 1
   else
@@ -57,10 +61,33 @@ _rt_engine_probe() {
   out="$(printf '%s' "$comps" | jq -r '
       if type != "array" then error("no components")
       elif any(.[]; .Name == "Podman Engine") then "podman\t" + ([.[] | select(.Name == "Podman Engine") | .Version][0] // "")
-      elif any(.[]; .Name == "Engine") then "docker\t" + ([.[] | select(.Name == "Engine") | .Version][0] // "")
+      elif any(.[]; .Name == "Engine") then [.[] | select(.Name == "Engine")][0] | "docker\t" + (.Version // "") + "\t" + (.Details.ApiVersion // "")
       else "unknown\t" end' 2>/dev/null)" || return 1
   [ -n "$out" ] || return 1
-  IFS=$'\t' read -r _RT_ENGINE _RT_ENGINE_VERSION <<< "$out"
+  IFS=$'\t' read -r _RT_ENGINE _RT_ENGINE_VERSION _RT_ENGINE_API <<< "$out"
+}
+
+# _rt_docker_too_old <version> <api> — prints why a Docker engine is older
+# than Engine 25 / API 1.44 and returns 0; returns 1 when it isn't, or when
+# neither value can be read (compose then names the problem itself). The API
+# version decides when the engine reports one (distribution builds patch the
+# version string), else the version's major.
+_rt_docker_too_old() {
+  local ver="$1" api="$2" maj min wmaj wmin
+  if [[ "$api" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    maj="${BASH_REMATCH[1]}" min="${BASH_REMATCH[2]}"
+    wmaj="${RT_DOCKER_MIN_API%%.*}" wmin="${RT_DOCKER_MIN_API#*.}"
+    if [ "$maj" -lt "$wmaj" ] || { [ "$maj" -eq "$wmaj" ] && [ "$min" -lt "$wmin" ]; }; then
+      echo "Docker Engine ${ver:-?} (API $api) is too old: Portcullis needs Docker Engine $RT_DOCKER_MIN_MAJOR or later (API $RT_DOCKER_MIN_API: healthchecks with start_interval); upgrade Docker"
+      return 0
+    fi
+    return 1
+  fi
+  if [[ "$ver" =~ ^([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -lt "$RT_DOCKER_MIN_MAJOR" ]; then
+    echo "Docker Engine $ver is too old: Portcullis needs Docker Engine $RT_DOCKER_MIN_MAJOR or later (API $RT_DOCKER_MIN_API: healthchecks with start_interval); upgrade Docker"
+    return 0
+  fi
+  return 1
 }
 
 # _rt_engine_label <docker|podman|unknown> — the engine as /version names it.
@@ -139,10 +166,21 @@ _rt_selinux_enforcing() {
 # docker-compose.override.yml when it exists (compose stops auto-loading
 # the override once COMPOSE_FILE is set), without duplicates; the entries
 # added here are absolute (compose resolves COMPOSE_FILE against the
-# working directory, not --project-directory). Docker: no-op.
+# working directory, not --project-directory). While host care is on, a
+# primary on either runtime also gets its overlay (_runtime_hostcare_overlay);
+# `--hostcare-overlay off` (host disable) leaves it out. That argument is the
+# only way to turn it off: no .env key or environment variable does. Docker
+# with host care off: COMPOSE_FILE is left alone.
+# shellcheck disable=SC2120  # the argument is host disable's (host.sh)
 runtime_export() {
-  local sock files f
-  local -a add
+  unset PORTCULLIS_HOSTCARE_OVERLAY
+  local sock files f hostcare=auto
+  local -a add=()
+  case "$#:${1:-}:${2:-}" in
+    0::) ;;
+    2:--hostcare-overlay:off) hostcare=off ;;
+    *) fail "runtime_export: unknown arguments: $*" ;;
+  esac
   # Podman's address pools (10.88.0.0/16, its default network, and the
   # pinned 10.89.0.0/16): reserved against VPN provider ranges by wg and
   # group-gate (compose appends them to WG_CORE_SUBNETS / GATE_CORE_SUBNETS)
@@ -169,10 +207,14 @@ runtime_export() {
     COMPOSE_FILE="$(worker_compose_files)"
     return 0
   fi
-  # The database upgrades' pin (db.sh) on Docker; Podman adds it below.
-  _rt_is_podman || { _runtime_db_pin; return 0; }
-  add=("$PORTCULLIS_HOME/docker-compose.podman.yml")
-  if _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.podman-selinux.yml"); fi
+  if _rt_is_podman; then
+    add=("$PORTCULLIS_HOME/docker-compose.podman.yml")
+    if _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.podman-selinux.yml"); fi
+  fi
+  _runtime_hostcare_drop
+  [ "$hostcare" = off ] || _runtime_hostcare_overlay
+  # Nothing to add (Docker, host care off): only the database upgrades' pin.
+  [ "${#add[@]}" -gt 0 ] || { _runtime_db_pin; return 0; }
   files="${COMPOSE_FILE:-}"
   if [ -z "$files" ]; then
     files="$PORTCULLIS_ROOT/docker-compose.yml"
@@ -183,6 +225,42 @@ runtime_export() {
   done
   export COMPOSE_FILE="$files"
   _runtime_db_pin
+}
+
+# _runtime_hostcare_on — host care is on here: `host enable` made
+# hostcare-data/hub (a real directory) and enabled the timer (`disable`
+# disables it first, so the tree alone isn't "on"). Anything else systemctl
+# says, or no answer, is off.
+_runtime_hostcare_on() {
+  local dir="$PORTCULLIS_ROOT/hostcare-data/hub" state
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  state="$(timeout 10 systemctl is-enabled portcullis-host.timer </dev/null 2>/dev/null)" || return 1
+  [ "$state" = enabled ]
+}
+
+# _runtime_hostcare_overlay — while host care is on, the Hub's host-care
+# overlay(s) appended to the caller's (runtime_export's) `add` list.
+_runtime_hostcare_overlay() {
+  _runtime_hostcare_on || return 0
+  add+=("$PORTCULLIS_HOME/docker-compose.hostcare.yml")
+  if _rt_is_podman && _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.hostcare.podman-selinux.yml"); fi
+}
+
+# _runtime_hostcare_drop — COMPOSE_FILE without the host-care overlays: an
+# earlier export's (or a hand-written) entry never outlives host care;
+# runtime_export adds them again when it is on.
+_runtime_hostcare_drop() {
+  local f out=""
+  local -a list
+  [[ "${COMPOSE_FILE:-}" == *docker-compose.hostcare* ]] || return 0
+  IFS=: read -r -a list <<< "$COMPOSE_FILE"
+  for f in "${list[@]}"; do
+    case "${f##*/}" in
+      docker-compose.hostcare.yml|docker-compose.hostcare.podman-selinux.yml) ;;
+      *) out="$out${out:+:}$f" ;;
+    esac
+  done
+  export COMPOSE_FILE="$out"
 }
 
 # _runtime_db_pin — the database upgrades' pin (db.sh) last in COMPOSE_FILE.
@@ -462,11 +540,18 @@ _rt_apparmor_pasta_check() {
 }
 
 # runtime_require_host — under podman: refuse (listing every failed item)
-# while a † host-prep item fails. Docker: no-op.
+# while a † host-prep item fails. Docker: refuse an engine older than Docker
+# Engine 25 / API 1.44 (before anything is pulled or written).
 runtime_require_host() {
-  local lines fails
+  local lines fails why
   if _rt_is_kube; then kube_require_host; return; fi
-  _rt_is_podman || return 0
+  if ! _rt_is_podman; then
+    [ -z "${_RT_HOST_OK:-}" ] || return 0
+    _rt_engine_probe || fail "the container engine doesn't answer (DOCKER_HOST=${DOCKER_HOST:-unset})"
+    if why="$(_rt_docker_too_old "$_RT_ENGINE_VERSION" "$_RT_ENGINE_API")"; then fail "$why"; fi
+    _RT_HOST_OK=1
+    return 0
+  fi
   [ -z "${_RT_HOST_OK:-}" ] || return 0
   lines="$(runtime_host_checks)" || exit 1
   fails="$(printf '%s\n' "$lines" | awk -F'\t' '$1 == "fail" { print "  - " $2 }')"
@@ -675,7 +760,7 @@ runtime_proxies_refresh() {
 # health is not healthy, with the exit code and output of its last three
 # health checks (on stderr; outputs flattened and clipped to 300
 # characters). Health checks print probe answers (HTTP status lines,
-# `vault status`, PING replies), never a secret. Best effort, never fails.
+# wget errors, PING replies), never a secret. Best effort, never fails.
 compose_health_report() {
   local cid name st
   _rt_docker_only
@@ -699,9 +784,20 @@ runtime_status_json() {
   ver="$(runtime_version)"
   if [ "$rt" = kubernetes ]; then kube_status_json "$ver"; return 0; fi
   if [ "$rt" = docker ]; then
-    jq -nc --arg v "$ver" --argjson u "$(id -u)" \
-      '{name: "docker", version: (if $v == "" then null else $v end), rootless: false, uid: $u,
-        subuid_start: null, subuid_count: null, subgid_start: null, subgid_count: null, port_start: null, checks: []}'
+    local why api=""
+    checks='[]'
+    if [ -n "$ver" ]; then
+      _rt_engine_probe || true
+      api="$_RT_ENGINE_API"
+      if why="$(_rt_docker_too_old "$ver" "$api")"; then
+        checks="$(jq -nc --arg t "$why" '[{status: "fail", text: $t}]')"
+      else
+        checks="$(jq -nc --arg t "Docker Engine $ver${api:+ (API $api)}: $RT_DOCKER_MIN_MAJOR or later (healthchecks with start_interval)" '[{status: "ok", text: $t}]')"
+      fi
+    fi
+    jq -nc --arg v "$ver" --arg a "$api" --argjson u "$(id -u)" --argjson c "$checks" \
+      '{name: "docker", version: (if $v == "" then null else $v end), api_version: (if $a == "" then null else $a end), rootless: false, uid: $u,
+        subuid_start: null, subuid_count: null, subgid_start: null, subgid_count: null, port_start: null, checks: $c}'
     return 0
   fi
   checks="$(runtime_host_checks | jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | {status: .[0], text: (.[1:] | join("\t"))})')"

@@ -33,11 +33,11 @@ worker_role() {
   esac
 }
 
-# worker_role_guard <cmd> — on a worker every command but worker, help,
-# version and status refuses (contract §17.7).
+# worker_role_guard <cmd> — on a worker every command but worker, host, help,
+# version and status refuses (contract §17.7, §21.15).
 worker_role_guard() {
   local a
-  case "$1" in worker|help|version|status|-h|--help|"") return 0 ;; esac
+  case "$1" in worker|host|help|version|status|-h|--help|"") return 0 ;; esac
   # --help never needs .env (and never refuses).
   for a in "$@"; do case "$a" in -h|--help) return 0 ;; esac; done
   [ "$(worker_role)" != worker ] || fail "this host is a Portcullis worker: use ./portcullis worker …"
