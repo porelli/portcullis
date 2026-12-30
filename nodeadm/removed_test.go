@@ -241,6 +241,7 @@ func TestUpgradeAgents(t *testing.T) {
 	})
 	h.agents.mu.Lock()
 	h.agents.fail = map[string]error{"upgrade:n4": errors.New("unreachable")}
+	h.agents.answer = "current" // confirmed at once: asked once per process
 	h.agents.mu.Unlock()
 	cl, err := h.s.clusterNodes(ctx)
 	if err != nil {

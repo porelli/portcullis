@@ -128,6 +128,7 @@ type fakeAgents struct {
 	hostcareUpgrades []string // id:hostcare_amd64:hostcare_arm64 (UpgradeAgent)
 
 	versions map[string]string // id → its health's version (unset: none)
+	answer   string            // UpgradeAgent's answer (unset: upgraded)
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -240,6 +241,9 @@ func (f *fakeAgents) UpgradeAgent(_ context.Context, id, _ string, sums map[stri
 	f.hostcareUpgrades = append(f.hostcareUpgrades, id+":"+sums["hostcare_amd64"]+":"+sums["hostcare_arm64"])
 	if f.onUpgrade != nil {
 		f.onUpgrade()
+	}
+	if f.answer != "" {
+		return f.answer, nil
 	}
 	return "upgraded", nil
 }

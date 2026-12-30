@@ -307,8 +307,8 @@ var errNotSeenBack = errors.New("the upgraded nodeagent wasn't seen back")
 // (joined, not removed, no op) takes the nodeagent this nodeadm serves —
 // `./portcullis up` rolls nodeadm's image, which carries the binaries and
 // their sums (cfg.AgentSHA256 / HostcareSHA256, from the digest-pinned
-// image). Asked once per node per process (and again after a failure); one
-// unreachable node never blocks the others. The first node isn't nodeadm's
+// image). Asked once per node per process (and again after a failure or an
+// upgrade not seen back); one unreachable node never blocks the others. The first node isn't nodeadm's
 // (no record): the CLI upgrades it. The record keeps the nodeagent sums the
 // node was seen running (AgentSums): with those unchanged only the hostcare
 // binary can differ, which the nodeagent replaces without restarting (P4),
@@ -367,16 +367,18 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 			s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
 			continue
 		}
+		if unseen {
+			// Not done: the next round (tick or kick) asks again, and a node
+			// that did upgrade answers current.
+			s.log.Warn(err.Error(), "node", c.Name)
+			continue
+		}
 		s.upMu.Lock()
 		if s.upgraded == nil {
 			s.upgraded = map[string]string{}
 		}
 		s.upgraded[c.Name] = key
 		s.upMu.Unlock()
-		if unseen {
-			s.log.Warn(err.Error(), "node", c.Name)
-			continue
-		}
 		if !hostcareOnly {
 			if err := record(agent); err != nil {
 				s.log.Warn("the node's nodeagent sums aren't recorded", "node", c.Name, "err", err.Error())

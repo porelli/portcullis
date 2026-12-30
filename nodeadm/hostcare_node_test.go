@@ -1569,3 +1569,65 @@ func TestHostcareOnlyUpgradeDoesNotWait(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 }
+
+// Every edge nodeagent reports one version, so a real upgrade is never
+// seen back: such a node isn't done. The next round asks it again, it
+// answers current and its sums are recorded, so a later hostcare-only
+// process doesn't wait.
+func TestUnseenUpgradeIsAskedAgain(t *testing.T) {
+	h := newHarness(t)
+	vs := loadVectors(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	joined := h.now.Load().(time.Time)
+	h.putState(t, func(st *nodeadmState) {
+		st.Nodes["n2"] = &nodeRecord{Role: "server", MeshIP: "10.215.0.2", Serial: "aa:02", JoinedAt: &joined}
+	})
+	cl, err := h.s.clusterNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var polls int
+	h.agents.mu.Lock()
+	h.agents.versions = map[string]string{"n2": "0.0.0-edge"}
+	h.agents.onHealth = func(string) {
+		h.agents.mu.Lock()
+		defer h.agents.mu.Unlock()
+		polls++
+	}
+	h.agents.mu.Unlock()
+	// round: s reconciles once; the upgrades asked so far, the health polls
+	// of this round, the nodeagent sums recorded.
+	round := func(ctx context.Context, s *Server, answer string) (int, int, string) {
+		t.Helper()
+		h.agents.mu.Lock()
+		h.agents.answer, polls = answer, 0
+		h.agents.mu.Unlock()
+		s.upgradeAgents(ctx, cl, h.state(t))
+		h.agents.mu.Lock()
+		defer h.agents.mu.Unlock()
+		return len(h.agents.upgrades), polls, h.state(t).Nodes["n2"].AgentSums
+	}
+
+	short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer stop()
+	if n, _, got := round(short, h.s, "upgraded"); n != 1 || got != "" {
+		t.Fatalf("not seen back: %d asked, recorded %q", n, got)
+	}
+	sums := strings.Repeat("b", 64) + strings.Repeat("c", 64)
+	if n, _, got := round(ctx, h.s, "current"); n != 2 || got != sums {
+		t.Fatalf("the next round: %d asked, recorded %q", n, got)
+	}
+	if n, p, _ := round(ctx, h.s, "current"); n != 2 || p != 0 {
+		t.Fatalf("a confirmed node asked again (%d asked, %d polls)", n, p)
+	}
+	cfg := h.s.cfg
+	cfg.HostcareSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": strings.Repeat("f", 64)}
+	next := h.wire(t, cfg, vs)
+	if n, p, got := round(ctx, next, "upgraded"); n != 3 || p != 0 || got != sums || next.opGen.Load() != 0 {
+		t.Fatalf("hostcare only: %d asked, %d polls, op generation %d", n, p, next.opGen.Load())
+	}
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
+	}
+}
