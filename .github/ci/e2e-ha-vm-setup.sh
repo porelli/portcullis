@@ -337,7 +337,9 @@ reset() {
 
 prep_one() {
   local h="$1" pk="jq git wireguard-tools open-iscsi nfs-common curl iptables dmsetup e2fsprogs"
-  [ "$h" != vm1 ] || pk="$pk docker.io docker-buildx python3"
+  # docker-compose-v2: e2e-hostcare-vm's ./portcullis init --runtime docker
+  # on vm1 (docker compose; Ubuntu's docker.io has no compose plugin).
+  [ "$h" != vm1 ] || pk="$pk docker.io docker-buildx docker-compose-v2 python3"
   local tools=""
   # The servers run helm / kubectl (init on vm1, the joins): fresh VMs have
   # neither (the 2026-12-04 rebuild); the pins of e2e-k3s-install.sh.

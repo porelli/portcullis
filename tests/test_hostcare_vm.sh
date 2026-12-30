@@ -57,13 +57,25 @@ case "$cmd" in
   ". /etc/os-release"*) printf noble; exit 0 ;;
   "uname -r") echo 6.8.0-1001-aws; exit 0 ;;
   "cat ~/e2e-hostcare/before/kernel") echo 6.8.0-1001-aws; exit 0 ;;
+  # The join phase (vm2 joins vm1 as a worker).
+  "~/e2e-hostcare/pc link init") echo "LINKINIT $h" >> "$L"; exit 0 ;;
+  "~/e2e-hostcare/pc link status --json") echo '{"up": true}'; exit 0 ;;
+  "~/e2e-hostcare/pc worker join --runtime docker")
+    cat > "${FAKE_JOINCODE:?}"; echo "JOIN $h" >> "$L"
+    [ -z "${FAKE_JOIN_ECHO:-}" ] || cat "$FAKE_JOINCODE"
+    echo "joined"; exit "${FAKE_JOIN_RC:-0}" ;;
+  "~/e2e-hostcare/pc worker status --json") echo '{"agent": {"state": "ready", "server_id": "vm2"}}'; exit 0 ;;
+  "~/e2e-hostcare/hubapi GET /api/servers/vm2") printf '200\n{"state": "ready"}\n'; exit 0 ;;
+  "test -e ~/e2e-hostcare/worker-joining") [ -z "${FAKE_NO_JOIN:-}" ] ;;
   "bash -s"|"bash -s -- "*)
     body="$(cat)"; arg="${cmd#bash -s}"; arg="${arg# -- }"
     case "$body" in
       *putback-ok*)
+        echo "PUTBACK $h $arg" >> "$L"
         echo "putback: steps on $h"
         v="FAKE_PUTBACK_FAIL_$h"; [ -n "${!v:-}" ] && { echo "putback: FAILED: 2. the fixture repo removed"; exit 0; }
         echo putback-ok; exit 0 ;;
+      *docker-compose-v2*) echo "DOCKERBODY $h" >> "$L"; exit "${FAKE_DOCKER_RC:-0}" ;;
       *Pin-Priority*) echo "PINBODY $h $arg" >> "$L"; PATH="$FAKE_SUDO_DIR:$PATH" bash -c "$body" pin "$arg"; exit $? ;;
       *"apt-get download"*) echo "DEBS $h" >> "$L"; exit 0 ;;
       *"dist-upgrade"*) echo "EFFECT $h" >> "$L"; printf '%s\n' "${FAKE_UPGRADE-Inst pc-hc-e2e}"; exit "${FAKE_UPGRADE_RC:-0}" ;;
@@ -95,7 +107,7 @@ cat > "$W/sudo/sudo" <<'EOF'
 echo "SUDO $*" >> "${FAKE_LOG:?}"
 case "$1" in
   install) for a in "$@"; do last="$a"; done; case "$last" in */preferences.d/90-e2e-hostcare) cp "${@: -2:1}" "$FAKE_PIN"; echo "PIN-TO $last" >> "$FAKE_LOG" ;; esac; exit 0 ;;
-  test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *) exit 1 ;; esac ;;
+  test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *" /var/lib/docker"|*" /etc/docker") [ -n "${FAKE_DOCKER_DIRS:-}" ] ;; *) exit 1 ;; esac ;;
   /usr/local/lib/portcullis/hostcare) exit "${FAKE_HC_DISABLE_RC:-0}" ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
@@ -506,6 +518,132 @@ expect_rc "exec vm3 → exit 2" "$rc" 2
 bash "$H" vm nope >/dev/null 2>&1; rc=$?
 expect_rc "an unknown phase → exit 2" "$rc" 2
 expect_not_in "the SS line is ci.yml's, never this script's (no pre-check on the VM job)" "$(cat "$H")" "sudo ss -ltnpH"
+
+# 8. The worker (plan 04): vm2's Docker at freeze, the join phase, putback's
+# worker leave before host disable before the Docker purge.
+printf '#!/usr/bin/env bash\necho "SSH $*" >> "${FAKE_LOG:?}"\nexit 0\n' > "$W/sudo/ssh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$W/sudo/getent"
+chmod 755 "$W/sudo/ssh" "$W/sudo/getent"
+# 8a. freeze: Docker on vm2 only, after its marker and before its pin, a new
+# SSH master after it; none without a hc_worker_* scenario.
+for sc in "" "hc_worker_metrics" "hc_boot_hold, hc_worker_ops_block"; do
+  : > "$LOG"
+  out="$(E2E_SCENARIOS="$sc" bash "$H" vm freeze 2>&1)"; rc=$?
+  log="$(cat "$LOG")"
+  expect_rc "worker freeze [$sc]: exit 0" "$rc" 0
+  expect_in "worker freeze [$sc]: Docker on vm2" "$log" "DOCKERBODY vm2"
+  expect_not_in "worker freeze [$sc]: none on vm1" "$log" "DOCKERBODY vm1"
+  expect_rc "worker freeze [$sc]: vm2's marker, its Docker, its pin" \
+    "$(( $(line_of "$log" "MARK vm2") < $(line_of "$log" "DOCKERBODY vm2") && $(line_of "$log" "DOCKERBODY vm2") < $(line_of "$log" "PINBODY vm2") ))" 1
+  expect_rc "worker freeze [$sc]: a new SSH master after the docker group" \
+    "$(( $(line_of "$log" "DOCKERBODY vm2") < $(line_of "$log" "SSH -F $W/d/ssh_config -O exit vm2") ))" 1
+done
+: > "$LOG"
+out="$(E2E_SCENARIOS=hc_boot_hold bash "$H" vm freeze 2>&1)"; rc=$?
+expect_rc "worker freeze (none selected): exit 0" "$rc" 0
+expect_not_in "worker freeze (none selected): no Docker on vm2" "$(cat "$LOG")" "DOCKERBODY"
+expect_in "worker freeze (none selected): says so" "$out" "no hc_worker_* scenario selected"
+: > "$LOG"
+out="$(FAKE_DOCKER_RC=1 bash "$H" vm freeze 2>&1)"; rc=$?
+expect_rc "worker freeze (Docker failed): exit 1" "$rc" 1
+expect_not_in "worker freeze (Docker failed): vm2 not pinned" "$(cat "$LOG")" "PINBODY vm2"
+# The body itself: the record putback purges by, the install not reached
+# when a host package would change.
+expect_in "worker freeze: the body records the added packages" "$(cat "$H")" '> "$w/added"'
+expect_in "worker freeze: the body refuses a changed package" "$(cat "$H")" "installing Docker changed packages the host had"
+
+# 8b. join: the code from add-worker's 0600 file onto worker join's stdin,
+# never on a command line or in the output; link init first; ready checked.
+cat > "$W/py" <<'EOF'
+#!/usr/bin/env bash
+echo "ADDWORKER $*" >> "${FAKE_LOG:?}"
+[ "$1 $3" = "-u add-worker" ] || exit 2
+[ -z "${FAKE_ADD_RC:-}" ] || exit "$FAKE_ADD_RC"
+[ "$(stat -c %a "$(dirname "$4")" 2>/dev/null || stat -f %Lp "$(dirname "$4")")" = 700 ] || { echo "the code's dir isn't 0700" >&2; exit 3; }
+( umask 077; printf 'pcj1.c2VjcmV0LWpvaW4tY29kZQ' > "$4" )
+echo "server vm2 added"
+EOF
+chmod 755 "$W/py"
+export E2E_PY="$W/py" FAKE_JOINCODE="$W/joincode"
+: > "$LOG"; rm -f "$W/joincode"
+out="$(bash "$H" vm join 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "join: exit 0" "$rc" 0
+expect_in "join: says so" "$out" "PASS: vm2 joined vm1 as a Docker worker"
+expect_rc "join: link init on vm1, then the flag, the checkout, add-worker, worker join" \
+  "$(( $(line_of "$log" "LINKINIT vm1") < $(line_of "$log" "vm2: mkdir -p ~/e2e-hostcare && : > ~/e2e-hostcare/worker-joining") \
+      && $(line_of "$log" "worker-joining") < $(line_of "$log" "vm2: rm -rf ~/portcullis && mkdir ~/portcullis") \
+      && $(line_of "$log" "vm2: rm -rf ~/portcullis") < $(line_of "$log" "ADDWORKER") \
+      && $(line_of "$log" "ADDWORKER") < $(line_of "$log" "JOIN vm2") ))" 1
+expect_rc "join: the code reached worker join's stdin" "$(cat "$W/joincode" 2>/dev/null)" "pcj1.c2VjcmV0LWpvaW4tY29kZQ"
+expect_not_in "join: the code on no command line" "$log" "pcj1.c2Vj"
+expect_not_in "join: the code in no output" "$out" "pcj1.c2Vj"
+expect_in "join: the agent's extra_hosts to vm1's private address" "$log" "vm2: cat > ~/portcullis/docker-compose.worker.override.yml"
+expect_rc "join: the code's dir removed" "$(find "$W/d" -maxdepth 1 -name 'join.*' | grep -c . || true)" 0
+: > "$LOG"
+out="$(FAKE_JOIN_ECHO=1 bash "$H" vm join 2>&1)"; rc=$?
+expect_rc "join (the code in worker join's output): exit 1" "$rc" 1
+expect_in "join (the code in worker join's output): says so" "$out" "the join code reached worker join's output"
+expect_not_in "join (the code in worker join's output): never printed" "$out" "pcj1.c2Vj"
+: > "$LOG"
+out="$(FAKE_JOIN_RC=1 bash "$H" vm join 2>&1)"; rc=$?
+expect_rc "join (worker join failed): exit 1" "$rc" 1
+expect_rc "join (worker join failed): the code's dir removed" "$(find "$W/d" -maxdepth 1 -name 'join.*' | grep -c . || true)" 0
+: > "$LOG"
+out="$(FAKE_ADD_RC=1 bash "$H" vm join 2>&1)"; rc=$?
+expect_rc "join (add-worker failed): exit 1" "$rc" 1
+expect_not_in "join (add-worker failed): no worker join" "$(cat "$LOG")" "JOIN vm2"
+expect_rc "join (add-worker failed): the code's dir removed" "$(find "$W/d" -maxdepth 1 -name 'join.*' | grep -c . || true)" 0
+: > "$LOG"
+out="$(E2E_SCENARIOS=hc_boot_hold bash "$H" vm join 2>&1)"; rc=$?
+expect_rc "join (no worker scenario): exit 0" "$rc" 0
+expect_in "join (no worker scenario): says so" "$out" "vm2 doesn't join"
+expect_rc "join (no worker scenario): nothing sent" "$(wc -l < "$LOG" | tr -d ' ')" 0
+out="$(bash "$H" local join 2>&1)"; rc=$?
+expect_rc "join: refused on local" "$rc" 1
+expect_in "join: refused on local, says why" "$out" "join: the VM pair only"
+unset E2E_PY
+
+# 8c. putback: a joined vm2 gets its checkout (worker leave, host disable
+# with the CLI); a vm2 that never joined the no-checkout path.
+: > "$LOG"; export GITHUB_OUTPUT="$W/out8"; : > "$GITHUB_OUTPUT"
+bash "$H" vm putback >/dev/null 2>&1
+# shellcheck disable=SC2016  # the host's $HOME
+expect_in "putback (joined): vm2's checkout" "$(cat "$LOG")" 'PUTBACK vm2 $HOME/portcullis'
+: > "$LOG"
+FAKE_NO_JOIN=1 bash "$H" vm putback >/dev/null 2>&1
+# shellcheck disable=SC2016
+expect_in "putback (never joined): vm2's no-checkout path" "$(cat "$LOG")" 'PUTBACK vm2 $HOME/no-checkout'
+# The body itself on a fake worker checkout: 0. worker leave, 1. host
+# disable, 2b. the Docker freeze added purged, its group and directories.
+eval "$(sed -n "/^PUTBACK_BODY='{\$/,/^}'\$/p" "$H")"
+mkdir -p "$W/wck" "$W/home/e2e-hostcare/worker-docker"
+printf '#!/usr/bin/env bash\n' > "$W/wck/portcullis"; chmod 755 "$W/wck/portcullis"
+printf 'PORTCULLIS_ROLE=worker\n' > "$W/wck/.env"
+printf '#!/usr/bin/env bash\necho "PC $*" >> "${FAKE_LOG:?}"\n' > "$W/home/e2e-hostcare/pc"; chmod 755 "$W/home/e2e-hostcare/pc"
+: > "$W/home/e2e-hostcare/fixture-repo.sh"
+printf 'docker.io\ncontainerd\nrunc\n' > "$W/home/e2e-hostcare/worker-docker/added"
+: > "$W/home/e2e-hostcare/worker-docker/group-new"
+printf '/var/lib/docker\n/etc/docker\n/home/not-ours\n' > "$W/home/e2e-hostcare/worker-docker/dirs-new"
+: > "$LOG"
+out="$(FAKE_DOCKER_DIRS=1 bash -s -- "$W/wck" "$A_PLAIN" <<<"$PUTBACK_BODY" 2>&1)"
+log="$(cat "$LOG")"
+expect_in "putback body (worker): every step ok" "$out" "putback-ok"
+expect_rc "putback body (worker): worker leave, then host disable, then the Docker purge" \
+  "$(( $(line_of "$log" "PC worker leave --yes") > 0 && $(line_of "$log" "PC worker leave --yes") < $(line_of "$log" "PC host disable") \
+      && $(line_of "$log" "PC host disable") < $(line_of "$log" "purge -y -qq docker.io containerd runc") ))" 1
+expect_in "putback body (worker): the docker group freeze made removed" "$log" "SUDO groupdel docker"
+expect_not_in "putback body (worker): no membership change with a new group (groupdel takes it)" "$log" "gpasswd"
+expect_in "putback body (worker): /var/lib/docker removed" "$log" "SUDO rm -rf --one-file-system -- /var/lib/docker"
+expect_in "putback body (worker): /etc/docker removed" "$log" "SUDO rm -rf --one-file-system -- /etc/docker"
+expect_not_in "putback body (worker): only the engine's directories" "$log" "/home/not-ours"
+expect_rc "putback body (worker): the record gone once put back" "$([ -e "$W/home/e2e-hostcare/worker-docker" ] && echo kept || echo gone)" gone
+# Not a worker (no PORTCULLIS_ROLE=worker): no worker leave; no record: no purge.
+printf 'PORTCULLIS_ROLE=\n' > "$W/wck/.env"
+: > "$LOG"
+out="$(bash -s -- "$W/wck" "$A_PLAIN" <<<"$PUTBACK_BODY" 2>&1)"
+expect_not_in "putback body (no worker): no worker leave" "$(cat "$LOG")" "worker leave"
+expect_not_in "putback body (no record): no Docker purge" "$(cat "$LOG")" "docker.io"
 
 echo "test_hostcare_vm: $pass passed, $failn failed"
 [ "$failn" = 0 ]

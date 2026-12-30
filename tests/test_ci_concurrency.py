@@ -232,12 +232,12 @@ class VmJobGroup(unittest.TestCase):
 
     def test_hostcare_vm_job_shape(self):
         job = CI["jobs"]["e2e-hostcare-vm"]
-        self.assertEqual(job["timeout-minutes"], 150)
+        self.assertEqual(job["timeout-minutes"], 210)
         self.assertEqual(job["permissions"].get("id-token"), "write")
         steps = [s.get("run", "") for s in job["steps"]]
         order = ["e2e-ha-vm-setup.sh access", "e2e-ha-vm-setup.sh reset vm1 vm2", "e2e-ha-vm-setup.sh prep vm1 vm2",
                  "e2e-hostcare-vm.sh vm snapshot", "e2e-hostcare-vm.sh vm freeze", "e2e-hostcare-vm.sh vm install",
-                 "e2e-hostcare-vm.sh vm run", "e2e-hostcare-vm.sh vm putback", "e2e-hostcare-vm.sh vm collect"]
+                 "e2e-hostcare-vm.sh vm join", "e2e-hostcare-vm.sh vm run", "e2e-hostcare-vm.sh vm putback", "e2e-hostcare-vm.sh vm collect"]
         at = [next(i for i, r in enumerate(steps) if want in r) for want in order]
         self.assertEqual(at, sorted(at), "the host-care VM job's steps out of order")
         by_run = {s.get("run", ""): s for s in job["steps"]}

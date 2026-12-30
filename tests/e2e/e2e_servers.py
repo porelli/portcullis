@@ -19,6 +19,12 @@ Cases, in this order (one function each):
   wg_stopped_fails_closed         wg down: the app is unreachable, its containers still run on w1
   wg_back_routes_again
   worker_break_glass_stop_start   ./portcullis worker stop / start se1 on w1 (as its operator), routed again
+  hostcare_worker_carrier         (Podman job) host care's worker carrier, the agent: worker-data/hostcare
+                                  as host enable makes it (root, the agent's subuid / subgid) with a root
+                                  fixture status.json (the shared vector, server w1, carrier worker) → the
+                                  Hub reads on; a settings save → the agent's settings.json (0640, its
+                                  host ids, the next seq); running-ops.json within 60 s with w1's backup
+                                  in it and never the primary's; the tree gone → PUT 409, GET off
   rogue_worker                    .github/ci/e2e-servers-rogue.sh (dind job: two workers)
   revoke_drops_handshake_and_rotates    the peer gone, the instance's client secret new
   revoke_cuts_relayed_stream      a long-lived stream through the relay ends ≤ 10 s after the revoke
@@ -591,6 +597,186 @@ def worker_break_glass_stop_start():
     wait_for("se1 routed again", lambda: reach(state["alice_page"], "se1"), 240)
 
 
+# ── host care on a worker: the agent as carrier (contract §17.4 NEW, §21.1) ──
+# No real hostcare here (a container worker has no host to care for): the
+# test plays hostcare's part on the Podman worker container (the worker's
+# host) as root there. The agent's side and the Hub's are the real ones.
+
+W_HOME = "/home/podman/portcullis"  # e2e-servers-worker.sh podman: the checkout
+W_HC = f"{W_HOME}/worker-data/hostcare"
+STATUS_VECTORS = "hostcare/testdata/contract/status_vectors.json"
+FULL_CASE = "full: primary, every nullable field set but maintenance"
+
+
+def wroot(name: str, *cmd: str, stdin: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    """cmd as root in the worker's container (the worker host's root)."""
+    p = subprocess.run(["docker", "exec", "-i", f"e2e-{name}", *cmd], input=stdin, capture_output=True, text=True, timeout=120)
+    if check and p.returncode != 0:
+        raise AssertionError(redact(f"{name} (root): {' '.join(cmd[:4])}: exit {p.returncode}: {(p.stderr or p.stdout)[-600:]}"))
+    return p
+
+
+def worker_ids(name: str) -> tuple[int, int]:
+    """The agent's host uid and the shared group's host gid on the worker,
+    as ./portcullis host enable gets them (ct_host_id 10008, ct_host_gid
+    10001: the live rootless id map)."""
+    out = wexec(name, "bash", "-c",
+                'export PORTCULLIS_HOME="$PWD" PORTCULLIS_ROOT="$PWD" PORTCULLIS_LIB="$PWD/scripts/lib"; '
+                'source scripts/lib/common.sh; source scripts/lib/worker.sh; env_load; runtime_export; '
+                'u="$(ct_host_id "$CT_UID_AGENT")" && g="$(ct_host_gid "$CT_UID_HUB")" && echo "HOSTIDS $u $g"').stdout
+    out = [ln.split()[1:] for ln in out.splitlines() if ln.startswith("HOSTIDS ")]
+    out = out[-1] if len(out) == 1 else []
+    assert len(out) == 2 and all(re.fullmatch(r"[0-9]+", x) for x in out), f"the agent's host ids: {out}"
+    hu, hg = int(out[0]), int(out[1])
+    # Rootless Podman: both are subordinate ids, never the container's own.
+    assert hu > 65535 and hg > 65535 and hu != hg, f"the agent's host ids {hu}:{hg} aren't from the subordinate range"
+    return hu, hg
+
+
+def worker_status_doc(server: str) -> str:
+    """§21.6's full valid status (the shared vector) as hostcare would write
+    it on worker `server`: carrier worker, written now."""
+    cases = json.load(open(STATUS_VECTORS))["cases"]
+    doc = json.loads(json.dumps([c for c in cases if c["name"] == FULL_CASE and c["valid"]][0]["doc"]))
+    assert doc["maintenance"] is None and doc["settings"]["seq"] is not None, "the vector isn't the one this test reads"
+    doc["server"], doc["carrier"] = server, "worker"
+    doc["written_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return json.dumps(doc, separators=(",", ":"))
+
+
+def wstat(name: str, path: str) -> tuple[str, int, int]:
+    """(mode, uid, gid) of path on the worker's host, as root."""
+    f = wroot(name, "stat", "-c", "%a %u %g", path).stdout.split()
+    assert len(f) == 3, f"stat {path}: {f}"
+    return f[0], int(f[1]), int(f[2])
+
+
+def wdoc(name: str, file: str) -> dict:
+    """One of the agent's documents in worker-data/hostcare, read as root."""
+    return json.loads(wroot(name, "cat", f"{W_HC}/{file}").stdout)
+
+
+def hostcare_worker_carrier():
+    needs("w1")  # join_ok
+    assert KIND == "podman", "the carrier case runs on the Podman worker (its subuid map)"
+    # The agent's data is this checkout's worker-data, as join wrote it.
+    env = wroot("w1", "grep", "-x", f"PORTCULLIS_WORKER_DATA={W_HOME}/worker-data", f"{W_HOME}/.env", check=False)
+    assert env.returncode == 0, f"w1's PORTCULLIS_WORKER_DATA isn't {W_HOME}/worker-data"
+    assert wroot("w1", "test", "-e", W_HC, check=False).returncode != 0, "worker-data/hostcare exists before the test made it"
+    code, v = hub("GET", "/api/servers/w1/hostcare")
+    assert code == 200 and isinstance(v, dict) and v.get("state") == "off", f"w1's host care before: {code} {str(v)[:300]}"
+    hu, hg = worker_ids("w1")
+    started: list[dict] = []
+    try:
+        # 1. The tree as ./portcullis host enable makes it (root, mkdir 0750,
+        # chown -h to the agent's host ids), and hostcare's status.json, root's.
+        wroot("w1", "mkdir", "-m", "0750", "--", W_HC)
+        wroot("w1", "chown", "-h", f"{hu}:{hg}", "--", W_HC)
+        doc = worker_status_doc("w1")
+        wroot("w1", "install", "-o", "0", "-g", "0", "-m", "0644", "/dev/stdin", f"{W_HC}/status.json", stdin=doc)
+        assert wstat("w1", W_HC) == ("750", hu, hg) and wstat("w1", f"{W_HC}/status.json") == ("644", 0, 0), \
+            f"the fixture: {wstat('w1', W_HC)} / {wstat('w1', f'{W_HC}/status.json')}"
+        t_on = time.time()
+        # 2. The Hub reads it through the agent: on.
+        code, v = hub("GET", "/api/servers/w1/hostcare")
+        st = v.get("status") if isinstance(v, dict) else None
+        assert code == 200 and v.get("state") == "on" and isinstance(st, dict), f"w1's host care: {code} {str(v)[:300]}"
+        assert st.get("server") == "w1" and st.get("carrier") == "worker" and st.get("written_at") == json.loads(doc)["written_at"], \
+            f"the status the Hub read isn't the fixture: {str(st)[:300]}"
+        # 3. A settings save lands as the agent's settings.json, the next seq
+        # (the status's settings.seq and refused.seq, the higher + 1).
+        s = json.loads(doc)["settings"]
+        want_seq = max(s["seq"], (s.get("refused") or {}).get("seq") or 0) + 1
+        body = {"mode": "A", "window": {"days": ["tue", "sat"], "start": "04:30", "minutes": 90}, "grace_days": 9, "updates": "all"}
+        code, saved = hub("PUT", "/api/servers/w1/hostcare/settings", body)
+        assert code == 200 and isinstance(saved, dict) and saved.get("seq") == want_seq, \
+            f"PUT settings: {code} {str(saved)[:300]} (want seq {want_seq})"
+        assert wstat("w1", f"{W_HC}/settings.json") == ("640", hu, hg), \
+            f"settings.json is {wstat('w1', f'{W_HC}/settings.json')}, want 640 {hu}:{hg} (the agent's host ids)"
+        got = wdoc("w1", "settings.json")
+        assert got.get("seq") == want_seq and got.get("mode") == "A" and got.get("window") == body["window"] \
+            and got.get("grace_days") == 9 and got.get("updates") == "all" and got.get("actor") == "admin", \
+            f"settings.json on w1: {got}"
+        # 4. The running operations, pushed at the Hub's 30 s servers poll
+        # (60 s: two polls): first the file itself, then with an instance
+        # backup on w1 in it and an op on the primary's instance never.
+        def ops_file():
+            p = wroot("w1", "test", "-f", f"{W_HC}/running-ops.json", check=False)
+            return p.returncode == 0 and wdoc("w1", "running-ops.json")
+        wait_for("running-ops.json on w1 (the Hub's push)", ops_file, max(5.0, 60 - (time.time() - t_on)))
+        assert wstat("w1", f"{W_HC}/running-ops.json") == ("640", hu, hg), f"running-ops.json is {wstat('w1', f'{W_HC}/running-ops.json')}"
+        # Two echo instances with a slow stop (echo_stop_grace: the backup
+        # stops the app and compose waits for the SIGTERM-ignoring hold), one
+        # on w1, one on the primary; both backed up at once.
+        for iid, srv in (("hcw1", "w1"), ("hcw0", "")):
+            run_op("POST", "/api/instances", {"template": "echo", "id": iid, "label": iid.upper(),
+                                              "hosts": {"echo": f"{iid}.{DOMAIN}"}, "server": srv})
+            hub_ok("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "150s"}}, want=(200,))
+            run_op("POST", "/api/templates/enable", {"id": iid}, timeout=900)
+        for iid in ("hcw1", "hcw0"):
+            started.append(e2e_ops.accepted(hub_ok("POST", f"/api/instances/{iid}/backups", {}, want=(202,)), instance=iid))
+        t_b = time.time()
+        rows = get("/api/instances")
+        rows = rows if isinstance(rows, list) else rows.get("instances", [])
+        on_w1 = {r["id"] for r in rows if r.get("server") == "w1"}
+        assert "hcw1" in on_w1 and "hcw0" not in on_w1, f"the instances' servers: {[(r.get('id'), r.get('server')) for r in rows]}"
+        backup_id = started[0]["op_id"]
+
+        def with_backup():
+            d = wdoc("w1", "running-ops.json")
+            return d if any(o.get("key") == "hcw1" and o.get("op_id") == backup_id for o in d.get("ops", [])) else None
+        ops = wait_for("hcw1's backup in w1's running-ops.json", with_backup, max(5.0, 60 - (time.time() - t_b)))
+        keys = [o.get("key") for o in ops["ops"]]
+        bad = [k for k in keys if not isinstance(k, str) or k == "hcw0" or k == "_mail" or k.startswith("_domain.")
+               or (k.startswith("_server.") and k != "_server.w1") or (not k.startswith("_") and k not in on_w1)]
+        assert not bad, f"w1's running ops list another server's ops: {bad} (all: {keys})"
+        # The primary's backup is running meanwhile (its record says so).
+        rec0 = get(started[1]["poll"])
+        assert isinstance(rec0, dict) and rec0.get("running") is True, f"hcw0's backup isn't running: {e2e_ops.describe(rec0)}"
+        for acc in started:
+            e2e_ops.check_ok(acc, e2e_ops.wait(get, acc, 600))
+        started.clear()
+        # 5. The tree gone (host disable): the next PUT is 409, the Hub reads off.
+        rm_tree("w1")
+        code, ans = hub("PUT", "/api/servers/w1/hostcare/settings", body)
+        assert code == 409 and "host care is off" in str(ans), f"PUT settings with host care off: {code} {str(ans)[:300]}"
+        code, v = hub("GET", "/api/servers/w1/hostcare")
+        assert code == 200 and isinstance(v, dict) and v.get("state") == "off" and v.get("status") is None, \
+            f"w1's host care after the tree went: {code} {str(v)[:300]}"
+        # The agent never makes the tree itself (U3): still gone after a
+        # servers poll (30 s) and its margin.
+        t_off = time.time()
+        while time.time() - t_off < 40:
+            assert wroot("w1", "test", "-e", W_HC, check=False).returncode != 0, "worker-data/hostcare came back after it was removed"
+            time.sleep(5)
+    except Exception:
+        # What the carrier held at the failure (no secret in these files),
+        # before the cleanup below removes the tree.
+        p = wroot("w1", "sh", "-c", f"ls -lan {W_HC} 2>&1; for f in {W_HC}/*.json; do [ -f \"$f\" ] && "
+                  "{ echo \"== $f\"; head -c 65536 \"$f\"; echo; }; done", check=False)
+        print(f"::group::w1 worker-data/hostcare at the failure\n{redact(p.stdout + p.stderr)[-12000:]}\n::endgroup::", flush=True)
+        raise
+    finally:
+        for acc in started:  # never leave a backup running for the later cases
+            try:
+                e2e_ops.wait(get, acc, 600)
+            except Exception as e:  # noqa: BLE001
+                print(f"    (the {acc.get('instance')} backup: {redact(str(e))[:200]})", flush=True)
+        if wroot("w1", "test", "-e", W_HC, check=False).returncode == 0:
+            rm_tree("w1")
+
+
+def rm_tree(name: str) -> None:
+    """worker-data/hostcare removed as root, as hostcare disable does (the
+    agent may be writing into it: an ENOTEMPTY race is tried again)."""
+    for i in range(5):
+        if wroot(name, "rm", "-rf", "--", W_HC, check=False).returncode == 0 \
+                and wroot(name, "test", "-e", W_HC, check=False).returncode != 0:
+            return
+        time.sleep(1 + i)
+    raise AssertionError(f"{name}: {W_HC} couldn't be removed")
+
+
 def rogue_worker():
     needs("w1")  # join_ok
     if KIND == "dind":
@@ -733,6 +919,11 @@ def main() -> int:
         check("wg_stopped_fails_closed", wg_stopped_fails_closed)
         check("wg_back_routes_again", wg_back_routes_again)
         check("worker_break_glass_stop_start", worker_break_glass_stop_start)
+        # The Podman job's: the rootless map is what it proves (dind has none).
+        if KIND == "podman":
+            check("hostcare_worker_carrier", hostcare_worker_carrier)
+        else:
+            print("SKIP: hostcare_worker_carrier (the Podman worker's case)", flush=True)
         check("rogue_worker", rogue_worker)
         check("revoke_drops_handshake_and_rotates", revoke_drops_handshake_and_rotates)
         check("revoke_cuts_relayed_stream", revoke_cuts_relayed_stream)
