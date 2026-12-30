@@ -800,11 +800,24 @@ def hc_reboot_window() -> None:
     run_once()  # the announcement
     st = status()
     assert reboot_of(st).get("required") is True, f"reboot not required: {reboot_of(st)}"
+    # Not due in today's window yet: the backdate is what makes it due.
+    sch = reboot_of(st).get("scheduled") or {}
+    assert sch.get("kind") == "auto" and sch.get("at") and parse_iso(sch["at"]) > begin, \
+        f"reboot.scheduled {sch} before the backdate (want after {iso(begin)})"
     n_backups = backups()
+    # The boot id before anything can make the reboot due: a timer or path
+    # run may reboot as soon as the window opens.
+    b0 = boot_id()
     backdate_state((1 + 1) * 86400, "announced_at", "reasons_seen")  # grace (1 day) + the 24 h announcement
+    if host_now() < begin - 60:
+        # Still before the window: a run only schedules (a run inside it
+        # would reboot under the blocking start).
+        run_once()
+        sch = reboot_of(status()).get("scheduled") or {}
+        assert sch.get("kind") == "auto" and sch.get("at") == iso(begin), \
+            f"reboot.scheduled {sch} after the backdate (want {iso(begin)})"
     assert host_now() < begin + 50 * 60, "the window was nearly over before the state moved (enable took too long)"
     wait(lambda: host_now() >= begin + 30, 600, "the window opened", every=10)
-    b0 = boot_id()
     run_no_block()
     wait_reboot(b0)
     last = last_result()
