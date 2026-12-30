@@ -74,6 +74,15 @@ Scenarios (main):
   ha_keycloak_cluster    (R36-22b) every Keycloak replica's last Infinispan
                          cluster view has them all (DNS_PING on
                          keycloak-discovery).
+  ha_hostcare_settings_roundtrip  (host care, plan 05 Task 7A) Hub ↔
+                         nodeadm only: the cluster's settings saved through
+                         the Hub's control socket reach nodeadm's GET
+                         /v1/hostcare with seq = the stored + 1 (the Hub's
+                         settings route through an off node is 409, R26); a
+                         node off through PUT …/hostcare/node → 204, on →
+                         400 with the on-node text; nodeadm's last_off (the
+                         admin, this run's time) and the Hub's "turned off
+                         by"; every node off, so no running-ops push.
   ha_rebalance           (R36-15) every replicated core pod without a claim
                          packed onto one server (the others cordoned, their
                          pods deleted, then a sign-in served on the packed
@@ -98,6 +107,8 @@ import json
 import math
 import os
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -2158,6 +2169,202 @@ def directory_outage() -> None:
     gone.close()
 
 
+# ── host care: the Hub ↔ nodeadm round trip (plan 05 Task 7A) ──
+
+NODEADM_NS, NODEADM_SNI = "portcullis-nodeadm", "nodeadm.portcullis-nodeadm.svc"
+# The Hub's only answer to turning host care on (U2; the Hub's
+# internal/hub/hostcare_kube.go HostCareOnNodeText, byte for byte).
+HOSTCARE_ON_NODE_TEXT = ("host care is turned on on the node itself: ./portcullis host enable on the install host, "
+                         "sudo nodeagent hostcare enable on another node, or the join command's --hostcare")
+HOSTCARE_CLI_ACTOR = "cli:e2e"
+
+
+class _SNIConnection(http.client.HTTPSConnection):
+    """HTTPS to a local port-forward, verifying the server as sni."""
+
+    def __init__(self, port: int, sni: str, context, timeout: float):
+        super().__init__(sni, port, context=context, timeout=timeout)
+
+    def connect(self) -> None:
+        sock = socket.create_connection(("127.0.0.1", self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class NodeadmAPI:
+    """nodeadm's internal listener (:8443, contract §20.2) as hub.control:
+    a port-forward to svc/nodeadm, a node-control certificate signed for
+    this scenario (0700 temp dir, removed by close()), nodeadm's serving
+    certificate verified against the node CA as nodeadm.portcullis-nodeadm.svc
+    (the Hub's own client does the same). The Hub image has no TLS client,
+    so this is the Hub's view of nodeadm without going through the Hub."""
+
+    def __init__(self):
+        self.d = tempfile.mkdtemp(prefix="pc-hc-")
+        os.chmod(self.d, 0o700)
+        self.f: Forward | None = None
+        sign_node_cert("hub.control", self.d, role="node-control")
+        self.ctx = ssl.create_default_context(cafile="certs/node-ca.crt")
+        self.ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        self.ctx.load_cert_chain(f"{self.d}/cert.pem", f"{self.d}/key.pem")
+
+    def __call__(self, method: str, path: str, body=None) -> tuple[int, object]:
+        for attempt in (1, 2, 3):
+            if self.f is None:
+                self.f = Forward("svc/nodeadm", 8443, ns=NODEADM_NS)
+            c = _SNIConnection(self.f.port, NODEADM_SNI, self.ctx, 30)
+            try:
+                c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                          headers={"Content-Type": "application/json"} if body is not None else {})
+                r = c.getresponse()
+                code, raw = r.status, r.read().decode()
+            except (ConnectionError, OSError, http.client.HTTPException):
+                self.f.close()
+                self.f = None
+                if attempt == 3:
+                    raise
+                time.sleep(3)
+                continue
+            finally:
+                c.close()
+            if code == 503 and attempt < 3:  # not_leader (a nodeadm restart): retry
+                time.sleep(5)
+                continue
+            try:
+                return code, json.loads(raw) if raw else ""
+            except ValueError:
+                return code, raw
+        raise AssertionError("unreachable")
+
+    def hostcare(self) -> dict:
+        code, out = self("GET", "/v1/hostcare")
+        assert code == 200 and isinstance(out, dict) and out.get("v") == 1, f"nodeadm GET /v1/hostcare: HTTP {code}: {str(out)[:400]}"
+        return out
+
+    def close(self) -> None:
+        if self.f is not None:
+            self.f.close()
+        for n in ("key.pem", "csr.pem", "cert.pem"):
+            p = os.path.join(self.d, n)
+            if os.path.exists(p):
+                os.unlink(p)
+        os.rmdir(self.d)
+
+
+def hc_time(v: str) -> float:
+    """§21.1's YYYY-MM-DDTHH:MM:SSZ as epoch seconds."""
+    from datetime import datetime, timezone
+    assert isinstance(v, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", v), f"not a §21.1 time: {v!r}"
+    return datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
+
+def hc_node(ans: dict, node: str) -> dict:
+    n = next((x for x in ans.get("nodes") or [] if x.get("node") == node), None)
+    assert n is not None, f"nodeadm's GET /v1/hostcare lists no {node}: {[x.get('node') for x in ans.get('nodes') or []]}"
+    return n
+
+
+def hc_all_off(ans: dict, when: str) -> None:
+    """Every node off in nodeadm's view: the Hub pushes its running ops only
+    while nodeadm lists a node on (§21.5; the Hub's pushNodeadmOps)."""
+    on = [n["node"] for n in ans.get("nodes") or [] if n.get("enabled") is not False or n.get("status") is not None]
+    assert not on, f"{when}: nodeadm lists host care on (or a report) for {on}; k3d nodes never run the host-care loop"
+
+
+def hub_exec(*argv: str, inp: str | None = None) -> str:
+    """argv in the Hub pod that holds the Lease (the CLI's _node_hub_ref)."""
+    h = lease_holder()
+    ref = f"pod/{h}" if h and h in hub_pods() else "deploy/hub"
+    return K("-n", NS, "exec", "-i", ref, "-c", "hub", "--", *argv, inp=inp, timeout=150)
+
+
+def hostcare_settings_roundtrip() -> None:
+    """(plan 05 Task 7A) Host care on k3d, Hub ↔ nodeadm only (k3d's nodes
+    run nodeagent --probes-only: no node is ever on). The cluster's settings
+    saved through the Hub reach nodeadm with seq = the stored one + 1 (R23 /
+    R27); the Hub's settings route through an off node's id is 409 (R26) and
+    writes nothing, so the save goes through the Hub's control socket (`hub
+    hostcare settings`, what ./portcullis host enable uses); a node turned off
+    through PUT …/hostcare/node {"enabled": false} → 204, {"enabled": true} →
+    400 with the on-node text and nothing changed; nodeadm's GET /v1/hostcare
+    has the node's last_off (the admin, this run's time) and the Hub's GET and
+    `hub hostcare status` show "turned off by"; no running-ops push (every
+    node off before and after: the Hub's push condition; nodeadm exposes its
+    copy only as a node's signed `busy`, which k3d can't ask for)."""
+    t0 = math.floor(time.time())
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
+    na = NodeadmAPI()
+    try:
+        before = na.hostcare()
+        hc_all_off(before, "before")
+        names = sorted(n["node"] for n in before["nodes"])
+        assert names, "nodeadm lists no node"
+        agents = [n["name"] for n in node_facts() if n["role"] == "agent" and n["name"] in names]
+        node = (agents or names)[-1]
+        prev = before.get("settings") or None
+        prev_seq = int(prev["seq"]) if prev else 0
+        prev_off = hc_node(before, node).get("last_off")
+
+        # 1. Settings. Through the Hub's API on an off node: 409, nothing written (R26).
+        minutes = 180 if prev and prev["window"]["minutes"] == 120 else 120
+        want = {"mode": "B", "window": {"days": ["mon", "thu"], "start": "03:30", "minutes": minutes}, "grace_days": 7, "updates": "security"}
+        code, out = hub("PUT", f"/api/servers/{node}/hostcare/settings", want)
+        assert code == 409 and "host care is off on " + node in str(out), f"settings through off {node}: HTTP {code} (want 409): {str(out)[:300]}"
+        assert (na.hostcare().get("settings") or None) == prev, "the refused settings PUT changed nodeadm's settings"
+        # The cluster's settings through the Hub's control socket (seq and
+        # written_at are the Hub's: placeholders here).
+        doc = {"v": 1, "seq": 1, **want, "written_at": since, "actor": HOSTCARE_CLI_ACTOR}
+        saved = json.loads(hub_exec("hub", "hostcare", "settings", inp=json.dumps(doc)))
+        assert saved == {"seq": prev_seq + 1}, f"hub hostcare settings answered {saved}, want seq {prev_seq + 1} (the stored {prev_seq} + 1)"
+
+        # 2. Off: 204. 3. On: 400 with the exact on-node text.
+        code, out = hub("PUT", f"/api/servers/{node}/hostcare/node", {"enabled": False})
+        assert code == 204, f"PUT /api/servers/{node}/hostcare/node off: HTTP {code} (want 204): {str(out)[:300]}"
+        t1 = time.time()
+        after_off = na.hostcare()
+        code, out = hub("PUT", f"/api/servers/{node}/hostcare/node", {"enabled": True})
+        assert code == 400 and isinstance(out, dict) and out.get("error") == HOSTCARE_ON_NODE_TEXT, \
+            f"PUT /api/servers/{node}/hostcare/node on: HTTP {code} (want 400 with the on-node text): {str(out)[:400]}"
+
+        # 4. nodeadm's view.
+        ans = na.hostcare()
+        s = ans.get("settings") or {}
+        assert s.get("seq") == prev_seq + 1, f"nodeadm's settings seq {s.get('seq')}, want {prev_seq + 1}"
+        got = {k: s.get(k) for k in want}
+        assert got == want and s.get("actor") == HOSTCARE_CLI_ACTOR and s.get("v") == 1, f"nodeadm's settings {s}, want {want} by {HOSTCARE_CLI_ACTOR}"
+        assert t0 - 5 <= hc_time(s.get("written_at")) <= time.time() + 5, f"nodeadm's settings written_at {s.get('written_at')} isn't this run's"
+        lo = hc_node(ans, node).get("last_off") or {}
+        assert lo.get("actor") == "admin", f"{node}'s last_off {lo}, want the admin"
+        assert t0 - 5 <= hc_time(lo.get("at")) <= t1 + 5, f"{node}'s last_off at {lo.get('at')} isn't this run's off ({since})"
+        assert lo != prev_off, f"{node}'s last_off is the earlier one {prev_off}"
+        assert hc_node(after_off, node).get("last_off") == lo, \
+            f"the refused on changed {node}'s last_off: {hc_node(after_off, node).get('last_off')} → {lo}"
+        for n in names:
+            if n != node:
+                assert hc_node(ans, n).get("last_off") == hc_node(before, n).get("last_off"), f"the off of {node} changed {n}'s last_off"
+        hc_all_off(ans, "after")
+
+        # 5. The Hub's GET and its CLI show who turned it off.
+        v = hub.ok("GET", f"/api/servers/{node}/hostcare")
+        assert v.get("state") == "off" and v.get("status") is None, f"the Hub's {node}: state {v.get('state')}, status {str(v.get('status'))[:200]}"
+        hlo = v.get("last_off") or {}
+        assert hlo.get("actor") == "admin" and hc_time(hlo.get("at")) == hc_time(lo["at"]), f"the Hub's {node} last_off {hlo}, nodeadm's {lo}"
+        line = f"{node}: off (turned off by admin at {lo['at']})"
+        st = hub_exec("hub", "hostcare", "status")
+        assert line in st.splitlines(), f"hub hostcare status has no {line!r}: {st[-800:]}"
+
+        # 6. No running-ops push: nothing on, and nothing about the push in
+        # the Hub's or nodeadm's log since the start.
+        hub_log = K("-n", NS, "logs", lease_holder(), "-c", "hub", f"--since-time={since}", ok=False, timeout=60)
+        assert "cannot write the running operations" not in hub_log, "the Hub tried to push its running ops with every node off"
+        na_pod = next(p["metadata"]["name"] for p in pods(NODEADM_NS, "portcullis.io/component=nodeadm") if ready(p))
+        na_log = K("-n", NODEADM_NS, "logs", na_pod, "-c", "nodeadm", f"--since-time={since}", ok=False, timeout=60)
+        assert "/v1/hostcare/running-ops" not in na_log, "nodeadm logged a running-ops call with every node off"
+        note(f"ha_hostcare_settings_roundtrip: {node} off by admin at {lo['at']}; settings seq {prev_seq} → {prev_seq + 1}; "
+             f"the on refused with the on-node text; every node off, no running-ops push")
+    finally:
+        na.close()
+
+
 # ── the front door's DNS failover ──
 
 CLUSTER_DOMAIN = "cluster.portcullis.internal"
@@ -2176,18 +2383,19 @@ def node_facts(ctx: str | None = None) -> list[dict]:
     return sorted(out, key=lambda x: x["name"])
 
 
-def sign_node_cert(cn: str, d: str, ctx: str | None = None) -> None:
-    """d/key.pem + d/cert.pem: a node-cluster certificate (Vault pki_node,
-    the root token and the CSR on the vault pod's stdin; the key made here,
-    0600, never printed)."""
+def sign_node_cert(cn: str, d: str, ctx: str | None = None, role: str = "node-cluster") -> None:
+    """d/key.pem + d/cert.pem: a pki_node certificate of role (node-cluster;
+    node-control for hub.control) (Vault pki_node, the root token and the
+    CSR on the vault pod's stdin; the key made here, 0600, never printed)."""
+    assert role in ("node-cluster", "node-control"), f"role {role!r}"
     subprocess.run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                     "-keyout", f"{d}/key.pem", "-out", f"{d}/csr.pem", "-subj", f"/CN={cn}"], check=True, capture_output=True)
     os.chmod(f"{d}/key.pem", 0o600)
     root = json.load(open("secrets/vault-init.json"))["root_token"]
     pod = wait_for("an active Vault voter that is raft's leader", vault_signing_pod, 120)
     out = K("-n", NS, "exec", "-i", pod, "-c", "vault", "--", "sh", "-c",
-            'IFS= read -r t; VAULT_TOKEN="$t" VAULT_ADDR=http://127.0.0.1:8200 exec vault write -format=json pki_node/sign/node-cluster common_name="$1" ttl=48h csr=-',
-            "_", cn, inp=root + "\n" + open(f"{d}/csr.pem").read(), timeout=30, ctx=ctx)
+            'IFS= read -r t; VAULT_TOKEN="$t" VAULT_ADDR=http://127.0.0.1:8200 exec vault write -format=json "pki_node/sign/$2" common_name="$1" ttl=48h csr=-',
+            "_", cn, role, inp=root + "\n" + open(f"{d}/csr.pem").read(), timeout=30, ctx=ctx)
     with open(f"{d}/cert.pem", "w") as f:
         f.write(json.loads(out)["data"]["certificate"] + "\n")
 
@@ -2489,6 +2697,8 @@ def main() -> int:
         check("ha_vault_leader_loss: the active voter deleted, another active and issuing", vault_leader_loss)
         check("ha_hub_lease_handover: a second Hub never writes; the handover within the Lease", hub_lease_handover)
         check("ha_published_docs: a group removal reaches group-gate within 20 s", published_docs)
+        check("ha_hostcare_settings_roundtrip: settings and a node off through the Hub reach nodeadm; on refused; no running-ops push",
+              hostcare_settings_roundtrip)
         check("ha_signin_continuity: 300 sign-ins over a Keycloak and a gate kill, at most 5 failed", signin_continuity)
         check("ha_coredns_node_kill: CoreDNS keeps answering with a node dead", coredns_node_kill)
         check("ha_sentinel_node_cut: a Sentinel's node cut; 30 sign-ins, at most 3 failed or stalled", sentinel_node_cut)
