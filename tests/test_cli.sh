@@ -86,7 +86,10 @@ done
 
 # Every command listed in `portcullis help` must answer --help with its usage.
 COMMANDS="$(printf '%s\n' "$HELP" | sed -n 's/^  \([a-z][a-z -]*[a-z]\)  .*/\1/p')"
-expect_eq "help lists 66 commands" "$(printf '%s\n' "$COMMANDS" | wc -l | tr -d ' ')" 66
+expect_eq "help lists 72 commands" "$(printf '%s\n' "$COMMANDS" | wc -l | tr -d ' ')" 72
+for c in "host enable" "host disable" "host status" "host run" "host reboot" "host clear-hold"; do
+  case "$HELP" in *"  $c  "*) t_pass "help lists $c" ;; *) t_fail "help misses $c" ;; esac
+done
 # plan Tasks 30 / 31 (Task 30 review M6): the cluster-node and HA commands.
 for c in "node add" "node list" "node remove" "node revoke" "ha status" "ha enable" "ha repair-replicas" "ha maintenance"; do
   case "$HELP" in *"  $c  "*) t_pass "help lists $c" ;; *) t_fail "help misses $c" ;; esac
@@ -119,7 +122,7 @@ expect_eq "every --help works with no engine: the engine was never asked" "$(cat
 run init --help
 case "$OUT" in *"--runtime docker|podman"*"CONTAINER_RUNTIME"*"never switched"*) t_pass "init --help documents --runtime" ;; *) t_fail "init --help lacks --runtime" ;; esac
 
-for g in vault pki keycloak oidc dns cert config signin vpn mail node ha; do
+for g in vault pki keycloak oidc dns cert config signin vpn mail node ha host; do
   run "$g";        expect_eq "'$g' without subcommand exits 2" "$RC" 2
   run "$g" --help; expect_eq "'$g --help' exits 0" "$RC" 0
   run "$g" bogus;  expect_eq "'$g bogus' exits 2" "$RC" 2
@@ -613,6 +616,120 @@ for c in "worker status" "worker leave --yes" "worker stop gitea"; do
   expect_eq "'$c' on a primary → exit 1" "$RC:$(grep -c "this host isn't a Portcullis worker" "$WORK/err")" "1:1"
 done
 
+# ── host care: `host` help and argument errors (contract §21.15) ──
+# No .env, a Docker primary, a Kubernetes install host and a worker; no
+# argument error or help ever asks an engine.
+HC="$WORK/hc"; mkdir -p "$HC/none" "$HC/docker" "$HC/kube" "$HC/worker"
+printf 'PORTCULLIS_DOMAIN=h.example\nCONTAINER_RUNTIME=docker\n' > "$HC/docker/.env"
+printf 'PORTCULLIS_DOMAIN=h.example\nCONTAINER_RUNTIME=kubernetes\n' > "$HC/kube/.env"
+printf 'PORTCULLIS_ROLE=worker\nCONTAINER_RUNTIME=docker\n' > "$HC/worker/.env"
+: > "$WORK/hc-calls"
+# hc <root> <args...> — sets RC, OUT, ERR.
+hc() {
+  local root="$HC/$1"; shift
+  RC=0
+  env -u CONTAINER_RUNTIME PATH="$WORK/noengine:$PATH" STUB_CALLS_NOENGINE="$WORK/hc-calls" PORTCULLIS_ROOT="$root" \
+    "$CLI" "$@" >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
+  OUT="$(cat "$WORK/out")"; ERR="$(cat "$WORK/err")"
+}
+hc none host --help
+expect_eq "host --help without .env exits 0" "$RC" 0
+expect_eq "host --help lists exactly the §21.15 synopsis" "$(printf '%s\n' "$OUT" | grep -F './portcullis host' | sed 's/^ *//')" \
+"./portcullis host enable [--mode A|B|C] [--window SPEC] [--grace DAYS] [--all-updates | --security-only]
+./portcullis host disable [--node ID | --all-nodes]
+./portcullis host disable --hub-only
+./portcullis host status [--json]
+./portcullis host run
+./portcullis host reboot [--at window|now]
+./portcullis host clear-hold"
+for sub in enable disable status run reboot clear-hold; do
+  hc none host "$sub" --help
+  case "$RC:$OUT" in "0:Usage: portcullis host $sub"*) t_pass "host $sub --help without .env" ;; *) t_fail "host $sub --help: $RC ${OUT%%$'\n'*}" ;; esac
+done
+hc worker host reboot --help
+expect_eq "host reboot --help on a worker → 0" "$RC" 0
+hc none host reboot --help
+REBOOT_HELP="$(printf '%s' "$OUT" | tr '\n' ' ' | tr -s ' ')"
+for want in "never held by host care's own 24 h limit" "counts as the last reboot" "automatic or Hub-requested one waits 24 h" \
+            "every other safety step applies" "nodeadm's maintenance window" "once-per-24 h cap"; do
+  case "$REBOOT_HELP" in *"$want"*) t_pass "host_reboot_help_names_rate_limit_rule: $want" ;; *) t_fail "host reboot --help lacks: $want" ;; esac
+done
+hc none host
+expect_eq "host alone exits 2" "$RC" 2
+while IFS='|' read -r root args want; do
+  # shellcheck disable=SC2086
+  hc "$root" host $args
+  expect_eq "($root) 'host $args' exits 2" "$RC" 2
+  case "$ERR" in *"$want"*) t_pass "($root) 'host $args' says: $want" ;; *) t_fail "($root) 'host $args' stderr: $ERR" ;; esac
+done <<'EOF'
+none|bogus|unknown subcommand: bogus
+docker|enable --mode D|--mode
+docker|enable --mode|--mode needs a value
+docker|enable --window funday@03:00|--window:
+docker|enable --window|--window needs a value
+docker|enable --grace 0|--grace
+docker|enable --grace 91|--grace
+docker|enable --grace 08|--grace
+docker|enable --grace x|--grace
+docker|enable --all-updates --security-only|--all-updates and --security-only are exclusive
+docker|enable --security-only --all-updates|--all-updates and --security-only are exclusive
+docker|enable --all-nodes|unknown argument: --all-nodes
+docker|enable --frob|unknown argument: --frob
+docker|enable now|unknown argument: now
+docker|disable --node x|--node and --all-nodes are for a Kubernetes install host
+docker|disable --all-nodes|--node and --all-nodes are for a Kubernetes install host
+none|disable --node x|--node and --all-nodes are for a Kubernetes install host
+worker|disable --all-nodes|--node and --all-nodes are for a Kubernetes install host
+kube|disable --node x --all-nodes|--node and --all-nodes are exclusive
+docker|disable --node x --all-nodes|--node and --all-nodes are exclusive
+kube|disable --node|--node needs a value
+kube|disable --hub-only --node x|--hub-only
+kube|disable --all-nodes --hub-only|--hub-only
+docker|disable --hub-only --node x|--hub-only
+docker|disable --hub-only --all-nodes|--hub-only
+worker|disable --hub-only|--hub-only is for a primary
+kube|disable --hub-only|--hub-only is for a primary
+none|disable --hub-only|--hub-only is for a primary
+docker|disable now|unknown argument: now
+docker|status --frob|unknown argument: --frob
+docker|run now|unknown argument: now
+docker|reboot --at later|--at must be window or now
+docker|reboot --at|--at needs a value
+docker|reboot now|unknown argument: now
+docker|clear-hold --force|unknown argument: --force
+EOF
+HC_NODE_MSG="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare"
+for root in none docker kube worker; do
+  for args in "--node x" "--node" "--mode A --node x" "--node=x"; do
+    # shellcheck disable=SC2086
+    hc "$root" host enable $args
+    expect_eq "($root) 'host enable $args' → exit 2 with the on-node text" "$RC:$(printf '%s' "$ERR" | grep -cF -- "$HC_NODE_MSG")" "2:1"
+  done
+done
+# Accepted arguments reach the command (a stub until it is wired in).
+while IFS='|' read -r root args; do
+  # shellcheck disable=SC2086
+  hc "$root" host $args
+  expect_eq "($root) 'host $args' parses" "$RC:$(printf '%s' "$ERR" | grep -c 'not implemented yet')" "1:1"
+done <<'EOF'
+docker|enable
+docker|enable --mode A --window daily@04:30 --grace 1 --all-updates
+docker|enable --mode B --window sat,sun@02:00+180 --grace 90 --security-only
+docker|disable
+docker|disable --hub-only
+kube|disable --node x
+kube|disable --all-nodes
+worker|disable
+docker|status --json
+docker|run
+docker|reboot
+docker|reboot --at now
+docker|reboot --at window
+docker|clear-hold
+worker|status
+EOF
+expect_eq "host help and argument handling never call an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
+
 # test_worker_join_reads_stdin: the code reaches `portcullis-agent join`
 # on stdin only; .env is the worker's; worker-data 0751 10008:10001.
 WK="$WORK/wk-join"; mkdir -p "$WK/bin" "$WK/root" "$WK/engine" "$WK/srv" "$WK/mnt"
@@ -801,7 +918,7 @@ expect_eq "the agent's socket proxy = socket-proxy-hub's image, environment and 
 rt_docker_hits() {
   ( set +eu
     PORTCULLIS_ROOT="$WORK/rtlint-root"
-    for _l in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link worker stack; do
+    for _l in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link worker host stack; do
       # shellcheck source=/dev/null
       source "$HERE/../scripts/lib/$_l.sh"
     done
@@ -861,7 +978,7 @@ case "$OUT" in *"--textfile"*"backup_config.prom"*"next run"*) t_pass "status --
 run backup --help
 case "$OUT" in *"backup_local.prom"*"backup_config.prom"*) t_pass "backup --help names its textfile metrics" ;; *) t_fail "backup --help lacks the textfile metrics: $OUT" ;; esac
 bcm_calls() { ( set +eu
-  for _l in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link worker stack; do
+  for _l in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link worker host stack; do
     # shellcheck source=/dev/null
     source "$HERE/../scripts/lib/$_l.sh"
   done

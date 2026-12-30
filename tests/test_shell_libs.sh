@@ -10557,6 +10557,38 @@ expect_eq "cnpg restore point: 0700 directory, 0600 files, not a backup _backup_
   "$(file_mode "$OUT"):$(file_mode "$OUT/postgres.dump"):$(BACKUP_ROOT="$RPD" _backup_dirs | wc -l | tr -d ' ')" "700:600:0"
 expect_fail "cnpg restore point: a failed dump fails it" bash -c "BACKUP_ROOT='$RPD'; $(declare -f _cnpg_restore_point); fail() { exit 1; }; _kube_pg_dump() { fail x; }; _cnpg_restore_point"
 
+# ══ host care: the window grammar and the settings document (§21.3, §21.15) ══
+HCW_ROOT="$WORK/hc-worker"; mkdir -p "$HCW_ROOT"
+printf 'PORTCULLIS_ROLE=worker\nCONTAINER_RUNTIME=docker\n' > "$HCW_ROOT/.env"
+# hcl <command...> — in a fresh shell with common, worker and host sourced.
+hcl() { bash -c 'set -euo pipefail; for l in common worker host; do . "$0/scripts/lib/$l.sh"; done; "$@"' "$HERE/.." "$@"; }
+hcw() { hcl host_window_parse "$1" 2>&1; }
+expect_eq "host window: sun@03:00+120" "$(hcw 'sun@03:00+120')" '{"days":["sun"],"start":"03:00","minutes":120}'
+expect_eq "host window: daily, default 120" "$(hcw 'daily@04:30')" '{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"04:30","minutes":120}'
+expect_eq "host window: days in mon…sun order" "$(hcw 'sun,sat@02:00+180')" '{"days":["sat","sun"],"start":"02:00","minutes":180}'
+expect_eq "host window: the bounds" "$(hcw 'mon@00:00+60')|$(hcw 'mon@23:59+360')" \
+  '{"days":["mon"],"start":"00:00","minutes":60}|{"days":["mon"],"start":"23:59","minutes":360}'
+for spec in 'sun@3:00' 'sun@24:00' 'sun@03:60' 'sun@03:00+59' 'sun@03:00+361' 'sun@03:00+' 'sun@03:00+0120' 'sun@03:00+99999999999999999999' \
+            'sun,sun@03:00' 'funday@03:00' '@03:00' 'sun' 'sun,@03:00' ',sun@03:00' 'daily,sun@03:00' 'Sun@03:00' 'sun@03:00 ' \
+            $'sun@03:00\nmon@04:00' ''; do
+  RC=0; OUT="$(hcw "$spec")" || RC=$?
+  expect_eq "host window refuses ${spec@Q}" "$RC:$(printf '%s\n' "$OUT" | grep -c '^portcullis host: --window: ')" "2:1"
+done
+OUT="$(hcl host_settings_json C '{"days":["sun"],"start":"03:00","minutes":120}' 14 security 7 cli:alice)"
+expect_eq "host settings: the §21.3 document" "$(printf '%s' "$OUT" | jq -c 'del(.written_at)')" \
+  '{"v":1,"seq":7,"mode":"C","window":{"days":["sun"],"start":"03:00","minutes":120},"grace_days":14,"updates":"security","actor":"cli:alice"}'
+expect_eq "host settings: written_at is RFC 3339 UTC, seconds, now" \
+  "$(printf '%s' "$OUT" | jq -r 'if (.written_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and ((now - (.written_at | fromdateiso8601)) | fabs) < 120 then "ok" else .written_at end')" ok
+for actor in alice cli: cli:Alice 'cli:a b' cli:1a cli:a.b $'cli:alice\n' "cli:a$(printf 'b%.0s' {1..32})"; do
+  RC=0; OUT="$(hcl host_settings_json C '{"days":["sun"],"start":"03:00","minutes":120}' 14 security 7 "$actor" 2>"$WORK/hc-err")" || RC=$?
+  expect_eq "host settings refuses actor ${actor@Q}" "$([ "$RC" != 0 ] && echo refused):$OUT:$(grep -c 'actor' "$WORK/hc-err")" "refused::1"
+done
+expect_ok "host settings: a 32-character user is accepted" hcl host_settings_json A '{"days":["sun"],"start":"03:00","minutes":120}' 1 all 1 "cli:a$(printf 'b%.0s' {1..31})"
+for sub in status run reboot enable disable clear-hold; do
+  expect_ok "worker_role_guard host $sub on a worker" env PORTCULLIS_ROOT="$HCW_ROOT" bash -c 'for l in common worker; do . "$0/scripts/lib/$l.sh"; done; worker_role_guard host "$1"' "$HERE/.." "$sub"
+done
+expect_fail "worker_role_guard still refuses up on a worker" env PORTCULLIS_ROOT="$HCW_ROOT" bash -c 'for l in common worker; do . "$0/scripts/lib/$l.sh"; done; worker_role_guard up' "$HERE/.."
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
