@@ -17,6 +17,16 @@ const (
 	LeaseDuration = 15 * time.Second
 	RenewDeadline = 10 * time.Second
 	RetryPeriod   = 2 * time.Second
+	// RequestTimeout bounds each Lease request (get, create, update) of
+	// a renewal (flaky-tests #6, k3d run 52714978508): client-go gives
+	// one attempt the whole RenewDeadline, and an update sent while the
+	// etcd leader was cut off with its node never answers until etcd's
+	// own request timeout (5 s + 2 × election timeout, 9 s with k3s's
+	// 2 s): the front door and nodeadm, both on surviving nodes, stood
+	// down 8 s after the cut, and nodeadm's restart left the front door
+	// without a snapshot for 95 s. Cut short, the next attempt (RetryPeriod
+	// later) goes to the newly elected leader within the deadline.
+	RequestTimeout = 3 * time.Second
 	// LeaseName is the front door's Lease in the core namespace.
 	LeaseName = "portcullis-frontdoor"
 )
@@ -38,6 +48,7 @@ type Fence struct {
 	lostCh               chan struct{}
 	lostOnce             sync.Once
 	leaseD, renewD, retr time.Duration
+	reqT                 time.Duration
 	writers              map[int]context.CancelFunc
 	nextWriter           int
 }
@@ -89,7 +100,7 @@ func NewFence(client kubernetes.Interface, namespace, identity string) *Fence {
 
 func newFence(client kubernetes.Interface, namespace, identity string, c clock.WithDelayedExecution, leaseD, renewD, retry time.Duration) *Fence {
 	return &Fence{client: client, namespace: namespace, identity: identity, clock: c,
-		lostCh: make(chan struct{}), leaseD: leaseD, renewD: renewD, retr: retry, writers: map[int]context.CancelFunc{}}
+		lostCh: make(chan struct{}), leaseD: leaseD, renewD: renewD, retr: retry, reqT: RequestTimeout, writers: map[int]context.CancelFunc{}}
 }
 
 // Leading reports whether the front door may write now.
@@ -183,13 +194,23 @@ func (f *Fence) renewedAt(start time.Time) {
 }
 
 // fenceLock times each successful write of a record naming this front
-// door; the time is taken before the request is sent.
+// door; the time is taken before the request is sent. Every request is
+// bounded by RequestTimeout.
 type fenceLock struct {
 	*resourcelock.LeaseLock
 	f *Fence
 }
 
+// Get is the LeaseLock's, bounded by RequestTimeout.
+func (l *fenceLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, l.f.reqT)
+	defer cancel()
+	return l.LeaseLock.Get(ctx)
+}
+
 func (l *fenceLock) Create(ctx context.Context, r resourcelock.LeaderElectionRecord) error {
+	ctx, cancel := context.WithTimeout(ctx, l.f.reqT)
+	defer cancel()
 	start := l.f.clock.Now()
 	if err := l.LeaseLock.Create(ctx, r); err != nil {
 		return err
@@ -201,6 +222,8 @@ func (l *fenceLock) Create(ctx context.Context, r resourcelock.LeaderElectionRec
 }
 
 func (l *fenceLock) Update(ctx context.Context, r resourcelock.LeaderElectionRecord) error {
+	ctx, cancel := context.WithTimeout(ctx, l.f.reqT)
+	defer cancel()
 	start := l.f.clock.Now()
 	if err := l.LeaseLock.Update(ctx, r); err != nil {
 		return err
