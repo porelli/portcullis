@@ -115,6 +115,7 @@ case "$cmd" in
   *"~/e2e-ha/golden-flip.sh"*) echo "flip: done"; exit "${FAKE_FLIP_RC:-0}" ;;
   *"ha status --json"*) cat "$F/status.json"; exit 0 ;;
   *"test ! -e /var/lib/e2e-hostcare-dirty"*) [ -z "${FAKE_MARKED:-}" ] ;;
+  *'e2e-ha/keep.json" && test ! -e'*) exit "${FAKE_KEEP_RM_RC:-0}" ;;
   *"get deployments,statefulsets -o json"*) echo '{"items": [{"spec": {"replicas": 1}, "status": {"readyReplicas": 1}}]}'; exit 0 ;;
   *) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
@@ -274,6 +275,11 @@ expect_not_in "restore-vms: vm3 / vm4 never resolved" "$log" "Values=vm3"
 expect_not_in "restore-vms: nothing lit" "$(cat "$W/vm/log")" "e2e-ha-host light"
 expect_not_in "restore-vms: no flip" "$(cat "$W/vm/log")" "golden-flip"
 expect_in "restore-vms: the marker check on vm2" "$(cat "$W/vm/log")" "vm2: test ! -e /var/lib/e2e-hostcare-dirty"
+for v in vm1 vm2; do
+  expect_in "restore-vms: $v's keep stamp removed" "$(cat "$W/vm/log")" "$v: rm -f -- \"\$HOME/e2e-ha/keep.json\" && test ! -e \"\$HOME/e2e-ha/keep.json\""
+  expect_rc "restore-vms: $v's keep stamp removed after its marker check" \
+    "$(( $(grep -nF "$v: test ! -e /var/lib/e2e-hostcare-dirty" "$W/vm/log" | head -1 | cut -d: -f1) < $(grep -nF "$v: rm -f -- \"\$HOME/e2e-ha/keep.json\"" "$W/vm/log" | head -1 | cut -d: -f1) ))" 1
+done
 expect_rc "restore-vms: golden-replaced names them" "$(cat "$W/d/golden-replaced" 2>/dev/null)" "vm1 vm2"
 [ ! -e "$W/d/golden-restored" ] && ok "restore-vms: no golden-restored (keep-check never says up for it)" || bad "restore-vms: wrote golden-restored"
 expect_rc "restore-vms: no ids in the output" "$(noids <<<"$out" | wc -l | tr -d ' ')" 0
@@ -282,6 +288,12 @@ add_set 20261202T000000Z-bbbbbbb "$INFRA"
 out="$(FAKE_MARKED=1 bash "$G" restore-vms vm1 2>&1)"; rc=$?
 expect_rc "restore-vms: a marked volume → fails" "$rc" 1
 [ ! -e "$W/d/golden-replaced" ] && ok "restore-vms: no golden-replaced after a failure" || bad "restore-vms: golden-replaced after a failure"
+reset_world
+add_set 20261202T000000Z-bbbbbbb "$INFRA"
+out="$(FAKE_KEEP_RM_RC=1 bash "$G" restore-vms vm1 2>&1)"; rc=$?
+expect_rc "restore-vms: a keep stamp that stays → fails" "$rc" 1
+expect_in "restore-vms: says so" "$out" "vm1: its keep stamp couldn't be removed"
+[ ! -e "$W/d/golden-replaced" ] && ok "restore-vms: no golden-replaced with a stamp left" || bad "restore-vms: golden-replaced with a stamp left"
 reset_world
 add_set 20261203T000000Z-ccccccc "other-infra-hash"
 out="$(bash "$G" restore-vms vm2 2>&1)"; rc=$?

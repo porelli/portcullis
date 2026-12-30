@@ -4,11 +4,14 @@
 # e2e-ha-vm-setup.sh (its ssh, reset), a fake hostcare-prior-check.sh and a
 # fake sudo on PATH: no VM is reached and nothing on this host changes. It
 # checks the order ruling R29 asks for (the dirty marker before any change;
-# putback's marker removed only on a host whose steps 1–4 succeeded, before
-# the reset of exactly those; a difference marks the VM again and asks for
-# the golden fallback), that the local target never writes a marker, and the
-# pin built from ubuntu.sources (when this host has one). Run by CI
-# unit-tests; needs jq.
+# putback's marker removed only on a host whose steps 1–5 succeeded AND whose
+# `compare before putback` was identical — taken before the harness's reset
+# and prep, which would hide drift —, then the reset of exactly those; a
+# difference, a failed down -v, reset or prep marks the VM again and asks for
+# the golden fallback: never a VM left unmarked), that the local target never
+# writes a marker, the kernel .debs only when hc_old_kernels runs, the domain
+# check, and the pin built from ubuntu.sources (when this host has one). Run
+# by CI unit-tests; needs jq.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 H=.github/ci/e2e-hostcare-vm.sh
@@ -33,7 +36,7 @@ cat > "$W/setup.sh" <<'EOF'
 L="${FAKE_LOG:?}"
 case "$1" in
   reset) shift; echo "RESET $*" >> "$L"; exit "${FAKE_RESET_RC:-0}" ;;
-  prep) shift; echo "PREP $*" >> "$L"; exit 0 ;;
+  prep) shift; echo "PREP $*" >> "$L"; exit "${FAKE_PREP_RC:-0}" ;;
   ssh) shift; h="$1"; shift; cmd="$*" ;;
   *) echo "fake setup: $1" >&2; exit 1 ;;
 esac
@@ -59,18 +62,19 @@ case "$cmd" in
       *Pin-Priority*) echo "PINBODY $h" >> "$L"; PATH="$FAKE_SUDO_DIR:$PATH" bash -c "$body"; exit $? ;;
       *"apt-get download"*) echo "DEBS $h" >> "$L"; exit 0 ;;
     esac; exit 0 ;;
-  "[ -x "*) exit 1 ;;
+  "[ -x "*) [ -n "${FAKE_CHECKOUT:-}" ] ;;
+  *"pc down -v"*) echo "DOWN $h" >> "$L"; exit "${FAKE_DOWN_RC:-0}" ;;
   *) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
 EOF
-# The fake hostcare-prior-check.sh: snapshot logged; compare differs for
-# the hosts in FAKE_DIFF.
+# The fake hostcare-prior-check.sh: snapshot logged; compare <h> before <n>
+# differs for the words of FAKE_DIFF naming <h> (any compare) or <h>:<n>.
 cat > "$W/prior.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "PRIOR $*" >> "${FAKE_LOG:?}"
 case "$1" in
   snapshot) exit 0 ;;
-  compare) case " ${FAKE_DIFF:-} " in *" $2 "*) echo "--- packages"; echo "+linux-image-x"; exit 1 ;; esac; exit 0 ;;
+  compare) case " ${FAKE_DIFF:-} " in *" $2 "*|*" $2:$4 "*) echo "--- packages"; echo "+linux-image-x"; exit 1 ;; esac; exit 0 ;;
 esac
 exit 2
 EOF
@@ -118,20 +122,45 @@ if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
 else
   echo "skip: this host has no ubuntu.sources (the pin's own check)"
 fi
+# hc_old_kernels not selected: no kernel .debs (nor their refusal).
+: > "$LOG"
+out="$(E2E_SCENARIOS=hc_enable_restore,hc_boot_hold bash "$H" vm freeze 2>&1)"; rc=$?
+expect_rc "freeze (subset): exit 0" "$rc" 0
+expect_not_in "freeze (subset): no kernel .debs" "$(cat "$LOG")" "DEBS vm1"
+expect_in "freeze (subset): says so" "$out" "hc_old_kernels not selected"
+: > "$LOG"
+E2E_SCENARIOS="hc_boot_hold, hc_old_kernels" bash "$H" vm freeze >/dev/null 2>&1
+expect_in "freeze (subset naming it): the kernel .debs" "$(cat "$LOG")" "DEBS vm1"
+# A bad inventory domain is refused before it reaches a command line.
+mkdir -p "$W/dbad"
+jq '.domain = "ha.example.test;touch x"' "$W/d/inventory.json" > "$W/dbad/inventory.json"
+: > "$LOG"
+out="$(E2E_HA_VM_DIR="$W/dbad" bash "$H" vm install 2>&1)"; rc=$?
+expect_rc "install: a bad domain → exit 1" "$rc" 1
+expect_in "install: says so" "$out" "the domain isn't of the expected shape"
+expect_rc "install: nothing sent for a bad domain" "$(wc -l < "$LOG" | tr -d ' ')" 0
 # A bad run id is refused before anything.
 : > "$LOG"
 GITHUB_RUN_ID='1;rm' bash "$H" vm freeze >/dev/null 2>&1; rc=$?
 expect_rc "freeze: a bad run id → exit 2" "$rc" 2
 expect_rc "freeze: nothing done for a bad run id" "$(wc -l < "$LOG" | tr -d ' ')" 0
 
-# 2. vm putback, both hosts fine and identical: unmarked, then the reset of
-# both, then compare; no golden.
+# 2. vm putback, both hosts fine and identical: down -v, the putback
+# compare of each BEFORE its marker goes, then unmarked, the reset of both,
+# prep, the final compare; no golden.
 : > "$LOG"; export GITHUB_OUTPUT="$W/out1"; : > "$GITHUB_OUTPUT"
-out="$(bash "$H" vm putback 2>&1)"; rc=$?
+out="$(FAKE_CHECKOUT=1 bash "$H" vm putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
 expect_rc "putback: exit 0" "$rc" 0
-expect_in "putback: vm1 unmarked" "$log" "UNMARK vm1"
-expect_in "putback: vm2 unmarked" "$log" "UNMARK vm2"
+expect_in "putback: down -v on vm1" "$log" "DOWN vm1"
+for v in vm1 vm2; do
+  expect_in "putback: $v's putback snapshot" "$log" "PRIOR snapshot $v putback"
+  expect_in "putback: compare $v before putback" "$log" "PRIOR compare $v before putback"
+  expect_rc "putback: $v's putback compare before its marker goes" \
+    "$(( $(line_of "$log" "PRIOR compare $v before putback") < $(line_of "$log" "UNMARK $v") ))" 1
+  expect_in "putback: $v unmarked" "$log" "UNMARK $v"
+done
+expect_rc "putback: down -v before the putback snapshots" "$(( $(line_of "$log" "DOWN vm1") < $(line_of "$log" "PRIOR snapshot vm1 putback") ))" 1
 expect_in "putback: the reset of both" "$log" "RESET vm1 vm2"
 expect_rc "putback: unmarked before the reset" "$(( $(line_of "$log" "UNMARK vm2") < $(line_of "$log" "RESET vm1 vm2") ))" 1
 expect_in "putback: prep again after the reset (before's state)" "$log" "PREP vm1 vm2"
@@ -140,7 +169,41 @@ expect_rc "putback: the reset, then prep, then the final snapshot" \
 expect_in "putback: compare vm2 before final" "$log" "PRIOR compare vm2 before final"
 expect_rc "putback: no new marker" "$(grep -c '^MARK ' <<<"$log")" 0
 expect_not_in "putback: no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
-expect_in "putback: says put back exactly" "$out" "PASS: vm1 is put back exactly"
+expect_in "putback: says identical at putback" "$out" "PASS: vm1 is as before (hostcare-prior-check.sh compare vm1 before putback)"
+expect_in "putback: says identical at final" "$out" "PASS: vm1 is as before (hostcare-prior-check.sh compare vm1 before final)"
+
+# 2b. vm2 differs at the putback compare (host care left something): its
+# marker stays, it isn't reset or prepped (that would hide the drift), the
+# diff is in the summary, it's marked again; vm1 proceeds.
+: > "$LOG"; export GITHUB_OUTPUT="$W/out1b"; : > "$GITHUB_OUTPUT"
+export GITHUB_STEP_SUMMARY="$W/summary1b"; : > "$GITHUB_STEP_SUMMARY"
+out="$(FAKE_DIFF=vm2:putback bash "$H" vm putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "putback (vm2 drifted): exit 1" "$rc" 1
+expect_not_in "putback (vm2 drifted): vm2 never unmarked" "$log" "UNMARK vm2"
+expect_in "putback (vm2 drifted): vm1 unmarked" "$log" "UNMARK vm1"
+expect_rc "putback (vm2 drifted): the reset of vm1 alone" "$(grep -c '^RESET vm1$' <<<"$log")" 1
+expect_rc "putback (vm2 drifted): the prep of vm1 alone" "$(grep -c '^PREP vm1$' <<<"$log")" 1
+expect_not_in "putback (vm2 drifted): no final snapshot of vm2" "$log" "PRIOR snapshot vm2 final"
+expect_in "putback (vm2 drifted): marked again" "$log" "MARK vm2 4242-2 host-care e2e: not put back"
+expect_in "putback (vm2 drifted): the diff in the summary" "$(cat "$GITHUB_STEP_SUMMARY")" "vm2 is not put back: before / putback differ"
+expect_in "putback (vm2 drifted): the diff's lines in the summary" "$(cat "$GITHUB_STEP_SUMMARY")" "+linux-image-x"
+expect_in "putback (vm2 drifted): golden asked for" "$(cat "$GITHUB_OUTPUT")" "golden=needed"
+expect_rc "putback (vm2 drifted): only vm2 for the fallback" "$(xargs < "$W/d/hostcare-differ")" "vm2"
+unset GITHUB_STEP_SUMMARY
+
+# 2c. down -v fails: vm1 (the primary) keeps its marker, no putback compare
+# or reset of it, marked again; vm2 proceeds.
+: > "$LOG"; export GITHUB_OUTPUT="$W/out1c"; : > "$GITHUB_OUTPUT"
+out="$(FAKE_CHECKOUT=1 FAKE_DOWN_RC=1 bash "$H" vm putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "putback (down -v failed): exit 1" "$rc" 1
+expect_in "putback (down -v failed): says so" "$out" "FAIL: vm1: ./portcullis down -v failed"
+expect_not_in "putback (down -v failed): vm1 never unmarked" "$log" "UNMARK vm1"
+expect_not_in "putback (down -v failed): no putback compare of vm1" "$log" "PRIOR compare vm1 before putback"
+expect_rc "putback (down -v failed): the reset of vm2 alone" "$(grep -c '^RESET vm2$' <<<"$log")" 1
+expect_in "putback (down -v failed): vm1 marked again" "$log" "MARK vm1 4242-2 host-care e2e: not put back"
+expect_rc "putback (down -v failed): only vm1 for the fallback" "$(xargs < "$W/d/hostcare-differ")" "vm1"
 
 # 3. vm2's steps 1–4 fail: vm2 keeps its marker, is left out of the reset,
 # marked again, golden asked for; the job fails.
@@ -156,24 +219,43 @@ expect_in "putback (vm2 failed): vm2 marked again" "$log" "MARK vm2 4242-2 host-
 expect_in "putback (vm2 failed): golden asked for" "$(cat "$GITHUB_OUTPUT")" "golden=needed"
 expect_in "putback (vm2 failed): vm2 listed for the fallback" "$(cat "$W/d/hostcare-differ")" "vm2"
 expect_not_in "putback (vm2 failed): vm1 not listed" "$(cat "$W/d/hostcare-differ")" "vm1"
-# A failed reset: no prep, the job fails.
-: > "$LOG"
+# A failed reset: no prep, the job fails, both hosts of it marked again
+# (they were unmarked: never left unmarked) and listed for the fallback.
+: > "$LOG"; export GITHUB_OUTPUT="$W/out2r"; : > "$GITHUB_OUTPUT"
 out="$(FAKE_RESET_RC=1 bash "$H" vm putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
 expect_rc "putback (reset failed): exit 1" "$rc" 1
-expect_rc "putback (reset failed): no prep" "$(grep -c '^PREP' "$LOG")" 0
+expect_rc "putback (reset failed): no prep" "$(grep -c '^PREP' <<<"$log")" 0
+for v in vm1 vm2; do
+  expect_in "putback (reset failed): $v marked again" "$log" "MARK $v 4242-2 host-care e2e: not put back"
+  expect_rc "putback (reset failed): $v marked after the reset" "$(( $(line_of "$log" "RESET vm1 vm2") < $(line_of "$log" "MARK $v 4242-2") ))" 1
+done
+expect_rc "putback (reset failed): both for the fallback" "$(xargs < "$W/d/hostcare-differ")" "vm1 vm2"
+expect_in "putback (reset failed): golden asked for" "$(cat "$GITHUB_OUTPUT")" "golden=needed"
+# A failed prep: no final compare, both marked again and listed.
+: > "$LOG"; export GITHUB_OUTPUT="$W/out2p"; : > "$GITHUB_OUTPUT"
+out="$(FAKE_PREP_RC=1 bash "$H" vm putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "putback (prep failed): exit 1" "$rc" 1
+expect_in "putback (prep failed): says so" "$out" "FAIL: the prep of vm1 vm2 after the reset failed"
+expect_not_in "putback (prep failed): no final snapshot" "$log" "final"
+for v in vm1 vm2; do expect_in "putback (prep failed): $v marked again" "$log" "MARK $v 4242-2 host-care e2e: not put back"; done
+expect_rc "putback (prep failed): both for the fallback" "$(xargs < "$W/d/hostcare-differ")" "vm1 vm2"
 
-# 4. vm1 differs after the reset: marked again (after the compare), golden.
+# 4. vm1 identical at putback but differs at final (the harness's own
+# reset / prep): marked again (after the compare), golden.
 : > "$LOG"; export GITHUB_OUTPUT="$W/out3"; : > "$GITHUB_OUTPUT"
 export GITHUB_STEP_SUMMARY="$W/summary"; : > "$GITHUB_STEP_SUMMARY"
-out="$(FAKE_DIFF=vm1 bash "$H" vm putback 2>&1)"; rc=$?
+out="$(FAKE_DIFF=vm1:final bash "$H" vm putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
-expect_rc "putback (vm1 differs): exit 1" "$rc" 1
-expect_in "putback (vm1 differs): marked again" "$log" "MARK vm1 4242-2 host-care e2e: not put back"
-expect_rc "putback (vm1 differs): marked after its compare" "$(( $(line_of "$log" "PRIOR compare vm1 before final") < $(line_of "$log" "MARK vm1 4242-2") ))" 1
-expect_rc "putback (vm1 differs): vm2 not marked" "$(grep -c '^MARK vm2' <<<"$log")" 0
-expect_in "putback (vm1 differs): the diff in the summary" "$(cat "$GITHUB_STEP_SUMMARY")" "vm1 is not put back"
-expect_in "putback (vm1 differs): golden asked for" "$(cat "$GITHUB_OUTPUT")" "golden=needed"
-expect_rc "putback (vm1 differs): only vm1 for the fallback" "$(xargs < "$W/d/hostcare-differ")" "vm1"
+expect_rc "putback (vm1 differs at final): exit 1" "$rc" 1
+expect_in "putback (vm1 differs at final): unmarked after the putback compare" "$log" "UNMARK vm1"
+expect_in "putback (vm1 differs at final): marked again" "$log" "MARK vm1 4242-2 host-care e2e: not put back"
+expect_rc "putback (vm1 differs at final): marked after its compare" "$(( $(line_of "$log" "PRIOR compare vm1 before final") < $(line_of "$log" "MARK vm1 4242-2") ))" 1
+expect_rc "putback (vm1 differs at final): vm2 not marked" "$(grep -c '^MARK vm2' <<<"$log")" 0
+expect_in "putback (vm1 differs at final): the diff in the summary" "$(cat "$GITHUB_STEP_SUMMARY")" "vm1 is not put back: before / final differ"
+expect_in "putback (vm1 differs at final): golden asked for" "$(cat "$GITHUB_OUTPUT")" "golden=needed"
+expect_rc "putback (vm1 differs at final): only vm1 for the fallback" "$(xargs < "$W/d/hostcare-differ")" "vm1"
 unset GITHUB_STEP_SUMMARY
 
 # 5. golden with nothing to restore is a no-op; local has no golden.
@@ -201,7 +283,8 @@ expect_rc "local putback: exit 0" "$rc" 0
 expect_in "local putback: steps 1–4 done" "$out" "putback-ok"
 expect_not_in "local putback: no marker" "$log" "e2e-hostcare-dirty"
 expect_not_in "local putback: no reset" "$log" "RESET"
-expect_in "local putback: compare local before final" "$log" "PRIOR compare local before final"
+expect_in "local putback: compare local before putback" "$log" "PRIOR compare local before putback"
+expect_not_in "local putback: no prep, no final (the putback compare is the check)" "$log" "final"
 expect_in "local putback: the fixture removed (as root)" "$log" "fixture-repo.sh remove"
 expect_in "local putback: the pin removed" "$log" "SUDO rm -f /etc/apt/preferences.d/90-e2e-hostcare"
 : > "$LOG"

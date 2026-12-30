@@ -404,6 +404,43 @@ def evidence(label: str) -> None:
 
 # ── scenarios ─────────────────────────────────────────────
 
+APT_DROPIN = "/etc/apt/apt.conf.d/52portcullis-hostcare"  # hostcare/src/apt.rs APT_CONF
+APT_TIMERS = ("apt-daily.timer", "apt-daily-upgrade.timer")  # apt.rs units(); enable: unmask + enable --now
+
+
+def blacklist_entry(p: str) -> str:
+    """apt.rs blacklist_entry: ^<name>$ with each dot as [.]."""
+    return "^" + p.replace(".", "[.]") + "$"
+
+
+def automatic_tool_on() -> None:
+    """Host care turned the automatic tool on (prep had it off): both apt
+    timers enabled and active, its drop-in with the periodic switches on and
+    every runtime package in its unattended-upgrades blacklist — in the
+    file and in apt's effective configuration (no later file overriding)."""
+    for u in APT_TIMERS:
+        en = out(f"systemctl is-enabled {u} 2>/dev/null || true", check=False).strip()
+        act = out(f"systemctl is-active {u} 2>/dev/null || true", check=False).strip()
+        assert (en, act) == ("enabled", "active"), f"{u} is {en} / {act} after host enable (want enabled / active)"
+    conf = out(f"sudo cat {APT_DROPIN}")
+    for line in ('APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";',
+                 'Unattended-Upgrade::Automatic-Reboot "false";'):
+        assert line in conf.splitlines(), f"{APT_DROPIN} lacks {line}"
+    m = re.search(r"^Unattended-Upgrade::Package-Blacklist \{\n(.*?)^\};", conf, re.M | re.S)
+    assert m, f"{APT_DROPIN} has no Unattended-Upgrade::Package-Blacklist block"
+    listed = set(re.findall(r'^\s*"([^"]+)";\s*$', m.group(1), re.M))
+    missing = sorted(p for p in RUNTIME if blacklist_entry(p) not in listed)
+    assert not missing, f"the runtime packages {missing} aren't in host care's unattended-upgrades blacklist"
+    assert {"docker-ce", "containerd.io"} <= RUNTIME
+    dump = out("apt-config dump")
+    for k in ("APT::Periodic::Update-Package-Lists", "APT::Periodic::Unattended-Upgrade"):
+        vals = re.findall(rf'^{re.escape(k)} "([^"]*)";$', dump, re.M)
+        assert vals and vals[-1] == "1", f"apt's effective {k} is {vals[-1:] or 'unset'} (want 1)"
+    eff = set(re.findall(r'^Unattended-Upgrade::Package-Blacklist:: "([^"]+)";$', dump, re.M))
+    for p in ("docker-ce", "containerd.io"):
+        assert blacklist_entry(p) in eff, f"{blacklist_entry(p)} isn't in apt's effective Package-Blacklist"
+
+
 def hc_enable_restore() -> None:
     if TARGET == "vm":
         clock_off()
@@ -422,8 +459,9 @@ def hc_enable_restore() -> None:
     hub_healthy()
     rw = [m for m in hub_mounts() if m.get("Destination") == "/project/hostcare-data/hub"]
     assert rw and rw[0].get("RW") is True, f"the Hub's hostcare-data/hub mount isn't read-write: {rw}"
-    if not exists(STATUS):
-        run_once()
+    # Enable ends with one run (contract §21): its status.json is there.
+    assert exists(STATUS), f"{STATUS} missing after host enable (enable ends with one run)"
+    automatic_tool_on()
     st = status()
     assert st["settings"]["source"] == "cli", f"settings.source {st['settings']['source']} after enable"
 
@@ -730,7 +768,8 @@ def mint_admin() -> str:
     o = pc("invite admin --to portal --json", timeout=300)[1]
     url = json.loads(o.strip().splitlines()[-1])["url"]
     assert re.fullmatch(r"https://enroll\.[A-Za-z0-9.-]+/invite/[A-Za-z0-9_-]{43}", url), "malformed setup link"
-    print(f"::add-mask::{url}", flush=True)
+    # Never printed (no ::add-mask:: either: it would print the link itself,
+    # and the harness's redact already rewrites every /invite/<code>).
     return url
 
 

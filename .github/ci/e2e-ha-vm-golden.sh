@@ -444,6 +444,13 @@ restore_vms() {
   for v in "$@"; do
     hostkeys "$v"
     vmq "$v" 'test ! -e /var/lib/e2e-hostcare-dirty' || fail "$v: the set's volume carries the host-care marker"
+    # A keep stamp the set's volume may carry would let the next keep run
+    # reuse a cluster that isn't there (keep-check reads vm1's): gone, so
+    # that keep-check says full (vm1's own was removed by the host-care
+    # job's keep-invalidate step).
+    # shellcheck disable=SC2016  # expanded on the VM
+    vmq "$v" 'rm -f -- "$HOME/e2e-ha/keep.json" && test ! -e "$HOME/e2e-ha/keep.json"' \
+      || fail "$v: its keep stamp couldn't be removed"
   done
   printf '%s\n' "$*" > "$D/golden-replaced"
   note "restore-vms: $* replaced from set $(jq -r .set <<<"$PICK") (left dark: the next reset makes them fresh)"

@@ -24,8 +24,9 @@
 #   freeze    so host care can upgrade nothing real, per host: (vm) the
 #             dirty marker FIRST (ruling R29: a runner that dies before
 #             putback leaves the VM refused by e2e-ha-vm-setup.sh access);
-#             (vm1) the older kernels' .debs hc_old_kernels installs
-#             (apt-get download, before the pin); every Ubuntu archive site
+#             (vm1, only when hc_old_kernels is selected) the older
+#             kernels' .debs it installs (apt-get download, before the
+#             pin); every Ubuntu archive site
 #             of ubuntu.sources pinned at -1; the fixture repo
 #             (tests/e2e/hostcare/fixture-repo.sh) and pc-hc-e2e 1.0 from
 #             it (it offers 1.1); then the snapshot `frozen`
@@ -41,14 +42,20 @@
 #                removed;
 #             3. every kernel package not in `before` purged;
 #             4. a reboot when the running kernel isn't `before`'s;
-#             then (vm) the marker removed from each host whose 1–4
-#             succeeded, ./portcullis down -v, e2e-ha-vm-setup.sh reset of
-#             those hosts and their prep again (the state `before` was taken
-#             in: the reset removes prep's units too); (local)
-#             ./portcullis down -v; and last
-#             hostcare-prior-check.sh compare <host> before final.
-#             A difference goes in the job summary and fails the job; a VM
-#             is marked again (golden=needed in GITHUB_OUTPUT)
+#             5. ./portcullis down -v on the primary (a failure: the
+#                primary isn't put back);
+#             6. THE check: hostcare-prior-check.sh compare <host> before
+#                putback on each host whose 1–5 succeeded, before the
+#                harness touches it again (the reset and prep would hide
+#                drift: prep turns the apt timers off, rewrites its apt
+#                drop-in, reinstalls its packages);
+#             7. (vm) only the hosts identical there: the marker removed,
+#                e2e-ha-vm-setup.sh reset and prep again (the state
+#                `before` was taken in), then compare before final, the
+#                harness's own check.
+#             A difference, a failed step, reset or prep goes in the job
+#             summary and fails the job; a VM is marked again
+#             (golden=needed in GITHUB_OUTPUT)
 #   golden    vm only, after putback found a difference: e2e-ha-vm-golden.sh
 #             restore-vms of the different VMs (their root volumes replaced
 #             from the newest matching golden set, the marker with them);
@@ -186,6 +193,14 @@ ls -1 "$d"/*.deb | wc -l | grep -qx 6 || { echo "the six kernel .debs did not al
 echo "kernel debs for hc_old_kernels: $(echo $older) ($fl)"
 }'
 
+# old_kernels_wanted — E2E_SCENARIOS empty (everything) or naming
+# hc_old_kernels (commas and / or spaces, as scenarios.py splits them).
+old_kernels_wanted() {
+  local s="${E2E_SCENARIOS:-}"
+  s="${s//,/ }"
+  [ -z "${s// /}" ] || [[ " $s " == *" hc_old_kernels "* ]]
+}
+
 freeze_one() {
   local h="$1" code
   rm -f -- "$D/frozen-$h"
@@ -196,7 +211,13 @@ freeze_one() {
     echo "$h: marked $MARKER ($RUN) before any change"
   fi
   on "$h" 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence; mkdir -p ~/e2e-hostcare' </dev/null
-  if [ "$h" = vm1 ]; then on "$h" "bash -s" <<<"$DEBS_BODY" || fail "$h: the kernel .debs"; fi
+  # Only when hc_old_kernels runs (no other scenario needs its state):
+  # without the .debs it fails closed (its dpkg -i finds none).
+  if [ "$h" = vm1 ] && old_kernels_wanted; then
+    on "$h" "bash -s" <<<"$DEBS_BODY" || fail "$h: the kernel .debs"
+  elif [ "$h" = vm1 ]; then
+    echo "$h: hc_old_kernels not selected (E2E_SCENARIOS): no kernel .debs, no installed-kernel refusal"
+  fi
   on "$h" "bash -s" <<<"$PIN_BODY" || fail "$h: the pin"
   code="$(on "$h" '. /etc/os-release && printf %s "$VERSION_CODENAME"' </dev/null)"
   [[ "$code" =~ ^[a-z]+$ ]] || fail "$h: no VERSION_CODENAME"
@@ -216,12 +237,20 @@ freeze() {
 }
 
 # ── install ──────────────────────────────────────────────
+# domain_ok <d> — the domain goes into remote command lines: ^[a-z0-9.-]+$,
+# no empty label, no leading / trailing dot or hyphen.
+domain_ok() {
+  [[ "$1" =~ ^[a-z0-9.-]+$ ]] && [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || fail "the domain isn't of the expected shape (^[a-z0-9.-]+\$, dotted labels)"
+}
+
 install() {
   local h d email
   h="$(primary)"
   mkdir -p "$D"
   if [ "$TARGET" = vm ]; then
     d="$(jq -er .domain "$D/inventory.json")"
+    domain_ok "$d"
     git archive --format=tar HEAD | on vm1 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'
     vm_images
     vm_test_binary
@@ -238,9 +267,12 @@ open(p, 'w').write(s)
 PY
     email="admin@$d"
   else
-    d="${PORTCULLIS_DOMAIN:?}"; email="ci@$d"
+    d="${PORTCULLIS_DOMAIN:?}"; domain_ok "$d"; email="ci@$d"
     local_env
   fi
+  # Both go into a remote command line: strict shapes only.
+  [[ "$email" =~ ^[a-z0-9._-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || fail "the e-mail address isn't of the expected shape"
   override "$h"
   # shellcheck disable=SC2088  # the host's shell expands ~
   on "$h" "~/e2e-hostcare/pc init --env-only --runtime docker --non-interactive --domain $d --email $email --dns-provider none --no-config-repo" </dev/null 2>&1 | redact | tail -10
@@ -528,6 +560,21 @@ reboot_host() {
   echo "$1: didn't come back from its reboot"; return 1
 }
 
+# compare_to <host> <name> — snapshot <name> and compare it with `before`
+# (the report into $ART, a difference into the job summary); 0 identical.
+compare_to() {
+  local crc=0
+  bash "$PRIOR" snapshot "$1" "$2" || crc=2
+  [ "$crc" != 0 ] || bash "$PRIOR" compare "$1" before "$2" > "$ART/hostcare-compare-$1-$2.txt" 2>&1 || crc=$?
+  if [ "$crc" = 0 ]; then
+    echo "PASS: $1 is as before (hostcare-prior-check.sh compare $1 before $2)" | tee -a "$SUMMARY"
+    return 0
+  fi
+  { echo "### $1 is not put back: before / $2 differ (compare exit $crc)"; echo '```diff'
+    head -c 20000 "$ART/hostcare-compare-$1-$2.txt"; echo '```'; } | tee -a "$SUMMARY"
+  return 1
+}
+
 putback() {
   local h ok=() bad=() differ=() rc=0
   mkdir -p "$ART" "$D"
@@ -535,36 +582,51 @@ putback() {
   for h in $(hosts); do
     if putback_one "$h"; then ok+=("$h"); else bad+=("$h"); rc=1; fi
   done
-  # 5. down, the marker, the reset.
+  # drop <host> — out of ok, into bad (its marker stays).
+  drop() {
+    local k=() x
+    for x in ${ok[@]+"${ok[@]}"}; do [ "$x" = "$1" ] || k+=("$x"); done
+    ok=(${k[@]+"${k[@]}"})
+    case " ${bad[*]} " in *" $1 "*) ;; *) bad+=("$1") ;; esac
+  }
+  # 5. down (a failed one: the primary isn't put back).
   # shellcheck disable=SC2088
   if on "$(primary)" "[ -x $(ck)/portcullis ] && [ -f $(ck)/.env ]" </dev/null; then
-    on "$(primary)" "~/e2e-hostcare/pc down -v" </dev/null 2>&1 | redact | tail -5 || { echo "putback: ./portcullis down -v failed"; rc=1; }
-  fi
-  if [ "$TARGET" = vm ] && [ "${#ok[@]}" -gt 0 ]; then
-    for h in "${ok[@]}"; do on "$h" "sudo rm -f $MARKER" </dev/null && echo "$h: the marker removed (putback 1–4 done)"; done
-    # The reset undoes prep's own files too (its e2e-ha-* units under
-    # /etc/systemd/system, a watched path): prep again, so `final` is taken
-    # in the state `before` was (the job's reset → prep → snapshot).
-    if bash "$SETUP" reset "${ok[@]}"; then
-      bash "$SETUP" prep "${ok[@]}" || { echo "putback: the prep of ${ok[*]} after the reset failed"; rc=1; }
-    else
-      echo "putback: the reset of ${ok[*]} failed"; rc=1
+    local drc=0 dout
+    dout="$(on "$(primary)" "~/e2e-hostcare/pc down -v" </dev/null 2>&1)" || drc=$?
+    printf '%s\n' "$dout" | redact | tail -5
+    if [ "$drc" != 0 ]; then
+      echo "FAIL: $(primary): ./portcullis down -v failed" | tee -a "$SUMMARY"
+      rc=1; drop "$(primary)"
     fi
   fi
-  # 6. compare.
-  for h in $(hosts); do
-    local crc=0
-    bash "$PRIOR" snapshot "$h" final || crc=2
-    [ "$crc" != 0 ] || bash "$PRIOR" compare "$h" before final > "$ART/hostcare-compare-$h.txt" 2>&1 || crc=$?
-    case "$crc" in
-      0) echo "PASS: $h is put back exactly (hostcare-prior-check.sh compare $h before final)" | tee -a "$SUMMARY" ;;
-      *) rc=1; differ+=("$h")
-         { echo "### $h is not put back (compare exit $crc)"; echo '```diff'; head -c 20000 "$ART/hostcare-compare-$h.txt"; echo '```'; } | tee -a "$SUMMARY" ;;
-    esac
+  # 6. THE check of host care's putback: each host as it is now (before
+  # anything of the harness's own touches it) against `before`. A
+  # difference keeps the marker. The reset and prep below would hide drift
+  # (prep turns the apt timers off again, rewrites its apt drop-in,
+  # reinstalls its packages: what host care changes), so they come after.
+  local clean=()
+  for h in ${ok[@]+"${ok[@]}"}; do
+    if compare_to "$h" putback; then clean+=("$h"); else rc=1; differ+=("$h"); fi
   done
+  # 7. (vm) the marker removed from the clean hosts only, then the reset of
+  # exactly those and their prep again (the reset removes prep's own files
+  # too: its e2e-ha-* units under /etc/systemd/system), then the harness's
+  # own check `before` / `final`. A failed reset or prep: every host of it
+  # is marked again (the golden fallback).
+  if [ "$TARGET" = vm ] && [ "${#clean[@]}" -gt 0 ]; then
+    for h in "${clean[@]}"; do on "$h" "sudo rm -f $MARKER" </dev/null && echo "$h: the marker removed (host care put back exactly)"; done
+    if ! bash "$SETUP" reset "${clean[@]}"; then
+      echo "FAIL: the reset of ${clean[*]} failed" | tee -a "$SUMMARY"; rc=1; differ+=("${clean[@]}")
+    elif ! bash "$SETUP" prep "${clean[@]}"; then
+      echo "FAIL: the prep of ${clean[*]} after the reset failed" | tee -a "$SUMMARY"; rc=1; differ+=("${clean[@]}")
+    else
+      for h in "${clean[@]}"; do compare_to "$h" final || { rc=1; differ+=("$h"); }; done
+    fi
+  fi
   for h in ${bad[@]+"${bad[@]}"}; do
     case " ${differ[*]} " in *" $h "*) ;; *) differ+=("$h") ;; esac
-    echo "FAIL: $h: putback steps 1–4 didn't all succeed (above)" | tee -a "$SUMMARY"
+    echo "FAIL: $h: putback steps 1–5 didn't all succeed (above): not put back" | tee -a "$SUMMARY"
   done
   if [ "$TARGET" = vm ] && [ "${#differ[@]}" -gt 0 ]; then
     for h in "${differ[@]}"; do
