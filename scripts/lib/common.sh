@@ -275,6 +275,9 @@ cli_lock() {
     ha) case "$sub" in enable|repair-replicas) ;; *) return 0 ;; esac ;;
     # A database upgrade runs one at a time with up / upgrade / backup.
     db) case "$sub" in upgrade) ;; *) return 0 ;; esac ;;
+    # host enable / disable recreate the Hub (ruling R15); host run, reboot,
+    # clear-hold and status never lock: a hostcare run takes this lock itself.
+    host) case "$sub" in enable|disable) ;; *) return 0 ;; esac ;;
     *) return 0 ;;
   esac
   [ -z "${PORTCULLIS_LOCKED:-}" ] || return 0

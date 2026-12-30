@@ -15,6 +15,17 @@
 
 HOST_NODE_ENABLE_MSG="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare"
 
+# The installed paths (§21.1). Plain globals (never read from the
+# environment): the tests point them at a scratch tree after sourcing.
+HOST_BIN=/usr/local/lib/portcullis/hostcare
+HOST_LIB_DIR=/usr/local/lib/portcullis
+HOST_ETC_DIR=/etc/portcullis-hostcare
+HOST_UNIT_DIR=/etc/systemd/system
+HOST_SYSTEMD_RUN=/run/systemd/system
+HOST_IMAGE=portcullis-hostcare:local
+HOST_UNITS="portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service"
+HOST_STAYS_ON_MSG="host care stays on with its previous settings: fix the cause and run ./portcullis host enable again"
+
 # What cmd_host parsed, read by the host_<sub> functions. The initial values
 # are the settings defaults (§21.3).
 # shellcheck disable=SC2034  # read by the host_<sub> functions
@@ -177,8 +188,463 @@ Clear a boot-loop hold after an unhealthy reboot (root through sudo).
 EOF
 }
 
+# ── Building, extracting and installing hostcare ──────────
+
+# _host_clean_abs <path> — absolute, clean (no empty, . or .. component, no
+# trailing /), no control character, at most 256 bytes (§21.2).
+_host_clean_abs() {
+  local LC_ALL=C p="$1"
+  [ "${#p}" -le 256 ] || return 1
+  case "$p" in /) return 0 ;; /*) ;; *) return 1 ;; esac
+  case "$p" in *//*|*/./*|*/../*|*/.|*/..|*/) return 1 ;; esac
+  [[ "$p" != *[[:cntrl:]]* ]]
+}
+
+# _host_checkout — the physical path of PORTCULLIS_ROOT (ruling R2), which
+# must be the checkout's own (hostcare runs ./portcullis in it), with only
+# characters a unit file takes literally (no %, space or quote).
+_host_checkout() {
+  local root home
+  root="$(cd -P "$PORTCULLIS_ROOT" 2>/dev/null && pwd)" || { echo "host care: can't resolve $PORTCULLIS_ROOT" >&2; return 1; }
+  home="$(cd -P "$PORTCULLIS_HOME" 2>/dev/null && pwd)" || { echo "host care: can't resolve $PORTCULLIS_HOME" >&2; return 1; }
+  [ "$root" = "$home" ] || {
+    echo "host care: PORTCULLIS_ROOT ($root) isn't this checkout ($home): host care runs ./portcullis in the checkout, so the data root must be the checkout itself" >&2
+    return 1
+  }
+  [[ "$root" =~ ^/[A-Za-z0-9._/@+-]*$ ]] && [ "$root" != / ] && _host_clean_abs "$root/hostcare-data/host" || {
+    echo "host care: the checkout path $root must be at most 230 bytes of letters, digits and . _ - @ + only" >&2
+    return 1
+  }
+  printf '%s\n' "$root"
+}
+
+# _host_runtime — docker | podman from CONTAINER_RUNTIME (the environment,
+# else .env; no need_env, so it works on a worker). Kubernetes is plan 05.
+_host_runtime() {
+  local rt="${CONTAINER_RUNTIME:-}"
+  [ -n "$rt" ] || rt="$(env_get CONTAINER_RUNTIME 2>/dev/null)" || rt=""
+  case "$rt" in
+    docker|podman) printf '%s\n' "$rt" ;;
+    kubernetes) echo "host care on Kubernetes isn't wired in yet" >&2; return 1 ;;
+    *) echo "host care: CONTAINER_RUNTIME must be docker or podman (.env), not '${rt}'" >&2; return 1 ;;
+  esac
+}
+
+# _host_user — the operator's user name (`id -un`), checked against §21.2's
+# operator.user rule (ruling R5).
+_host_user() {
+  local user
+  user="$(id -un)" || return 1
+  [[ "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || {
+    echo "host care: the user name '$user' isn't a lower-case Unix name of at most 32 characters ([a-z_][a-z0-9_-]*): run ./portcullis as such an account" >&2
+    return 1
+  }
+  printf '%s\n' "$user"
+}
+
+# _host_arch — the hostcare binary's arch for this CPU.
+_host_arch() {
+  local m
+  m="$(uname -m)" || return 1
+  case "$m" in
+    x86_64) echo amd64 ;;
+    aarch64) echo arm64 ;;
+    *) echo "host care: no hostcare binary for this CPU ($m): x86_64 and aarch64 only" >&2; return 1 ;;
+  esac
+}
+
+# _host_build_image — build portcullis-hostcare:local from the checkout's
+# hostcare/ (docker build; podman build --format docker, never the compat
+# /build). Kubernetes is refused (plan 05).
+_host_build_image() {
+  _rt_docker_only
+  local ctx="$PORTCULLIS_HOME/hostcare"
+  [ -f "$ctx/Dockerfile" ] || { echo "host care: $ctx/Dockerfile is missing" >&2; return 1; }
+  info "Building $HOST_IMAGE (the hostcare binary)..." >&2
+  if _rt_is_podman; then
+    podman build --format docker -t "$HOST_IMAGE" -f "$ctx/Dockerfile" "$ctx" >&2
+  else
+    docker build -t "$HOST_IMAGE" -f "$ctx/Dockerfile" "$ctx" >&2
+  fi
+}
+
+# _host_extract <out-file> — copy this CPU's binary out of the image (a
+# created, never started, container), 0755.
+_host_extract() {
+  _rt_docker_only
+  local out="$1" arch id rc=0
+  arch="$(_host_arch)" || return 1
+  id="$(docker create --entrypoint "/hostcare-linux-$arch" "$HOST_IMAGE")" || return 1
+  [[ "$id" =~ ^[0-9a-f]+$ ]] || { echo "host care: docker create answered '$id'" >&2; return 1; }
+  docker cp "$id:/hostcare-linux-$arch" "$out" >/dev/null || rc=1
+  docker rm "$id" >/dev/null || warn "could not remove the container $id (docker rm $id)"
+  [ "$rc" = 0 ] && [ -f "$out" ] && [ ! -L "$out" ] || { echo "host care: could not copy /hostcare-linux-$arch out of $HOST_IMAGE" >&2; return 1; }
+  chmod 0755 "$out"
+}
+
+# _host_root_probe — how root steps run: _HOST_ROOT=direct (root), sudo
+# (sudo -n works) or tty (interactive sudo, stdin and stderr terminals).
+# Returns 1 when none works: the caller prints the commands instead.
+_host_root_probe() {
+  if [ "$(id -u)" = 0 ]; then _HOST_ROOT=direct; return 0; fi
+  command -v sudo >/dev/null 2>&1 || return 1
+  if sudo -n true 2>/dev/null; then
+    _HOST_ROOT=sudo
+  elif [ -t 0 ] && [ -t 2 ] && sudo -v; then
+    _HOST_ROOT="tty"
+  else
+    return 1
+  fi
+}
+
+# _host_root <cmd…> — the command as root (directly, `sudo -n`, or an
+# interactive sudo, whose prompt is on the terminal). Its stdin is the
+# caller's: a payload goes there, never on argv. Returns the command's exit
+# code, or 1 (never retried) when no way to root works.
+_host_root() {
+  [ -n "${_HOST_ROOT:-}" ] || _host_root_probe || return 1
+  case "$_HOST_ROOT" in
+    direct) "$@" ;;
+    sudo) sudo -n "$@" ;;
+    tty) sudo "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
+# _host_worker_server — the worker's server id from its agent (ready only).
+_host_worker_server() {
+  local st state id
+  st="$(_worker_agent status 2>/dev/null)" || st=""
+  state="$(printf '%s' "$st" | jq -r 'if type == "object" then (.state // "") else "" end' 2>/dev/null)" || state=""
+  [ "$state" = ready ] || { echo "the worker's agent isn't ready: ./portcullis worker status" >&2; return 1; }
+  id="$(printf '%s' "$st" | jq -r '.server_id // "" | strings')" || id=""
+  [[ "$id" =~ ^[a-z][a-z0-9-]{0,30}$ ]] && [[ "$id" != *- ]] && [ "$id" != primary ] \
+    || { echo "host care: the worker's agent reports an invalid server id '$id'" >&2; return 1; }
+  printf '%s\n' "$id"
+}
+
+# host_config_json <primary|worker> — config.json (§21.2) for this host.
+host_config_json() {
+  local carrier="$1" checkout rt user uid gid pw home rtdir="" server holds in out tf="" writer p
+  checkout="$(_host_checkout)" || return 1
+  rt="$(_host_runtime)" || return 1
+  local CONTAINER_RUNTIME="$rt"
+  user="$(_host_user)" || return 1
+  uid="$(id -u)" && gid="$(id -g)" || return 1
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] && [[ "$gid" =~ ^[1-9][0-9]*$ ]] || {
+    echo "host care: run ./portcullis host enable as the operator (the account that runs ./portcullis), not as root: host care runs ./portcullis as that account" >&2
+    return 1
+  }
+  pw="$(getent passwd "$user")" || { echo "host care: getent passwd $user found no account" >&2; return 1; }
+  home="$(printf '%s\n' "$pw" | head -n1 | cut -d: -f6)"
+  _host_clean_abs "$home" || { echo "host care: $user's home '$home' must be a clean absolute path of at most 256 bytes" >&2; return 1; }
+  if [ "$rt" = podman ]; then
+    rtdir="${XDG_RUNTIME_DIR:-}"
+    _host_clean_abs "$rtdir" && [ -d "$rtdir" ] || { echo "host care: XDG_RUNTIME_DIR ('$rtdir') must be an existing absolute directory under rootless Podman" >&2; return 1; }
+  fi
+  case "$carrier" in
+    primary)
+      server=primary holds=true in="$checkout/hostcare-data/hub" out="$checkout/hostcare-data/host" tf="$checkout/monitoring/textfile"
+      writer="$(ct_host_id "$CT_UID_HUB")" || return 1 ;;
+    worker)
+      server="$(_host_worker_server)" || return 1
+      holds=false in="$checkout/worker-data/hostcare" out="$checkout/worker-data/hostcare"
+      writer="$(ct_host_id "$CT_UID_AGENT")" || return 1 ;;
+    *) echo "host_config_json: unknown carrier '$carrier'" >&2; return 1 ;;
+  esac
+  for p in "$in" "$out" ${tf:+"$tf"}; do
+    _host_clean_abs "$p" || { echo "host care: $p must be a clean absolute path of at most 256 bytes" >&2; return 1; }
+  done
+  jq -cn --arg carrier "$carrier" --arg server "$server" --argjson holds "$holds" \
+    --arg in "$in" --arg out "$out" --arg tf "$tf" --argjson writer "$writer" \
+    --arg user "$user" --argjson uid "$uid" --argjson gid "$gid" --arg home "$home" --arg rtdir "$rtdir" \
+    --arg checkout "$checkout" --arg rt "$rt" '
+    {v: 1, carrier: $carrier, server: $server, holds_core: $holds,
+     in_dir: $in, out_dir: $out, textfile_dir: (if $tf == "" then null else $tf end),
+     writer_uid: $writer,
+     operator: {user: $user, uid: $uid, gid: $gid, home: $home, runtime_dir: (if $rtdir == "" then null else $rtdir end)},
+     checkout: $checkout, lock_file: ($checkout + "/.portcullis.lock"), runtime: $rt}
+    | if (keys == ["carrier","checkout","holds_core","in_dir","lock_file","operator","out_dir","runtime","server","textfile_dir","v","writer_uid"])
+         and (.operator | keys) == ["gid","home","runtime_dir","uid","user"]
+      then . else error("config.json keys") end'
+}
+
+# host_units <dir> <primary|worker> — the four systemd units into <dir>.
+host_units() {
+  local dir="$1" carrier="$2" checkout rt in after
+  checkout="$(_host_checkout)" || return 1
+  rt="$(_host_runtime)" || return 1
+  case "$carrier" in
+    primary) in="$checkout/hostcare-data/hub" ;;
+    worker) in="$checkout/worker-data/hostcare" ;;
+    *) echo "host_units: unknown carrier '$carrier'" >&2; return 1 ;;
+  esac
+  if [ "$rt" = podman ]; then after="user@$(id -u).service"; else after=docker.service; fi
+  mkdir -p "$dir" || return 1
+  cat > "$dir/portcullis-host.service" <<UNIT
+# portcullis-host.service — generated by ./portcullis host enable
+[Unit]
+Description=Portcullis host care (updates, reboot policy, checks)
+Wants=network-online.target
+After=network-online.target $after
+[Service]
+Type=oneshot
+ExecStart=$HOST_BIN run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+UNIT
+  cat > "$dir/portcullis-host.timer" <<'UNIT'
+# portcullis-host.timer
+[Unit]
+Description=Hourly Portcullis host care
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+  cat > "$dir/portcullis-host-request.path" <<UNIT
+# portcullis-host-request.path — a Hub or CLI reboot request starts a run at once
+[Unit]
+Description=Portcullis host care: act on a reboot request
+[Path]
+PathModified=$in/request.json
+Unit=portcullis-host.service
+[Install]
+WantedBy=paths.target
+UNIT
+  cat > "$dir/portcullis-host-boot.service" <<UNIT
+# portcullis-host-boot.service
+[Unit]
+Description=Portcullis host care: health check after a host-care reboot
+After=multi-user.target $after
+[Service]
+Type=oneshot
+ExecStart=$HOST_BIN post-boot
+TimeoutStartSec=20min
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# _host_status_seq <status.json> — its settings.seq (a strict integer from 1
+# to 2^53 − 2, so seq + 1 stays valid); exit 1 for a missing, unreadable,
+# oversized or malformed file.
+_host_status_seq() {
+  local f="$1" seq
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 1
+  [ "$(wc -c < "$f")" -le 65536 ] || return 1
+  seq="$(jq -er '.settings.seq | if type == "number" and . == floor and . >= 1 and . < 9007199254740991 then . else error("bad seq") end' "$f" 2>/dev/null)" || return 1
+  [[ "$seq" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
+  printf '%s\n' "$seq"
+}
+
+# _host_window_text <window-json> — the window as --window's SPEC.
+_host_window_text() {
+  printf '%s' "$1" | jq -r '(if (.days | length) == 7 then "daily" else (.days | join(",")) end) + "@" + .start + "+" + (.minutes | tostring)'
+}
+
+# The staging dir of print mode (operator 0700): only these names in it.
+_host_stage() { printf '%s\n' "$PORTCULLIS_ROOT/tmp/hostcare-install"; }
+_host_stage_clear() {
+  local stage f
+  stage="$(_host_stage)"
+  [ -e "$stage" ] || [ -L "$stage" ] || return 0
+  [ -d "$stage" ] && [ ! -L "$stage" ] || { echo "host care: $stage isn't a directory: remove it by hand" >&2; return 1; }
+  for f in hostcare config.json settings.json $HOST_UNITS; do rm -f -- "${stage:?}/$f"; done
+  rmdir -- "$stage" || { echo "host care: $stage holds other files: remove it by hand" >&2; return 1; }
+}
+
+# The run's scratch: _HOST_TMP (under $PORTCULLIS_ROOT/tmp) and the tree
+# dirs this run made (_HOST_TREE, removed again by the EXIT trap unless
+# _HOST_KEEP_TREE=true).
+_HOST_TMP=""
+_HOST_TREE=""
+_HOST_KEEP_TREE=false
+_host_cleanup() {
+  local d
+  if [ "$_HOST_KEEP_TREE" != true ] && [ -n "$_HOST_TREE" ]; then
+    for d in $_HOST_TREE; do   # newest first
+      rmdir -- "$d" 2>/dev/null || warn "left behind: $d (remove it by hand)"
+    done
+    _HOST_TREE=""
+  fi
+  case "$_HOST_TMP" in
+    "$PORTCULLIS_ROOT"/tmp/hostcare.?*) rm -rf -- "$_HOST_TMP" ;;
+  esac
+  _HOST_TMP=""
+}
+_host_tmp_make() {
+  [ -d "$PORTCULLIS_ROOT/tmp" ] || mkdir -m 0700 "$PORTCULLIS_ROOT/tmp" || return 1
+  _HOST_TMP="$(mktemp -d "$PORTCULLIS_ROOT/tmp/hostcare.XXXXXX")" || return 1
+  trap _host_cleanup EXIT
+}
+
+# _host_tree_dir <path> <mode> — make one tree dir (recorded for the
+# cleanup) or keep an existing real directory; anything else refuses.
+_host_tree_dir() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+    fail "$1 exists and isn't a directory: remove it by hand, then run ./portcullis host enable again"
+  fi
+  [ ! -d "$1" ] || return 0
+  mkdir -m "$2" -- "$1" || fail "could not make $1"
+  _HOST_TREE="$1 $_HOST_TREE"
+}
+
+# _host_print_install <checkout> <hub uid> <hub gid> <user> — print mode:
+# the root commands in order, the files staged in tmp/hostcare-install.
+_host_print_install() {
+  local c="$1" hu="$2" hg="$3" user="$4" stage u units=""
+  stage="$(_host_stage)"
+  _host_stage_clear || exit 1
+  mkdir -m 0700 "$stage" || fail "could not make $stage"
+  cp "$_HOST_TMP/hostcare" "$_HOST_TMP/config.json" "$_HOST_TMP/settings.json" "$stage/" || fail "could not stage the files in $stage"
+  for u in $HOST_UNITS; do
+    cp "$_HOST_TMP/units/$u" "$stage/$u" || fail "could not stage the files in $stage"
+    units="$units $(_sq "$stage/$u")"
+  done
+  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these as root, in this order:"
+  printf '  %s\n' \
+    "install -d -m 0755 $(_sq "$HOST_ETC_DIR")" \
+    "install -o 0 -g 0 -m 0644 $(_sq "$stage/config.json") $(_sq "$HOST_ETC_DIR/config.json")" \
+    "install -d -o $(id -u) -g $(id -g) -m 0755 $(_sq "$c/hostcare-data")" \
+    "install -d -o $hu -g $hg -m 0750 $(_sq "$c/hostcare-data/hub")" \
+    "install -d -o 0 -g 0 -m 0755 $(_sq "$c/hostcare-data/host")" \
+    "install -d -m 0755 $(_sq "$HOST_LIB_DIR")" \
+    "install -o 0 -g 0 -m 0755 $(_sq "$stage/hostcare") $(_sq "$HOST_BIN")" \
+    "install -o 0 -g 0 -m 0644$units $(_sq "$HOST_UNIT_DIR/")" \
+    "chown 0:0 $(_sq "$c/hostcare-data/host")" \
+    "systemctl daemon-reload" \
+    "$(_sq "$HOST_BIN") enable --settings-stdin < $(_sq "$stage/settings.json")" \
+    "systemctl enable --now portcullis-host.timer portcullis-host-request.path" \
+    "systemctl enable portcullis-host-boot.service"
+  printf 'Then, as %s (not root), recreate the Hub with host care:\n  cd %s && ./portcullis up\n' "$user" "$(_sq "$c")"
+  exit 1
+}
+
+# _host_install <checkout> — step 6: binary, config, units, out_dir 0:0,
+# daemon-reload; stops at the first failure.
+_host_install() {
+  local c="$1" u
+  local -a units=()
+  for u in $HOST_UNITS; do units+=("$_HOST_TMP/units/$u"); done
+  _host_root install -d -m 0755 "$HOST_LIB_DIR" "$HOST_ETC_DIR" \
+    && _host_root install -o 0 -g 0 -m 0755 "$_HOST_TMP/hostcare" "$HOST_BIN" \
+    && _host_root install -o 0 -g 0 -m 0644 "$_HOST_TMP/config.json" "$HOST_ETC_DIR/config.json" \
+    && _host_root install -o 0 -g 0 -m 0644 "${units[@]}" "$HOST_UNIT_DIR/" \
+    && _host_root chown 0:0 "$c/hostcare-data/host" \
+    && _host_root systemctl daemon-reload
+}
+
+# _host_uninstall <lib made> <etc made> — a failed first enable (ruling R4):
+# remove what step 6 installed; the dirs only when this run made them and
+# they are empty.
+_host_uninstall() {
+  local u left=""
+  local -a files=("$HOST_BIN" "$HOST_ETC_DIR/config.json")
+  for u in $HOST_UNITS; do files+=("$HOST_UNIT_DIR/$u"); done
+  _host_root rm -f -- "${files[@]}" || left="the binary, config.json and units"
+  [ "$1" != true ] || _host_root rmdir -- "$HOST_LIB_DIR" 2>/dev/null || true
+  [ "$2" != true ] || _host_root rmdir -- "$HOST_ETC_DIR" 2>/dev/null || true
+  _host_root systemctl daemon-reload || true
+  [ -z "$left" ] || warn "could not remove $left: remove ${files[*]} by hand"
+}
+
+# host_enable — turn host care on for this primary (§21.15 "enable").
+host_enable() {
+  local checkout user first=true seq hu hg lib_made=false etc_made=false rc=0 msg err
+  # Plans 04 / 05 wire these in (ruling R10); no need_env on a worker (R14).
+  [ "$(worker_role)" != worker ] || fail "host care on a worker isn't wired in yet"
+  ! _host_kube || fail "host care on Kubernetes isn't wired in yet"
+  need_env
+  _host_runtime >/dev/null || exit 1
+  user="$(_host_user)" || exit 1
+  [ "$(id -u)" != 0 ] || fail "run ./portcullis host enable as the operator (the account that runs ./portcullis), not as root: host care runs ./portcullis as that account; root steps go through sudo"
+  checkout="$(_host_checkout)" || exit 1
+  [ -d "$HOST_SYSTEMD_RUN" ] || fail "host care needs systemd"
+  [ ! -e "$HOST_ETC_DIR/config.json" ] && [ ! -L "$HOST_ETC_DIR/config.json" ] || first=false
+  if [ "$first" = true ]; then
+    seq="$(_host_status_seq "$checkout/hostcare-data/host/status.json")" && seq=$((seq + 1)) || seq=1
+  else
+    seq="$(_host_status_seq "$checkout/hostcare-data/host/status.json")" \
+      || fail "can't read the settings seq from $checkout/hostcare-data/host/status.json (host care is on): nothing was changed; run ./portcullis host run, then enable again"
+    seq=$((seq + 1))
+  fi
+
+  # Steps 2–4: the checkout's binary, checked, and the files, in scratch.
+  _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
+  _host_build_image || fail "could not build $HOST_IMAGE from $PORTCULLIS_HOME/hostcare"
+  _host_extract "$_HOST_TMP/hostcare" || exit 1
+  msg="$("$_HOST_TMP/hostcare" check-host)" || rc=$?
+  case "$rc" in
+    0) info "This host: ${msg#supported }" ;;
+    3) fail "host care can't run on this host: ${msg#unsupported }" ;;
+    *) fail "hostcare check-host failed (exit $rc)" ;;
+  esac
+  host_settings_json "$HOST_MODE" "$HOST_WINDOW" "$HOST_GRACE" "$HOST_UPDATES" "$seq" "cli:$user" > "$_HOST_TMP/settings.json" || exit 1
+  host_config_json primary > "$_HOST_TMP/config.json" || exit 1
+  host_units "$_HOST_TMP/units" primary || exit 1
+  hu="$(ct_host_id "$CT_UID_HUB")" && hg="$(ct_host_gid "$CT_UID_HUB")" || exit 1
+
+  # No root: print every root step, change nothing (U3: no tree).
+  _host_root_probe || _host_print_install "$checkout" "$hu" "$hg" "$user"
+
+  # Step 5: the tree (an existing one is kept).
+  _host_tree_dir "$checkout/hostcare-data" 0755
+  _host_tree_dir "$checkout/hostcare-data/hub" 0750
+  ct_own "$CT_UID_HUB:$CT_UID_HUB" "$checkout/hostcare-data/hub"
+  _host_tree_dir "$checkout/hostcare-data/host" 0755
+
+  # Steps 6–7, as root.
+  [ -d "$HOST_LIB_DIR" ] || lib_made=true
+  [ -d "$HOST_ETC_DIR" ] || etc_made=true
+  rc=0 err="$_HOST_TMP/enable.err"
+  if ! _host_install "$checkout"; then
+    rc=-1 msg="installing hostcare's files failed"
+  else
+    _host_root "$HOST_BIN" enable --settings-stdin < "$_HOST_TMP/settings.json" 2> "$err" || rc=$?
+    case "$rc" in
+      0) [ ! -s "$err" ] || cat "$err" >&2 ;;
+      5) msg="hostcare refused config.json: $(cat "$err")" ;;
+      6) cat "$err" >&2; msg="a host care run is already going: try again in a few minutes" ;;
+      *) cat "$err" >&2; msg="hostcare enable failed (exit $rc)" ;;
+    esac
+  fi
+  if [ "$rc" != 0 ]; then
+    [ "$first" = true ] || fail "$msg. $HOST_STAYS_ON_MSG"
+    _host_uninstall "$lib_made" "$etc_made"
+    fail "$msg: nothing of host care was left installed"
+  fi
+  _HOST_KEEP_TREE=true
+
+  # Step 8: the units on before the Hub (its overlay needs the timer enabled).
+  if ! { _host_root systemctl enable --now portcullis-host.timer portcullis-host-request.path \
+         && _host_root systemctl enable portcullis-host-boot.service; }; then
+    [ "$first" = true ] || fail "could not enable the host care units. $HOST_STAYS_ON_MSG"
+    fail "host care is on, but its units couldn't be enabled: fix the cause and run ./portcullis host enable again (or ./portcullis host disable)"
+  fi
+  _host_stage_clear || warn "the old staged install files are still in $(_host_stage)"
+
+  # Step 9: the Hub with the host-care overlay.
+  runtime_export
+  case ":${COMPOSE_FILE:-}:" in
+    *"/docker-compose.hostcare.yml:"*) ;;
+    *) fail "host care is on, but the Hub's host-care overlay isn't active (is portcullis-host.timer enabled?): fix it, then run ./portcullis up" ;;
+  esac
+  rt_up_service hub || fail "host care is on, but the Hub wasn't recreated with it: run ./portcullis up"
+
+  # Step 10.
+  ok "Host care is on: mode $HOST_MODE, window $(_host_window_text "$HOST_WINDOW"), grace $HOST_GRACE days, $HOST_UPDATES updates"
+  if declare -F host_status_lines >/dev/null; then
+    host_status_lines || true
+  else
+    "$HOST_BIN" status 2>/dev/null || true
+  fi
+}
+
 # The subcommands (parsed by cmd_host into the HOST_* variables).
-host_enable() { fail "not implemented yet"; }
 host_disable() { fail "not implemented yet"; }
 host_status() { fail "not implemented yet"; }
 host_run() { fail "not implemented yet"; }
