@@ -56,6 +56,9 @@ case "$cmd" in
   "sudo rm -f /var/lib/e2e-hostcare-dirty") echo "UNMARK $h" >> "$L"; exit 0 ;;
   ". /etc/os-release"*) printf noble; exit 0 ;;
   "uname -r") echo 6.8.0-1001-aws; exit 0 ;;
+  "uname -m") echo x86_64; exit 0 ;;
+  # install (6b): the records after init; FAKE_DNS_RC fails them.
+  "~/e2e-hostcare/pc dns setup --yes") exit "${FAKE_DNS_RC:-0}" ;;
   "cat ~/e2e-hostcare/before/kernel") echo 6.8.0-1001-aws; exit 0 ;;
   "bash -s"|"bash -s -- "*)
     body="$(cat)"; arg="${cmd#bash -s}"; arg="${arg# -- }"
@@ -444,6 +447,18 @@ for ph in "local prep" "local freeze" "exec local true"; do
   expect_in "local compose (CI override): $ph says why" "$out" "COMPOSE_FILE must be docker-compose.yml alone or unset"
   expect_rc "local compose (CI override): $ph does nothing" "$(wc -l < "$LOG" | tr -d ' ')" 0
 done
+# An empty COMPOSE_FILE= is set, so `${COMPOSE_FILE-docker-compose.yml}` is
+# "" and it is refused like the CI override, before anything runs (compose
+# would read an empty value as no file list; refusing keeps the one shape
+# hostcare's runs see).
+for ph in "local install" "exec local true"; do
+  : > "$LOG"
+  # shellcheck disable=SC2086
+  out="$(COMPOSE_FILE='' bash "$H" $ph 2>&1)"; rc=$?
+  expect_rc "local compose (empty COMPOSE_FILE=): $ph → exit 1" "$rc" 1
+  expect_in "local compose (empty COMPOSE_FILE=): $ph says why" "$out" "COMPOSE_FILE must be docker-compose.yml alone or unset"
+  expect_rc "local compose (empty COMPOSE_FILE=): $ph does nothing" "$(wc -l < "$LOG" | tr -d ' ')" 0
+done
 
 # 6. The local target: no marker at freeze or putback, no reset; putback's
 # body runs here under the fake sudo (nothing changes).
@@ -534,6 +549,49 @@ out="$(FAKE_DIFF=local bash "$H" local putback 2>&1)"; rc=$?
 expect_rc "local putback (differs): exit 1" "$rc" 1
 expect_not_in "local putback (differs): no marker" "$(cat "$LOG")" "e2e-hostcare-dirty"
 expect_not_in "local putback (differs): no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
+
+# 6b. install, both targets, from a throwaway checkout $W/ck (the harness
+# copied in; a fake ./portcullis and common.sh; the VM's git archive of it):
+# init --skip-dns, THEN dns setup --yes, then status; a failing dns setup
+# fails install with its FAIL line and nothing after it runs.
+CK="$W/ck"
+mkdir -p "$CK/.github/ci" "$CK/scripts/lib" "$CK/traefik/dynamic" "$W/vmbin"
+cp "$H" "$CK/.github/ci/"
+printf '%s\n' 'env_set() { printf "%s=%s\n" "$1" "$2" >> .env; }' > "$CK/scripts/lib/common.sh"
+# shellcheck disable=SC2016  # the fake's own expansions
+printf '%s\n' '#!/usr/bin/env bash' 'echo "PC $*" >> "${FAKE_LOG:?}"' \
+  '[ "${1:-} ${2:-}" != "dns setup" ] || exit "${FAKE_DNS_RC:-0}"' 'exit 0' > "$CK/portcullis"
+chmod 755 "$CK/portcullis"
+# The VM's test-hooks build: docker faked (cp writes an empty binary).
+# shellcheck disable=SC2016
+printf '%s\n' '#!/usr/bin/env bash' 'echo "docker $*" >> "${FAKE_LOG:?}"' \
+  'case "$1" in create) echo fakeid ;; cp) : > "$3" ;; esac' 'exit 0' > "$W/vmbin/docker"
+chmod 755 "$W/vmbin/docker"
+git -C "$CK" init -q && git -C "$CK" add -A \
+  && git -C "$CK" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -qm ck
+HCK="$CK/.github/ci/e2e-hostcare-vm.sh"
+INIT="pc init --runtime docker --non-interactive --no-config-repo --skip-dns"
+for tg in vm local; do
+  case "$tg" in vm) pfx="vm1: ~/e2e-hostcare/"; pc_init="$pfx$INIT"; pc_dns="${pfx}pc dns setup --yes"; pc_st="${pfx}pc status --json" ;;
+    local) pc_init="PC ${INIT#pc }"; pc_dns="PC dns setup --yes"; pc_st="PC status --json" ;; esac
+  : > "$LOG"
+  out="$(PATH="$W/vmbin:$PATH" PORTCULLIS_DOMAIN=ci.example.test PORTCULLIS_PUBLIC_IPV4=192.0.2.9 bash "$HCK" "$tg" install 2>&1)"; rc=$?
+  log="$(cat "$LOG")"
+  expect_rc "install ($tg): exit 0" "$rc" 0
+  expect_in "install ($tg): PASS" "$out" "PASS: installed on"
+  li="$(line_of "$log" "$pc_init")"; ld="$(line_of "$log" "$pc_dns")"; ls_="$(line_of "$log" "$pc_st")"
+  if [ "$li" -gt 0 ] && [ "$ld" -gt "$li" ] && [ "$ls_" -gt "$ld" ]; then ok "install ($tg): init --skip-dns, then dns setup, then status"
+  else bad "install ($tg): order init $li, dns setup $ld, status $ls_"; printf '%s\n' "$log" | head -40; fi
+  : > "$LOG"
+  out="$(FAKE_DNS_RC=1 PATH="$W/vmbin:$PATH" PORTCULLIS_DOMAIN=ci.example.test PORTCULLIS_PUBLIC_IPV4=192.0.2.9 bash "$HCK" "$tg" install 2>&1)"; rc=$?
+  log="$(cat "$LOG")"
+  expect_rc "install ($tg, dns setup fails): exit 1" "$rc" 1
+  case "$tg" in vm) h=vm1 ;; local) h=local ;; esac
+  expect_in "install ($tg, dns setup fails): its FAIL line" "$out" "FAIL: dns setup on $h (the fake provider's records)"
+  expect_in "install ($tg, dns setup fails): init ran" "$log" "$pc_init"
+  expect_not_in "install ($tg, dns setup fails): no status after it" "$log" "$pc_st"
+  expect_not_in "install ($tg, dns setup fails): no PASS" "$out" "PASS: installed on"
+done
 
 # 7. exec: only vm1, vm2 or local.
 bash "$H" exec vm3 true >/dev/null 2>&1; rc=$?

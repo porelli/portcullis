@@ -369,7 +369,9 @@ domain_ok() {
 }
 
 install() {
-  local h d email
+  # rc: a step's exit through `|| rc=$?` (set -e with pipefail would end
+  # install at the failed pipeline itself, before its FAIL line).
+  local h d email rc
   h="$(primary)"
   mkdir -p "$D"
   if [ "$TARGET" = vm ]; then
@@ -399,8 +401,8 @@ PY
     || fail "the e-mail address isn't of the expected shape"
   override "$h"
   # shellcheck disable=SC2088  # the host's shell expands ~
-  on "$h" "~/e2e-hostcare/pc init --env-only --runtime docker --non-interactive --domain $d --email $email --dns-provider none --no-config-repo" </dev/null 2>&1 | redact | tail -10
-  [ "${PIPESTATUS[0]}" = 0 ] || fail "init --env-only on $h"
+  on "$h" "~/e2e-hostcare/pc init --env-only --runtime docker --non-interactive --domain $d --email $email --dns-provider none --no-config-repo" </dev/null 2>&1 | redact | tail -10 || rc=$?
+  [ "${rc:-0}" = 0 ] || fail "init --env-only on $h"
   # .env carries everything the CI shape needs, so hostcare's own
   # ./portcullis runs (env -i: .env + docker-compose.override.yml only) see
   # the same stack: the CI keys, and the domains service's fake provider
@@ -415,11 +417,11 @@ PY
   # yet: "no route to host", CI run 52766035423); the records go in with
   # dns setup once the stack runs (e2e-mail's order).
   # shellcheck disable=SC2088
-  on "$h" "~/e2e-hostcare/pc init --runtime docker --non-interactive --no-config-repo --skip-dns" </dev/null 2>&1 | redact | tail -30
-  [ "${PIPESTATUS[0]}" = 0 ] || fail "init on $h"
+  on "$h" "~/e2e-hostcare/pc init --runtime docker --non-interactive --no-config-repo --skip-dns" </dev/null 2>&1 | redact | tail -30 || rc=$?
+  [ "${rc:-0}" = 0 ] || fail "init on $h"
   # shellcheck disable=SC2088
-  on "$h" "~/e2e-hostcare/pc dns setup --yes" </dev/null 2>&1 | redact | tail -20
-  [ "${PIPESTATUS[0]}" = 0 ] || fail "dns setup on $h (the fake provider's records)"
+  on "$h" "~/e2e-hostcare/pc dns setup --yes" </dev/null 2>&1 | redact | tail -20 || rc=$?
+  [ "${rc:-0}" = 0 ] || fail "dns setup on $h (the fake provider's records)"
   echo "init: $(( $(date +%s) - t0 )) s" | tee -a "$SUMMARY"
   status_wait "$h" 600
   echo "PASS: installed on $h (Docker, single server, ./portcullis status exit 0)"
