@@ -8997,8 +8997,8 @@ n=$(( $(cat "$ND/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ND/n"
 printf '%s\n' "$*" >> "$ND/calls"
 case "$*" in *" exec -i "*) cat > "$ND/stdin.$n" ;; esac
 case "$*" in
-  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
-  "--context ci -n portcullis get pod hub-abc -o name") echo pod/hub-abc ;;
+  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity} --request-timeout=10s") printf 'hub-abc' ;;
+  "--context ci -n portcullis get pod hub-abc -o name --request-timeout=10s") echo pod/hub-abc ;;
   "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers add-cluster-node")
     [ -f "$ND/refuse" ] && { echo "server n4 already exists" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
     echo '{"op_id":"op1","role":"agent","class":"cloud","site":"edge","expires_at":"2026-11-22T10:15:00Z","warnings":["w1"],"command":"curl -fsSL https://ex.org/node/join.sh | sudo sh"}' >&2
@@ -9466,8 +9466,8 @@ printf '%s\n' "$*" >> "$HE/calls"
 a="$*"; a="${a#--context ci }"; a="${a#-n portcullis }"
 set -f; set -- $a
 case "$a" in
-  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
-  "get pod hub-abc -o name") echo pod/hub-abc ;;
+  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity} --request-timeout=10s") printf 'hub-abc' ;;
+  "get pod hub-abc -o name --request-timeout=10s") echo pod/hub-abc ;;
   "exec pod/hub-abc -c hub -- hub ha checklist")
     [ -s "$HE/view.json" ] || { echo "the Hub isn't running" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
     cat "$HE/view.json" ;;

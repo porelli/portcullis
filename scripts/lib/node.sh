@@ -993,11 +993,11 @@ HELP
 
 # _node_hub_ref — the Hub pod `hub servers` runs in: the holder of the
 # Lease portcullis-hub (the writer in HA) when that pod exists, else the
-# Deployment's.
+# Deployment's. Each get is bounded to 10 s (R44: off never hangs on the API).
 _node_hub_ref() {
   local h
-  h="$(kube_ctl -n "$(kube_ns)" get lease portcullis-hub -o jsonpath='{.spec.holderIdentity}' 2>/dev/null)" || h=""
-  if [[ "$h" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]] && kube_ctl -n "$(kube_ns)" get pod "$h" -o name >/dev/null 2>&1; then
+  h="$(kube_ctl -n "$(kube_ns)" get lease portcullis-hub -o jsonpath='{.spec.holderIdentity}' --request-timeout=10s 2>/dev/null)" || h=""
+  if [[ "$h" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]] && kube_ctl -n "$(kube_ns)" get pod "$h" -o name --request-timeout=10s >/dev/null 2>&1; then
     echo "pod/$h"
   else
     echo "deploy/hub"
