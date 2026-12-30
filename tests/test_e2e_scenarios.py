@@ -155,6 +155,36 @@ class Cli(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertEqual(cli("check", "--jobs", "e2e-ha-k3d", "--scenarios", "ha_vm_partition").returncode, 1)
 
+    def test_hostcare_scenarios(self):
+        # plan 02 Task 8 + plan 03 Task 7: both host-care jobs run
+        # tests/e2e/e2e_hostcare.py (through .github/ci/e2e-hostcare-vm.sh).
+        per_job = scenarios.job_runners(HERE.parent / ".github/workflows/ci.yml")
+        runner = HERE / "e2e" / "e2e_hostcare.py"
+        for job in ("e2e-hostcare-vm", "e2e-hostcare-local"):
+            self.assertIn(runner, per_job.get(job, []), job)
+        names = scenarios.known([runner])["e2e_hostcare.py"]
+        self.assertEqual(names, {"hc_enable_restore", "hc_hub_settings", "hc_ops_running_postponed",
+                                 "hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window",
+                                 "hc_cli_reboot_unlimited", "hc_post_boot_container_restart", "hc_boot_hold",
+                                 "hc_hub_reboot_request"})
+        for job in ("e2e-hostcare-vm", "e2e-hostcare-local"):
+            ok = cli("check", "--jobs", job, "--scenarios", "hc_hub_settings")
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(cli("check", "--jobs", "e2e-ha-vm", "--scenarios", "hc_reboot_window").returncode, 1)
+        # The state chain: a scenario that builds on a reboot pulls in the
+        # one reboot that makes the state, nothing more.
+        self.assertEqual(scenarios.closure({"hc_hub_reboot_request"}, [runner]), {"hc_hub_reboot_request", "hc_reboot_window"})
+        self.assertEqual(scenarios.closure({"hc_cli_reboot_unlimited"}, [runner]), {"hc_cli_reboot_unlimited", "hc_reboot_window"})
+        self.assertEqual(scenarios.closure({"hc_hub_settings"}, [runner]), {"hc_hub_settings"})
+        # The VM-only scenarios are the ones the local job skips; the
+        # reboot-free three run on both (ruling R18, R31).
+        src = runner.read_text()
+        for n in ("hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window", "hc_cli_reboot_unlimited",
+                  "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request"):
+            self.assertIn(f'"{n}"', src.split("VM_ONLY = {", 1)[1].split("}", 1)[0], n)
+        for n in ("hc_enable_restore", "hc_hub_settings", "hc_ops_running_postponed"):
+            self.assertNotIn(f'"{n}"', src.split("VM_ONLY = {", 1)[1].split("}", 1)[0], n)
+
     def test_import_refuses_unknown(self):
         r = subprocess.run([sys.executable, "-c", "import scenarios"], cwd=HERE / "e2e", capture_output=True,
                            text=True, env=dict(os.environ, E2E_SCENARIOS="no_such_scenario"))
@@ -173,7 +203,7 @@ class Cli(unittest.TestCase):
 
     def test_fail_fast_runners(self):
         # The HA runners (e2e-ha-k3d, e2e-ha-vm) stop at the first failure.
-        for f in ("e2e_ha.py", "e2e_ha_vm.py"):
+        for f in ("e2e_ha.py", "e2e_ha_vm.py", "e2e_hostcare.py"):
             self.assertIn("scenarios.failed(name)", (HERE / "e2e" / f).read_text(), f)
 
 

@@ -214,8 +214,40 @@ class VmJobGroup(unittest.TestCase):
         self.assertIs(cc.get("cancel-in-progress"), False)
 
     def test_vm_only_on_the_builder_by_dispatch(self):
-        job = CI["jobs"]["e2e-ha-vm"]
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'", job["if"])
+        for name in ("e2e-ha-vm", "e2e-hostcare-vm"):
+            job = CI["jobs"][name]
+            self.assertTrue(job["if"].startswith("github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'"), name)
+
+    def test_both_vm_jobs_share_the_group(self):
+        """e2e-ha-vm and e2e-hostcare-vm use the same VMs: one group, both
+        evaluating to the same constant, never cancelled."""
+        groups = set()
+        for name in ("e2e-ha-vm", "e2e-hostcare-vm"):
+            cc = CI["jobs"][name].get("concurrency")
+            self.assertIsInstance(cc, dict, f"{name} needs a job-level concurrency group")
+            self.assertIs(cc.get("cancel-in-progress"), False, name)
+            for c in (dispatch(name), dispatch("all", ref="refs/heads/main"), dispatch("e2e-ha-vm,e2e-hostcare-vm", ref="refs/heads/x")):
+                groups.add(interpolate(cc["group"], c))
+        self.assertEqual(groups, {"e2e-ha-vm-test-vms"})
+
+    def test_hostcare_vm_job_shape(self):
+        job = CI["jobs"]["e2e-hostcare-vm"]
+        self.assertEqual(job["timeout-minutes"], 150)
+        self.assertEqual(job["permissions"].get("id-token"), "write")
+        steps = [s.get("run", "") for s in job["steps"]]
+        order = ["e2e-ha-vm-setup.sh access", "e2e-ha-vm-setup.sh reset vm1 vm2", "e2e-ha-vm-setup.sh prep vm1 vm2",
+                 "e2e-hostcare-vm.sh vm snapshot", "e2e-hostcare-vm.sh vm freeze", "e2e-hostcare-vm.sh vm install",
+                 "e2e-hostcare-vm.sh vm run", "e2e-hostcare-vm.sh vm putback", "e2e-hostcare-vm.sh vm collect"]
+        at = [next(i for i, r in enumerate(steps) if want in r) for want in order]
+        self.assertEqual(at, sorted(at), "the host-care VM job's steps out of order")
+        by_run = {s.get("run", ""): s for s in job["steps"]}
+        for phase in ("putback", "collect"):
+            s = next(v for k, v in by_run.items() if f"e2e-hostcare-vm.sh vm {phase}" in k)
+            self.assertTrue(str(s.get("if", "")).startswith("always()"), phase)
+        # The OIDC token is used by the golden fallback alone.
+        aws = [s for s in job["steps"] if "configure-aws-credentials" in str(s.get("uses", ""))]
+        self.assertEqual(len(aws), 1)
+        self.assertIn("steps.putback.outputs.golden == 'needed'", aws[0]["if"])
 
 
 class KeepInputs(unittest.TestCase):
