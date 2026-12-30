@@ -331,8 +331,21 @@ def postponed(reason: str, timeout: float = 900) -> dict:
     return wait(got, timeout, f"reboot.postponed.reason {reason}")
 
 
+POST_BOOT_WINDOW = 900  # s from the boot id change: the fake zone re-seeded within it
+RESEED_EVERY = 20
+
+
 def wait_reboot(b0: str, timeout: float = 900) -> str:
-    """The VM back with another boot id."""
+    """The VM back with another boot id, then the fake DNS zone re-seeded
+    (ruling R44). The fake provider's zone lives in the domains container's
+    memory, so a reboot empties it and ./portcullis status (hostcare's
+    post-boot check) can't come out clean. Within POST_BOOT_WINDOW of the
+    boot id change: the domains service healthy AND `pc dns setup --yes`
+    exit 0 (the harness's install step), retried every RESEED_EVERY s;
+    still failing at the end raises (the scenario fails). It never judges
+    the reboot: the callers' status / last_result checks run after it,
+    unchanged. VM only (wait_reboot is: the local target never reboots)."""
+    assert TARGET == "vm", "wait_reboot is the VM target's"
     d = os.environ["E2E_HA_VM_DIR"]
 
     def back():
@@ -340,7 +353,39 @@ def wait_reboot(b0: str, timeout: float = 900) -> str:
         rc, b = on("cat /proc/sys/kernel/random/boot_id", timeout=30, check=False)
         b = b.strip()
         return b if rc == 0 and b and b != b0 else None
-    return wait(back, timeout, "vm1 rebooted (a new boot id)", every=15)
+    b = wait(back, timeout, "vm1 rebooted (a new boot id)", every=15)
+    reseed_zone(time.time())
+    return b
+
+
+def domains_health() -> str:
+    """The domains service's container health (missing when none runs)."""
+    i = out("docker ps -q --filter label=com.docker.compose.project=portcullis "
+            "--filter label=com.docker.compose.service=domains", check=False).strip()
+    if not i:
+        return "missing"
+    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", check=False).strip() or "unknown"
+
+
+def reseed_zone(t_boot: float, window: float = POST_BOOT_WINDOW, every: float = RESEED_EVERY) -> None:
+    """The fake provider's records written again after a reboot (see wait_reboot)."""
+    last = "not tried"
+    while True:
+        try:
+            h = domains_health()
+            if h != "healthy":
+                last = f"the domains service is {h}"
+            else:
+                rc, o = pc("dns setup --yes", timeout=300, check=False)
+                if rc == 0:
+                    print(f"  fake DNS zone re-seeded {time.time() - t_boot:.0f} s after the boot", flush=True)
+                    return
+                last = f"dns setup exit {rc}: {o.strip()[-300:]}"
+        except AssertionError as e:  # a command that timed out: try again
+            last = str(e)[-300:]
+        if time.time() - t_boot + every > window:
+            raise AssertionError(redact(f"the fake DNS zone wasn't re-seeded within {window:.0f} s of the boot ({last})"))
+        time.sleep(every)
 
 
 def last_result(want: tuple[str, ...] = ("healthy", "unhealthy"), timeout: float = 1500) -> dict:
