@@ -32,7 +32,7 @@ tokio = { version = "=1.55.0", features = ["rt", "time", "io-util"] }
 # hickory-proto (a dev-dependency, through jni), so it is kept here on no
 # target at all: `cfg(any())` never holds, nothing is built or linked.
 [target.'cfg(any())'.dependencies]
-windows-link = "=0.100.0"
+windows-link = "=0.101.0"
 
 [lib]
 path = "src/lib.rs"
