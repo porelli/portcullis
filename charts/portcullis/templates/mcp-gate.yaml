@@ -15,7 +15,7 @@ StatefulSet, one access log per replica, served to the Hub on :8092
   "memory" "1Gi" "nets" (list "portcullis-mcp" "portcullis-proxy") "egress" true
   "dnsSearches" (list (printf "%s.svc.cluster.local" .Values.appsNamespace))
   "hashes" (list "secrets-mcp-gate")
-  "health" (dict "test" (list "mcp-gate" "healthcheck") "interval" 10 "timeout" 5 "retries" 3)
+  "health" (dict "test" (list "mcp-gate" "healthcheck") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 8080))
   "env" (list
     (dict "name" "MCP_GATE_LISTEN" "value" ":8080")

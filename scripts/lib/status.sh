@@ -359,7 +359,7 @@ status_run() {
         "kubernetes \(.version // "?") (context \(.context // "?"))"
       elif .name == "podman" then
         "podman \(.version // "?") rootless, uid \(.uid), subuid \(.subuid_start // "?")+\(.subuid_count // "?"), ports ≥ \(.port_start)"
-      else "docker \(.version // "?")" end')"
+      else "docker \(.version // "?")\(if .api_version then " (API \(.api_version))" else "" end)" end')"
   local rst rtext
   while IFS=$'\t' read -r rst rtext; do
     case "$rst" in warn|fail) _st_line "$rst" "$rtext" ;; esac

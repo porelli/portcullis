@@ -18,6 +18,10 @@ RT_PORT_START_MAX=80
 # With the mail profile: 25 / 465 / 587 are published too (contract §19.4).
 RT_PORT_START_MAX_MAIL=25
 RT_MIN_IDS=65536
+# Docker Engine 25 (API 1.44): core's healthchecks set start_interval, which
+# compose refuses on an older engine API.
+RT_DOCKER_MIN_MAJOR=25
+RT_DOCKER_MIN_API="1.44"
 
 # runtime_name — docker|podman|kubernetes from CONTAINER_RUNTIME; anything
 # else fails.
@@ -48,7 +52,7 @@ _rt_is_podman() {
 _rt_engine_probe() {
   local comps out
   _rt_docker_only
-  _RT_ENGINE="" _RT_ENGINE_VERSION=""
+  _RT_ENGINE="" _RT_ENGINE_VERSION="" _RT_ENGINE_API=""
   if [ -n "${1:-}" ]; then
     comps="$(DOCKER_HOST="$1" docker version --format '{{json .Server.Components}}' 2>/dev/null)" || return 1
   else
@@ -57,10 +61,33 @@ _rt_engine_probe() {
   out="$(printf '%s' "$comps" | jq -r '
       if type != "array" then error("no components")
       elif any(.[]; .Name == "Podman Engine") then "podman\t" + ([.[] | select(.Name == "Podman Engine") | .Version][0] // "")
-      elif any(.[]; .Name == "Engine") then "docker\t" + ([.[] | select(.Name == "Engine") | .Version][0] // "")
+      elif any(.[]; .Name == "Engine") then [.[] | select(.Name == "Engine")][0] | "docker\t" + (.Version // "") + "\t" + (.Details.ApiVersion // "")
       else "unknown\t" end' 2>/dev/null)" || return 1
   [ -n "$out" ] || return 1
-  IFS=$'\t' read -r _RT_ENGINE _RT_ENGINE_VERSION <<< "$out"
+  IFS=$'\t' read -r _RT_ENGINE _RT_ENGINE_VERSION _RT_ENGINE_API <<< "$out"
+}
+
+# _rt_docker_too_old <version> <api> — prints why a Docker engine is older
+# than Engine 25 / API 1.44 and returns 0; returns 1 when it isn't, or when
+# neither value can be read (compose then names the problem itself). The API
+# version decides when the engine reports one (distribution builds patch the
+# version string), else the version's major.
+_rt_docker_too_old() {
+  local ver="$1" api="$2" maj min wmaj wmin
+  if [[ "$api" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    maj="${BASH_REMATCH[1]}" min="${BASH_REMATCH[2]}"
+    wmaj="${RT_DOCKER_MIN_API%%.*}" wmin="${RT_DOCKER_MIN_API#*.}"
+    if [ "$maj" -lt "$wmaj" ] || { [ "$maj" -eq "$wmaj" ] && [ "$min" -lt "$wmin" ]; }; then
+      echo "Docker Engine ${ver:-?} (API $api) is too old: Portcullis needs Docker Engine $RT_DOCKER_MIN_MAJOR or later (API $RT_DOCKER_MIN_API: healthchecks with start_interval); upgrade Docker"
+      return 0
+    fi
+    return 1
+  fi
+  if [[ "$ver" =~ ^([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -lt "$RT_DOCKER_MIN_MAJOR" ]; then
+    echo "Docker Engine $ver is too old: Portcullis needs Docker Engine $RT_DOCKER_MIN_MAJOR or later (API $RT_DOCKER_MIN_API: healthchecks with start_interval); upgrade Docker"
+    return 0
+  fi
+  return 1
 }
 
 # _rt_engine_label <docker|podman|unknown> — the engine as /version names it.
@@ -462,11 +489,18 @@ _rt_apparmor_pasta_check() {
 }
 
 # runtime_require_host — under podman: refuse (listing every failed item)
-# while a † host-prep item fails. Docker: no-op.
+# while a † host-prep item fails. Docker: refuse an engine older than Docker
+# Engine 25 / API 1.44 (before anything is pulled or written).
 runtime_require_host() {
-  local lines fails
+  local lines fails why
   if _rt_is_kube; then kube_require_host; return; fi
-  _rt_is_podman || return 0
+  if ! _rt_is_podman; then
+    [ -z "${_RT_HOST_OK:-}" ] || return 0
+    _rt_engine_probe || fail "the container engine doesn't answer (DOCKER_HOST=${DOCKER_HOST:-unset})"
+    if why="$(_rt_docker_too_old "$_RT_ENGINE_VERSION" "$_RT_ENGINE_API")"; then fail "$why"; fi
+    _RT_HOST_OK=1
+    return 0
+  fi
   [ -z "${_RT_HOST_OK:-}" ] || return 0
   lines="$(runtime_host_checks)" || exit 1
   fails="$(printf '%s\n' "$lines" | awk -F'\t' '$1 == "fail" { print "  - " $2 }')"
@@ -675,7 +709,7 @@ runtime_proxies_refresh() {
 # health is not healthy, with the exit code and output of its last three
 # health checks (on stderr; outputs flattened and clipped to 300
 # characters). Health checks print probe answers (HTTP status lines,
-# `vault status`, PING replies), never a secret. Best effort, never fails.
+# wget errors, PING replies), never a secret. Best effort, never fails.
 compose_health_report() {
   local cid name st
   _rt_docker_only
@@ -699,9 +733,20 @@ runtime_status_json() {
   ver="$(runtime_version)"
   if [ "$rt" = kubernetes ]; then kube_status_json "$ver"; return 0; fi
   if [ "$rt" = docker ]; then
-    jq -nc --arg v "$ver" --argjson u "$(id -u)" \
-      '{name: "docker", version: (if $v == "" then null else $v end), rootless: false, uid: $u,
-        subuid_start: null, subuid_count: null, subgid_start: null, subgid_count: null, port_start: null, checks: []}'
+    local why api=""
+    checks='[]'
+    if [ -n "$ver" ]; then
+      _rt_engine_probe || true
+      api="$_RT_ENGINE_API"
+      if why="$(_rt_docker_too_old "$ver" "$api")"; then
+        checks="$(jq -nc --arg t "$why" '[{status: "fail", text: $t}]')"
+      else
+        checks="$(jq -nc --arg t "Docker Engine $ver${api:+ (API $api)}: $RT_DOCKER_MIN_MAJOR or later (healthchecks with start_interval)" '[{status: "ok", text: $t}]')"
+      fi
+    fi
+    jq -nc --arg v "$ver" --arg a "$api" --argjson u "$(id -u)" --argjson c "$checks" \
+      '{name: "docker", version: (if $v == "" then null else $v end), api_version: (if $a == "" then null else $a end), rootless: false, uid: $u,
+        subuid_start: null, subuid_count: null, subgid_start: null, subgid_count: null, port_start: null, checks: $c}'
     return 0
   fi
   checks="$(runtime_host_checks | jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | {status: .[0], text: (.[1:] | join("\t"))})')"

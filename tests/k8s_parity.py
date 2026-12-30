@@ -103,6 +103,87 @@ def health_cmd(test):
     return None
 
 
+HTTP_CHECK_URL = re.compile(r"^http://((?:127\.0\.0\.1|localhost):([0-9]{1,5}))(/[!-~]*)?$")
+CURL_SHORT = re.compile(r"^-[fsSL]+$")
+PROBE_PERIOD_MAX = 10  # K17: readiness / liveness every min(interval, 10 s)
+
+
+def timeout_value(v):
+    """A wget -T / curl -m value K17 accepts: 1-5 digits, at most 65535
+    (the chart and the Hub's httpProbe take the same range)."""
+    return bool(re.fullmatch(r"[0-9]{1,5}", v)) and int(v) <= 65535
+
+
+def http_check(test, served):
+    """K17: an exec-form (CMD) wget / curl of a loopback URL on a port the
+    container serves to others (served: its declared ports) is an httpGet
+    {path, port, scheme, httpHeaders: Host = the URL's host:port}; None
+    otherwise (the chart's portcullis.httpCheck and the Hub's httpProbe)."""
+    if not test or test[0] != "CMD" or len(test) < 3 or test[1] not in ("wget", "curl"):
+        return None
+    argv = test[1:]
+    m = HTTP_CHECK_URL.match(argv[-1])
+    if not m or not 1 <= int(m.group(2)) <= 65535 or int(m.group(2)) not in served:
+        return None
+    wget, ok, need = argv[0] == "wget", False, ""
+    for a in argv[1:-1]:
+        if need == "dest":
+            if a not in ("/dev/null", "-"):
+                return None
+            need = ""
+        elif need == "num":
+            if not timeout_value(a):
+                return None
+            need = ""
+        elif wget and a == "-q":
+            pass
+        elif wget and a == "--spider":
+            ok = True
+        elif wget and a == "-O":
+            need, ok = "dest", True
+        elif not wget and a == "-o":
+            need = "dest"
+        elif wget and a == "-T" or not wget and a in ("-m", "--max-time"):
+            need = "num"
+        elif not wget and CURL_SHORT.match(a):
+            ok = ok or "f" in a
+        elif not wget and a == "--fail":
+            ok = True
+        elif not wget and a in ("--silent", "--show-error", "--location"):
+            pass
+        else:
+            return None
+    if need or not ok:
+        return None
+    return {"path": m.group(3) or "/", "port": int(m.group(2)), "scheme": "HTTP",
+            "httpHeaders": [{"name": "Host", "value": m.group(1)}]}
+
+
+def probe_handler(test, served):
+    """The probe handler K17 maps a compose test to: httpGet or exec."""
+    g = http_check(test, served)
+    return {"httpGet": g} if g else {"exec": {"command": health_cmd(test)}}
+
+
+def check_http_rule():
+    """K17's httpGet rule itself (the Hub's TestHTTPProbe has the same
+    cases): only a port the container serves to others, and the timeout
+    range 1-5 digits up to 65535."""
+    get = ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+    if (http_check(get, {9090}) or {}).get("port") != 9090:
+        F.add("K17: a served loopback wget check isn't an httpGet")
+    if http_check(get, set()) is not None or http_check(get, {9091}) is not None:
+        F.add("K17: a check on a port the container doesn't serve to others became an httpGet")
+    for t, ok in (("0", True), ("65535", True), ("65536", False), ("000005", False), ("x", False)):
+        argv = get[:4] + [t] + get[5:]
+        if (http_check(argv, {9090}) is not None) != ok:
+            F.add(f"K17: wget -T {t} accepted={not ok}")
+
+
+def got_handler(p):
+    return {k: p[k] for k in ("exec", "httpGet") if k in p}
+
+
 def mount_covers(target, mounts, vols):
     """A compose target is a chart mount target, or a path inside one whose
     volume carries it (an item path / the whole object)."""
@@ -227,10 +308,17 @@ def check_services(comp, docs):
         # probes (K17)
         hc = svc.get("healthcheck")
         if hc and not hc.get("disable"):
-            cmd = health_cmd(hc["test"])
+            handler = probe_handler(hc["test"], {int(cp["containerPort"]) for cp in c.get("ports") or []})
+            # kube-exec: a reviewed exec kept where K17 would map compose's
+            # test to an httpGet (the exec carries logic the endpoint
+            # doesn't); the cadence stays compose's.
+            sx = ((c.get("startupProbe") or c.get("readinessProbe") or {}).get("exec") or {}).get("command")
+            if "httpGet" in handler and sx and delta("kube-exec", name, " ".join(sx)):
+                handler = {"exec": {"command": sx}}
             iv, to, re_ = K.seconds(hc.get("interval", "30s")), K.seconds(hc.get("timeout", "30s")), int(hc.get("retries", 3))
+            period = min(iv, PROBE_PERIOD_MAX)
             rp, lp, sp = c.get("readinessProbe"), c.get("livenessProbe"), c.get("startupProbe")
-            want = {"command": cmd, "periodSeconds": iv, "timeoutSeconds": to}
+            want = {"handler": handler, "periodSeconds": period, "timeoutSeconds": to}
             for nm, p, fth in (("readiness", rp, re_), ("liveness", lp, re_ * 2)):
                 if not p:
                     F.add(f"{name}: no {nm}Probe for the compose healthcheck")
@@ -239,14 +327,19 @@ def check_services(comp, docs):
                     for why in ready_login_problems(p):
                         F.add(f"{name}: readinessProbe: {why}")
                     continue
-                got = {"command": p["exec"]["command"], "periodSeconds": p["periodSeconds"], "timeoutSeconds": p["timeoutSeconds"]}
+                got = {"handler": got_handler(p), "periodSeconds": p["periodSeconds"], "timeoutSeconds": p["timeoutSeconds"]}
+                if nm == "liveness" and p["failureThreshold"] != fth and delta("kube-live", name, f"failureThreshold {p['failureThreshold']}"):
+                    fth = p["failureThreshold"]
                 if got != want or p["failureThreshold"] != fth or "initialDelaySeconds" in p:
                     F.add(f"{name}: {nm}Probe {p} != compose healthcheck {hc}")
             if "start_period" in hc:
+                # K17: every start_interval (else the probes' period) for the
+                # start period plus the retries' time, as Docker counts them.
                 st = K.seconds(hc["start_period"])
-                fth = math.ceil(st / iv) + re_
-                if not sp or sp["exec"]["command"] != cmd or sp["periodSeconds"] != iv or sp["failureThreshold"] != fth:
-                    F.add(f"{name}: startupProbe {sp} != start_period {hc['start_period']} (want failureThreshold {fth})")
+                si = K.seconds(hc["start_interval"]) if "start_interval" in hc else period
+                fth = math.ceil(st / si) + math.ceil(re_ * iv / si)
+                if not sp or got_handler(sp) != handler or sp["periodSeconds"] != si or sp["failureThreshold"] != fth:
+                    F.add(f"{name}: startupProbe {sp} != start_period {hc['start_period']} (want periodSeconds {si}, failureThreshold {fth})")
             elif sp:
                 F.add(f"{name}: a startupProbe without a compose start_period")
         elif c.get("livenessProbe") or c.get("startupProbe"):
@@ -1877,6 +1970,7 @@ def main():
     nb = count_binds(comp)
     if nb != 53:
         F.add(f"compose has {nb} project binds, the parity map expects 53 (update this check and docker-compose.podman-selinux.yml)")
+    check_http_rule()
     check_services(comp, docs)
     check_helper_images(comp, docs)
     check_chart_images(comp, docs)

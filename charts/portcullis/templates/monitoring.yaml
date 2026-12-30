@@ -11,7 +11,7 @@ the headless alertmanager-peers), so it survives any one node. */ -}}
   "memory" "1Gi" "nets" (list "monitoring" "portcullis" "portcullis-metrics-wg") "egress" true
   "hashes" (list "config-monitoring-prometheus" "secrets-monitoring-prometheus")
   "args" (list "--config.file=/etc/prometheus/prometheus.yml" "--storage.tsdb.path=/prometheus" (printf "--storage.tsdb.retention.time=%s" .Values.monitoring.prometheusRetention))
-  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9090/-/ready") "interval" 15 "timeout" 5 "retries" 5 "startPeriod" 30)
+  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9090/-/ready") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 300 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 9090))
   "mounts" (list
     (dict "name" "config" "mountPath" "/etc/prometheus" "readOnly" true)
@@ -32,7 +32,7 @@ the headless alertmanager-peers), so it survives any one node. */ -}}
   "memory" "128Mi" "nets" (list "monitoring" "alerting") "egress" true
   "hashes" (list "secrets-monitoring-alertmanager")
   "args" (list "--config.file=/etc/portcullis/alertmanager.yml" "--storage.path=/alertmanager" "--cluster.listen-address=")
-  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9093/-/ready") "interval" 15 "timeout" 5 "retries" 5)
+  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9093/-/ready") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 9093))
   "mounts" (list
     (dict "name" "secrets" "mountPath" "/etc/portcullis" "readOnly" true)
@@ -119,7 +119,7 @@ spec:
   "hashes" (list "config-monitoring-blackbox")
   "args" (list "--config.file=/etc/blackbox_exporter/config.yml")
   "hostAliases" (list (dict "ip" (required "traefikServiceIP is required" .Values.traefikServiceIP) "hostnames" (list (printf "auth.%s" $d))))
-  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9115/-/healthy") "interval" 15 "timeout" 5 "retries" 5)
+  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9115/-/healthy") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 9115))
   "mounts" (list (dict "name" "config" "mountPath" "/etc/blackbox_exporter" "readOnly" true))
   "volumes" (list (dict "name" "config" "configMap" (dict "name" "config-monitoring-blackbox" "items" (list (dict "key" "blackbox.yml" "path" "config.yml")))))
@@ -131,7 +131,7 @@ spec:
   "memory" "64Mi" "nets" (list "monitoring")
   "hashes" (list "config-monitoring-textfile")
   "args" (list "--collector.disable-defaults" "--collector.textfile" "--collector.textfile.directory=/textfile")
-  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9100/metrics") "interval" 30 "timeout" 5 "retries" 3)
+  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:9100/metrics") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 9100))
   "mounts" (list (dict "name" "textfile" "mountPath" "/textfile" "readOnly" true))
   "volumes" (list (dict "name" "textfile" "configMap" (dict "name" "config-monitoring-textfile" "optional" true)))
@@ -143,7 +143,7 @@ spec:
   "memory" "512Mi" "nets" (list "monitoring" "portcullis-proxy") "egress" true
   "extraLabels" (dict "portcullis.io/ingress" "bound")
   "hashes" (list "config-monitoring-grafana-provisioning" "config-monitoring-grafana-dashboards" "secrets-monitoring-grafana")
-  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:3000/api/health") "interval" 15 "timeout" 5 "retries" 5 "startPeriod" 30)
+  "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:3000/api/health") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 180 "startInterval" 2)
   "ports" (list (dict "name" "http" "port" 3000))
   "env" (list
     (dict "name" "GF_SERVER_ROOT_URL" "value" (printf "https://metrics.%s/" $d))
