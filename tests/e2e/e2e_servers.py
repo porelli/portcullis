@@ -715,7 +715,8 @@ def main() -> int:
                 keycloak_imported(who)
                 base.setup_link_signin(page, secret_file(f"{who}.invite"), who=who,
                                        mint=lambda: mint_link(who, "hub" if who == "admin" else "portal"),
-                                       until=until, label=f"servers-{who}", expect_stepups=1)
+                                       until=until, label=f"servers-{who}", expect_stepups=1,
+                                       import_first=False)  # imported just above
                 state[f"{who}_ctx"], state[f"{who}_page"], state[f"{who}_key"] = ctx, page, key
             check(f"{who} signs in from a setup link", signs_in)
         # One check each, by a literal name (tests/e2e/scenarios.py reads them).

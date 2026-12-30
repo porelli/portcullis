@@ -117,6 +117,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read   # ghcr.io pulls logged in (.github/actions/ghcr-login)
 
 # Secrets are NOT set here: `./portcullis init --env-only` generates them
 # into .env (exactly as on a real install) and the steps that need one read
@@ -246,6 +247,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       # Pinned (sha256-checked): the runner's own shellcheck is older and misses
       # SC2337 (`cmd | grep -q` under pipefail fails when cmd gets SIGPIPE).
       - name: Install shellcheck v0.12.0
@@ -1170,6 +1178,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env (portcullis init --env-only)
         run: |
@@ -2363,6 +2378,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env and the CI override
         run: |
@@ -2692,6 +2714,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider)
         run: |
@@ -3047,6 +3076,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider, the trust list fixture from a host directory)
         run: |
@@ -3388,6 +3424,13 @@ jobs:
         run: bash .github/ci/port443-precheck.sh
 
       # Immich (server + ML + Postgres), Nextcloud and the core stack.
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Free disk space (preinstalled toolchains this job doesn't use)
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup "${AGENT_TOOLSDIRECTORY:-/nonexistent}"
@@ -3777,6 +3820,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -4089,6 +4139,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -4418,6 +4475,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env and the CI override (Pebble, the shared fake zone, pinned egress networks)
         run: |
@@ -4710,6 +4774,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Free disk space (preinstalled toolchains this job doesn't use; the accounts image is about 5 GB)
         run: |
@@ -4982,6 +5053,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -5345,6 +5423,13 @@ jobs:
       # init on 18 through the CLI's pin, a forced failure rolled back from
       # the dump, then 18 → 19 by `./portcullis db upgrade` through the
       # Hub's pinned helper (the same-named Hub branch's).
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: .env and the CI override
         run: |
           ./portcullis init --env-only --runtime docker --non-interactive --domain portcullis.local \
@@ -5411,6 +5496,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -5912,6 +6004,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env and the CI override (the trust list fixture, core hosts on Traefik for the SSH servers)
         run: |
@@ -6085,6 +6184,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -6402,6 +6508,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
@@ -6527,6 +6640,13 @@ jobs:
         id: keep
         if: github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'
         run: bash .github/ci/builder-keep.sh k3d-start
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
@@ -6623,6 +6743,13 @@ jobs:
       COMPOSE_FILE: docker-compose.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
@@ -6848,6 +6975,13 @@ jobs:
       E2E_SCENARIOS: ${{ matrix.leg.scenarios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: CPU and memory sampler (peaks in the step summary at the end)
         run: bash .github/ci/ec2-runner/usage.sh start
       - name: Hub image (same-named Hub branch → built here, else the published one)
@@ -7027,6 +7161,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     env:
       E2E_DOMAIN: ha.portcullis.test
       E2E_ARTIFACTS: e2e-artifacts
@@ -7038,6 +7173,13 @@ jobs:
       E2E_HA_VM_BASE: ${{ inputs.vm_base || 'fresh' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: The harness directory (runner.temp isn't a job-env context)
         run: echo "E2E_HA_VM_DIR=$RUNNER_TEMP/ha-vm" >> "$GITHUB_ENV"
       - name: Hub image (same-named Hub branch → built here, else the published one)
@@ -7205,6 +7347,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Hub, agent and relay images (same-named Hub branch → built here, else the published ones)
         timeout-minutes: 25
         uses: ./.github/actions/hub-image
@@ -7278,6 +7427,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Hub, agent and relay images (same-named Hub branch → built here, else the published ones)
         timeout-minutes: 25
         uses: ./.github/actions/hub-image

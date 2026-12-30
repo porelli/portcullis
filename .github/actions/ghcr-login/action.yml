@@ -1,0 +1,51 @@
+name: Log in to ghcr.io
+description: >-
+  Log the job's Docker in to ghcr.io with the job's GITHUB_TOKEN (packages:
+  read), so its pulls count against the token instead of the runners' shared
+  egress address (ghcr's `error from registry: retry-after …, allowed:
+  44000/minute`, flaky-tests section B). A token that can't read packages
+  (a caller that didn't grant packages: read) skips the login: the pulls stay
+  anonymous, as before, and the job goes on.
+
+# The token never reaches argv or the log: the probe hands it to curl on
+# stdin (-K -, from bash's printf builtin), docker/login-action passes it to
+# `docker login --password-stdin`, and Actions masks it. The login action's
+# post step logs out again (logout: true), so a persistent self-hosted
+# runner keeps no credential.
+inputs:
+  token:
+    description: The job's GITHUB_TOKEN
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Can the token read packages?
+      id: probe
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+      run: |
+        set -uo pipefail
+        code=none
+        if [ -n "$TOKEN" ]; then
+          # ghcr's token endpoint: 200 for a token that may pull, 403 for one
+          # it refuses (a public package's anonymous pull also gets 200, so
+          # only a basic-auth request counts).
+          code=$(printf 'user = "x:%s"\n' "$TOKEN" | curl -sS -K - --max-time 20 --retry 2 -o /dev/null -w '%{http_code}' \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:porelli/portcullis-hub:pull") || code="curl failed"
+        fi
+        if [ "$code" = 200 ]; then
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::notice::ghcr.io: the job's token can't read packages here ($code): its pulls stay anonymous"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Log in to ghcr.io
+      if: steps.probe.outputs.ok == 'true'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.token }}
