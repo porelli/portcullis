@@ -284,9 +284,18 @@ worker_status_json() {
         or ([.services[].service] | (index("agent") == null or index("socket-proxy-agent") == null)))'
 }
 
+# worker_status <json> [host] — `worker status`, and with "host"
+# `./portcullis status` on a worker, which adds host care's block / `host`
+# key (contract §21.15). Host care never changes the exit code, and
+# `worker status` stays the agent's alone: it is the post-boot health
+# command (§21.13), whose output hostcare reads under a 64 KiB cap.
 worker_status() {
-  local j
+  local j h=""
   j="$(worker_status_json)"
+  if [ "${2:-}" = host ] && [ "$1" = true ] && declare -F host_status_json >/dev/null; then
+    h="$(host_status_json)" || h='{"enabled":true,"status":null,"stale":true,"problems":["host care'\''s state can'\''t be read"]}'
+    j="$(printf '%s' "$j" | jq --slurpfile host <(printf '%s' "$h") '. + (if ($host | length) == 0 then {} else {host: $host[0]} end)')"
+  fi
   if [ "$1" = true ]; then printf '%s\n' "$j"
   else
     printf '%sWorker%s\n' "$C_CYAN" "$C_NC"
@@ -297,6 +306,7 @@ worker_status() {
       (.services[] | [(if .state == "running" and (.health == "" or .health == "healthy") then "ok" else "fail" end),
          "\(.service): \(.state)" + (if .health != "" then " (\(.health))" else "" end)])
       | @tsv')
+    if [ "${2:-}" = host ] && declare -F host_status_lines >/dev/null; then host_status_lines || true; fi
   fi
   [ "$(printf '%s' "$j" | jq -r .problem)" != true ]
 }

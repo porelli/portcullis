@@ -3,8 +3,9 @@
 monitoring/prometheus/prometheus.yml, applied to sample series the way
 Prometheus does (keep / drop only: any other action fails the test, so a
 new rule can't be misread). wg's /metrics also carries the worker agents'
-families (contract §17.2): job link keeps only those and wg_link_*, job wg
-keeps neither, nor any server-labelled series.
+families (contract §17.2) and their host care families (§21.10): job link
+keeps only those and wg_link_*, job wg keeps none of them, nor any
+server-labelled series.
 
 Run: python3 tests/test_prometheus_relabel.py (stdlib + yq or PyYAML)
 """
@@ -68,6 +69,15 @@ class RelabelTest(unittest.TestCase):
                   {"__name__": "portcullis_backup_last_success_timestamp_seconds", "server": "w1"},
                   {"__name__": "go_goroutines", "server": "w1"}):
             self.assertFalse(kept(self.wg, s), s)
+
+    def test_host_families_link_not_wg(self):
+        # Host care (contract §21.10): a worker's portcullis_host_* reach
+        # job link only, with or without wg's server label.
+        for s in ({"__name__": "portcullis_host_info", "server": "w1", "carrier": "worker"},
+                  {"__name__": "portcullis_host_reboot_hold", "server": "w1"}):
+            self.assertTrue(kept(self.link, s), s)
+            self.assertFalse(kept(self.wg, s), s)
+        self.assertFalse(kept(self.wg, {"__name__": "portcullis_host_info"}))
 
     def test_link_keeps_only_link_and_agent(self):
         self.assertTrue(kept(self.link, {"__name__": "portcullis_agent_up", "server": "w1"}))
