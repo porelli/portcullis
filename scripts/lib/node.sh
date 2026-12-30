@@ -754,15 +754,21 @@ _kn_agent_from_image() {
 # never installs it (contract §20.3). Warns and returns 1 on a failure; the
 # old binary stays.
 _kn_hostcare_upgrade() {
-  local bin
+  local bin off
   bin="$(_ki_p "$KUBE_HOSTCARE_BIN")"
   _ki_sudo test -f "$bin" || return 0
+  # nodeagent's disable-in-progress marker: the binary is on its way out.
+  off="$(_ki_p "$KUBE_NODEAGENT_STATE/hostcare-disabling")"
+  if _ki_sudo test -e "$off"; then
+    info "First node: host care is being turned off here: its hostcare isn't upgraded." >&2
+    return 0
+  fi
   _kn_agent_from_image "$1" "$2/hostcare" hostcare || { warn "first node: $_KN_WHY: its hostcare isn't upgraded"; return 1; }
   [ "$(_ki_sudo cat "$bin" | _kube_sha)" != "$(_kube_sha "$2/hostcare")" ] || return 0
-  # Moved only over a binary still there: nodeagent removes it when host
-  # care is turned off.
+  # Moved only over a binary still there, with no disable under way:
+  # nodeagent removes it when host care is turned off.
   _ki_sudo install -m 0755 "$2/hostcare" "$bin.new" \
-    && _ki_sudo sh -c 'if [ -f "$1" ]; then mv -f "$1.new" "$1"; else rm -f "$1.new"; fi' _ "$bin" \
+    && _ki_sudo sh -c 'if [ -f "$1" ] && [ ! -e "$2" ]; then mv -f "$1.new" "$1"; else rm -f "$1.new"; fi' _ "$bin" "$off" \
     || { _ki_sudo rm -f "$bin.new"; warn "first node: $KUBE_HOSTCARE_BIN couldn't be upgraded"; return 1; }
   info "First node: its hostcare is upgraded." >&2
 }

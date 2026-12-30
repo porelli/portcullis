@@ -298,6 +298,10 @@ func (s *Server) reconcile(ctx context.Context) {
 // then the hostcare binary's (which a node replaces only where it is).
 var upgradeSumKeys = []string{"amd64", "arm64", "hostcare_amd64", "hostcare_arm64"}
 
+// sentSums: the sums a node last took, the nodeagent's apart from the
+// hostcare binary's (only a new nodeagent restarts anything, P4).
+type sentSums struct{ agent, hostcare string }
+
 // upgradeAgents (Task 30 fix round 1): every Ready node nodeadm enrolled
 // (joined, not removed, no op) takes the nodeagent this nodeadm serves —
 // `./portcullis up` rolls nodeadm's image, which carries the binaries and
@@ -308,26 +312,35 @@ var upgradeSumKeys = []string{"amd64", "arm64", "hostcare_amd64", "hostcare_arm6
 func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nodeadmState) {
 	sums := map[string]string{"amd64": s.cfg.AgentSHA256["amd64"], "arm64": s.cfg.AgentSHA256["arm64"],
 		"hostcare_amd64": s.cfg.HostcareSHA256["amd64"], "hostcare_arm64": s.cfg.HostcareSHA256["arm64"]}
-	key := ""
 	for _, k := range upgradeSumKeys {
 		if len(sums[k]) != 64 {
 			return
 		}
-		key += sums[k]
 	}
+	now := sentSums{agent: sums["amd64"] + sums["arm64"], hostcare: sums["hostcare_amd64"] + sums["hostcare_arm64"]}
 	for _, c := range nodes {
 		rec := st.Nodes[c.Name]
 		if rec == nil || rec.Removed || rec.JoinedAt == nil || st.Ops[c.Name] != nil || !c.Ready || c.Mesh == "" {
 			continue
 		}
 		s.upMu.Lock()
-		done := s.upgraded[c.Name] == key
+		last := s.upgraded[c.Name]
 		s.upMu.Unlock()
-		if done {
+		if last == now {
 			continue
 		}
 		uctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		state, err := s.upgradeAgent(uctx, c, sums)
+		var state string
+		var err error
+		if last.agent == now.agent {
+			// Only the hostcare binary is new: the nodeagent replaces it
+			// without restarting (P4), so there is no new version to wait
+			// for and nothing a survivor runs changes. After a restart of
+			// nodeadm last is unknown: the bounded wait below covers it.
+			state, err = s.agents.UpgradeAgent(uctx, c.Name, c.Mesh, sums)
+		} else {
+			state, err = s.upgradeAgent(uctx, c, sums)
+		}
 		cancel()
 		if err != nil {
 			s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
@@ -335,12 +348,16 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 		}
 		s.upMu.Lock()
 		if s.upgraded == nil {
-			s.upgraded = map[string]string{}
+			s.upgraded = map[string]sentSums{}
 		}
-		s.upgraded[c.Name] = key
+		s.upgraded[c.Name] = now
 		s.upMu.Unlock()
 		if state == "upgraded" {
-			s.log.Info("node's nodeagent upgraded", "node", c.Name)
+			if last.agent == now.agent {
+				s.log.Info("node's hostcare upgraded", "node", c.Name)
+			} else {
+				s.log.Info("node's nodeagent upgraded", "node", c.Name)
+			}
 		}
 	}
 }

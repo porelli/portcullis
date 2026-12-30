@@ -126,6 +126,8 @@ type fakeAgents struct {
 	prober    *fakeProber
 
 	hostcareUpgrades []string // id:hostcare_amd64:hostcare_arm64 (UpgradeAgent)
+
+	versions map[string]string // id → its health's version (unset: none)
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -172,7 +174,7 @@ func (f *fakeAgents) Health(ctx context.Context, id, meshIP string) (*AgentHealt
 	if f.down[id] {
 		return nil, errors.New("nodeagent " + id + " /v1/health: unreachable")
 	}
-	h := &AgentHealth{ID: id, MeshIP: meshIP, K3s: "absent"}
+	h := &AgentHealth{ID: id, MeshIP: meshIP, K3s: "absent", Version: f.versions[id]}
 	if f.meshState {
 		h.MeshPub, h.Peers, h.DevicePeers, h.FlannelPeers = "key-"+id, json.RawMessage("{}"), json.RawMessage("{}"), json.RawMessage("{}")
 	}

@@ -9265,6 +9265,11 @@ expect_eq "first node: a hostcare binary there is replaced with the image's (075
 rm -f "$FN/calls"
 OUT="$(fnode)"
 expect_eq "first node: the hostcare binary current → unchanged" "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'First node' <<<"$OUT")" "rc=0:hostcare-v2:0"
+printf 'hostcare-v1\n' > "$FN_HC"; touch "$FP/var/lib/portcullis/nodeagent/hostcare-disabling"
+OUT="$(fnode)"
+expect_eq "first node: host care being turned off (hostcare-disabling) → the binary left alone, and said" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'host care is being turned off here' <<<"$OUT"):$([ -e "$FN_HC.new" ] && echo staged || echo clean)" "rc=0:hostcare-v1:1:clean"
+rm -f "$FP/var/lib/portcullis/nodeagent/hostcare-disabling"
 printf 'hostcare-v1\n' > "$FN_HC"; rm -f "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
 OUT="$(fnode)"
 expect_eq "first node: the image's hostcare unreadable → warned, the old binary kept" \

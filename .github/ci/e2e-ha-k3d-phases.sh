@@ -142,7 +142,11 @@ images)
     [ "$i" = 3 ] && fail "the nodeagent image didn't build"
     sleep 20
   done
-  docker buildx build --load --provenance=false -t portcullis-hostcare:ci hostcare
+  for i in 1 2 3; do
+    docker buildx build --load --provenance=false -t portcullis-hostcare:ci hostcare && break
+    [ "$i" = 3 ] && fail "the hostcare image didn't build"
+    sleep 20
+  done
   docker buildx build --load --provenance=false --build-arg GO_TAGS=testprovider \
     --build-context nodeagent=docker-image://portcullis-nodeagent:ci \
     --build-context hostcare=docker-image://portcullis-hostcare:ci -t portcullis-nodeadm:ci nodeadm

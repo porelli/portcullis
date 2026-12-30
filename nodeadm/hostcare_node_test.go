@@ -1465,3 +1465,68 @@ func TestUpgradeAgentsNeedsEverySum(t *testing.T) {
 		t.Fatalf("asked without every sum: %v", h.agents.upgrades)
 	}
 }
+
+// P4: a hostcare-only upgrade doesn't restart the nodeagent, so nothing
+// waits for a new version and no survivor step is held; a new nodeagent
+// still waits until the agent is back with another version.
+func TestHostcareOnlyUpgradeDoesNotWait(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	joined := h.now.Load().(time.Time)
+	h.putState(t, func(st *nodeadmState) {
+		st.Nodes["n2"] = &nodeRecord{Role: "server", MeshIP: "10.215.0.2", Serial: "aa:02", JoinedAt: &joined}
+	})
+	cl, err := h.s.clusterNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// restartAfter < 0: the agent never restarts; else its version changes
+	// at that health poll after the upgrade.
+	var polls, restartAfter int
+	var upgraded bool
+	setRound := func(after int) {
+		h.agents.mu.Lock()
+		polls, restartAfter, upgraded = 0, after, false
+		h.agents.mu.Unlock()
+	}
+	h.agents.mu.Lock()
+	h.agents.versions = map[string]string{"n2": "1"}
+	h.agents.onUpgrade = func() { upgraded = true } // with mu held
+	h.agents.onHealth = func(string) {
+		h.agents.mu.Lock()
+		defer h.agents.mu.Unlock()
+		if !upgraded {
+			return
+		}
+		if polls++; polls == restartAfter {
+			h.agents.versions["n2"] += "+"
+		}
+	}
+	h.agents.mu.Unlock()
+	round := func(want int) int {
+		t.Helper()
+		h.s.upgradeAgents(ctx, cl, h.state(t))
+		h.agents.mu.Lock()
+		defer h.agents.mu.Unlock()
+		if len(h.agents.upgrades) != want || ctx.Err() != nil {
+			t.Fatalf("upgrades %v (want %d), ctx %v", h.agents.upgrades, want, ctx.Err())
+		}
+		return polls
+	}
+	setRound(3)
+	if got := round(1); got < 3 {
+		t.Fatalf("the first upgrade didn't wait for the new version (%d polls)", got)
+	}
+	setRound(-1)
+	h.s.cfg.HostcareSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": strings.Repeat("f", 64)}
+	gen := h.s.opGen.Load()
+	if got := round(2); got != 0 || h.s.opGen.Load() != gen {
+		t.Fatalf("hostcare only: %d health polls after it, op generation %d → %d", got, gen, h.s.opGen.Load())
+	}
+	setRound(3)
+	h.s.cfg.AgentSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": strings.Repeat("f", 64)}
+	if got := round(3); got < 3 || h.s.opGen.Load() == gen {
+		t.Fatalf("a new nodeagent didn't wait (%d polls, op generation %d)", got, h.s.opGen.Load())
+	}
+}
