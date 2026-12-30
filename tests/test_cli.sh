@@ -387,7 +387,7 @@ selinux_bad_sources() {
 expect_eq "the SELinux overlay labels no checkout root, secrets/, backups/, .env or a parent" \
   "$(selinux_bad_sources "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml")" ""
 expect_eq "the host-care SELinux overlay labels no checkout root, secrets/, backups/, .env or a parent" \
-  "$(selinux_bad_sources "$ROOT_DIR_SOCK/docker-compose.hostcare.podman-selinux.yml"):$(grep -c 'selinux: [zZ]' "$ROOT_DIR_SOCK/docker-compose.hostcare.podman-selinux.yml")" ":2"
+  "$(selinux_bad_sources "$ROOT_DIR_SOCK/docker-compose.hostcare.podman-selinux.yml"):$(grep -c 'selinux: Z' "$ROOT_DIR_SOCK/docker-compose.hostcare.podman-selinux.yml")" ":2"
 printf '%s\n' '      - {type: bind, source: ., target: /p, bind: {selinux: z}}' '      - {type: bind, source: ./secrets/, target: /s, bind: {selinux: Z}}' \
   '      - {type: bind, source: ./backups, target: /b, bind: {selinux: z}}' '      - {type: bind, source: ./.env, target: /e, bind: {selinux: Z}}' \
   '      - {type: bind, source: .., target: /u, bind: {selinux: z}}' '      - {type: bind, source: ./secrets/hub/core.env, target: /ok, bind: {selinux: Z}}' > "$WORK/bad-overlay.yml"

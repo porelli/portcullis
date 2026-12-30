@@ -102,8 +102,6 @@ diff <({ binds "$CFG_ALL" | grep -vx 'hub /project true -' | awk '{print $1, $2,
 echo "$OV_ALL" | jq -e '[.services.hub.volumes[] | select(.target == "/project") | .type] == ["tmpfs"]' >/dev/null \
   || { echo "FAIL: the overlay must turn the Hub's /project root into a tmpfs (never relabel the checkout)"; exit 1; }
 selinux_labels() {  # <config json> — every SELinux label that breaks the rules
-  # hostcare-data/host is `z` by design (contract §21.1): root's hostcare
-  # writes it on the host, the Hub only reads it.
   printf '%s' "$1" | jq -r --arg p "$PWD" '
     def inside($a; $b): $a == $b or ($a | startswith($b + "/"));
     [.services | to_entries[] | .key as $s | (.value.volumes // [])[] | select(.type == "bind") | {s: $s, src: .source, lab: (.bind.selinux // null)}] as $all
@@ -112,8 +110,7 @@ selinux_labels() {  # <config json> — every SELinux label that breaks the rule
       ($lab[] | select(.src as $x | ([$p, $p + "/secrets", $p + "/backups", $p + "/.env"] | any(inside(.; $x)))) | "\(.s) \(.src): never label the checkout, secrets/, backups/ or .env (or a parent)"),
       ($lab[] | . as $b
         | ([$all[] | select(.s != $b.s and (inside(.src; $b.src) or inside($b.src; .src)))] | length > 0
-           or inside($b.src; $p + "/templates") or inside($b.src; $p + "/appfiles")
-           or $b.src == $p + "/hostcare-data/host") as $shared
+           or inside($b.src; $p + "/templates") or inside($b.src; $p + "/appfiles")) as $shared
         | select(($shared and .lab != "z") or (($shared | not) and .lab != "Z"))
         | "\(.s) \(.src): \(.lab), want \(if $shared then "z (shared)" else "Z (one service)" end)"),
       ([.services[].volumes[]? | select(.target == "/var/run/docker.sock") | .bind.selinux // empty][] | "the engine socket is relabelled")'
@@ -140,8 +137,8 @@ HC_ALL="$(docker compose -f docker-compose.yml -f docker-compose.hostcare.yml --
 HC_OV_ALL="$(docker compose -f docker-compose.yml -f docker-compose.podman-selinux.yml -f docker-compose.hostcare.yml -f docker-compose.hostcare.podman-selinux.yml --profile '*' config --format json)"
 diff <({ binds "$CFG_ALL"; echo "hub /project/hostcare-data/hub false -"; } | sort) <(binds "$HC_ALL") \
   || { echo "FAIL: docker-compose.hostcare.yml must add exactly the Hub's read-write hostcare-data/hub bind"; exit 1; }
-diff <({ binds "$OV_ALL"; echo "hub /project/hostcare-data/host true z"; echo "hub /project/hostcare-data/hub false Z"; } | sort) <(binds "$HC_OV_ALL") \
-  || { echo "FAIL: the SELinux host-care pair must add hostcare-data/hub (Z) and hostcare-data/host (read-only, z) to the Hub"; exit 1; }
+diff <({ binds "$OV_ALL"; echo "hub /project/hostcare-data/host true Z";echo "hub /project/hostcare-data/hub false Z"; } | sort) <(binds "$HC_OV_ALL") \
+  || { echo "FAIL: the SELinux host-care pair must add hostcare-data/hub and hostcare-data/host (read-only), both Z, to the Hub"; exit 1; }
 without_hostcare() { printf '%s' "$1" | jq -S '.services.hub.volumes |= map(select(.target | startswith("/project/hostcare-data/") | not))'; }
 for pair in HC_ALL:CFG_ALL HC_OV_ALL:OV_ALL; do
   with="${pair%:*}" base="${pair#*:}"
