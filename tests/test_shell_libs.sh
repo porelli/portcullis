@@ -10554,6 +10554,13 @@ done
 expect_eq "rewind failed? the last failure older than HA_PG_REWIND_STUCK_S before the newest record: false" \
   "$(kt "$rr_libs"'
 _ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" false
+rwl 48 12 | sed 's/could not find common ancestor of the source and target cluster.s timelines/could not connect to server: Connection refused/' > "$RP/rw.log"
+expect_eq "rewind failed? a connection error before the failures (a re-clone would meet the same network): false" \
+  "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" false
+rwl 48 12 | sed 's/"ts":"2026-12-30T18:46:14.43Z"/"ts":12/' > "$RP/rw.log"
+expect_eq "rewind failed? one record with a numeric ts is skipped, not fatal" "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" true
 rwl 48 12 | sed 's/^/2026-12-30T18:46:13.724583687Z /' > "$RP/rw.log"
 expect_eq "rewind failed: kubectl's --timestamps prefix tolerated" "$(kt "$rr_libs"'
 _ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" true
@@ -10589,6 +10596,22 @@ jq '.pg_cluster.status.currentPrimary = "portcullis-pg-8" | .pg_cluster.status.t
 rpw_run ""
 case "$RC:$OUT$ERR" in *"refused: postgres/portcullis-pg-8: it is Postgres's primary"*) t_pass "ha repair-replicas failed rewind: the primary never re-cloned" ;; *) t_fail "rewind primary: $RC $OUT $ERR" ;; esac
 expect_eq "ha repair-replicas failed rewind primary: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# Review finding (PR #260): only the primary ready, pg-8's rewind failing
+# and pg-6 crash-looping after a failed recovery (primary-only). pg-8 is
+# refused (it needs two ready) but doesn't hold pg-6's re-clone ("waits"):
+# its instance manager runs and answers CNPG. pg-6 is re-cloned; pg-8 once
+# two are ready again.
+jq --slurpfile W "$RPW" '.pg_cluster.status.currentPrimary = "portcullis-pg-1" | .pg_cluster.status.targetPrimary = "portcullis-pg-1"
+    | .pg_pods += [$W[0].pg_pods[] | select(.metadata.name == "portcullis-pg-8")]
+    | .pg_pvcs += [$W[0].pg_pvcs[] | select(.metadata.name == "portcullis-pg-8")]
+    | .pvs += [$W[0].pvs[] | select(.metadata.name == "pv-pg8")]' "$RP/crashloop.keep.json" > "$RPC"
+rfl "shut down in recovery" PANIC > "$RP/log-portcullis-pg-6"
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+rpc_run primaryonly
+expect_eq "ha repair-replicas: a refused failed rewind doesn't hold a primary-only re-clone (no 'waits')" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+case "$OUT$ERR" in *"refused: postgres/portcullis-pg-8: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas double fault: the failed rewind refused, named" ;; *) t_fail "double fault: $OUT $ERR" ;; esac
+case "$OUT$ERR" in *"re-cloned once portcullis-pg-8"*) t_fail "double fault: pg-6 waits for pg-8: $OUT $ERR" ;; *) t_pass "double fault: pg-6 doesn't wait for pg-8" ;; esac
 rm -f "$RP/runlog-portcullis-pg-8"
 cp "$RP/crashloop.keep.json" "$RPC"
 expect_eq "ha repair-replicas runs under cli_lock (Task 33b ruling: the existing op lock)" \

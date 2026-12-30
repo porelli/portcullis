@@ -482,13 +482,16 @@ def settle(timeout: float = 600) -> None:
         repair["checked"] = time.time()
         rc, out = cli("status", "--json", timeout=300, log="settle-cli.log")
         try:
-            bad = pg_reclone_wanted(json.loads(out[out.index("{"):]))
-        except ValueError:
+            bad = pg_reclone_wanted(json.JSONDecoder().raw_decode(out[out.index("{"):])[0])
+        except ValueError as e:
+            note(f"settle: status --json unreadable (exit {rc}): {e}")
             bad = []
         if not bad:
             return
         repair["done"] = True
-        note(f"settle: CNPG {st.get('readyInstances')}/{c['spec']['instances']}; status names {bad} for a re-clone: ha repair-replicas (the runbook)")
+        msg = f"settle: CNPG {st.get('readyInstances')}/{c['spec']['instances']}; status names {bad} for a re-clone: ha repair-replicas (the runbook)"
+        print(f"::warning::{msg}", flush=True)
+        note(msg)
         rc, out = cli("ha", "repair-replicas", "--yes", timeout=900, log="settle-cli.log")
         last = out.strip().splitlines()[-1][:200] if out.strip() else "(no output)"
         note(f"settle: ha repair-replicas exit {rc}: {last}")

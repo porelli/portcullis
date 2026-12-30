@@ -3861,21 +3861,25 @@ _HA_REWIND_PG_JQ='
 # (stdin; kubectl's --timestamps prefix tolerated) and prints true only when
 # CNPG's instance manager logged "Failed to execute pg_rewind" at least
 # HA_PG_REWIND_FAILS times over HA_PG_REWIND_STUCK_S seconds or more, the
-# last of them within HA_PG_REWIND_STUCK_S of the log's newest record, and
-# no pg_rewind finished ("Done!") after it: a rewind that is still failing
-# minutes later, not one that failed once while the primary moved.
-# Anything else, unreadable included, false.
+# last of them within HA_PG_REWIND_STUCK_S of the log's newest record, the
+# pg_rewind error right before it the unrecoverable "could not find common
+# ancestor" (never a connection error: a re-clone would meet the same
+# network), and no pg_rewind finished ("Done!") after it: a rewind that
+# is still failing minutes later, not one that failed once while the
+# primary moved. Anything else, unreadable included, false.
 HA_PG_REWIND_FAILS="${HA_PG_REWIND_FAILS:-8}"
 HA_PG_REWIND_STUCK_S="${HA_PG_REWIND_STUCK_S:-300}"
 _ha_pg_rewind_failed() {
   jq -R -s -r --argjson n "$HA_PG_REWIND_FAILS" --argjson s "$HA_PG_REWIND_STUCK_S" '
-    def t: (.ts // "") | sub("\\.[0-9]+"; "") | (try fromdateiso8601 catch null);
+    def t: try ((.ts // "") | sub("\\.[0-9]+"; "") | fromdateiso8601) catch null;
     [split("\n")[] | (index("{")) as $i | select($i != null) | .[$i:] | (try fromjson catch null) | select(type == "object")] as $r
     | [range($r | length) as $k | select(($r[$k].logger // "") == "instance-manager" and ($r[$k].msg // "") == "Failed to execute pg_rewind") | $k] as $f
     | if ($f | length) < $n then false else
         ($r[$f[0]] | t) as $first | ($r[$f[-1]] | t) as $last | ([$r[] | t | select(. != null)] | max) as $newest
         | ($first != null and $last != null and $newest != null
            and ($last - $first) >= $s and ($newest - $last) <= $s
+           and ([$r[:$f[-1]][] | select((.logger // "") == "pg_rewind" and ((.msg // "") | test("error:")))] | last // {} | (.msg // "")
+                | test("could not find common ancestor"))
            and ([$r[$f[-1]:][] | select((.logger // "") == "pg_rewind" and ((.msg // "") | test("Done!")))] | length) == 0)
       end' 2>/dev/null \
     || echo false
@@ -4103,9 +4107,11 @@ ha_repair_replicas() {
   # ready while another instance is refused (on a gone server with no free
   # one) waits too: CNPG makes no instance while that one can't answer, so
   # deleting it now would leave Postgres a member short with nothing to
-  # come back; once a server is added, one run repairs both.
+  # come back; once a server is added, one run repairs both. A refused
+  # rewind_failed instance doesn't hold it: its instance manager runs and
+  # answers CNPG, so the re-clone comes back, and then it has its two ready.
   refused="$(printf '%s' "$j" | jq -c --argjson r "$refused" '
-    ([$r[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary) | .pod]) as $b
+    ([$r[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary and (.reason // "") != "rewind_failed") | .pod]) as $b
     | $r + (if ($b | length) > 0 then [.[] | select(.kind == "cnpg" and .set_ready < 2 and ('"$_HA_PG_PRIMARY_ONLY_JQ"')
         and (.pod as $p | $r | map(.pod) | index($p) | not)) | .waits = ($b | join(", "))] else [] end)')"
   plan="$(printf '%s' "$j" | jq -c --argjson r "$refused" '[.[] | select(.local and .set_ready >= 1)] | map(select(.pod as $p | $r | map(.pod) | index($p) | not))')"
