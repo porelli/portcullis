@@ -50,8 +50,9 @@ type Agents interface {
 	// etcd client key; nodeadm holds none) to remove the member of node,
 	// which portcullis-cluster-addresses must list removed.
 	EtcdRemoveMember(ctx context.Context, viaID, viaMesh, node, nodeMesh string) error
-	// UpgradeAgent has node id take the nodeagent nodeadm serves (the
-	// binaries' sums by architecture); "current" or "upgraded".
+	// UpgradeAgent has node id take the nodeagent (and, where it has one,
+	// the hostcare binary) nodeadm serves (the sums under upgradeSumKeys);
+	// "current" or "upgraded".
 	UpgradeAgent(ctx context.Context, id, meshIP string, sums map[string]string) (string, error)
 	// MeshRevoke has node id drop a revoked node's pcmesh and flannel-wg
 	// peers (and keep its pcmesh key refused).

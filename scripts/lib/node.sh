@@ -661,6 +661,7 @@ kube_other_nodes_apparmor() {
 
 KUBE_NODEAGENT_BIN=/usr/local/lib/portcullis/nodeagent
 KUBE_NODEAGENT_STATE=/var/lib/portcullis/nodeagent
+KUBE_HOSTCARE_BIN=/usr/local/lib/portcullis/hostcare
 KUBE_CLUSTER_DOMAIN=cluster.portcullis.internal
 KUBE_FIRST_NODE_CM=portcullis-first-node
 
@@ -720,14 +721,15 @@ kube_first_node_name() {
   _KN_NAME="$name"
 }
 
-# _kn_agent_from_image <arch> <out> — nodeagent-<arch> out of nodeadm's
+# _kn_agent_from_image <arch> <out> [nodeagent|hostcare] —
+# <name>-<arch> (default nodeagent) out of nodeadm's
 # image by its pinned digest (PORTCULLIS_NODEADM_IMAGE, name@sha256:…; the
 # trust anchor is the CLI's own pin, never a pod; security review): this
 # host's containerd (k3s ctr, namespace k8s.io) holds it by that digest
 # (pulled by digest when absent), its rootfs mounted read-only, the file
 # copied, unmounted. Content is verified by containerd against the digest.
 _kn_agent_from_image() {
-  local ref="$PORTCULLIS_NODEADM_IMAGE" arch="$1" out="$2" dig have mnt rc=0
+  local ref="$PORTCULLIS_NODEADM_IMAGE" arch="$1" out="$2" name="${3:-nodeagent}" dig have mnt rc=0
   dig="${ref##*@}"
   have="$(_ki_sudo k3s ctr -n k8s.io images ls "name==$ref" 2>/dev/null | awk 'NR > 1 { print $3; exit }')"
   if [ -z "$have" ]; then
@@ -743,8 +745,26 @@ _kn_agent_from_image() {
   ( trap "_ki_sudo k3s ctr -n k8s.io images unmount --rm '$mnt' >/dev/null 2>&1 || true; _ki_sudo rmdir '$mnt' 2>/dev/null || true" EXIT
     trap 'exit 130' INT TERM
     _ki_sudo k3s ctr -n k8s.io images mount --platform "linux/$arch" "$ref" "$mnt" >/dev/null 2>&1 \
-      && _ki_sudo cat "$mnt$KUBE_NODEAGENT_BIN-$arch" > "$out" 2>/dev/null ) || rc=1
-  [ "$rc" = 0 ] && [ -s "$out" ] || { _KN_WHY="nodeagent-$arch couldn't be read from nodeadm's image $ref"; return 1; }
+      && _ki_sudo cat "$mnt${KUBE_NODEAGENT_BIN%/*}/$name-$arch" > "$out" 2>/dev/null ) || rc=1
+  [ "$rc" = 0 ] && [ -s "$out" ] || { _KN_WHY="$name-$arch couldn't be read from nodeadm's image $ref"; return 1; }
+}
+
+# _kn_hostcare_upgrade <arch> <tmp dir> — the install host's hostcare binary
+# replaced with nodeadm's image's, only where it is (host care on): `up`
+# never installs it (contract §20.3). Warns and returns 1 on a failure; the
+# old binary stays.
+_kn_hostcare_upgrade() {
+  local bin
+  bin="$(_ki_p "$KUBE_HOSTCARE_BIN")"
+  _ki_sudo test -f "$bin" || return 0
+  _kn_agent_from_image "$1" "$2/hostcare" hostcare || { warn "first node: $_KN_WHY: its hostcare isn't upgraded"; return 1; }
+  [ "$(_ki_sudo cat "$bin" | _kube_sha)" != "$(_kube_sha "$2/hostcare")" ] || return 0
+  # Moved only over a binary still there: nodeagent removes it when host
+  # care is turned off.
+  _ki_sudo install -m 0755 "$2/hostcare" "$bin.new" \
+    && _ki_sudo sh -c 'if [ -f "$1" ]; then mv -f "$1.new" "$1"; else rm -f "$1.new"; fi' _ "$bin" \
+    || { _ki_sudo rm -f "$bin.new"; warn "first node: $KUBE_HOSTCARE_BIN couldn't be upgraded"; return 1; }
+  info "First node: its hostcare is upgraded." >&2
 }
 
 # _kn_here_first — this host is the first node: init installed k3s here
@@ -824,6 +844,7 @@ kube_first_nodeagent() {
   chmod 700 "$tmp"
   _kn_agent_from_image "$arch" "$tmp/nodeagent" || { rm -rf "$tmp"; warn "first node: $_KN_WHY: nothing installed"; return 1; }
   want="$(_kube_sha "$tmp/nodeagent")"
+  _kn_hostcare_upgrade "$arch" "$tmp" || true  # warned; the nodeagent goes on
   _kn_agent_due "$want" || { rm -rf "$tmp"; return 0; }
   labels="$(kube_ctl get node "$id" -o json 2>/dev/null | jq -r '[.metadata.labels["portcullis.io/site"] // "", .metadata.labels["portcullis.io/class"] // ""] | @tsv')" || labels=""
   IFS=$'\t' read -r site class <<< "$labels"
@@ -910,6 +931,9 @@ stderr. The code is a secret, valid 15 minutes and used once: on the new
 machine, run the printed `curl … | sudo sh` and paste the code when asked
 (it is never typed on a command line). Joining as a server gives that
 machine full control of the cluster.
+
+Host care (host updates, reboots, health) is off on a joined node. To turn
+it on as the node joins, end the command with `| sudo sh -s -- --hostcare`.
 HELP
 }
 
@@ -1052,6 +1076,7 @@ _node_add() {
     jq -r 'select(.notice) | .notice' "$tmp/rest"
     echo "On the new machine, run:"
     jq -r '"  \(.command)"' "$tmp/rest"
+    echo '  (add --hostcare to turn host care on for that node: end the command with "| sudo sh -s -- --hostcare")'
     echo "and paste the join code below when it asks (it isn't shown there). It is a secret: never put it on a command line, in a chat or a ticket."
     echo "Progress: ./portcullis node list, or the Hub's Servers page."
   } >&2

@@ -261,6 +261,24 @@ func TestUpgradeAgents(t *testing.T) {
 	if !slices.Equal(got, []string{"n2:bbbb:cccc", "n4:bbbb:cccc"}) {
 		t.Fatalf("second round %v (n2 asked again, or n4 not retried)", got)
 	}
+	// §20.4: the hostcare sums go with them; a new hostcare binary alone
+	// asks every node again.
+	hc := h.s.cfg.HostcareSHA256
+	want := "n2:" + hc["amd64"] + ":" + hc["arm64"]
+	h.agents.mu.Lock()
+	got = slices.Clone(h.agents.hostcareUpgrades)
+	h.agents.mu.Unlock()
+	if len(got) != 2 || got[0] != want {
+		t.Fatalf("hostcare sums %v, want %s", got, want)
+	}
+	h.s.cfg.HostcareSHA256 = map[string]string{"amd64": strings.Repeat("e", 64), "arm64": hc["arm64"]}
+	h.s.upgradeAgents(ctx, cl, h.state(t))
+	h.agents.mu.Lock()
+	n := len(h.agents.hostcareUpgrades)
+	h.agents.mu.Unlock()
+	if n != 4 {
+		t.Fatalf("a hostcare-only upgrade asked %d in all, want 4", n)
+	}
 }
 
 // TestForwardedEndpointIsGateway (Task 30 fix round 1, the NAT model): a

@@ -83,6 +83,7 @@ func TestNodeagentCallVectors(t *testing.T) {
 		t.Fatalf("vectors: %v", err)
 	}
 	ctx := context.Background()
+	hcAMD, hcARM := strings.Repeat("3", 64), strings.Repeat("4", 64)
 	for _, c := range f.Calls {
 		t.Run(c.Name, func(t *testing.T) {
 			h := newHarness(t)
@@ -102,7 +103,7 @@ func TestNodeagentCallVectors(t *testing.T) {
 					pc := c.PodCIDR
 					return a.MeshRevoke(ctx, c.Via, c.ViaMesh, MeshRevoke{Node: c.Node, MeshIP: c.NodeMesh, MeshPub: c.MeshPub, PodCIDR: &pc})
 				case "agent_upgrade":
-					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64})
+					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64, "hostcare_amd64": hcAMD, "hostcare_arm64": hcARM})
 					return err
 				case "mesh_probe":
 					ans, err := a.MeshProbe(ctx, c.Via, c.ViaMesh, MeshProbe{Target: c.Target, Challenge: c.Challenge})
@@ -122,8 +123,18 @@ func TestNodeagentCallVectors(t *testing.T) {
 				t.Fatalf("%d requests", len(*seen))
 			}
 			got := (*seen)[0]
-			if got.method != c.Method || got.path != c.Path || got.body != c.Body || got.clientCN != clientNodeadm {
-				t.Fatalf("sent %+v, want %s %s %s as %s", got, c.Method, c.Path, c.Body, clientNodeadm)
+			want := c.Body
+			if c.Call == "agent_upgrade" {
+				// §20.4 adds the hostcare sums. The vector file is a byte copy
+				// of the Hub's and still has the two-key body: this fails once
+				// it is updated, and the appending goes then.
+				if strings.Contains(c.Body, "hostcare_") {
+					t.Fatal("the vector has the hostcare sums now: compare its body as it is")
+				}
+				want = strings.TrimSuffix(c.Body, "}") + `,"hostcare_amd64":"` + hcAMD + `","hostcare_arm64":"` + hcARM + `"}`
+			}
+			if got.method != c.Method || got.path != c.Path || got.body != want || got.clientCN != clientNodeadm {
+				t.Fatalf("sent %+v, want %s %s %s as %s", got, c.Method, c.Path, want, clientNodeadm)
 			}
 			// Another serial recorded (a re-enrolment): refused before any request.
 			h.putState(t, func(st *nodeadmState) { st.Nodes[c.Via].Serial = "de:ad" })

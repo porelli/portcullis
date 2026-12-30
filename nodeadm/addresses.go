@@ -294,19 +294,27 @@ func (s *Server) reconcile(ctx context.Context) {
 	s.upgradeAgents(ctx, nodes, st)
 }
 
+// upgradeSumKeys: the upgrade body's keys (§20.4): the nodeagent's sums,
+// then the hostcare binary's (which a node replaces only where it is).
+var upgradeSumKeys = []string{"amd64", "arm64", "hostcare_amd64", "hostcare_arm64"}
+
 // upgradeAgents (Task 30 fix round 1): every Ready node nodeadm enrolled
 // (joined, not removed, no op) takes the nodeagent this nodeadm serves —
 // `./portcullis up` rolls nodeadm's image, which carries the binaries and
-// their sums (cfg.AgentSHA256, from the digest-pinned image). Asked once
-// per node per process (and again after a failure); one unreachable node
-// never blocks the others. The first node isn't nodeadm's (no record): the
-// CLI upgrades it.
+// their sums (cfg.AgentSHA256 / HostcareSHA256, from the digest-pinned
+// image). Asked once per node per process (and again after a failure); one
+// unreachable node never blocks the others. The first node isn't nodeadm's
+// (no record): the CLI upgrades it.
 func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nodeadmState) {
-	sums := map[string]string{"amd64": s.cfg.AgentSHA256["amd64"], "arm64": s.cfg.AgentSHA256["arm64"]}
-	if len(sums["amd64"]) != 64 || len(sums["arm64"]) != 64 {
-		return
+	sums := map[string]string{"amd64": s.cfg.AgentSHA256["amd64"], "arm64": s.cfg.AgentSHA256["arm64"],
+		"hostcare_amd64": s.cfg.HostcareSHA256["amd64"], "hostcare_arm64": s.cfg.HostcareSHA256["arm64"]}
+	key := ""
+	for _, k := range upgradeSumKeys {
+		if len(sums[k]) != 64 {
+			return
+		}
+		key += sums[k]
 	}
-	key := sums["amd64"] + sums["arm64"]
 	for _, c := range nodes {
 		rec := st.Nodes[c.Name]
 		if rec == nil || rec.Removed || rec.JoinedAt == nil || st.Ops[c.Name] != nil || !c.Ready || c.Mesh == "" {

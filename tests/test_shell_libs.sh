@@ -8917,6 +8917,8 @@ expect_eq "node add: no argument of the Hub call names the id, a flag or the cod
 expect_eq "node add: the join code alone on stdout" "$OUT" "pcj2.SECRETCODE"
 case "$ERR" in *"Node n4: join code made (role agent, class cloud, site edge"*"Warning: w1"*"curl -fsSL https://ex.org/node/join.sh | sudo sh"*"paste the join code"*)
   t_pass "node add: the one-liner, the role and the warnings on stderr" ;; *) t_fail "node add stderr: $ERR" ;; esac
+expect_eq "node_add_prints_hostcare_option: under the join command" \
+  "$(printf '%s\n' "$ERR" | grep -A1 'node/join.sh | sudo sh$' | tail -n1 | grep -c 'add --hostcare to turn host care on for that node.*| sudo sh -s -- --hostcare')" 1
 expect_eq "node add: the code never on stderr" "$(printf '%s' "$ERR" | grep -c SECRETCODE)" 0
 nodecli "" add n4
 expect_eq "node add: no flags → only the id in the request" "$(cat "$ND"/stdin.* | jq -c .)" '{"id":"n4"}'
@@ -9246,6 +9248,28 @@ OUT="$(fnode)"
 expect_eq "first node: not init's k3s server host → nothing (no cluster call)" "$OUT:$(cat "$FN/calls" 2>/dev/null)" "rc=0:"
 OUT="$(fnode PORTCULLIS_NODEADM_IMAGE=)"
 expect_eq "first node: no nodeadm → nothing" "$OUT" "rc=0"
+# Host care (P5, contract §20.3): `up` / `kube check` never install hostcare
+# on the install host; a binary that is there (host care on) is upgraded
+# with the nodeagent's.
+mkdir -p "$FP/var/lib/rancher/k3s/server"
+printf 'hostcare-v2\n' > "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
+FN_HC="$FP/usr/local/lib/portcullis/hostcare"
+rm -f "$FP/var/lib/portcullis/nodeagent/state.json" "$FN/calls"
+OUT="$(fnode)"
+expect_eq "kube_first_nodeagent_no_hostcare: adopted, no hostcare binary on the install host, the image mounted once" \
+  "$(printf '%s' "$OUT" | tail -n1):$([ -e "$FN_HC" ] && echo present || echo absent):$(grep -c 'images mount ' "$FN/calls"):$(grep -c '^agent hostcare' "$FN/calls")" "rc=0:absent:1:0"
+printf 'hostcare-v1\n' > "$FN_HC"; chmod 755 "$FN_HC"; rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: a hostcare binary there is replaced with the image's (0755), the nodeagent not adopted again" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(file_mode "$FN_HC"):$(grep -c '^agent ' "$FN/calls"):$([ -e "$FN_HC.new" ] && echo staged || echo clean)" "rc=0:hostcare-v2:755:0:clean"
+rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: the hostcare binary current → unchanged" "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'First node' <<<"$OUT")" "rc=0:hostcare-v2:0"
+printf 'hostcare-v1\n' > "$FN_HC"; rm -f "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
+OUT="$(fnode)"
+expect_eq "first node: the image's hostcare unreadable → warned, the old binary kept" \
+  "$(grep -c "hostcare-amd64 couldn't be read" <<<"$OUT"):$(cat "$FN_HC")" "1:hostcare-v1"
+rm -f "$FN_HC"; rm -rf "$FP/var/lib/rancher/k3s/server"
 expect_eq "up adopts the first node after a waited release; kube check too" \
   "$(grep -c '^  kube_cluster_check; \[ "\${#wait\[@\]}" -eq 0 \] || kube_first_nodeagent || true  #\|; ( kube_first_nodeagent ) || true$' "$HERE/../scripts/lib/kube.sh")" 2
 # Found live (Task 30): a background port-forward inherited the CLI lock

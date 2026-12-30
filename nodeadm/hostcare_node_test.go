@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1395,5 +1396,72 @@ func replayNodeHostCare(t *testing.T, c hcRouteCase) {
 		g, _ := json.Marshal(after)
 		e, _ := json.Marshal(expect)
 		t.Fatalf("state after\n got %s\nwant %s", g, e)
+	}
+}
+
+// §20.3, ruling R3: every join code carries the hostcare binaries' sums,
+// the ones GET /node/hostcare-<arch> serves.
+func TestCodeHasHostcareSums(t *testing.T) {
+	h := newHarness(t)
+	j := h.issue(t, "n4", "agent", "cloud", "main", "10.215.0.4")
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(j.code, "pcj2."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code struct {
+		Hostcare map[string]string `json:"hostcare_sha256"`
+	}
+	if err := json.Unmarshal(b, &code); err != nil {
+		t.Fatal(err)
+	}
+	if len(code.Hostcare) != 2 {
+		t.Fatalf("hostcare_sha256 %v", code.Hostcare)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		w := h.public("GET", "/node/hostcare-"+arch, nil, nil)
+		sum := sha256.Sum256(w.Body.Bytes())
+		if w.Code != 200 || code.Hostcare[arch] != hex.EncodeToString(sum[:]) {
+			t.Fatalf("%s: %d, code %q, served %x", arch, w.Code, code.Hostcare[arch], sum)
+		}
+	}
+}
+
+// §20.4: the upgrade body is the four sums, its keys in the contract's order.
+func TestUpgradeSendsHostcareSums(t *testing.T) {
+	h := newHarness(t)
+	srv, leaf, seen := agentServer(t, h, "n1")
+	h.putState(t, func(st *nodeadmState) {
+		st.Nodes["n1"] = &nodeRecord{Role: "server", Serial: certSerial(leaf), MeshIP: "10.215.0.1"}
+	})
+	a := agentClient{s: h.s, base: func(string) string { return srv.URL }}
+	am, ar, hm, hr := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64)
+	if _, err := a.UpgradeAgent(context.Background(), "n1", "10.215.0.1",
+		map[string]string{"amd64": am, "arm64": ar, "hostcare_amd64": hm, "hostcare_arm64": hr}); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"amd64":"` + am + `","arm64":"` + ar + `","hostcare_amd64":"` + hm + `","hostcare_arm64":"` + hr + `"}`
+	if len(*seen) != 1 || (*seen)[0].body != want {
+		t.Fatalf("sent %+v, want %s", *seen, want)
+	}
+}
+
+// A sum nodeadm doesn't have means no upgrade request at all (fail closed).
+func TestUpgradeAgentsNeedsEverySum(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	joined := h.now.Load().(time.Time)
+	h.putState(t, func(st *nodeadmState) {
+		st.Nodes["n2"] = &nodeRecord{Role: "server", MeshIP: "10.215.0.2", Serial: "aa:02", JoinedAt: &joined}
+	})
+	cl, err := h.s.clusterNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(h.s.cfg.HostcareSHA256, "arm64")
+	h.s.upgradeAgents(ctx, cl, h.state(t))
+	h.agents.mu.Lock()
+	defer h.agents.mu.Unlock()
+	if len(h.agents.upgrades) != 0 {
+		t.Fatalf("asked without every sum: %v", h.agents.upgrades)
 	}
 }

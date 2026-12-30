@@ -124,6 +124,8 @@ type fakeAgents struct {
 	onHealth  func(id string)
 	onUpgrade func() // after an UpgradeAgent took effect (with mu held: no f.mu inside)
 	prober    *fakeProber
+
+	hostcareUpgrades []string // id:hostcare_amd64:hostcare_arm64 (UpgradeAgent)
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -233,6 +235,7 @@ func (f *fakeAgents) UpgradeAgent(_ context.Context, id, _ string, sums map[stri
 		return "", err
 	}
 	f.upgrades = append(f.upgrades, id+":"+sums["amd64"][:4]+":"+sums["arm64"][:4])
+	f.hostcareUpgrades = append(f.hostcareUpgrades, id+":"+sums["hostcare_amd64"]+":"+sums["hostcare_arm64"])
 	if f.onUpgrade != nil {
 		f.onUpgrade()
 	}

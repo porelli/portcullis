@@ -356,9 +356,86 @@ case "$OUT" in *"the join code is a secret"*"rc=2") t_pass "join.sh refuses the 
 # with the code in its 0600 file; the internal --parent-work names only a
 # join work directory.
 expect_eq "join.sh piped: the verified download is what runs (exec after the sha256 check)" \
-  "$(grep -c '^  exec sh "$work/join.sh" --code-file "$work/code" --parent-work "$work"$' "$JS"):$(awk '/curl .*"\$work\/join.sh"/{c=NR} /exec sh "\$work\/join.sh"/{e=NR} /sha256sum "\$work\/join.sh"/{v=NR} END{print (c<v && v<e) ? "ordered" : "unordered"}' "$JS")" "1:ordered"
+  "$(grep -c '^  exec sh "$work/join.sh" --code-file "$work/code" --parent-work "$work" ${hostcare:+--hostcare}$' "$JS"):$(awk '/curl .*"\$work\/join.sh"/{c=NR} /exec sh "\$work\/join.sh"/{e=NR} /sha256sum "\$work\/join.sh"/{v=NR} END{print (c<v && v<e) ? "ordered" : "unordered"}' "$JS")" "1:ordered"
 OUT="$(sh "$JS" --parent-work /etc 2>&1; echo "rc=$?")"
 case "$OUT" in *"rc=2"|*"run it as root"*"rc=1") t_pass "join.sh: --parent-work outside a join work directory is refused (or root is asked first)" ;; *) t_fail "join.sh parent-work: $OUT" ;; esac
+
+# Host care (contract §20.3, P5): join.sh run for real with fake id / uname /
+# stat / curl / sha256sum / install (a copy of it with AGENT_DIR moved): the
+# nodeagent's and hostcare's "binaries" are what the fake curl serves.
+HJ="$WORK/hj"; mkdir -p "$HJ/bin" "$HJ/dl"
+sed "s|^AGENT_DIR=.*|AGENT_DIR=$HJ/agent|" "$JS" > "$HJ/join.sh"
+printf '#!/bin/sh\necho 0\n' > "$HJ/bin/id"
+printf '#!/bin/sh\necho x86_64\n' > "$HJ/bin/uname"
+printf '#!/bin/sh\nif [ -d "$3" ]; then echo "700 0"; else echo "600 0"; fi\n' > "$HJ/bin/stat"
+printf '#!/bin/sh\nprintf "%%s  %%s\\n" "$(openssl dgst -sha256 -r "$1" | cut -d" " -f1)" "$1"\n' > "$HJ/bin/sha256sum"
+cat > "$HJ/bin/curl" <<'CURL'
+#!/bin/sh
+out="" url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
+echo "curl $url" >> "$HJ/log"
+cp "$HJ/dl/${url##*/}" "$out"
+CURL
+cat > "$HJ/bin/install" <<'INST'
+#!/bin/sh
+echo "install $*" >> "$HJ/log"
+while [ $# -gt 2 ]; do shift; done
+cp "$1" "$2" && chmod 755 "$2"
+INST
+cat > "$HJ/dl/nodeagent-amd64" <<'AGENT'
+#!/bin/sh
+echo "nodeagent $*" >> "$HJ/log"
+if [ "$1 $2" = "hostcare enable" ]; then
+  echo "staged $4 mode=$(ls -l "$4" | cut -c1-10) content=$(cat "$4") agentdir_hostcare=$([ -e "$HJ/agent/hostcare" ] && echo present || echo absent)" >> "$HJ/log"
+  [ ! -f "$HJ/enable-fails" ] || exit 6
+fi
+AGENT
+printf 'HOSTCARE-BINARY' > "$HJ/dl/hostcare-amd64"
+cp "$HJ/join.sh" "$HJ/dl/join.sh"
+chmod +x "$HJ"/bin/*
+hj_sha() { openssl dgst -sha256 -r "$1" | cut -d' ' -f1; }
+# hj_code <hostcare sha | none> → the join code file.
+hj_code() {
+  printf 'pcj2.%s' "$(jq -nc --arg s "$(hj_sha "$HJ/join.sh")" --arg a "$(hj_sha "$HJ/dl/nodeagent-amd64")" --arg h "$1" \
+    '{v: 2, kind: "cluster", endpoint: "https://example.org/node", script_sha256: $s, agent_sha256: {amd64: $a, arm64: $a}}
+     + (if $h == "none" then {} else {hostcare_sha256: {amd64: $h, arm64: $h}} end)' | tr -d '\n' | base64 | tr -d '\n=' | tr '+/' '-_')" > "$HJ/code"
+}
+# hj_run [args…] — run it from its file; sets OUT (ending rc=N).
+hj_run() {
+  rm -rf "$HJ/agent" "$HJ/log"; : > "$HJ/log"
+  OUT="$(export PATH="$HJ/bin:$PATH" HJ; sh "$HJ/join.sh" --code-file "$HJ/code" "$@" </dev/null 2>&1; echo "rc=$?")"
+}
+hj_staged() { sed -n 's/^staged \([^ ]*\) .*/\1/p' "$HJ/log"; }
+HC_SHA="$(hj_sha "$HJ/dl/hostcare-amd64")"
+hj_code "$HC_SHA"; hj_run --hostcare
+expect_eq "join_sh_hostcare_stages_binary: downloaded, staged 0600 (never at AGENT_DIR/hostcare), handed to hostcare enable --binary-file" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^curl https://example.org/node/hostcare-amd64$' "$HJ/log"):$(grep -c '^staged .* mode=-rw------- content=HOSTCARE-BINARY agentdir_hostcare=absent$' "$HJ/log")" "rc=0:1:1"
+expect_eq "join_sh_hostcare_stages_binary: the staged file is gone afterwards, AGENT_DIR holds the nodeagent alone" \
+  "$([ -n "$(hj_staged)" ] && [ ! -e "$(hj_staged)" ] && echo gone):$(ls "$HJ/agent" | tr '\n' ' ')" "gone:nodeagent "
+expect_eq "join_sh_hostcare_flag_turns_node_on: hostcare enable --binary-file after the join" \
+  "$(grep '^nodeagent ' "$HJ/log" | sed 's/--binary-file .*/--binary-file FILE/' | tr '\n' '|')" "nodeagent join|nodeagent hostcare enable --binary-file FILE|"
+hj_run
+expect_eq "join_sh_without_hostcare_flag_leaves_off: no hostcare download, file or nodeagent hostcare call" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c 'hostcare' "$HJ/log"):$([ -e "$HJ/agent/hostcare" ] && echo present || echo absent):$(grep -c '^nodeagent join$' "$HJ/log")" "rc=0:0:absent:1"
+expect_eq "join_sh_without_hostcare_flag_leaves_off: join.sh never names nodeagent's host-care directory" \
+  "$(grep -c '/var/lib/portcullis' "$JS")" "0"
+hj_code "$(printf '0%.0s' $(seq 64))"; hj_run --hostcare
+expect_eq "join_sh_refuses_bad_hostcare_sha: nothing installed, not even nodeagent" \
+  "$(printf '%s' "$OUT" | tail -n1):$(printf '%s' "$OUT" | grep -c "hostcare-amd64 doesn't match the join code's hostcare_sha256: nothing was installed"):$(grep -c '^install \|^nodeagent ' "$HJ/log"):$([ -e "$HJ/agent" ] && echo present || echo absent)" "rc=1:1:0:absent"
+for flag in "" --hostcare; do
+  hj_code none; hj_run $flag
+  expect_eq "join_sh_refuses_code_without_hostcare_sha ${flag:-(no option)}: refused before any download" \
+    "$(printf '%s' "$OUT" | tail -n1):$(printf '%s' "$OUT" | grep -c 'this join code predates host care: make a new one with ./portcullis node add'):$(cat "$HJ/log")" "rc=1:1:"
+done
+touch "$HJ/enable-fails"; hj_code "$HC_SHA"; hj_run --hostcare
+expect_eq "join.sh: hostcare enable fails → its exit code, the staged file gone, the hint" \
+  "$(printf '%s' "$OUT" | tail -n1):$(printf '%s' "$OUT" | grep -c 'the node joined, but host care'):$([ ! -e "$(hj_staged)" ] && echo gone)" "rc=6:1:gone"
+rm -f "$HJ/enable-fails"; : > "$HJ/log"; rm -rf "$HJ/agent"
+OUT="$(export PATH="$HJ/bin:$PATH" HJ; sh -s -- --code-file "$HJ/code" --hostcare < "$HJ/join.sh" 2>&1; echo "rc=$?")"
+expect_eq "join.sh piped with --hostcare: the verified copy keeps the option" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^curl https://example.org/node/join.sh$' "$HJ/log"):$(grep -c '^nodeagent hostcare enable ' "$HJ/log")" "rc=0:1:1"
+hj_run --hostcare=yes
+expect_eq "join.sh: an unknown option stays refused" "$(printf '%s' "$OUT" | tail -n1):$(cat "$HJ/log")" "rc=2:"
 # Container root is the operator under rootless Podman: an operator-owned
 # file is chowned to ct_operator_id, never $(id -u) (a subuid there).
 # Contract §6: the engine socket reaches only the two socket proxies, from

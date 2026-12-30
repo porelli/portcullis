@@ -626,7 +626,9 @@ def check_published():
 
 
 NODE_PATHS = ["/node/join.sh", "/node/nodeagent-amd64", "/node/nodeagent-arm64", "/node/v1/nonce", "/node/v1/enrol",
-              "/node/v1/join", "/node/v1/renew", "/node/v1/renew/confirm", "/node/v1/cut-list"]
+              "/node/v1/join", "/node/v1/renew", "/node/v1/renew/confirm", "/node/v1/cut-list",
+              "/node/hostcare-amd64", "/node/hostcare-arm64", "/node/v1/hostcare", "/node/v1/hostcare/status",
+              "/node/v1/hostcare/maintenance", "/node/v1/hostcare/off"]
 ACME_ENV = re.compile(r"^(TRAEFIK_CERTIFICATESRESOLVERS_|TRAEFIK_ENTRYPOINTS_(WEBSECURE|VPNSECURE)_HTTP_TLS_|CF_|GCE_|PORKBUN_|AWS_|DO_|HETZNER_)")
 
 
