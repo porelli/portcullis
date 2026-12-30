@@ -33,11 +33,12 @@ pub type Tool = UpdatesTool;
 /// the pending ones right before a reboot.
 ///
 /// In order: Docker's own packages, the distributions' containerd / runc /
-/// Podman / crun / conmon and k3s; the `moby-*` family (rulings R47, R51:
+/// Podman / crun / conmon and k3s; the `moby-*` family (ruling R47:
 /// packages.microsoft.com's ubuntu/24.04 and rhel/9 indexes list exactly
 /// these seven, and Fedora's own engine is `moby-engine`); the
-/// distributions' own Docker (`docker.io`, `docker-cli`,
-/// `docker-compose-v2`, `docker-buildx`, `docker-compose`); and Podman's
+/// distributions' own Docker (ruling R51: `docker.io`,
+/// `docker-compose-v2`, `docker-buildx`, `docker-compose`; `docker-cli`
+/// came with R52's additions); and Podman's
 /// run-time pieces (`netavark`, `aardvark-dns`, `containers-common` and its
 /// Debian / Ubuntu name `golang-github-containers-common`, `passt` — also
 /// rootless Podman's network at run time: holding it only keeps it out of
@@ -824,6 +825,26 @@ mod tests {
 
     use super::*;
     use std::cmp::Ordering::{Equal, Greater, Less};
+
+    /// Every runtime package name is `^[a-z0-9][a-z0-9.-]*$`: apt's
+    /// blacklist escapes only `.` (`[.]`), dnf's excludepkgs and the
+    /// harness's command lines take the names as they are. A name with
+    /// `+` (or anything else) fails here until that escaping is extended.
+    #[test]
+    fn runtime_package_names_are_plain() {
+        for p in RUNTIME_PACKAGES {
+            let mut cs = p.chars();
+            let first = cs.next().expect("a non-empty name");
+            assert!(
+                first.is_ascii_lowercase() || first.is_ascii_digit(),
+                "{p}: the first character"
+            );
+            assert!(
+                cs.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'),
+                "{p}: only [a-z0-9.-]"
+            );
+        }
+    }
 
     fn k(version: &str, flavour: &str) -> Kernel {
         Kernel {
