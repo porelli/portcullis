@@ -57,6 +57,10 @@ type maintWindow struct {
 	Since     time.Time `json:"since"`
 	Until     time.Time `json:"until"`
 	LHEvicted bool      `json:"lh_evicted,omitempty"`
+	// Opener: who opened the window, admin (POST /v1/nodes/{id}/
+	// maintenance) or hostcare (the node's host-care route) (§20.2 "Who
+	// opened a window").
+	Opener string `json:"opener"`
 }
 
 // MaintEvent is one window that ended on its own.
@@ -176,7 +180,7 @@ func (s *Server) maintenanceOn(ctx context.Context, id string, confirm bool) (*M
 	if err := s.mutate(ctx, func(st *nodeadmState) error {
 		w := st.Windows[id]
 		if w == nil {
-			w = &maintWindow{Since: now}
+			w = &maintWindow{Since: now, Opener: "admin"}
 			st.Windows[id] = w
 		}
 		w.Until = until

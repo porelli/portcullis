@@ -209,6 +209,9 @@ type Server struct {
 	quorum        QuorumProbe
 	removedMu     sync.Mutex
 	removedProven string
+	// hcMemory: host care's memory (hostcare.go): the nodes' reports, the
+	// Hub's running ops, the relayed requests; never persisted.
+	hcMemory
 }
 
 // pkiState holds the pki_node CA and nodeadm's own node-nodeadm
@@ -278,6 +281,8 @@ func newServer(cfg Config) *Server {
 		kickCh: make(chan struct{}, 1), running: map[string]chan struct{}{}, nonces: map[string]nonceRec{}, joinNonces: map[string]time.Time{}, degraded: map[string]time.Time{},
 		log: slog.New(slog.NewJSONHandler(io.Discard, nil)), metrics: newMetrics(),
 		limit: newLimiter(perSourceRate, perSourceBurst, globalRate, globalBurst)}
+	s.hcStatus, s.hcRequests = map[string]nodeStatus{}, map[string]Request{}
 	s.metrics.now = func() time.Time { return s.now() }
+	s.metrics.host = s.hostMetricsText
 	return s
 }

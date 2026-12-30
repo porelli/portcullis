@@ -47,8 +47,12 @@ type Metrics struct {
 
 	// mu: observe / failed hold it for writing, a scrape for reading, so a
 	// scrape never sees a half-updated set.
-	mu     sync.RWMutex
-	now    func() time.Time
+	mu  sync.RWMutex
+	now func() time.Time
+	// host renders the portcullis_host_* families of every stored
+	// host-care report (§21.10, Server.hostMetricsText), appended to the
+	// registry's text.
+	host   func() []byte
 	lastOK atomic.Int64 // UnixNano of the last successful snapshot (the process start before one)
 }
 
@@ -147,12 +151,23 @@ func (m *Metrics) reset() {
 	}
 }
 
-// Handler serves /metrics under m.mu's read lock: one consistent set.
+// Handler serves /metrics under m.mu's read lock: one consistent set. With
+// host-care families to append, the answer is always the plain text format
+// uncompressed (an OpenMetrics "# EOF" or a gzip stream can't be appended
+// to): the request's Accept and Accept-Encoding are replaced.
 func (m *Metrics) Handler() http.Handler {
 	h := promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
+		if m.host == nil {
+			h.ServeHTTP(w, r)
+			return
+		}
+		r = r.Clone(r.Context())
+		r.Header.Set("Accept", "text/plain; version=0.0.4")
+		r.Header.Del("Accept-Encoding")
 		h.ServeHTTP(w, r)
+		w.Write(m.host())
 	})
 }

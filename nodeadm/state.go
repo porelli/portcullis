@@ -152,6 +152,10 @@ type nodeadmState struct {
 	// (dbhold.go): taken and released by `./portcullis db upgrade`, ends on
 	// its own at Until.
 	DBHold *dbHold `json:"db_hold,omitempty"`
+	// HostCare: the cluster's host-care settings, off orders, last offs,
+	// pinned zones, last grants and window log (hostcare.go; the reports,
+	// the Hub's running ops and the requests are memory only).
+	HostCare *hostCareState `json:"hostcare,omitempty"`
 }
 
 type nodeNet struct {

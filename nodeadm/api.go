@@ -207,6 +207,14 @@ func (s *Server) InternalHandler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{id}/maintenance", s.internal(true, false, s.handleMaintenance))
 	mux.HandleFunc("POST /v1/holds/db-upgrade", s.internal(true, false, s.handleDBHold))
 	mux.HandleFunc("DELETE /v1/nodes/{id}", s.internal(true, false, s.handleRemove))
+	// Host care (hostcare.go): hub.control only, and the leader for all
+	// five, the GET included: the reports and the Hub's running ops are
+	// the leader's memory, so a follower's answer would read every node off.
+	mux.HandleFunc("GET /v1/hostcare", s.internal(true, false, s.handleHostCareGet))
+	mux.HandleFunc("PUT /v1/hostcare", s.internal(true, false, s.handleHostCarePut))
+	mux.HandleFunc("POST /v1/hostcare/off", s.internal(true, false, s.handleHostCareOff))
+	mux.HandleFunc("POST /v1/hostcare/requests", s.internal(true, false, s.handleHostCareRequest))
+	mux.HandleFunc("PUT /v1/hostcare/running-ops", s.internal(true, false, s.handleHostCareRunningOps))
 	return mux
 }
 
