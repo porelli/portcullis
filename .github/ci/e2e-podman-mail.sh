@@ -21,7 +21,7 @@ set -euo pipefail
 # shellcheck source=/dev/null
 source "$RUNNER_TEMP/podlib.sh"
 CURL_IMG=docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
-PEBBLE_IMG=ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+PEBBLE_IMG=ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
 ALPINE_IMG=docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
 D="${E2E_DOMAIN:-portcullis.local}"
 INST=stalwart

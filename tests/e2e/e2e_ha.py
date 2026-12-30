@@ -647,9 +647,29 @@ def pg_primary() -> str:
     return c["status"]["currentPrimary"]
 
 
-def psql(pod: str, sql: str, timeout: float = 8) -> str:
-    return K("-n", PG_NS, "exec", "-i", pod, "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
-             "-d", "postgres", "-f", "-", inp=sql, timeout=timeout)
+# The API server couldn't reach the pod's kubelet: the exec never started.
+# k3s' servers reach kubelets through tunnels every agent opens to every
+# server; after a server node restarts, the other nodes' tunnels to it come
+# back a few seconds after it is Ready, and until then the requests the
+# load balancer gives that server answer 502 (k3d run 52518462187: a SELECT
+# went through, the DROP 0.7 s later "error dialing backend: proxy error
+# from 127.0.0.1:6443 while dialing 10.215.0.1:10250, code 502").
+KUBELET_TUNNEL_ERR = re.compile(r"unable to upgrade connection: error dialing backend")
+
+
+def psql(pod: str, sql: str, timeout: float = 8, tunnel_wait: float = 0) -> str:
+    """psql in the pod; `tunnel_wait` s of retries while the API server
+    can't dial the kubelet (KUBELET_TUNNEL_ERR: nothing ran, so a retry
+    never runs the SQL twice), for the calls right after a node restart."""
+    deadline = time.time() + tunnel_wait
+    while True:
+        try:
+            return K("-n", PG_NS, "exec", "-i", pod, "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v",
+                     "ON_ERROR_STOP=1", "-d", "postgres", "-f", "-", inp=sql, timeout=timeout)
+        except AssertionError as e:
+            if not KUBELET_TUNNEL_ERR.search(str(e)) or time.time() > deadline:
+                raise
+            time.sleep(2)
 
 
 class Writer(threading.Thread):
@@ -717,14 +737,15 @@ def cnpg_failover() -> None:
     if node:
         start_node(node)
     want = {n for n, _ in w.committed}
-    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;").split()}
+    # After start_node: the restarted server's kubelet tunnels (psql).
+    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;", tunnel_wait=60).split()}
     lost = sorted(want - got)
     note(f"ha_cnpg_failover: {len(want)} rows committed, {len(lost)} lost, {w.failures} failed attempts")
     assert not lost, f"committed rows lost: {lost[:20]}"
     # The node's own loss is detected by the kubelet's lease (k3s'
     # node-monitor grace); the failover itself is CNPG's: 60 s from there.
     assert 0 <= d2 <= 60, f"writes resumed {d2:.1f} s after the node went NotReady (> 60)"
-    psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
+    psql(pg_primary(), "DROP TABLE e2e_ha_rows;", tunnel_wait=60)
 
 
 # ── core PostgreSQL's major upgrade on CloudNativePG (database upgrades,
@@ -2233,6 +2254,29 @@ def fd_status(ctx: str | None = None) -> dict:
     return json.loads(cm.get("data", {}).get("status.json") or "{}")
 
 
+FD_WHY = re.compile(r"no cluster snapshot|reading the address set|standing by|probes: |frontdoor: (add|remove) |leader|lease", re.I)
+
+
+def fd_why(scenario: str, since: float) -> None:
+    """Print the front door's round lines since `since` (a slow removal's
+    cause: a round without nodeadm's snapshot or the address set — with
+    its error — resets every count (Engine.Step's maxGap), a front door
+    without the Lease writes nothing, a restart starts the counts again).
+    Diagnostics only: printed, never asserted; the previous container's
+    lines too (a front door that lost its Lease restarts in its pod)."""
+    s = f"--since={int(time.time() - since) + 5}s"
+    out = []
+    try:
+        for p in pods(NS, "portcullis.io/component=frontdoor"):
+            for prev in ([], ["--previous"]):
+                got = K("-n", NS, "logs", p["metadata"]["name"], "--timestamps", s, *prev, ok=False)
+                out += [f"{p['metadata']['name']}{' (previous)' if prev else ''}: {ln}" for ln in got.splitlines() if FD_WHY.search(ln)]
+    except Exception as e:  # noqa: BLE001 (diagnostics never hide the assertion)
+        out.append(f"(the front door's logs couldn't be read: {e})")
+    print(f"::group::{scenario}: front door lines since the cut\n" + "\n".join(sorted(out, key=lambda x: x.split(": ", 1)[1])[-80:])
+          + "\n::endgroup::", flush=True)
+
+
 def published(ctx: str | None = None) -> dict[str, list[str]]:
     st = fd_status(ctx)
     return {n: sorted(v.get("addresses") or []) for n, v in (st.get("names") or {}).items()}
@@ -2322,6 +2366,8 @@ def dns_failover() -> None:
     d, d_nr = time.time() - t, time.time() - t_nr
     note(f"ha_dns_failover: ingress node {victim} cut → NotReady after {t_nr - t:.0f} s → {ing[victim]} removed {d_nr:.0f} s later "
          f"({d:.0f} s after the cut); {rest} kept")
+    if not 15 <= d_nr <= 45:
+        fd_why("ha_dns_failover", t)
     assert 15 <= d_nr <= 45, f"removed {d_nr:.0f} s after NotReady (want about 30 s: 3 failed rounds 10 s apart)"
     second = next(n for n in sorted(ing) if n not in (victim, fd_node))
     traefik_unready(second, True)
@@ -2447,6 +2493,8 @@ def dns_failover_nodeadm_node() -> None:
     if st.get("leader") != leader or restarts1 != restarts0:
         note(f"ha_dns_failover_nodeadm_node: the front door restarted or changed leader during the cut ({leader} → {st.get('leader')}, "
              f"restarts {restarts0} → {restarts1}): its records were kept in the zone")
+    if t_rm - t_na > 45 or t_rm - t_nr > 150:
+        fd_why("ha_dns_failover_nodeadm_node", t)
     assert t_rm - t_na <= 45, f"removed {t_rm - t_na:.0f} s after nodeadm was Ready again (want ≤ 45 s)"
     assert t_rm - t_nr <= 150, f"removed {t_rm - t_nr:.0f} s after NotReady (want ≤ 150 s)"
 

@@ -154,6 +154,21 @@ class SwitchVoided(unittest.TestCase):
             self.assertIsNotNone(got, want)
             self.assertIn(want, got)
 
+    def test_job_161355728112_midnight(self):
+        # Rows made at 23:57 and voided before midnight by an earlier
+        # switch; this switch (and its own row) after midnight.
+        prev, day = "2026-12-27", "2026-12-28"
+        older = [dict(row(f"e2e extra {i}", reason=CHANGED.replace(DAY, prev)), created_at=f"{prev}T23:57:2{i}Z") for i in range(3)]
+        own = dict(row("e2e switch", reason=CHANGED.replace(DAY, day)), created_at=f"{day}T00:00:42Z")
+        self.assertIsNone(mc.switch_voided_problem([own] + older, {day}, must=("e2e switch",)))
+        # The switch's own row must carry this switch's day.
+        own_prev = dict(own, voided_reason=CHANGED.replace(DAY, prev))
+        self.assertIn("'e2e switch': voided on 2026-12-27", mc.switch_voided_problem([own_prev] + older, {day}, must=("e2e switch",)))
+        # Never a day before the row existed, after the window, or without a creation time.
+        for bad in (dict(older[0], created_at=f"{day}T00:00:01Z"), dict(older[0], voided_reason=CHANGED.replace(DAY, "2026-12-29")),
+                    {k: v for k, v in older[0].items() if k != "created_at"}):
+            self.assertIsNotNone(mc.switch_voided_problem([own, bad], {day}, must=("e2e switch",)), bad)
+
     def test_reason_must_match_whole(self):
         self.assertIsNotNone(mc.switch_voided_problem([row("a", reason=CHANGED + " (and more)")], {DAY}))
 
