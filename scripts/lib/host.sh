@@ -43,6 +43,8 @@ _host_defaults() {
   HOST_AT=window
   HOST_JSON=false
   HOST_SETTINGS_GIVEN=false   # a settings option was given (R32)
+  # Which ones (R43: on Kubernetes only these are laid over the cluster's).
+  HOST_GIVEN_MODE=false HOST_GIVEN_WINDOW=false HOST_GIVEN_GRACE=false HOST_GIVEN_UPDATES=false
 }
 
 # host_window_parse <spec> — "<days>@<HH:MM>[+<minutes>]" (§21.15) as the
@@ -1103,6 +1105,7 @@ host_clear_hold() {
 
 HOST_KUBE_DIR=/var/lib/portcullis/nodeagent/hostcare   # <in> = <out> (§21.1)
 HOST_KUBE_READ_TIMEOUT=30   # seconds: a read of the Hub's host-care status
+HOST_KUBE_OFF_TIMEOUT=60    # seconds: the Hub's off (R44: a timeout warns, the local disable still runs)
 HOST_KUBE_NOT_NODE_MSG="host care on Kubernetes runs on the cluster's own nodes: run this on the install host"
 
 # _host_kube_is_node — this host is a node of the cluster (k3s's unit).
@@ -1138,11 +1141,15 @@ _host_kube_self() {
 # its stderr, minus kubectl's "command terminated" line, in _HK_ERR. In a
 # subshell, so a missing context fails the call, not the command (off never
 # depends on the Hub). Call it directly, not in $(…). --read: a read,
-# bounded to HOST_KUBE_READ_TIMEOUT seconds (kubectl under timeout).
+# bounded to HOST_KUBE_READ_TIMEOUT seconds; --off: an off, bounded to
+# HOST_KUBE_OFF_TIMEOUT (R44; kubectl under timeout, 124 = no answer).
 _host_kube_hub() {
   local ef rc=0 t=""
   _HK_ERR=""
-  if [ "${1:-}" = --read ]; then t="$HOST_KUBE_READ_TIMEOUT"; shift; fi
+  case "${1:-}" in
+    --read) t="$HOST_KUBE_READ_TIMEOUT"; shift ;;
+    --off) t="$HOST_KUBE_OFF_TIMEOUT"; shift ;;
+  esac
   ef="$(mktemp)" || { _HK_ERR="no scratch file for the Hub's answer"; return 1; }
   # shellcheck disable=SC2030,SC2031  # the subshell's own ref
   ( kube_ctx
@@ -1164,9 +1171,9 @@ _host_kube_hub() {
 # POST /v1/hostcare/off, §20.2), actor cli:<user> (R24). 1 with _HK_ERR.
 _host_kube_off() {
   if [ "$1" = node ]; then
-    _host_kube_hub node "$2" off --actor "cli:$3" </dev/null >/dev/null
+    _host_kube_hub --off node "$2" off --actor "cli:$3" </dev/null >/dev/null
   else
-    _host_kube_hub cluster off --actor "cli:$2" </dev/null >/dev/null
+    _host_kube_hub --off cluster off --actor "cli:$2" </dev/null >/dev/null
   fi
 }
 
@@ -1198,15 +1205,40 @@ _host_kube_nodes_json() {
   return "$rc"
 }
 
+# _HK_CONTENT_JQ — the Hub's `status --json` .settings content (§21.3:
+# mode, window, grace_days, updates), one per line, the window as compact
+# JSON; an error when any of them breaks §21.3's rules.
+# shellcheck disable=SC2016  # jq's variables
+_HK_CONTENT_JQ='
+  def int: type == "number" and . == floor;
+  def days: ["mon","tue","wed","thu","fri","sat","sun"];
+  .settings as $s
+  | if ($s | type) == "object"
+       and ($s.mode | IN("A","B","C"))
+       and ($s.window | type == "object")
+       and ($s.window.days | type == "array" and length >= 1 and length <= 7
+            and all(.[]; type == "string" and IN(days[])) and (unique | length) == length)
+       and ($s.window.start | type == "string" and test("^([01][0-9]|2[0-3]):[0-5][0-9]$"))
+       and ($s.window.minutes | int and . >= 60 and . <= 360)
+       and ($s.grace_days | int and . >= 1 and . <= 90)
+       and ($s.updates | IN("security","all"))
+    then $s.mode, ($s.window | {days, start, minutes} | tojson), ($s.grace_days | tostring), $s.updates
+    else error("bad") end'
+
 # _host_kube_has_settings — whether the cluster holds settings yet, from the
 # Hub's `status --json` "settings" (R34: the §21.3 document nodeadm stores,
 # or null): 0 yes, 1 none yet, 2 unknown (the answer unreadable, missing
-# the key, or not one of the two; _HK_ERR says why).
+# the key, or not one of the two; _HK_ERR says why). _HK_STORED: their
+# content (_HK_CONTENT_JQ's four lines), empty when it isn't valid.
 _host_kube_has_settings() {
   local f rc=0 a
+  _HK_STORED=""
   f="$(mktemp)" || { _HK_ERR="no scratch file for the Hub's answer"; return 2; }
   _host_kube_hub --read status --json </dev/null >"$f" || rc=$?
   if [ "$rc" != 0 ]; then rm -f -- "$f"; return 2; fi
+  # The stored content as four lines (R43: mode, window, grace_days,
+  # updates under §21.3's rules), or nothing when it breaks one.
+  _HK_STORED="$(jq -r "$_HK_CONTENT_JQ" "$f" 2>/dev/null)" || _HK_STORED=""
   a="$(jq -r '
     def int: type == "number" and . == floor and . >= 1;
     if type == "object" and has("settings") and has("nodes") then
@@ -1273,18 +1305,28 @@ HOST_KUBE_ON_HUB_MSG="the settings options weren't applied: on Kubernetes the se
 
 # _host_kube_settings_plan — whether `host enable` sends the settings (R32):
 # _HK_SEND=true when a settings option was given or the cluster holds none
-# yet (the defaults then); false keeps the cluster's. An unreadable answer
-# refuses (exit 1, nothing sent).
+# yet; false keeps the cluster's. The options given are laid over the
+# cluster's stored settings (R43: HOST_MODE / _WINDOW / _GRACE / _UPDATES
+# take the stored value of every option not given), or over the defaults
+# when it holds none. An unreadable answer, or stored settings that aren't
+# valid while an option was given, refuses (exit 1, nothing sent).
 _host_kube_settings_plan() {
-  local rc=0
+  local rc=0 m w g u
   _HK_SEND=true
-  [ "$HOST_SETTINGS_GIVEN" = false ] || return 0
   _host_kube_has_settings || rc=$?
   case "$rc" in
-    0) _HK_SEND=false ;;
-    1) ;;
+    0) ;;
+    1) return 0 ;;
     *) fail "can't tell whether the cluster holds host-care settings yet (hub hostcare status): $_HK_ERR. Nothing was sent or changed" ;;
   esac
+  if [ "$HOST_SETTINGS_GIVEN" = false ]; then _HK_SEND=false; return 0; fi
+  { IFS= read -r m && IFS= read -r w && IFS= read -r g && IFS= read -r u; } <<<"$_HK_STORED" \
+    && [ -n "$u" ] \
+    || fail "the cluster's host-care settings (hub hostcare status) aren't valid, so the options can't be laid over them. Nothing was sent or changed"
+  [ "$HOST_GIVEN_MODE" = true ] || HOST_MODE="$m"
+  [ "$HOST_GIVEN_WINDOW" = true ] || HOST_WINDOW="$w"
+  [ "$HOST_GIVEN_GRACE" = true ] || HOST_GRACE="$g"
+  [ "$HOST_GIVEN_UPDATES" = true ] || HOST_UPDATES="$u"
 }
 
 # _host_kube_enable — `host enable` on the install host (§21.15): step 0
@@ -1333,15 +1375,22 @@ _host_kube_enable() {
   err="$_HOST_TMP/enable.err"
   out="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare enable --config-stdin < "$_HOST_TMP/config.json" 2>"$err")" || rc=$?
   if [ "$rc" != 0 ]; then
-    _host_kube_drop_config "$_HOST_TMP/config.json"
     [ ! -s "$err" ] || sed 's/[[:cntrl:]]/?/g' "$err" >&2
-    # What is left is the node's own state, read again (M1).
+    # The node's own state first (R45 M4): one that reads on keeps its
+    # config.json; else the byte-equal leftover goes and the state is read
+    # again for what is left (M1).
     state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
+    [ "$state" != on ] || fail "host care reads on although enable exited $rc; check sudo $KUBE_NODEAGENT_BIN hostcare state"
+    _host_kube_drop_config "$_HOST_TMP/config.json"
+    if [ "$state" != off ]; then
+      state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
+    fi
     [ "$state" = off ] || fail "nodeagent hostcare enable failed (exit $rc) and this node's host care reads ${state//[^a-z]/?}: run sudo nodeagent hostcare disable (the cluster's settings stay)"
     [ "$rc" != 6 ] || fail "nodeagent hostcare enable is busy (exit 6): nothing of host care was left on this node; try again in a few minutes"
     fail "nodeagent hostcare enable failed (exit $rc): nothing of host care was left on this node (the cluster's settings stay)"
   fi
   [ -z "$out" ] || printf '%s\n' "$out" | sed 's/[[:cntrl:]]/?/g'
+  _host_stage_clear || warn "the old staged install files are still in $(_host_stage)"
   if [ "$_HK_SEND" = true ]; then
     ok "Host care is on on this node ($_HK_ID): mode $HOST_MODE, window $(_host_window_text "$HOST_WINDOW"), grace $HOST_GRACE days, $HOST_UPDATES updates (the cluster's settings)"
   else
@@ -1722,6 +1771,12 @@ cmd_host() {
   while [ $# -gt 0 ]; do
     case "$sub:$1" in
       enable:--mode|enable:--window|enable:--grace|enable:--all-updates|enable:--security-only) HOST_SETTINGS_GIVEN=true ;;
+    esac
+    case "$sub:$1" in
+      enable:--mode) HOST_GIVEN_MODE=true ;;
+      enable:--window) HOST_GIVEN_WINDOW=true ;;
+      enable:--grace) HOST_GIVEN_GRACE=true ;;
+      enable:--all-updates|enable:--security-only) HOST_GIVEN_UPDATES=true ;;
     esac
     case "$sub:$1" in
       *:-h|*:--help) "help_host_$fn"; return 0 ;;

@@ -2166,8 +2166,8 @@ cat > "$HE/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 a="$*"
 case "$a" in
-  *" get lease "*) [ -n "${HK_LEASE:-}" ] || exit 1; echo "$HK_LEASE"; exit 0 ;;
-  *" get pod "*) [ -n "${HK_LEASE:-}" ] || exit 1; echo "pod/$HK_LEASE"; exit 0 ;;
+  *" get lease "*) echo "kubectl get: $a" >> "$HE_LOG"; [ -n "${HK_LEASE:-}" ] || exit 1; echo "$HK_LEASE"; exit 0 ;;
+  *" get pod "*) echo "kubectl get: $a" >> "$HE_LOG"; [ -n "${HK_LEASE:-}" ] || exit 1; echo "pod/$HK_LEASE"; exit 0 ;;
   "--context pc -n portcullis exec -i deploy/hub -c hub -- hub hostcare "*) ;;
   "--context pc -n portcullis exec -i pod/${HK_LEASE:-none} -c hub -- hub hostcare "*) ;;
   *) echo "kubectl unexpected: $a" >> "$HE_LOG"; exit 99 ;;
@@ -2182,8 +2182,10 @@ case "$hc" in
       echo "command terminated with exit code $HK_SETTINGS_RC" >&2; exit "$HK_SETTINGS_RC"; }
     echo '{"seq":7}' ;;
   "node "*" off --actor "*)
+    [ -z "${HK_HANG:-}" ] || exec sleep 30   # an API server that never answers (R44)
     [ "${HK_NODE_RC:-0}" = 0 ] || { echo "nodeadm can't be reached (node off)" >&2; exit "$HK_NODE_RC"; } ;;
   "cluster off --actor "*)
+    [ -z "${HK_HANG:-}" ] || exec sleep 30
     [ "${HK_CLUSTER_RC:-0}" = 0 ] || { echo "nodeadm can't be reached (cluster off)" >&2; exit "$HK_CLUSTER_RC"; } ;;
   "status --json")
     n=$(( $(cat "$HE_SYS/hub-status-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HE_SYS/hub-status-n"
@@ -2262,8 +2264,8 @@ HK_ON_NODE="host care is turned on on the node itself: ./portcullis host enable 
 hk_reset
 HK_K3S=yes he "$HK_PRE"'cmd_host enable --mode A --window daily@04:30 --grace 7 --all-updates'
 expect_eq "host_enable_kube_install_host: exit 0" "$RC" 0
-expect_eq "host_enable_kube_install_host: the state, the settings to the Hub, then nodeagent's enable with the config; no cluster on" \
-  "$(hk_steps)" "na-state hub-settings na-enable"
+expect_eq "host_enable_kube_install_host: the state, the cluster's settings read (none: defaults + options), the settings to the Hub, then nodeagent's enable with the config; no cluster on" \
+  "$(hk_steps)" "na-state hub-status hub-settings na-enable"
 expect_eq "host_enable_kube_install_host: nodeagent runs as root (sudo -n), each time" \
   "$(grep -c "^sudo -n $HK_NA hostcare state$" "$HE/log"):$(grep -c "^sudo -n $HK_NA hostcare enable --config-stdin$" "$HE/log")" "1:1"
 expect_eq "host_enable_kube_install_host: the settings document on the Hub's stdin (cli actor)" \
@@ -2329,9 +2331,33 @@ expect_eq "host enable on Kubernetes: a failed enable leaving the node incomplet
   "1:na-state hub-status hub-settings na-enable na-state:1:0"
 hk_reset
 HK_K3S=yes HK_ENABLE_RC=1 he "$HK_PRE"'cmd_host enable'
-expect_eq "host enable on Kubernetes: a failed enable whose re-read says off → 'nothing of host care was left'" \
-  "$RC:$(hk_steps | awk '{print $1, $2, $3, $4, $NF}'):$(printf '%s' "$ERR" | grep -c 'nothing of host care was left on this node')" \
+expect_eq "host enable on Kubernetes: a failed enable whose state reads off → the state read first (R45 M4), then 'nothing of host care was left'" \
+  "$RC:$(hk_steps | awk '{print $1, $2, $3, $4, $5}'):$(printf '%s' "$ERR" | grep -c 'nothing of host care was left on this node')" \
   "1:na-state hub-status hub-settings na-enable na-state:1"
+# R45 M4: a failed enable whose state reads on keeps config.json, its own text.
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=1 HK_STATE_AFTER=on he "$HK_PRE"'cmd_host enable'
+expect_eq "host enable on Kubernetes: a failed enable whose state reads on → exit 1, config.json kept, the reads-on text with nodeagent's full path" \
+  "$RC:$(hk_steps):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(grep -c '^sudo -n rm ' "$HE/log" || true):$(printf '%s' "$ERR" | grep -cF "host care reads on although enable exited 1; check sudo $HK_NA hostcare state"):$(printf '%s' "$ERR" | grep -c 'nothing of host care was left' || true)" \
+  "1:na-state hub-status hub-settings na-enable na-state:kept:0:1:0"
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=1 HK_STATE_AFTER=incomplete he "$HK_PRE"'cmd_host enable'
+expect_eq "host enable on Kubernetes: a failed enable whose state doesn't read on → the byte-equal config dropped as before" \
+  "$RC:$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(grep -c "^sudo -n rm -f -- $HE_ETC/config.json$" "$HE/log")" "1:gone:1"
+
+# R45 M5: a successful enable clears print mode's stage.
+hk_reset
+mkdir -m 0700 "$HE/root/tmp" "$HE/root/tmp/hostcare-install"
+echo '{}' > "$HE/root/tmp/hostcare-install/config.json"; echo '{}' > "$HE/root/tmp/hostcare-install/settings.json"
+HK_K3S=yes he "$HK_PRE"'cmd_host enable'
+expect_eq "host enable on Kubernetes: a successful enable clears tmp/hostcare-install (M5)" \
+  "$RC:$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo cleared)" "0:cleared"
+hk_reset
+mkdir -m 0700 "$HE/root/tmp" "$HE/root/tmp/hostcare-install"
+echo x > "$HE/root/tmp/hostcare-install/other"
+HK_K3S=yes he "$HK_PRE"'cmd_host enable'
+expect_eq "host enable on Kubernetes: a stage holding other files → enabled, a warning, the stage left" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'the old staged install files are still in'):$([ -e "$HE/root/tmp/hostcare-install/other" ] && echo kept)" "0:1:kept"
 
 # R32: the settings are sent only when an option was given or the cluster
 # holds none yet; the read is bounded (M3).
@@ -2344,11 +2370,45 @@ expect_eq "host_enable_kube_keeps_cluster_settings: no option and the cluster ho
   "0:na-state hub-status na-enable:none:1"
 expect_eq "host_enable_kube_keeps_cluster_settings: the Hub read runs under timeout -k 5 30 (M3)" \
   "$(grep -c '^timeout -k 5 30$' "$HE/log")" 1
+# R43: the options given are laid over the cluster's stored settings; the
+# rest keep the stored values (none of them the defaults here).
+HK_SET2='{"v":1,"seq":9,"written_at":"2026-12-30T10:00:00Z","mode":"B","window":{"days":["mon","wed"],"start":"05:15","minutes":90},"grace_days":30,"updates":"all","actor":"hub:admin"}'
+hk_content() { jq -c '{mode, window, grace_days, updates, actor, seq}' "$HE/sys/hub-settings" 2>&1; }
 hk_reset
-jq -cn --argjson s "$HK_SET" '{nodes: [], settings: $s}' > "$HE/sys/hub-status"
+jq -cn --argjson s "$HK_SET2" '{nodes: [], settings: $s}' > "$HE/sys/hub-status"
 HK_K3S=yes he "$HK_PRE"'cmd_host enable --mode A'
-expect_eq "host_enable_kube_option_sends_settings: an option given → sent without reading the cluster's, the option in it" \
-  "$RC:$(hk_steps):$(jq -r .mode "$HE/sys/hub-settings" 2>&1)" "0:na-state hub-settings na-enable:A"
+expect_eq "host_enable_kube_option_overlays_stored: one option → the cluster's settings read, only the mode changed, the other three kept, placeholder seq 1" \
+  "$RC:$(hk_steps):$(hk_content)" \
+  '0:na-state hub-status hub-settings na-enable:{"mode":"A","window":{"days":["mon","wed"],"start":"05:15","minutes":90},"grace_days":30,"updates":"all","actor":"cli:pc","seq":1}'
+expect_eq "host_enable_kube_option_overlays_stored: the success line names the laid-over settings" \
+  "$(printf '%s' "$OUT$ERR" | grep -c 'mode A, window mon,wed@05:15+90, grace 30 days, all updates (the cluster')" 1
+hk_reset
+jq -cn --argjson s "$HK_SET2" '{nodes: [], settings: $s}' > "$HE/sys/hub-status"
+HK_K3S=yes he "$HK_PRE"'cmd_host enable --grace 7 --security-only --window daily@01:00+60'
+expect_eq "host_enable_kube_options_overlay_stored: several options → those replaced, the stored mode kept" \
+  "$RC:$(hk_steps):$(hk_content)" \
+  '0:na-state hub-status hub-settings na-enable:{"mode":"B","window":{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"01:00","minutes":60},"grace_days":7,"updates":"security","actor":"cli:pc","seq":1}'
+hk_reset
+HK_K3S=yes he "$HK_PRE"'cmd_host enable --grace 5'
+expect_eq "host_enable_kube_option_no_stored: no stored settings → the defaults plus the option" \
+  "$RC:$(hk_steps):$(hk_content)" \
+  '0:na-state hub-status hub-settings na-enable:{"mode":"C","window":{"days":["sun"],"start":"03:00","minutes":120},"grace_days":5,"updates":"security","actor":"cli:pc","seq":1}'
+for hk_case in rc garbage nokey badseq badwindow badgrace; do
+  hk_reset
+  hk_rc=0
+  case "$hk_case" in
+    rc) hk_rc=1 ;;
+    garbage) echo 'not json' > "$HE/sys/hub-status" ;;
+    nokey) echo '{"nodes":[]}' > "$HE/sys/hub-status" ;;
+    badseq) jq -cn --argjson s "$HK_SET2" '{nodes: [], settings: ($s | .seq = 0)}' > "$HE/sys/hub-status" ;;
+    badwindow) jq -cn --argjson s "$HK_SET2" '{nodes: [], settings: ($s | .window.days = ["mon","mon"])}' > "$HE/sys/hub-status" ;;
+    badgrace) jq -cn --argjson s "$HK_SET2" '{nodes: [], settings: ($s | .grace_days = 91)}' > "$HE/sys/hub-status" ;;
+  esac
+  HK_K3S=yes HK_STATUS_RC="$hk_rc" he "$HK_PRE"'cmd_host enable --mode A'
+  expect_eq "host_enable_kube_option_unreadable_sends_nothing ($hk_case): exit 1, nothing sent or enabled" \
+    "$RC:$(hk_steps):$([ -e "$HE/sys/hub-settings" ] && echo sent || echo none):$(printf '%s' "$ERR" | grep -cE "can't tell whether the cluster holds host-care settings yet|the cluster's host-care settings \(hub hostcare status\) aren't valid, so the options can't be laid over them. Nothing was sent or changed")" \
+    "1:na-state hub-status:none:1"
+done
 hk_reset
 HK_K3S=yes he "$HK_PRE"'cmd_host enable'
 expect_eq "host_enable_kube_no_settings_sends_defaults: the cluster holds none → the defaults sent (C, security, 14 days)" \
@@ -2412,6 +2472,20 @@ HK_K3S=yes HK_NODE_RC=1 he "$HK_PRE"'cmd_host disable'
 expect_eq "host_disable_kube_this_host_only: a failing Hub off → the local disable still runs, exit 1 at the end naming the Hub error" \
   "$RC:$(hk_steps):$(printf '%s' "$ERR" | grep -c "nodeadm can't be reached (node off)"):$([ -e "$HE_ETC/config.json" ] && echo cfg || echo nocfg)" \
   "1:hub-node-off:n1 na-disable:1:nocfg"
+# R44: the Hub's off is bounded; a hanging API server is a warning, the
+# local disable still runs, exit 1 at the end.
+for hk_case in node cluster; do
+  hk_on
+  hk_args=""; [ "$hk_case" = node ] || hk_args=" --all-nodes"
+  HK_K3S=yes HK_HANG=1 he "$HK_PRE"'HOST_KUBE_OFF_TIMEOUT=1; cmd_host disable'"$hk_args"
+  expect_eq "host_disable_kube_off_bounded ($hk_case): the Hub's off times out → a warning, sudo nodeagent hostcare disable still runs, exit 1 naming the timeout" \
+    "$RC:$(grep -c "^sudo -n $HK_NA hostcare disable$" "$HE/log"):$([ -e "$HE_ETC/config.json" ] && echo cfg || echo nocfg):$(printf '%s' "$ERR" | grep -c "turning host care off here anyway"):$(printf '%s' "$ERR" | grep -c 'no answer within 1 s')" \
+    "1:1:nocfg:1:1"
+done
+expect_eq "host_disable_kube_off_bounded: the default bound is 60 s" \
+  "$(grep -c '^HOST_KUBE_OFF_TIMEOUT=60 ' "$HERE/../scripts/lib/host.sh")" 1
+expect_eq "host_disable_kube_off_bounded: _node_hub_ref's two gets carry --request-timeout=10s" \
+  "$(grep -c '^kubectl get: .* get \(lease\|pod\) .*--request-timeout=10s' "$HE/log"):$(grep '^kubectl get: ' "$HE/log" | grep -vc -- '--request-timeout=10s' || true)" "1:0"
 for rc in 1 6; do
   hk_on
   HK_K3S=yes HK_DISABLE_RC=$rc he "$HK_PRE"'cmd_host disable'
@@ -2494,9 +2568,9 @@ expect_eq "host disable on Kubernetes without root: the Hub pod from the lease, 
 hk_reset
 HK_K3S=yes HE_SUDO=no he "$HK_PRE"'cmd_host enable --mode B'
 HK_ST="$HE/root/tmp/hostcare-install"
-expect_eq "host_enable_kube_print_mode: exit 1, nothing asked as root or sent, the four commands in order (M6)" \
+expect_eq "host_enable_kube_print_mode: exit 1, only the Hub read (R43), nothing asked as root or sent, the four commands in order (M6)" \
   "$RC:$(hk_steps):$(printf '%s\n' "$OUT" | grep -v '^#' | sed -e "s|$HE/sys|<sys>|g" -e "s|$HE/root|<root>|g")" \
-  "1::sudo '<sys>/usr/local/lib/portcullis/nodeagent' hostcare state
+  "1:hub-status:sudo '<sys>/usr/local/lib/portcullis/nodeagent' hostcare state
 kubectl --context 'pc' -n 'portcullis' exec -i 'deploy/hub' -c hub -- hub hostcare settings < '<root>/tmp/hostcare-install/settings.json'
 id=\"\$(sudo cat '<sys>/var/lib/portcullis/nodeagent/state.json' | jq -r .id)\"
 jq -c --arg id \"\$id\" '.server = \$id' '<root>/tmp/hostcare-install/config.json' | sudo '<sys>/usr/local/lib/portcullis/nodeagent' hostcare enable --config-stdin"
@@ -2508,6 +2582,12 @@ jq -cn --argjson s "$HK_SET" '{nodes: [], settings: $s}' > "$HE/sys/hub-status"
 HK_K3S=yes HE_SUDO=no he "$HK_PRE"'cmd_host enable'
 expect_eq "host_enable_kube_print_mode: the cluster holds settings and no option → no settings step, none staged" \
   "$RC:$(hk_steps):$(printf '%s\n' "$OUT" | grep -c 'hub hostcare settings' || true):$([ -e "$HE/root/tmp/hostcare-install/settings.json" ] && echo staged || echo none)" "1:hub-status:0:none"
+hk_reset
+jq -cn --argjson s "$HK_SET2" '{nodes: [], settings: $s}' > "$HE/sys/hub-status"
+HK_K3S=yes HE_SUDO=no he "$HK_PRE"'cmd_host enable --mode A'
+expect_eq "host_enable_kube_print_mode: an option over stored settings → the staged settings are the stored ones with the option (R43)" \
+  "$RC:$(hk_steps):$(jq -c '{mode, window, grace_days, updates}' "$HE/root/tmp/hostcare-install/settings.json" 2>&1)" \
+  '1:hub-status:{"mode":"A","window":{"days":["mon","wed"],"start":"05:15","minutes":90},"grace_days":30,"updates":"all"}'
 
 # M4: status --json's fallback for host is Kubernetes-shaped.
 hk_reset
