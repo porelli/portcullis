@@ -789,6 +789,8 @@ worker|disable --all-nodes|--node and --all-nodes are for a Kubernetes install h
 kube|disable --node x --all-nodes|--node and --all-nodes are exclusive
 docker|disable --node x --all-nodes|--node and --all-nodes are exclusive
 kube|disable --node|--node needs a value
+kube|disable --node Bad_Node|--node: invalid node id
+kube|disable --node 1x|--node: invalid node id
 kube|disable --hub-only --node x|--hub-only
 kube|disable --all-nodes --hub-only|--hub-only
 docker|disable --hub-only --node x|--hub-only
@@ -836,8 +838,9 @@ docker|clear-hold
 worker|run
 worker|clear-hold
 EOF
-# R10: disable on a worker / Kubernetes: "already off" from the files on
-# disk, anything left (or --node / --all-nodes) isn't wired in yet.
+# R10: disable on a worker: "already off" from the files on disk, anything
+# left isn't wired in yet. On a Kubernetes install host that isn't a node
+# (no k3s.service here) there is no own node to turn off (plan 05).
 for root in worker kube; do
   hc "$root" host disable
   expect_eq "host_disable_already_off ($root): nothing left → exit 0, already off" "$RC:$(printf '%s%s' "$OUT" "$ERR" | grep -c 'host care is already off')" "0:1"
@@ -850,7 +853,8 @@ rmdir "$HC/worker/hostcare-data"
 for args in "--node x" "--all-nodes"; do
   # shellcheck disable=SC2086
   hc kube host disable $args
-  expect_eq "host disable $args on Kubernetes → exit 1, not wired in yet" "$RC:$(printf '%s' "$ERR" | grep -c "host care on Kubernetes isn't wired in yet")" "1:1"
+  expect_eq "host disable $args on Kubernetes without a context → exit 1 naming it (the Hub's off can't be asked)" \
+    "$RC:$(printf '%s' "$ERR" | grep -c "PORTCULLIS_KUBE_CONTEXT is not set")" "1:1"
 done
 for root in worker kube; do
   hc "$root" host disable --hub-only
@@ -862,11 +866,12 @@ for args in "--hub-only --node x" "--hub-only --all-nodes"; do
   expect_eq "host_disable_hub_only_usage: '$args' → exit 2" "$RC" 2
 done
 expect_eq "host help and argument handling never call an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
-# R10: enable on a worker or a Kubernetes install host isn't wired in yet.
+# R10: enable on a worker isn't wired in yet; a Kubernetes install host
+# without a context is refused (need_env) before anything is asked.
 hc worker host enable
 expect_eq "host_enable_refuses_on_worker" "$RC:$(printf '%s' "$ERR" | grep -c "host care on a worker isn't wired in yet")" "1:1"
 hc kube host enable
-expect_eq "host_enable_refuses_on_kubernetes" "$RC:$(printf '%s' "$ERR" | grep -c "host care on Kubernetes isn't wired in yet")" "1:1"
+expect_eq "host enable on Kubernetes without a context → exit 1 naming it" "$RC:$(printf '%s' "$ERR" | grep -c "PORTCULLIS_KUBE_CONTEXT is not set")" "1:1"
 expect_eq "host enable refused on a worker / Kubernetes never calls an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
 # R15: host enable / disable take the CLI lock, the others never.
 expect_eq "host_enable_takes_cli_lock: enable, disable lock; status, run, reboot, clear-hold and --help don't" \
@@ -962,6 +967,13 @@ printf '#!/usr/bin/env bash\necho "rm $*" >> "$HE_LOG"\nexec /bin/rm "$@"\n' > "
 printf '#!/usr/bin/env bash\necho "rmdir $*" >> "$HE_LOG"\nexec /bin/rmdir "$@"\n' > "$HE/bin/rmdir"
 cat > "$HE/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+# `systemctl cat k3s.service`: k3s's unit with HK_K3S=yes (a Kubernetes
+# node, plan 05), else systemd's "No files found".
+if [ "${1:-}" = cat ]; then
+  [ "${2:-}" = k3s.service ] && [ "${HK_K3S:-no}" = yes ] || { echo "No files found for ${2:-}." >&2; exit 1; }
+  printf '[Service]\nExecStart=/usr/local/bin/k3s \\\n    server \\\n\t%s \\\n' "'--node-name=${HK_SELF:-n1}'"
+  exit 0
+fi
 # With $HE_SYS/sc: each unit's is-enabled / is-active answer in
 # sc/<unit>.is-enabled|is-active (default disabled / inactive; notfound =
 # systemd's "No such file" answer); disable --now / --runtime change them.
@@ -2143,7 +2155,286 @@ expect_eq "the agent's socket proxy = socket-proxy-hub's image, environment and 
   "$(diff <(yq -o=json '.services["socket-proxy-hub"] | {image, environment, mem_limit, pids_limit, cap_add, read_only, tmpfs, healthcheck}' "$ROOT_DIR_SOCK/docker-compose.yml") \
           <(yq -o=json '.services["socket-proxy-agent"] | {image, environment, mem_limit, pids_limit, cap_add, read_only, tmpfs, healthcheck}' "$ROOT_DIR_SOCK/docker-compose.worker.yml") && echo same)" same
 
-# ── the runtime layer (rt_*): no dc / docker call outside the docker
+# ── host care on Kubernetes: the install host (contract §20.3, §21.15;
+# plan 05 Task 6) ──
+# The he() checkout with CONTAINER_RUNTIME=kubernetes, plus: a fake kubectl
+# (the Hub's `hub hostcare …` in its pod: kubectl exec -i), a fake nodeagent
+# at KUBE_NODEAGENT_BIN with its state.json, and k3s's unit for `systemctl
+# cat k3s.service` (HK_K3S=yes). The fakes log to $HE/log: "hub hostcare …"
+# and "nodeagent … (hostcare binary present|absent)".
+cat > "$HE/bin/kubectl" <<'STUB'
+#!/usr/bin/env bash
+a="$*"
+case "$a" in
+  *" get lease "*) exit 1 ;;
+  "--context pc -n portcullis exec -i deploy/hub -c hub -- hub hostcare "*) ;;
+  *) echo "kubectl unexpected: $a" >> "$HE_LOG"; exit 99 ;;
+esac
+hc="${a#* -- hub hostcare }"
+echo "hub hostcare $hc" >> "$HE_LOG"
+case "$hc" in
+  settings)
+    cat > "$HE_SYS/hub-settings"
+    [ "${HK_SETTINGS_RC:-0}" = 0 ] || {
+      echo "host-care settings seq is exhausted: see the reset path" >&2
+      echo "command terminated with exit code $HK_SETTINGS_RC" >&2; exit "$HK_SETTINGS_RC"; }
+    echo '{"seq":7}' ;;
+  "node "*" off --actor "*)
+    [ "${HK_NODE_RC:-0}" = 0 ] || { echo "nodeadm can't be reached (node off)" >&2; exit "$HK_NODE_RC"; } ;;
+  "cluster off --actor "*)
+    [ "${HK_CLUSTER_RC:-0}" = 0 ] || { echo "nodeadm can't be reached (cluster off)" >&2; exit "$HK_CLUSTER_RC"; } ;;
+  "status --json")
+    n=$(( $(cat "$HE_SYS/hub-status-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HE_SYS/hub-status-n"
+    f="$HE_SYS/hub-status.$n"; [ -f "$f" ] || f="$HE_SYS/hub-status"
+    cat "$f" ;;
+  *) exit 2 ;;
+esac
+STUB
+cat > "$HE/nodeagent" <<'STUB'
+#!/usr/bin/env bash
+echo "nodeagent $* (hostcare binary $([ -e "$HE_SYS/usr/local/lib/portcullis/hostcare" ] && echo present || echo absent))" >> "$HE_LOG"
+etc="$HE_SYS/etc/portcullis-hostcare"
+case "$*" in
+  "hostcare state")
+    [ "${HK_STATE_RC:-0}" = 0 ] || { echo "nodeagent hostcare state: no state.json" >&2; exit 1; }
+    echo "${HK_STATE:-off}" ;;
+  "hostcare enable --config-stdin")
+    cat > "$HE_SYS/na-config"
+    case "${HK_WRITE:-same}" in
+      same) mkdir -p "$etc"; cp "$HE_SYS/na-config" "$etc/config.json" ;;
+      other) mkdir -p "$etc"; echo '{"v":1,"other":"enable"}' > "$etc/config.json" ;;
+    esac
+    [ "${HK_ENABLE_RC:-0}" = 0 ] || { echo "${HK_ENABLE_ERR:-hostcare is busy (another run holds its lock); try again}" >&2; exit "$HK_ENABLE_RC"; }
+    : > "$HE_SYS/usr/local/lib/portcullis/hostcare"
+    echo "host care is on" ;;
+  "hostcare disable")
+    [ "${HK_DISABLE_RC:-0}" = 0 ] || { echo "nodeagent: hostcare disable failed (exit $HK_DISABLE_RC)" >&2; exit "$HK_DISABLE_RC"; }
+    /bin/rm -f "$etc/config.json" "$HE_SYS/usr/local/lib/portcullis/hostcare"; /bin/rmdir "$etc" 2>/dev/null || true
+    echo "host care is off" ;;
+  *) exit 2 ;;
+esac
+STUB
+chmod +x "$HE/bin/kubectl" "$HE/nodeagent"
+HK_NA="$HE/sys/usr/local/lib/portcullis/nodeagent"
+HK_PRE='runtime_check() { :; }
+  KUBE_NODEAGENT_BIN="$HE_SYS/usr/local/lib/portcullis/nodeagent" KUBE_NODEAGENT_STATE="$HE_SYS/var/lib/portcullis/nodeagent"
+  HOST_KUBE_OFF_POLL=0; '
+# hk_reset — a fresh Kubernetes checkout, this host the node n1 (adopted),
+# host care off.
+hk_reset() {
+  he_reset kubernetes
+  printf 'PORTCULLIS_KUBE_CONTEXT=pc\n' >> "$HE/root/.env"
+  mkdir -p "$HE/sys/usr/local/lib/portcullis" "$HE/sys/var/lib/portcullis/nodeagent"
+  cp "$HE/nodeagent" "$HK_NA"
+  echo '{"v":1,"id":"n1","mesh_ip":"10.215.0.1","role":"server","site":"","class":"","endpoint":"","servers":[],"adopted":true}' \
+    > "$HE/sys/var/lib/portcullis/nodeagent/state.json"
+}
+# hk_on — host care on on this node: nodeagent wrote config.json, installed the binary.
+hk_on() {
+  hk_reset
+  mkdir -p "$HE_ETC"
+  echo '{"v":1,"carrier":"kubernetes","server":"n1"}' > "$HE_ETC/config.json"
+  cp "$HE/hostcare" "$HE_INSTALLED"
+}
+# hk_steps — the log as steps: the fakes' calls, and every write the CLI
+# itself makes (install / rm / rmdir, as root or not) under
+# /etc/portcullis-hostcare or /usr/local/lib/portcullis.
+hk_steps() {
+  awk '
+    /^nodeagent hostcare state / { print "na-state"; next }
+    /^nodeagent hostcare enable --config-stdin / { print "na-enable"; next }
+    /^nodeagent hostcare disable / { print "na-disable"; next }
+    /^hub hostcare settings$/ { print "hub-settings"; next }
+    /^hub hostcare node [a-z0-9-]+ off --actor cli:pc$/ { print "hub-node-off:" $4; next }
+    /^hub hostcare cluster off --actor cli:pc$/ { print "hub-cluster-off"; next }
+    /^hub hostcare status --json$/ { print "hub-status"; next }
+    /^hub hostcare / { print "hub-other: " $0; next }
+    /^(sudo -n )?(install|rm|rmdir|cp|mv|tee) .*(portcullis-hostcare|lib\/portcullis)/ { print "cli-write: " $0; next }
+    /^kubectl unexpected/ { print $0 }' "$HE/log" | paste -sd' ' -
+}
+hk_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+HK_ON_NODE="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare"
+
+hk_reset
+HK_K3S=yes he "$HK_PRE"'cmd_host enable --mode A --window daily@04:30 --grace 7 --all-updates'
+expect_eq "host_enable_kube_install_host: exit 0" "$RC" 0
+expect_eq "host_enable_kube_install_host: the state, the settings to the Hub, then nodeagent's enable with the config; no cluster on" \
+  "$(hk_steps)" "na-state hub-settings na-enable"
+expect_eq "host_enable_kube_install_host: nodeagent runs as root (sudo -n), each time" \
+  "$(grep -c "^sudo -n $HK_NA hostcare state$" "$HE/log"):$(grep -c "^sudo -n $HK_NA hostcare enable --config-stdin$" "$HE/log")" "1:1"
+expect_eq "host_enable_kube_install_host: the settings document on the Hub's stdin (cli actor)" \
+  "$(jq -c '{v, mode, window, grace_days, updates, actor}' "$HE/sys/hub-settings")" \
+  '{"v":1,"mode":"A","window":{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"04:30","minutes":120},"grace_days":7,"updates":"all","actor":"cli:pc"}'
+HK_C="$(cd -P "$HE/root" && pwd)"
+expect_eq "host_enable_kube_install_host: the install host's config.json on nodeagent's stdin (§21.2: kubernetes, this node, holds_core, writer 0, the operator)" \
+  "$(jq -cS . "$HE/sys/na-config")" \
+  "$(jq -cnS --arg c "$HK_C" '{v: 1, carrier: "kubernetes", server: "n1", holds_core: true,
+      in_dir: "/var/lib/portcullis/nodeagent/hostcare", out_dir: "/var/lib/portcullis/nodeagent/hostcare",
+      textfile_dir: null, writer_uid: 0,
+      operator: {user: "pc", uid: 1000, gid: 1000, home: "/home/pc", runtime_dir: null},
+      checkout: $c, lock_file: ($c + "/.portcullis.lock"), runtime: "kubernetes"}')"
+expect_eq "host_enable_kube_install_host: the CLI itself writes nothing under /etc/portcullis-hostcare (nodeagent wrote it)" \
+  "$(grep -v '^nodeagent ' "$HE/log" | grep -c 'portcullis-hostcare' || true):$(cmp -s "$HE_ETC/config.json" "$HE/sys/na-config" && echo nodeagents)" "0:nodeagents"
+expect_eq "host_enable_kube_install_host: other nodes are turned on on themselves" \
+  "$(printf '%s\n' "$OUT$ERR" | grep -c 'sudo nodeagent hostcare enable')" 1
+expect_eq "host_enable_kube_no_binary_before_enable: nodeagent's enable installs hostcare (absent before it), the CLI never writes it" \
+  "$(grep -c '^nodeagent hostcare enable --config-stdin (hostcare binary absent)$' "$HE/log"):$(grep -v '^nodeagent ' "$HE/log" | grep -c "$HE_INSTALLED" || true):$([ -e "$HE_INSTALLED" ] && echo installed)" "1:0:installed"
+
+hk_reset
+mkdir -p "$HE_ETC"; echo '{"v":1,"carrier":"kubernetes","server":"n1","kept":true}' > "$HE_ETC/config.json"
+touch -t 202001010000 "$HE_ETC/config.json"
+HK_BEFORE="$(cat "$HE_ETC/config.json"):$(hk_mtime "$HE_ETC/config.json")"
+HK_K3S=yes HK_STATE=on he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_already_on_touches_nothing: exit 0, already on, only the state read, nothing sent" \
+  "$RC:$(printf '%s' "$OUT$ERR" | grep -c 'host care is already on'):$(hk_steps):$([ -e "$HE/sys/hub-settings" ] && echo sent || echo none)" "0:1:na-state:none"
+expect_eq "host_enable_kube_already_on_touches_nothing: config.json's bytes and mtime unchanged" \
+  "$(cat "$HE_ETC/config.json"):$(hk_mtime "$HE_ETC/config.json")" "$HK_BEFORE"
+
+hk_reset
+HK_K3S=yes HK_STATE=incomplete he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_incomplete_refuses: exit 1 with nodeagent's text, nothing sent or written" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "an earlier enable or disable didn't finish; run sudo nodeagent hostcare disable"):$(hk_steps):$([ -e "$HE/sys/hub-settings" ] && echo sent || echo none):$([ -e "$HE_ETC" ] && echo etc || echo none)" \
+  "1:1:na-state:none:none"
+
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=6 he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_nodeagent_busy_removes_config: exit 6 from nodeagent → exit 1, its error printed, the handed-in config removed (and the empty dir)" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'hostcare is busy (another run holds its lock); try again'):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$([ -e "$HE_ETC" ] && echo dir || echo nodir)" \
+  "1:1:gone:nodir"
+expect_eq "host_enable_kube_nodeagent_busy_removes_config: removed as root, the settings stay sent" \
+  "$(grep -c "^sudo -n rm -f -- $HE_ETC/config.json$" "$HE/log"):$([ -e "$HE/sys/hub-settings" ] && echo sent)" "1:sent"
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=1 HK_WRITE=other he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_nodeagent_busy_removes_config: a config with other bytes (a concurrent enable's) is kept" \
+  "$RC:$(jq -c . "$HE_ETC/config.json" 2>&1):$(grep -c '^sudo -n rm ' "$HE/log" || true)" '1:{"v":1,"other":"enable"}:0'
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=1 HK_ENABLE_ERR="nodeadm can't be reached, nothing was changed" he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_nodeagent_fails_removes_config: exit 1, nodeagent's error, no config.json left (U3)" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "nodeadm can't be reached, nothing was changed"):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone)" "1:1:gone"
+hk_reset
+HK_K3S=yes HK_SETTINGS_RC=1 he "$HK_PRE"'cmd_host enable'
+expect_eq "host enable on Kubernetes: the Hub refusing the settings (R30's text) → exit 1 before nodeagent's enable" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'host-care settings seq is exhausted: see the reset path'):$(printf '%s' "$ERR" | grep -c 'command terminated'):$(hk_steps)" \
+  "1:1:0:na-state hub-settings"
+
+hk_reset
+HK_K3S=no he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_not_a_node_refuses: exit 1, the text, nothing asked or sent" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "host care on Kubernetes runs on the cluster's own nodes: run this on the install host"):$(hk_steps)" "1:1:"
+
+hk_reset
+HK_K3S=yes he "$HK_PRE"'cmd_host enable --node n2'
+expect_eq "host_enable_node_refused_exit2: exit 2 with the on-node text (U2), nothing asked" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF -- "$HK_ON_NODE"):$(hk_steps)" "2:1:"
+
+# host disable on this host: the Hub's off first, then the local disable.
+hk_on
+HK_K3S=yes he "$HK_PRE"'cmd_host disable'
+expect_eq "host_disable_kube_this_host_only: node <self> off, then sudo nodeagent hostcare disable; no cluster off; exit 0" \
+  "$RC:$(hk_steps):$(grep -c "^sudo -n $HK_NA hostcare disable$" "$HE/log")" "0:hub-node-off:n1 na-disable:1"
+expect_eq "host_disable_kube_this_host_only: nodeagent's disable removed config.json and the binary" \
+  "$([ -e "$HE_ETC/config.json" ] && echo cfg || echo nocfg):$([ -e "$HE_INSTALLED" ] && echo bin || echo nobin)" "nocfg:nobin"
+hk_on
+HK_K3S=yes HK_NODE_RC=1 he "$HK_PRE"'cmd_host disable'
+expect_eq "host_disable_kube_this_host_only: a failing Hub off → the local disable still runs, exit 1 at the end naming the Hub error" \
+  "$RC:$(hk_steps):$(printf '%s' "$ERR" | grep -c "nodeadm can't be reached (node off)"):$([ -e "$HE_ETC/config.json" ] && echo cfg || echo nocfg)" \
+  "1:hub-node-off:n1 na-disable:1:nocfg"
+for rc in 1 6; do
+  hk_on
+  HK_K3S=yes HK_DISABLE_RC=$rc he "$HK_PRE"'cmd_host disable'
+  expect_eq "host_disable_kube_this_host_only: a failing local disable (exit $rc) → its code" "$RC:$(hk_steps)" "$rc:hub-node-off:n1 na-disable"
+  hk_on
+  HK_K3S=yes HK_DISABLE_RC=$rc HK_NODE_RC=1 he "$HK_PRE"'cmd_host disable'
+  expect_eq "host_disable_kube_this_host_only: a failing local disable (exit $rc) wins over a failed Hub off" "$RC:$(hk_steps)" "$rc:hub-node-off:n1 na-disable"
+done
+hk_on
+echo '{"nodes":[{"node":"n1","enabled":true,"status":null,"last_off":null}]}' > "$HE/sys/hub-status"
+HK_K3S=yes HK_CLUSTER_RC=1 he "$HK_PRE"'cmd_host disable --all-nodes'
+expect_eq "host_disable_kube_this_host_only --all-nodes: a failing cluster off → the local disable still runs, no wait, exit 1" \
+  "$RC:$(hk_steps):$(printf '%s' "$ERR" | grep -c "nodeadm can't be reached (cluster off)")" "1:hub-cluster-off na-disable:1"
+hk_on
+HK_K3S=yes HK_CLUSTER_RC=1 HK_DISABLE_RC=6 he "$HK_PRE"'cmd_host disable --all-nodes'
+expect_eq "host_disable_kube_this_host_only --all-nodes: a failing local disable's code wins over a failed cluster off" "$RC:$(hk_steps)" "6:hub-cluster-off na-disable"
+hk_on
+echo '{"nodes":[{"node":"n1","enabled":false,"status":null,"last_off":null}]}' > "$HE/sys/hub-status"
+HK_K3S=yes he "$HK_PRE"'cmd_host disable --all-nodes'
+expect_eq "host_disable_kube_this_host_only --all-nodes: cluster off ok → the local disable, then the wait" "$RC:$(hk_steps)" "0:hub-cluster-off na-disable hub-status"
+
+for rc in 0 1 6; do
+  hk_on
+  HK_CFG_BEFORE="$(cat "$HE_ETC/config.json")"
+  HK_K3S=yes HK_DISABLE_RC=$rc he "$HK_PRE"'cmd_host disable'
+  HK_LEFT="nocfg"; [ ! -e "$HE_ETC/config.json" ] || HK_LEFT="$(cat "$HE_ETC/config.json")"
+  HK_WANT="nocfg"; [ "$rc" = 0 ] || HK_WANT="$HK_CFG_BEFORE"
+  expect_eq "host_disable_kube_cli_never_touches_config (nodeagent exit $rc): the CLI writes, regenerates and removes nothing; nodeagent's code" \
+    "$RC:$(hk_steps):$HK_LEFT" "$rc:hub-node-off:n1 na-disable:$HK_WANT"
+done
+
+hk_on
+HK_K3S=yes HE_SUDO=no he "$HK_PRE"'cmd_host disable'
+expect_eq "host disable on Kubernetes without root: nothing changed, the steps printed with who runs each, exit 1" \
+  "$RC:$(hk_steps):$(printf '%s\n' "$OUT" | grep -c '^# step'):$(printf '%s\n' "$OUT" | grep -c 'hub hostcare node "$id" off --actor cli:pc$'):$(printf '%s\n' "$OUT" | grep -c "nodeagent' hostcare disable$"):$([ -e "$HE_ETC/config.json" ] && echo cfg)" \
+  "1::2:1:1:cfg"
+hk_reset
+HK_K3S=yes HE_SUDO=no he "$HK_PRE"'cmd_host enable'
+expect_eq "host enable on Kubernetes without root: exit 1, nothing asked or sent" "$RC:$(hk_steps):$(printf '%s' "$ERR" | grep -c 'nothing was changed')" "1::1"
+
+hk_on
+he "$HK_PRE"'cmd_host disable --node n2'
+expect_eq "host_disable_node_sends_off: hub hostcare node n2 off only (nodeagent acts on its next poll), exit 0" \
+  "$RC:$(hk_steps):$(grep -c '^sudo ' "$HE/log" || true):$(printf '%s' "$OUT" | grep -c 'next poll')" "0:hub-node-off:n2:0:1"
+hk_on
+HK_NODE_RC=1 he "$HK_PRE"'cmd_host disable --node n2'
+expect_eq "host disable --node: the Hub's refusal → exit 1 with its text" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "nodeadm can't be reached (node off)")" "1:1"
+
+hk_on
+echo '{"nodes":[{"node":"n1","enabled":true,"status":null,"last_off":null},{"node":"n2","enabled":true,"status":null,"last_off":null}]}' > "$HE/sys/hub-status.1"
+echo '{"nodes":[{"node":"n1","enabled":false,"status":null,"last_off":null},{"node":"n2","enabled":true,"status":null,"last_off":null}]}' > "$HE/sys/hub-status.2"
+echo '{"nodes":[{"node":"n1","enabled":false,"status":null,"last_off":null},{"node":"n2","enabled":false,"status":null,"last_off":null}]}' > "$HE/sys/hub-status"
+HK_K3S=yes he "$HK_PRE"'HOST_KUBE_OFF_WAIT=60; cmd_host disable --all-nodes'
+expect_eq "host_disable_all_nodes_waits_for_nodes: cluster off, the local disable, then hub hostcare status until every node is off" \
+  "$RC:$(hk_steps)" "0:hub-cluster-off na-disable hub-status hub-status hub-status"
+hk_on
+echo '{"nodes":[{"node":"n1","enabled":false,"status":null,"last_off":null},{"node":"n2","enabled":true,"status":null,"last_off":null}]}' > "$HE/sys/hub-status"
+HK_K3S=yes he "$HK_PRE"'HOST_KUBE_OFF_WAIT=0; cmd_host disable --all-nodes'
+expect_eq "host_disable_all_nodes_waits_for_nodes: a node still on when the wait ends → exit 1 naming it" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'n2'):$(printf '%s' "$ERR" | grep -c 'n1')" "1:1:0"
+
+hk_on
+HK_K3S=yes he "$HK_PRE"'cmd_host reboot --at now'
+expect_eq "host_reboot_kube_now_says_window: the CLI request as root, no unit started, the window and nodeadm's 24 h limit named (P3)" \
+  "$RC:$(grep -c "^sudo -n $HE_INSTALLED request --kind reboot_now --actor cli:pc$" "$HE/log"):$(grep -c 'systemctl start' "$HE/log" || true):$(printf '%s' "$OUT$ERR" | grep -c "on Kubernetes the reboot waits for this node's host-care window and nodeadm's once-per-24 h limit")" \
+  "0:1:0:1"
+
+# host status: the Hub's nodes (§21.15), exactly {"nodes": [{node, enabled, status, last_off}]}.
+hk_reset
+HK_DOC="$(jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.cases[0].doc | .written_at = $now
+    | .checks |= map(.severity = "ok" | .text = "fine")
+    | .reboot |= (.required = false | .since = null | .reasons = [] | .scheduled = null | .postponed = null | .hold = null)
+    | .kernel.groups = []' "$HS_VEC")"
+jq -cn --argjson d "$HK_DOC" '{enabled: true, nodes: [
+    {node: "a1", enabled: false, status: null, last_off: {actor: "cli:pc", at: "2026-12-30T10:00:00Z"}, state: "off", zone: null},
+    {node: "n1", enabled: true, status: $d, last_off: null, state: "on", zone: "Europe/Rome"}]}' > "$HE/sys/hub-status"
+HK_K3S=yes he "$HK_PRE"'cmd_host status --json'
+expect_eq "host_status_kube_json_nodes_only: exactly nodes, each exactly node, enabled, status, last_off" \
+  "$RC:$(printf '%s' "$OUT" | jq -c '[keys, (.nodes | map(keys) | unique), [.nodes[].node]]' 2>&1)" \
+  '0:[["nodes"],[["enabled","last_off","node","status"]],["a1","n1"]]'
+expect_eq "host_status_kube_json_nodes_only: the status document as the Hub gave it" \
+  "$(printf '%s' "$OUT" | jq -cS '.nodes[1].status' 2>&1)" "$(printf '%s' "$HK_DOC" | jq -cS .)"
+HK_K3S=yes he "$HK_PRE"'cmd_host status'
+expect_eq "host status on Kubernetes: one Host block per node, this node first" \
+  "$RC:$(printf '%s\n' "$OUT" | grep '^Host')" "0:Host n1 (this node)
+Host a1"
+expect_eq "host status on Kubernetes: an off node says who turned it off" \
+  "$(printf '%s\n' "$OUT" | grep -c 'host care is off (turned off by cli:pc at 2026-12-30T10:00:00Z)')" 1
+expect_eq "host status on Kubernetes: the on node's block from its report" \
+  "$(printf '%s\n' "$OUT" | grep -c 'mode C, window sun@03:00+120, grace 14 days, security updates')" 1
+echo '{"nodes":[{"node":"n1","enabled":"yes","status":null,"last_off":null}]}' > "$HE/sys/hub-status"
+HK_K3S=yes he "$HK_PRE"'cmd_host status --json'
+expect_eq "host status --json on Kubernetes: a malformed Hub answer → exit 1, nothing printed" "$RC:$OUT" "1:"
+
+
 # branch. Every function (the libs sourced, bodies from `declare -f`, so
 # comments are gone) that calls dc or docker in a command position must be
 # `dc`, a `_rtd_*` docker-branch verb, or start with `_rt_docker_only`
