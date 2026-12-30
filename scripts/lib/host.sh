@@ -314,6 +314,103 @@ _host_root() {
   esac
 }
 
+HOST_BIN_CAP=67108864    # 64 MiB: the hostcare binary root installs
+HOST_FILE_CAP=65536      # 64 KiB: config.json and each unit root installs
+
+# _host_put_sh — the POSIX sh function `put <src> <dst> <mode> <cap>` that
+# every root step installing a staged file runs (enable, its print mode, the
+# R4b config restore, disable's script). The staged files sit in operator-
+# owned dirs, so root never reads them by path after a check: a symlink or
+# anything but a regular file is refused, then the file is opened ONCE (in a
+# child under `timeout`: a FIFO swapped in can't hang root), the descriptor
+# must be a regular file whose dev:inode is the path's own lstat (a link or
+# another file swapped in before the open is refused), and the destination
+# is written FROM THAT DESCRIPTOR into a root-made temporary file next to it
+# (at most <cap> bytes, one more refuses), chowned 0:0, chmodded and renamed
+# into place. A failure removes the temporary file and installs nothing.
+# GNU coreutils (stat -c, head -c, timeout).
+_host_put_sh() {
+  cat <<'SH'
+put() {
+  src=$1 dst=$2 mode=$3 cap=$4
+  if [ -L "$src" ] || [ ! -f "$src" ]; then
+    echo "host care: $src is a symlink or not a regular file: refused, nothing was installed from it" >&2
+    return 1
+  fi
+  tmp=$(mktemp "${dst%/*}/.hostcare-put.XXXXXX") || { echo "host care: can't make a temporary file next to $dst" >&2; return 1; }
+  rc=0
+  timeout -k 2 10 sh -c 'exec 3<"$1" || exit 3
+    [ -f /dev/fd/3 ] || exit 4
+    fd=$(stat -L -c %d:%i /dev/fd/3) && at=$(stat -c %d:%i -- "$1") && [ "$fd" = "$at" ] || exit 4
+    exec head -c "$3" <&3 >"$2"' sh "$src" "$tmp" "$((cap + 1))" </dev/null || rc=$?
+  if [ "$rc" = 0 ]; then
+    n=$(wc -c <"$tmp") || rc=1
+    if [ "$rc" = 0 ] && [ "$n" -gt "$cap" ]; then
+      rm -f -- "$tmp"
+      echo "host care: $src is larger than $cap bytes: refused, nothing was installed from it" >&2
+      return 1
+    fi
+  fi
+  case "$rc" in
+    0) ;;
+    4|124|137) rm -f -- "$tmp"; echo "host care: $src was replaced by a symlink or not a regular file while it was read: refused, nothing was installed from it" >&2; return 1 ;;
+    *) rm -f -- "$tmp"; echo "host care: $src can't be read: nothing was installed from it" >&2; return 1 ;;
+  esac
+  if ! { chown 0:0 "$tmp" && chmod "$mode" "$tmp" && mv -f -- "$tmp" "$dst"; }; then
+    rm -f -- "$tmp"
+    echo "host care: could not install $dst" >&2
+    return 1
+  fi
+}
+SH
+}
+
+# _host_root_put <src> <dst> <mode> <cap> — one staged file installed as
+# root by _host_put_sh's put.
+_host_root_put() {
+  # shellcheck disable=SC2016  # "$@" is the inner shell's
+  _host_root sh -eu -c "$(_host_put_sh)"$'\nput "$@"' sh "$@" </dev/null
+}
+
+# _host_install_script <src> <unit src> <checkout> [<operator uid> <operator gid> <hub uid> <hub gid>]
+# — the root steps of enable's step 6 as one POSIX sh script: the dirs, the
+# config, the binary and the four units through put, the out_dir's owner,
+# daemon-reload. With the ids (print mode) the tree's dirs too, right after
+# the config. Root-owned results: the binary 0755 (the operator runs
+# `hostcare version` in status, R6), config.json and the units 0644 (the
+# operator reads config.json in status; it holds no secret, see
+# host_config_json). The body is one brace group, so sh has parsed all of
+# it before anything runs (a heredoc on stdin stays intact).
+_host_install_script() {
+  local src="$1" usrc="$2" c="$3" tree=no
+  printf '%s\n' "SRC=$(_sq "$src")" "USRC=$(_sq "$usrc")" "BIN=$(_sq "$HOST_BIN")" "LIB=$(_sq "$HOST_LIB_DIR")" \
+    "ETC=$(_sq "$HOST_ETC_DIR")" "UD=$(_sq "$HOST_UNIT_DIR")" "UNITS=$(_sq "$HOST_UNITS")" \
+    "T=$(_sq "$c/hostcare-data")" "BINCAP=$HOST_BIN_CAP" "CAP=$HOST_FILE_CAP"
+  if [ $# -ge 7 ]; then
+    tree=yes
+    printf '%s\n' "OU=$4" "OG=$5" "HU=$6" "HG=$7"
+  fi
+  echo "TREE=$tree"
+  echo '{'
+  echo '  set -eu'
+  _host_put_sh | sed 's/^/  /'
+  cat <<'SCRIPT'
+  install -d -m 0755 "$ETC"
+  put "$SRC/config.json" "$ETC/config.json" 0644 "$CAP"
+  if [ "$TREE" = yes ]; then
+    install -d -o "$OU" -g "$OG" -m 0755 "$T"
+    install -d -o "$HU" -g "$HG" -m 0750 "$T/hub"
+    install -d -o 0 -g 0 -m 0755 "$T/host"
+  fi
+  install -d -m 0755 "$LIB"
+  put "$SRC/hostcare" "$BIN" 0755 "$BINCAP"
+  for u in $UNITS; do put "$USRC/$u" "$UD/$u" 0644 "$CAP"; done
+  chown -h 0:0 "$T/host"
+  systemctl daemon-reload
+}
+SCRIPT
+}
+
 # _host_worker_server — the worker's server id from its agent (ready only).
 _host_worker_server() {
   local st state id
@@ -541,29 +638,24 @@ _host_tree_dir() {
 # _host_print_install <checkout> <hub uid> <hub gid> <user> — print mode:
 # the root commands in order, the files staged in tmp/hostcare-install.
 _host_print_install() {
-  local c="$1" hu="$2" hg="$3" user="$4" stage u units=""
+  local c="$1" hu="$2" hg="$3" user="$4" stage u script
   stage="$(_host_stage)"
   _host_stage_clear || exit 1
   mkdir -m 0700 "$stage" || fail "could not make $stage"
   cp "$_HOST_TMP/hostcare" "$_HOST_TMP/config.json" "$_HOST_TMP/settings.json" "$stage/" || fail "could not stage the files in $stage"
   for u in $HOST_UNITS; do
     cp "$_HOST_TMP/units/$u" "$stage/$u" || fail "could not stage the files in $stage"
-    units="$units $(_sq "$stage/$u")"
   done
-  # The same sudo prefix as disable / run / reboot / clear-hold print
-  # (the settings redirect is read as the operator: the stage is theirs).
+  script="$(_host_install_script "$stage" "$stage" "$c" "$(id -u)" "$(id -g)" "$hu" "$hg")" || exit 1
+  # The staged files are installed by the script's put (one open each, no
+  # symlink followed); the settings redirect is read as the operator (the
+  # stage is theirs). The same sudo prefix as disable / run / reboot /
+  # clear-hold print.
   warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these, in this order:"
-  printf '  sudo %s\n' \
-    "install -d -m 0755 $(_sq "$HOST_ETC_DIR")" \
-    "install -o 0 -g 0 -m 0644 $(_sq "$stage/config.json") $(_sq "$HOST_ETC_DIR/config.json")" \
-    "install -d -o $(id -u) -g $(id -g) -m 0755 $(_sq "$c/hostcare-data")" \
-    "install -d -o $hu -g $hg -m 0750 $(_sq "$c/hostcare-data/hub")" \
-    "install -d -o 0 -g 0 -m 0755 $(_sq "$c/hostcare-data/host")" \
-    "install -d -m 0755 $(_sq "$HOST_LIB_DIR")" \
-    "install -o 0 -g 0 -m 0755 $(_sq "$stage/hostcare") $(_sq "$HOST_BIN")" \
-    "install -o 0 -g 0 -m 0644$units $(_sq "$HOST_UNIT_DIR/")" \
-    "chown -h 0:0 $(_sq "$c/hostcare-data/host")" \
-    "systemctl daemon-reload" \
+  echo "sudo sh -eu <<'EOF'"
+  printf '%s\n' "$script"
+  echo "EOF"
+  printf 'sudo %s\n' \
     "$(_sq "$HOST_BIN") enable --settings-stdin < $(_sq "$stage/settings.json")" \
     "systemctl enable --now portcullis-host.timer portcullis-host-request.path" \
     "systemctl enable portcullis-host-boot.service"
@@ -574,15 +666,9 @@ _host_print_install() {
 # _host_install <checkout> — step 6: binary, config, units, out_dir 0:0,
 # daemon-reload; stops at the first failure.
 _host_install() {
-  local c="$1" u
-  local -a units=()
-  for u in $HOST_UNITS; do units+=("$_HOST_TMP/units/$u"); done
-  _host_root install -d -m 0755 "$HOST_LIB_DIR" "$HOST_ETC_DIR" \
-    && _host_root install -o 0 -g 0 -m 0755 "$_HOST_TMP/hostcare" "$HOST_BIN" \
-    && _host_root install -o 0 -g 0 -m 0644 "$_HOST_TMP/config.json" "$HOST_ETC_DIR/config.json" \
-    && _host_root install -o 0 -g 0 -m 0644 "${units[@]}" "$HOST_UNIT_DIR/" \
-    && _host_root chown -h 0:0 "$c/hostcare-data/host" \
-    && _host_root systemctl daemon-reload
+  local script
+  script="$(_host_install_script "$_HOST_TMP" "$_HOST_TMP/units" "$1")" || return 1
+  _host_root sh -eu -c "$script" sh </dev/null
 }
 
 # _host_uninstall <lib made> <etc made> — a failed first enable (ruling R4):
@@ -668,7 +754,7 @@ host_enable() {
     if [ "$first" = false ]; then
       [ "$rc" = 5 ] || fail "$msg. $HOST_STAYS_ON_MSG"
       # hostcare refused the new config: the previous one goes back.
-      if [ -n "$prev" ] && _host_root install -o 0 -g 0 -m 0644 "$prev" "$HOST_ETC_DIR/config.json"; then
+      if [ -n "$prev" ] && _host_root_put "$prev" "$HOST_ETC_DIR/config.json" 0644 "$HOST_FILE_CAP"; then
         fail "$msg. The previous config.json was put back. $HOST_STAYS_ON_MSG"
       fi
       fail "$msg. The previous config.json couldn't be put back: $HOST_ETC_DIR/config.json is the refused one, so host care's runs stop until it is fixed; run ./portcullis host enable again"
@@ -822,10 +908,11 @@ _host_disable_script() {
   printf '%s\n' "R=$(_sq "$r")" "S=$(_sq "$HOST_STATE_DIR")" "P=$(_sq "$HOST_PRIOR")" \
     "BIN=$(_sq "$HOST_BIN")" "LIB=$(_sq "$HOST_LIB_DIR")" "ETC=$(_sq "$HOST_ETC_DIR")" \
     "UD=$(_sq "$HOST_UNIT_DIR")" "MI=$(_sq "$HOST_MOUNTINFO")" "SRC=$(_sq "$1")" "MODE=$2" \
-    "UNITS=$(_sq "$HOST_UNITS")"
+    "UNITS=$(_sq "$HOST_UNITS")" "BINCAP=$HOST_BIN_CAP" "CAP=$HOST_FILE_CAP"
+  echo '{'
+  echo '  set -eu'
+  _host_put_sh | sed 's/^/  /'
   cat <<'SCRIPT'
-{
-  set -eu
   there() { [ -e "$1" ] || [ -L "$1" ]; }
   T="$R/hostcare-data"; PROM="$R/monitoring/textfile/host.prom"; CFG="$ETC/config.json"; STAGE="$R/tmp/hostcare-install"
   case "$R" in /?*) ;; *) echo "host care: the checkout path '$R' isn't absolute: nothing was changed" >&2; exit 1 ;; esac
@@ -842,20 +929,37 @@ _host_disable_script() {
   warn=no prior=no
   if there "$P"; then
     prior=yes bin=no cfg=no
+    # The staged files are the operator's: refused unless regular files,
+    # and installed through put (one open, no symlink followed).
     if [ ! -e "$BIN" ]; then
-      if [ -f "$SRC/hostcare" ] && [ ! -L "$SRC/hostcare" ]; then bin=yes; else
+      bin=yes
+      if ! there "$SRC/hostcare"; then
         echo "prior.json is kept; the hostcare binary is missing and nothing was staged: run ./portcullis host disable again as the operator" >&2
         exit 1
       fi
     fi
     if [ ! -e "$CFG" ]; then
-      if [ -f "$SRC/config.json" ] && [ ! -L "$SRC/config.json" ]; then cfg=yes; else
+      cfg=yes
+      if ! there "$SRC/config.json"; then
         echo "prior.json is kept; config.json is missing and nothing was staged: run ./portcullis host disable again as the operator" >&2
         exit 1
       fi
     fi
-    if [ "$bin" = yes ]; then install -d -m 0755 "$LIB"; install -o 0 -g 0 -m 0755 "$SRC/hostcare" "$BIN"; fi
-    if [ "$cfg" = yes ]; then install -d -m 0755 "$ETC"; install -o 0 -g 0 -m 0644 "$SRC/config.json" "$CFG"; fi
+    for f in hostcare config.json; do
+      case "$f:$bin:$cfg" in hostcare:yes:*|config.json:*:yes) ;; *) continue ;; esac
+      if [ -L "$SRC/$f" ] || [ ! -f "$SRC/$f" ]; then
+        echo "prior.json is kept; the staged $SRC/$f is a symlink or not a regular file: refused, nothing was installed; run ./portcullis host disable again as the operator" >&2
+        exit 1
+      fi
+    done
+    if [ "$bin" = yes ]; then
+      install -d -m 0755 "$LIB"
+      put "$SRC/hostcare" "$BIN" 0755 "$BINCAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
+    fi
+    if [ "$cfg" = yes ]; then
+      install -d -m 0755 "$ETC"
+      put "$SRC/config.json" "$CFG" 0644 "$CAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
+    fi
     rc=0
     "$BIN" disable </dev/null || rc=$?
     if [ "$rc" != 0 ]; then

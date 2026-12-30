@@ -969,36 +969,47 @@ he() {
 # Podman: no engine socket checks (runtime_check's own tests cover them).
 HE_POD='runtime_check() { runtime_export; }; '
 # he_steps — the log as step names (root steps through sudo, the tree's
-# chown helper, the Hub's recreate).
+# chown helper, the Hub's recreate). Step 6 is one root script (sudo's log
+# keeps its first line): its install -d, each put's chown of its temporary
+# file (named by the destination dir), the chown -h and daemon-reload.
 he_steps() {
   awk -v r="$HE/root" '
     /^docker run .*chown 10001:10001/ { print "tree"; next }
-    /^sudo -n install -d / { print "dirs"; next }
-    /^sudo -n install -o 0 -g 0 -m 0755 / { print "binary"; next }
-    /^sudo -n install .*config\.json/ { print "config"; next }
-    /^sudo -n install .*portcullis-host\.service/ { print "units"; next }
-    /^sudo -n chown -h 0:0 / { print "chown"; next }
-    /^sudo -n systemctl daemon-reload/ { print "daemon-reload"; next }
+    /^sudo -n sh -eu -c SRC=/ { print "root-script"; next }
+    /^install -d / { print "dirs"; next }
+    /^chown 0:0 .*\/usr\/local\/lib\/portcullis\/\.hostcare-put\./ { print "binary"; next }
+    /^chown 0:0 .*\/etc\/portcullis-hostcare\/\.hostcare-put\./ { print "config"; next }
+    /^chown 0:0 .*\/etc\/systemd\/system\/\.hostcare-put\./ { print "units"; next }
+    /^chown -h 0:0 / { print "chown"; next }
+    /^systemctl daemon-reload/ { print "daemon-reload"; next }
     /^sudo -n .*hostcare enable --settings-stdin$/ { print "hostcare-enable"; next }
     /^sudo -n systemctl enable --now portcullis-host.timer portcullis-host-request.path$/ { print "enable-now"; next }
     /^sudo -n systemctl enable portcullis-host-boot.service$/ { print "enable-boot"; next }
     /^sudo -n rm / { print "rm"; next }
     /^docker compose hub / { print "hub"; next }
-    /^sudo / && $0 != "sudo -n true" { print "other-sudo: " $0 }' "$HE/log" | paste -sd' ' -
+    /^sudo / && $0 != "sudo -n true" { print "other-sudo: " $0 }' "$HE/log" | uniq | paste -sd' ' -
 }
 he_tree() { [ -e "$HE/root/hostcare-data" ] && echo tree || echo none; }
 
 he_reset
 he 'cmd_host enable'
 expect_eq "host_enable_as_operator_uses_sudo: exit 0" "$RC" 0
-expect_eq "host_enable_as_operator_uses_sudo: tree, binary, config, units, chown, daemon-reload, hostcare enable, units enabled, then the Hub" \
-  "$(he_steps)" "tree dirs binary config units chown daemon-reload hostcare-enable enable-now enable-boot hub"
+expect_eq "host_enable_as_operator_uses_sudo: tree, config, binary, units, chown, daemon-reload, hostcare enable, units enabled, then the Hub" \
+  "$(he_steps)" "tree root-script dirs config dirs binary units chown daemon-reload hostcare-enable enable-now enable-boot hub"
 expect_eq "host_enable_as_operator_uses_sudo: every root step through sudo -n" \
-  "$(grep -c '^sudo -n install -o 0 -g 0 -m 0755 .*/hostcare '"$HE_INSTALLED"'$' "$HE/log"):$(grep -c '^sudo [^-]' "$HE/log" || true)" "1:0"
+  "$(grep -c '^sudo -n sh -eu -c SRC=' "$HE/log"):$(grep -c '^sudo [^-]' "$HE/log" || true)" "1:0"
+# (a) Every staged file goes through put: each temporary file next to its
+# destination chowned 0:0, the destinations byte-equal to the staged files
+# with the stated modes, no temporary file left.
+expect_eq "host_enable_staged_files_put: one chown 0:0 per file (binary, config, four units)" \
+  "$(grep -c "^chown 0:0 $HE_LIBD/\.hostcare-put\.[A-Za-z0-9]*$" "$HE/log"):$(grep -c "^chown 0:0 $HE_ETC/\.hostcare-put\.[A-Za-z0-9]*$" "$HE/log"):$(grep -c "^chown 0:0 $HE_UNITS/\.hostcare-put\.[A-Za-z0-9]*$" "$HE/log")" "1:1:4"
+expect_eq "host_enable_staged_files_put: hostcare 0755, config.json 0644, the units 0644, the binary = the extracted one, no temporary file left" \
+  "$(file_mode "$HE_INSTALLED") $(file_mode "$HE_ETC/config.json") $(cd "$HE_UNITS" && for u in *; do file_mode "$u"; done | sort -u):$(cmp -s "$HE_INSTALLED" "$HE/hostcare" && echo same):$(find "$HE/sys" -name '.hostcare-put.*' | wc -l | tr -d ' ')" \
+  "755 644 644:same:0"
 expect_eq "host_enable_makes_hostcare_data_and_recreates_hub: the tree's modes" \
   "$(file_mode "$HE/root/hostcare-data") $(file_mode "$HE/root/hostcare-data/hub") $(file_mode "$HE/root/hostcare-data/host")" "755 750 755"
 expect_eq "host_enable_makes_hostcare_data_and_recreates_hub: hub/ via ct_own 10001:10001, host/ chowned 0:0" \
-  "$(grep -c "^docker run .*src=$HE/root/hostcare-data/hub,.*chown 10001:10001 /t/0$" "$HE/log"):$(grep -c "^sudo -n chown -h 0:0 $HE/root/hostcare-data/host$" "$HE/log")" "1:1"
+  "$(grep -c "^docker run .*src=$HE/root/hostcare-data/hub,.*chown 10001:10001 /t/0$" "$HE/log"):$(grep -c "^chown -h 0:0 $HE/root/hostcare-data/host$" "$HE/log")" "1:1"
 expect_eq "host_enable_makes_hostcare_data_and_recreates_hub: rt_up_service hub with the overlay in COMPOSE_FILE" \
   "$(grep '^docker compose hub ' "$HE/log")" "docker compose hub [$HE/root/docker-compose.yml:$HE/root/docker-compose.hostcare.yml]"
 expect_eq "host enable: the image built from the checkout's hostcare/ and the amd64 binary copied out" \
@@ -1008,7 +1019,7 @@ docker create --entrypoint /hostcare-linux-amd64 portcullis-hostcare:local
 docker cp c0ffee:/hostcare-linux-amd64 TMP/hostcare
 docker rm c0ffee"
 expect_eq "host enable: check-host ran on the extracted binary before any root step" \
-  "$(grep -nE '^(hostcare check-host|sudo -n install)' "$HE/log" | head -n1 | cut -d: -f2-)" "hostcare check-host"
+  "$(grep -nE '^(hostcare check-host|sudo -n sh)' "$HE/log" | head -n1 | cut -d: -f2-)" "hostcare check-host"
 expect_eq "host enable: the installed config, binary and four units" \
   "$(jq -r '[.carrier, .in_dir, .out_dir, .checkout] | join(" ")' "$HE_ETC/config.json" 2>&1):$(file_mode "$HE_INSTALLED"):$(cd "$HE_UNITS" && ls | paste -sd' ' -)" \
   "primary $HE/root/hostcare-data/hub $HE/root/hostcare-data/host $HE/root:755:portcullis-host-boot.service portcullis-host-request.path portcullis-host.service portcullis-host.timer"
@@ -1037,38 +1048,119 @@ he_reset
 HE_SUDO=fail he 'cmd_host enable'
 expect_eq "host_enable_sudo_noninteractive: exit 1, no root step ran" "$RC:$(grep '^sudo ' "$HE/log" | paste -sd' ' -)" "1:sudo -n true"
 expect_eq "host_enable_print_mode_leaves_no_tree" "$(he_tree)" none
-expect_eq "host_enable_sudo_noninteractive: the printed binary install" \
-  "$(printf '%s\n' "$OUT" | grep -c "^  sudo install -o 0 -g 0 -m 0755 '$HE/root/tmp/hostcare-install/hostcare' '$HE_INSTALLED'$")" 1
-expect_eq "host_enable_print_mode_leaves_no_tree: the config before the tree, the Hub's recreate last" \
-  "$(printf '%s\n' "$OUT" | sed -n 's/^  //p' | sed "s|$HE/root|ROOT|g; s|$HE/sys|SYS|g")
-$(printf '%s\n' "$OUT" | tail -n2)" \
-  "sudo install -d -m 0755 'SYS/etc/portcullis-hostcare'
-sudo install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/config.json' 'SYS/etc/portcullis-hostcare/config.json'
-sudo install -d -o 1000 -g 1000 -m 0755 'ROOT/hostcare-data'
-sudo install -d -o 10001 -g 10001 -m 0750 'ROOT/hostcare-data/hub'
-sudo install -d -o 0 -g 0 -m 0755 'ROOT/hostcare-data/host'
-sudo install -d -m 0755 'SYS/usr/local/lib/portcullis'
-sudo install -o 0 -g 0 -m 0755 'ROOT/tmp/hostcare-install/hostcare' 'SYS/usr/local/lib/portcullis/hostcare'
-sudo install -o 0 -g 0 -m 0644 'ROOT/tmp/hostcare-install/portcullis-host.service' 'ROOT/tmp/hostcare-install/portcullis-host.timer' 'ROOT/tmp/hostcare-install/portcullis-host-request.path' 'ROOT/tmp/hostcare-install/portcullis-host-boot.service' 'SYS/etc/systemd/system/'
-sudo chown -h 0:0 'ROOT/hostcare-data/host'
-sudo systemctl daemon-reload
+# The printed root steps: one sh script (the staged files through put),
+# then the settings, the units and the Hub's recreate.
+he_block() { printf '%s\n' "$OUT" | awk '/^sudo sh -eu <<'"'"'EOF'"'"'$/ { f = 1; next } /^EOF$/ { f = 0 } f' > "$HE/install.sh"; }
+he_block_sh() {  # the printed install script run with sh (the tests' "root")
+  RC=0
+  ( cd / && env PATH="$HE/bin:$PATH" HE_LOG="$HE/log" sh -eu "$HE/install.sh" ) >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
+  OUT="$(cat "$WORK/out")"; ERR="$(cat "$WORK/err")"
+}
+he_block
+expect_eq "host_enable_print_mode: the printed install script is POSIX sh, its sources are the stage, the tree's owners the operator / Hub ids" \
+  "$(sh -n "$HE/install.sh" 2>&1; echo $?):$(grep -cxF "SRC='$HE/root/tmp/hostcare-install'" "$HE/install.sh"):$(grep -cxF "USRC='$HE/root/tmp/hostcare-install'" "$HE/install.sh"):$(grep -cE '^(OU|OG)=1000$' "$HE/install.sh"):$(grep -cE '^(HU|HG)=10001$' "$HE/install.sh"):$(grep -c 'install -o 0 -g 0 -m' "$HE/install.sh" || true)" \
+  "0:1:1:2:2:0"
+expect_eq "host_enable_print_mode_leaves_no_tree: after the script, the settings, the units and the Hub's recreate last" \
+  "$(printf '%s\n' "$OUT" | sed -n '/^EOF$/,$p' | sed "s|$HE/root|ROOT|g; s|$HE/sys|SYS|g")" \
+  "EOF
 sudo 'SYS/usr/local/lib/portcullis/hostcare' enable --settings-stdin < 'ROOT/tmp/hostcare-install/settings.json'
 sudo systemctl enable --now portcullis-host.timer portcullis-host-request.path
 sudo systemctl enable portcullis-host-boot.service
-cd 'ROOT' && ./portcullis up
 Then, as pc (not root), recreate the Hub with host care:
-  cd '$HE/root' && ./portcullis up"
+  cd 'ROOT' && ./portcullis up"
 expect_eq "host enable print mode: the staging dir is the operator's 0700 with the seven files, the scratch gone" \
   "$(file_mode "$HE/root/tmp/hostcare-install"):$(ls "$HE/root/tmp/hostcare-install" | paste -sd' ' -):$(ls -A "$HE/root/tmp" | paste -sd' ' -)" \
   "700:config.json hostcare portcullis-host-boot.service portcullis-host-request.path portcullis-host.service portcullis-host.timer settings.json:hostcare-install"
 he 'cmd_host enable'
 expect_eq "host enable after print mode: the staged files are removed on success" "$RC:$(ls -A "$HE/root/tmp")" "0:"
 
+# (a) The printed script, run with sh: the staged files installed through
+# put (root-owned modes as stated), the tree made.
+he_reset
+HE_SUDO=fail he 'cmd_host enable'; he_block; : > "$HE/log"
+he_block_sh
+expect_eq "host_enable_printed_script_installs: exit 0; hostcare 0755 = the staged one, config.json 0644 = the staged one, four units 0644; the tree 755 750 755" \
+  "$RC:$(file_mode "$HE_INSTALLED"):$(cmp -s "$HE_INSTALLED" "$HE/root/tmp/hostcare-install/hostcare" && echo same):$(file_mode "$HE_ETC/config.json"):$(cmp -s "$HE_ETC/config.json" "$HE/root/tmp/hostcare-install/config.json" && echo same):$(cd "$HE_UNITS" && ls | wc -l | tr -d ' '):$(cd "$HE_UNITS" && for u in *; do file_mode "$u"; done | sort -u):$(file_mode "$HE/root/hostcare-data") $(file_mode "$HE/root/hostcare-data/hub") $(file_mode "$HE/root/hostcare-data/host")" \
+  "0:755:same:644:same:4:644:755 750 755"
+expect_eq "host_enable_printed_script_installs: root ownership (each put's chown 0:0, the tree's owners), no temporary file left" \
+  "$(grep -c '^chown 0:0 .*/\.hostcare-put\.' "$HE/log"):$(grep -c "^install -d -o 10001 -g 10001 -m 0750 $HE/root/hostcare-data/hub$" "$HE/log"):$(grep -c "^chown -h 0:0 $HE/root/hostcare-data/host$" "$HE/log"):$(find "$HE/sys" -name '.hostcare-put.*' | wc -l | tr -d ' ')" \
+  "6:1:1:0"
+# A symlinked staged binary or config: refused, nothing read through the
+# link, nothing of it installed, exit non-zero.
+echo 'SECRET-SHADOW' > "$HE/secret"
+for f in hostcare config.json; do
+  he_reset
+  HE_SUDO=fail he 'cmd_host enable'; he_block; : > "$HE/log"
+  rm -f "$HE/root/tmp/hostcare-install/$f"; ln -s "$HE/secret" "$HE/root/tmp/hostcare-install/$f"
+  he_block_sh
+  expect_eq "host_enable_printed_script_refuses_symlinked_$f: exit non-zero naming it, nothing of it installed, the link's target never copied" \
+    "$([ "$RC" != 0 ] && echo failed):$(printf '%s' "$ERR" | grep -cF "host care: $HE/root/tmp/hostcare-install/$f is a symlink or not a regular file: refused, nothing was installed from it"):$( { [ -e "$HE_INSTALLED" ] && [ "$f" = hostcare ]; } || { [ -e "$HE_ETC/config.json" ] && [ "$f" = config.json ]; } && echo installed):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" \
+    "failed:1::0"
+done
+
+# (a) put itself (sh): a regular file within the cap only, read from one
+# descriptor whose identity is the path's own; nothing left on a refusal.
+HS_SHIM="$HE/shim"
+# hs_shim <tool> <shell code> — a PATH shim running the code, then the real tool.
+hs_shim() {
+  rm -rf "${HS_SHIM:?}"; mkdir -p "$HS_SHIM"
+  printf '#!/usr/bin/env bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" > "$HS_SHIM/$1"
+  chmod +x "$HS_SHIM/$1"
+}
+HS_WITH='PATH="$HE_SYS/../shim:$PATH"; '
+HP_SRC="$HE/root/tmp/put-src"
+hp() { he "$HS_WITH"'_host_root_put "$PORTCULLIS_ROOT/tmp/put-src" "$HE_SYS/etc/put-dst" 0644 '"$1"; }
+hp_state() { printf '%s:%s:%s' "$([ -e "$HE/sys/etc/put-dst" ] && cat "$HE/sys/etc/put-dst" || echo none)" \
+  "$(find "$HE/sys/etc" -name '.hostcare-put.*' | wc -l | tr -d ' ')" "$(file_mode "$HE/sys/etc/put-dst" 2>/dev/null || echo -)"; }
+he_reset; mkdir -p "$HE/root/tmp"; rm -rf "${HS_SHIM:?}"
+printf 'sixteen-bytes-ok' > "$HP_SRC"; hp 16
+expect_eq "host_put: exactly the cap → installed 0644, no temporary file" "$RC:$(hp_state)" "0:sixteen-bytes-ok:0:644"
+he_reset; mkdir -p "$HE/root/tmp" "$HE/shim"; printf 'seventeen-bytes!!' > "$HP_SRC"; hp 16
+expect_eq "host_put: one byte over the cap → refused, nothing installed or left" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'is larger than 16 bytes: refused'):$(hp_state)" "1:1:none:0:-"
+for kind in symlink fifo dir missing; do
+  he_reset; mkdir -p "$HE/root/tmp" "$HE/shim"
+  case "$kind" in symlink) ln -s "$HE/secret" "$HP_SRC" ;; fifo) mkfifo "$HP_SRC" ;; dir) mkdir "$HP_SRC" ;; esac
+  hp 64
+  expect_eq "host_put: a $kind source → refused before any open, nothing installed" \
+    "$RC:$(printf '%s' "$ERR" | grep -c 'is a symlink or not a regular file: refused'):$(hp_state)" "1:1:none:0:-"
+done
+# A swap after the type check (the shim of mktemp, which runs between the
+# check and the open): a symlink to another file, or a FIFO (no hang:
+# the open is under timeout).
+for how in 'ln -sfn "$HE_SYS/../secret" "$s"' 'rm -f "$s"; mkfifo "$s"'; do
+  he_reset; mkdir -p "$HE/root/tmp"; printf 'staged' > "$HP_SRC"
+  hs_shim mktemp 's="$PORTCULLIS_ROOT/tmp/put-src"; '"$how"
+  hp 64
+  expect_eq "host_put_swap ($how): refused, nothing of the other file, no temporary file left" \
+    "$RC:$(printf '%s' "$ERR" | grep -c 'was replaced by a symlink or not a regular file while it was read: refused'):$(hp_state)" "1:1:none:0:-"
+done
+# A swap between the open and the identity check (the shim of stat, first
+# call): the descriptor is the old file, the path another one → refused.
+he_reset; mkdir -p "$HE/root/tmp"; printf 'staged' > "$HP_SRC"; printf 'other' > "$HP_SRC.other"
+hs_shim stat '[ -e "$HE_SYS/swapped" ] || { mv -f "$PORTCULLIS_ROOT/tmp/put-src.other" "$PORTCULLIS_ROOT/tmp/put-src"; : > "$HE_SYS/swapped"; }'
+hp 64
+expect_eq "host_put_swap (mv between the open and the identity check): refused, nothing installed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'was replaced'):$([ -e "$HE/sys/swapped" ] && echo swapped):$(hp_state)" "1:1:swapped:none:0:-"
+rm -rf "${HS_SHIM:?}"
+
+# config.json holds no secret (it is 0644, read by the operator in status):
+# exactly §21.2's keys, each value a path, a name, an id or a flag. A new key
+# fails here until it is reviewed (a secret would need 0640 and the
+# operator's group).
+he_reset
+he 'host_config_json primary'
+expect_eq "host_config_json_no_secret: exactly §21.2's key set (operator's too)" \
+  "$RC:$(printf '%s' "$OUT" | jq -c '[(keys), (.operator | keys)]')" \
+  '0:[["carrier","checkout","holds_core","in_dir","lock_file","operator","out_dir","runtime","server","textfile_dir","v","writer_uid"],["gid","home","runtime_dir","uid","user"]]'
+expect_eq "host_config_json_no_secret: every value a path, a short name, a number, a flag or null" \
+  "$(printf '%s' "$OUT" | jq -r '[.. | scalars | select(type == "string" and ((test("^/[A-Za-z0-9._/@+-]*$") or test("^[a-z][a-z0-9_-]{0,31}$")) | not))] | length')" 0
+
 # Rootless Podman: hub/'s printed owner is the mapped id, never the raw 10001.
 he_reset podman
 HE_SUDO=fail he "$HE_POD"'cmd_host enable'
 expect_eq "host_enable_print_mode_mapped_owner" \
-  "$RC:$(printf '%s\n' "$OUT" | grep -c "^  sudo install -d -o 110000 -g 110000 -m 0750 '$HE/root/hostcare-data/hub'$"):$(printf '%s\n' "$OUT" | grep -c -- '-o 10001' || true)" "1:1:0"
+  "$RC:$(printf '%s\n' "$OUT" | grep -cx 'HU=110000'):$(printf '%s\n' "$OUT" | grep -cx 'HG=110000'):$(printf '%s\n' "$OUT" | grep -c -- '10001' || true)" "1:1:1:0"
 expect_eq "host enable under podman: podman build --format docker" \
   "$(grep -c "^podman build --format docker -t portcullis-hostcare:local -f $HE/root/hostcare/Dockerfile $HE/root/hostcare$" "$HE/log"):$(grep -c '^docker build' "$HE/log" || true)" "1:0"
 he_reset podman
@@ -1085,7 +1177,7 @@ expect_eq "host_enable_failure_leaves_no_tree: check-host exit 3" "$(he_tree):$(
 he_reset
 HE_RUN_RC=1 he 'cmd_host enable'
 expect_eq "host_enable_failure_leaves_no_tree: the tree's chown failing removes the tree this run made" \
-  "$RC:$(he_tree):$(grep -c '^sudo -n install' "$HE/log" || true):$(ls -A "$HE/root/tmp")" "1:none:0:"
+  "$RC:$(he_tree):$(grep -c '^sudo -n sh' "$HE/log" || true):$(ls -A "$HE/root/tmp")" "1:none:0:"
 he_reset
 HE_ARCH=riscv64 he 'cmd_host enable'
 expect_eq "host enable: an unknown CPU is refused" "$RC:$(printf '%s' "$ERR" | grep -c 'no hostcare binary for this CPU (riscv64)'):$(he_tree)" "1:1:none"
@@ -1112,7 +1204,7 @@ he_mk_on() {  # an enabled host: config, tree and a status with settings seq $1
 he_reset; he_mk_on '{"v":1,"settings":{"seq":4,"source":"cli"}}'
 HE_TIMER=enabled he 'cmd_host enable --mode A'
 expect_eq "host_enable_again_updates: seq 4 → 5, the binary installed again (R11)" \
-  "$RC:$(jq -c '[.seq, .mode]' "$HE/stdin"):$(grep -c '^sudo -n install -o 0 -g 0 -m 0755 ' "$HE/log")" "0:[5,\"A\"]:1"
+  "$RC:$(jq -c '[.seq, .mode]' "$HE/stdin"):$(grep -c "^chown 0:0 $HE_LIBD/\.hostcare-put\." "$HE/log")" "0:[5,\"A\"]:1"
 he_reset; he_mk_on '{"v":1,"settings":{"seq":4}}'
 HE_ENABLE_RC=1 he 'cmd_host enable'
 expect_eq "host_enable_second_failure_keeps_state: exit 1, stays-on message, nothing removed, the tree kept" \
@@ -1121,12 +1213,12 @@ expect_eq "host_enable_second_failure_keeps_state: exit 1, stays-on message, not
 # previous config.json back, root-owned 0644.
 he_reset; he_mk_on '{"v":1,"settings":{"seq":4}}'
 HE_ENABLE_RC=5 HE_ENABLE_ERR=bad_in_dir he 'cmd_host enable'
-expect_eq "host_enable_second_refused_config_restored: exit 1, the message, the old config back (0644, via sudo install -o 0 -g 0)" \
-  "$RC:$(printf '%s' "$ERR" | grep -c "hostcare refused config.json: bad_in_dir. The previous config.json was put back. host care stays on"):$(cat "$HE_ETC/config.json"):$(file_mode "$HE_ETC/config.json"):$(grep -c "^sudo -n install -o 0 -g 0 -m 0644 $HE/root/tmp/hostcare\.[^/]*/config.prev $HE_ETC/config.json$" "$HE/log")" \
-  "1:1:old:644:1"
+expect_eq "host_enable_second_refused_config_restored: exit 1, the message, the old config back (0644, through put as root: the enable's put and the restore's)" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "hostcare refused config.json: bad_in_dir. The previous config.json was put back. host care stays on"):$(cat "$HE_ETC/config.json"):$(file_mode "$HE_ETC/config.json"):$(grep -c '^sudo -n sh -eu -c put() {$' "$HE/log"):$(grep -c "^chown 0:0 $HE_ETC/\.hostcare-put\." "$HE/log")" \
+  "1:1:old:644:1:2"
 he_reset; he_mk_on '{"v":1,"settings":{"seq":4}}'
 HE_ENABLE_RC=1 he 'cmd_host enable'
-expect_eq "host enable again: a non-5 failure leaves the new config (no restore)" "$RC:$(grep -c 'config.prev' "$HE/log" || true)" "1:0"
+expect_eq "host enable again: a non-5 failure leaves the new config (no restore)" "$RC:$(grep -c '^sudo -n sh -eu -c put() {$' "$HE/log" || true)" "1:0"
 # R4b: a failed first enable that left prior.json (host changes it couldn't
 # put back), or whose check can't be made, keeps everything for disable.
 for case_ in "HE_LEAVE_PRIOR=1|prior.json left" "HE_TEST_FAIL=1|the check failing"; do
@@ -1302,8 +1394,8 @@ hd_steps() {
     /^docker compose hub / { print "hub"; next }
     /^docker build / { print "build"; next }
     /^hostcare disable$/ { print "hostcare-disable"; next }
-    /^install -o 0 -g 0 -m 0755 / { print "install-bin"; next }
-    /^install -o 0 -g 0 -m 0644 .*config\.json$/ { print "install-config"; next }
+    /^chown 0:0 .*\/usr\/local\/lib\/portcullis\/\.hostcare-put\./ { print "install-bin"; next }
+    /^chown 0:0 .*\/etc\/portcullis-hostcare\/\.hostcare-put\./ { print "install-config"; next }
     /^rm -r --one-file-system -- .*\/hostcare-data$/ { print "rm-tree"; next }
     /^rm -r --one-file-system -- .*\/portcullis-hostcare$/ { print "rm-state"; next }
     /^rm -f -- .*\/host\.prom$/ { print "rm-prom"; next }
@@ -1405,7 +1497,7 @@ expect_eq "host_disable_print_mode_already_off: exit 0, already off, no build, n
 he_reset; hd_on; rm -f "$HE_INSTALLED"
 he 'cmd_host disable'
 expect_eq "host_disable_prior_present_binary_missing_reinstalls: built, installed root-owned 0755, then hostcare disable; no warning" \
-  "$RC:$(hd_steps):$(grep -c "^install -o 0 -g 0 -m 0755 $HE/root/tmp/hostcare\.[^/]*/hostcare $HE_INSTALLED$" "$HE/log"):$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" \
+  "$RC:$(hd_steps):$(grep -c "^chown 0:0 $HE_LIBD/\.hostcare-put\." "$HE/log"):$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" \
   "0:stop runtime hub build install-bin hostcare-disable rm-unit daemon-reload rm-config rm-bin:1:0"
 he_reset; hd_on; rm -f "$HE_ETC/config.json"
 he 'cmd_host disable'
@@ -1575,10 +1667,34 @@ HD_BEFORE="$(hd_snap)"
 hd_sh
 expect_eq "host_disable_printed_script_prior_unstaged_exits_1: binary missing, nothing staged → exit 1 with the text, nothing changed" \
   "$RC:$(printf '%s' "$ERR" | grep -c 'prior.json is kept; the hostcare binary is missing and nothing was staged: run ./portcullis host disable again as the operator'):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same)" "1:1:same"
+# (a) A symlinked staged binary: refused, nothing installed, prior.json kept.
+ln -s "$HE/secret" "$HE/root/tmp/hostcare-install/hostcare"
+HD_BEFORE="$(hd_snap)"
+hd_sh
+expect_eq "host_disable_script_refuses_symlinked_staged_binary: exit 1 naming it, nothing changed (prior.json kept), the target never copied" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "prior.json is kept; the staged $HE/root/tmp/hostcare-install/hostcare is a symlink or not a regular file: refused, nothing was installed"):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same):$(grep -c '^hostcare disable' "$HE/log" || true):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" "1:1:same:0:0"
+rm -f "$HE/root/tmp/hostcare-install/hostcare"
 cp "$HE/hostcare" "$HE/root/tmp/hostcare-install/hostcare"
 hd_sh
-expect_eq "host_disable_printed_script_prior_unstaged_exits_1: with a staged binary → installed, hostcare disable runs, the staging dir removed" \
-  "$RC:$(grep -c "^install -o 0 -g 0 -m 0755 $HE/root/tmp/hostcare-install/hostcare $HE_INSTALLED$" "$HE/log"):$(grep -c '^hostcare disable$' "$HE/log"):$(hd_left):$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo gone)" "0:1:1::gone"
+expect_eq "host_disable_printed_script_prior_unstaged_exits_1: with a staged binary → installed (put, 0755), hostcare disable runs, the staging dir removed" \
+  "$RC:$(grep -c "^chown 0:0 $HE_LIBD/\.hostcare-put\." "$HE/log"):$(grep -c '^hostcare disable$' "$HE/log"):$(hd_left):$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo gone)" "0:1:1::gone"
+# (a) A symlinked staged config.json (a FIFO likewise): refused, nothing
+# installed, prior.json kept; a regular one is installed 0644.
+for kind in symlink fifo; do
+  he_reset; hd_on; rm -f "$HE_ETC/config.json"
+  HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+  rm -f "$HE/root/tmp/hostcare-install/config.json"
+  if [ "$kind" = symlink ]; then ln -s "$HE/secret" "$HE/root/tmp/hostcare-install/config.json"; else mkfifo "$HE/root/tmp/hostcare-install/config.json"; fi
+  HD_BEFORE="$(hd_snap)"
+  hd_sh
+  expect_eq "host_disable_script_refuses_${kind}_staged_config: exit 1 naming it, nothing changed (prior.json kept), the target never copied" \
+    "$RC:$(printf '%s' "$ERR" | grep -cF "prior.json is kept; the staged $HE/root/tmp/hostcare-install/config.json is a symlink or not a regular file: refused, nothing was installed"):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same):$(grep -c '^hostcare disable' "$HE/log" || true):$(grep -rl SECRET-SHADOW "$HE/sys" 2>/dev/null | wc -l | tr -d ' ')" "1:1:same:0:0"
+done
+he_reset; hd_on; rm -f "$HE_ETC/config.json"
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+hd_sh
+expect_eq "host_disable_script_installs_staged_config: put 0644, then hostcare disable reads it" \
+  "$RC:$(grep -c "^chown 0:0 $HE_ETC/\.hostcare-put\." "$HE/log"):$(jq -r .carrier "$HE/sys/cfg-seen"):$(hd_left)" "0:1:primary:"
 
 # host run / reboot / clear-hold: the installed binary as root, no lock,
 # no .env or engine needed (R14, R15).
@@ -1803,14 +1919,7 @@ expect_eq "host_status_hostcare_data_missing: the warning line" "$(printf '%s\n'
 # ── host care: status.json / config.json are opened once (SEC1) ──
 # A file swapped between a check and a read must never bypass the type check
 # or the cap: the bytes come from one descriptor, jq reads them on stdin.
-HS_SHIM="$HE/shim"
-# hs_shim <tool> <shell code> — a PATH shim running the code, then the real tool.
-hs_shim() {
-  rm -rf "${HS_SHIM:?}"; mkdir -p "$HS_SHIM"
-  printf '#!/usr/bin/env bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" > "$HS_SHIM/$1"
-  chmod +x "$HS_SHIM/$1"
-}
-HS_WITH='PATH="$HE_SYS/../shim:$PATH"; '
+# (hs_shim and HS_WITH: defined with the put tests above.)
 hs_seq() { he "$HS_WITH"'_host_status_seq "$PORTCULLIS_ROOT/hostcare-data/host/status.json"'; }
 # The other file: a larger, valid-looking one with another seq.
 hs_other() { { jq -c '.settings.seq = 99' "$HS_STATUS"; head -c 70000 /dev/zero | tr '\0' ' '; } > "$HS_STATUS.other"; }
