@@ -31,6 +31,18 @@ pub type Tool = UpdatesTool;
 /// Contract §21.12's runtime packages, exactly (ruling C3; no globs). The
 /// distribution's automatic tool never installs them; `hostcare` installs
 /// the pending ones right before a reboot.
+///
+/// In order: Docker's own packages, the distributions' containerd / runc /
+/// Podman / crun / conmon and k3s; the `moby-*` family (rulings R47, R51:
+/// packages.microsoft.com's ubuntu/24.04 and rhel/9 indexes list exactly
+/// these seven, and Fedora's own engine is `moby-engine`); the
+/// distributions' own Docker (`docker.io`, `docker-cli`,
+/// `docker-compose-v2`, `docker-buildx`, `docker-compose`); and Podman's
+/// run-time pieces (`netavark`, `aardvark-dns`, `containers-common` and its
+/// Debian / Ubuntu name `golang-github-containers-common`, `passt` — also
+/// rootless Podman's network at run time: holding it only keeps it out of
+/// the automatic tool —, `slirp4netns`, `catatonit`) (ruling R52; every
+/// name checked against the supported distributions' indexes).
 pub const RUNTIME_PACKAGES: &[&str] = &[
     "docker-ce",
     "docker-ce-cli",
@@ -44,6 +56,25 @@ pub const RUNTIME_PACKAGES: &[&str] = &[
     "k3s-selinux",
     "docker-buildx-plugin",
     "docker-compose-plugin",
+    "moby-engine",
+    "moby-cli",
+    "moby-containerd",
+    "moby-runc",
+    "moby-buildx",
+    "moby-compose",
+    "moby-tini",
+    "docker.io",
+    "docker-cli",
+    "docker-compose-v2",
+    "docker-buildx",
+    "docker-compose",
+    "netavark",
+    "aardvark-dns",
+    "containers-common",
+    "golang-github-containers-common",
+    "passt",
+    "slirp4netns",
+    "catatonit",
 ];
 
 /// At most this many `reboot.services` (§21.6).

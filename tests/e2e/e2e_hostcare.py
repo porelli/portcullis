@@ -116,8 +116,16 @@ READY_UNIT = "/etc/systemd/system/e2e-hostcare-ready.service"
 APP = "e2e-hc-app"
 APP_SRC = "/run/e2e-hostcare/app"
 ALPINE = "docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
-RUNTIME = {"docker-ce", "docker-ce-cli", "containerd", "containerd.io", "podman", "runc", "crun", "conmon",
-           "k3s", "k3s-selinux", "docker-buildx-plugin", "docker-compose-plugin"}
+# hostcare/src/adapter.rs RUNTIME_PACKAGES, exactly and in its order
+# (rulings R47, R51, R52); the harness's freeze picks the R50 fake from it in
+# this order too (.github/ci/e2e-hostcare-vm.sh RUNTIME_ORDER).
+RUNTIME_ORDER = ("docker-ce", "docker-ce-cli", "containerd", "containerd.io", "podman", "runc", "crun", "conmon",
+                 "k3s", "k3s-selinux", "docker-buildx-plugin", "docker-compose-plugin",
+                 "moby-engine", "moby-cli", "moby-containerd", "moby-runc", "moby-buildx", "moby-compose", "moby-tini",
+                 "docker.io", "docker-cli", "docker-compose-v2", "docker-buildx", "docker-compose",
+                 "netavark", "aardvark-dns", "containers-common", "golang-github-containers-common", "passt",
+                 "slirp4netns", "catatonit")
+RUNTIME = set(RUNTIME_ORDER)
 # Scenarios that reboot or need the test-hooks build: the VMs only.
 VM_ONLY = {"hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window", "hc_cli_reboot_unlimited",
            "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request"}
@@ -437,8 +445,21 @@ def automatic_tool_on() -> None:
         vals = re.findall(rf'^{re.escape(k)} "([^"]*)";$', dump, re.M)
         assert vals and vals[-1] == "1", f"apt's effective {k} is {vals[-1:] or 'unset'} (want 1)"
     eff = set(re.findall(r'^Unattended-Upgrade::Package-Blacklist:: "([^"]+)";$', dump, re.M))
-    for p in ("docker-ce", "containerd.io"):
-        assert blacklist_entry(p) in eff, f"{blacklist_entry(p)} isn't in apt's effective Package-Blacklist"
+    # R49: every runtime package INSTALLED here is in apt's effective
+    # blacklist (the engine's packages, whatever they are named). None
+    # installed means host care's list misses this engine's packages.
+    installed = installed_runtime()
+    print(f"runtime packages installed: {' '.join(installed) or '(none)'}", flush=True)
+    assert installed, "no host-care runtime package is installed: the engine's packages aren't in host care's list"
+    missing = [p for p in installed if blacklist_entry(p) not in eff]
+    assert not missing, f"the installed runtime packages {missing} aren't in apt's effective Package-Blacklist"
+
+
+def installed_runtime() -> list[str]:
+    """The runtime packages dpkg has installed (status ii), in RUNTIME_ORDER."""
+    lines = out("dpkg-query -W -f '${Package} ${db:Status-Abbrev}\\n'", timeout=60).splitlines()
+    ii = {f[0] for f in (ln.split() for ln in lines) if len(f) >= 2 and f[1] == "ii"}
+    return [p for p in RUNTIME_ORDER if p in ii]
 
 
 def hc_enable_restore() -> None:

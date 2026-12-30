@@ -469,6 +469,85 @@ fn dnf_check_update_wrapped_line_is_joined() {
     assert_eq!(p.held, vec![held("docker-compose-plugin", "2.40.3-1.el9")]);
 }
 
+// ---- R47 / R51 / R52: the added runtime packages ------------------------------
+
+#[test]
+fn excludepkgs_is_every_runtime_package() {
+    // Both dnf generations exclude exactly the contract list, in order.
+    let want = hostcare::adapter::RUNTIME_PACKAGES.join(",");
+    for (dir, p) in [
+        ("almalinux-9", "/etc/dnf/automatic.conf"),
+        (
+            "fedora-44",
+            "/etc/dnf/automatic.conf.d/zz-portcullis-hostcare.conf",
+        ),
+    ] {
+        let t = String::from_utf8(content(dir, p, "security")).unwrap();
+        let lines: Vec<_> = t
+            .lines()
+            .filter_map(|l| l.strip_prefix("excludepkgs = "))
+            .collect();
+        assert_eq!(lines, vec![want.as_str()], "{dir}");
+    }
+    assert_eq!(hostcare::adapter::RUNTIME_PACKAGES.len(), 31);
+}
+
+#[test]
+fn moby_and_podman_pieces_are_held_never_counted() {
+    // Synthetic rows (none of these is in a recorded fixture): a moby-*
+    // package (packages.microsoft.com and Fedora's own moby-engine), the
+    // distribution's Docker and Podman's run-time pieces, one of them a
+    // security update. Each is held, none is counted; curl still is.
+    let (_t, s) = fake();
+    s.on(
+        DNF,
+        &["-q", "check-update"],
+        Ok(Output {
+            status: 100,
+            stdout: concat!(
+                "\n",
+                "curl.aarch64                          7.76.1-44.el9_9.1         baseos\n",
+                "moby-engine.aarch64                   28.5.2-1.el9              packages-microsoft-com-prod\n",
+                "moby-tini.aarch64                     0.19.0-1.el9              packages-microsoft-com-prod\n",
+                "netavark.aarch64                      2:1.16.0-1.el9            appstream\n",
+                "aardvark-dns.aarch64                  2:1.16.0-1.el9            appstream\n",
+                "containers-common.noarch              2:1-91.el9                appstream\n",
+                "passt.aarch64                         0^20250512.g8ec1341-2.el9 appstream\n",
+                "slirp4netns.aarch64                   1.3.3-1.el9               appstream\n",
+                "catatonit.aarch64                     0.2.1-2.el9               appstream\n",
+            )
+            .as_bytes()
+            .to_vec(),
+            ..Output::default()
+        }),
+    );
+    s.on(
+        DNF,
+        &["-q", "updateinfo", "list", "--updates", "--security"],
+        Ok(Output::ok(concat!(
+            "ALSA-2026:1 Important/Sec. curl-7.76.1-44.el9_9.1.aarch64\n",
+            "ALSA-2026:2 Important/Sec. netavark-1.16.0-1.el9.aarch64\n",
+        ))),
+    );
+    let p = adapter_for(&for_dir("almalinux-9")).pending(&s).unwrap();
+    assert_eq!((p.security, p.other), (1, 0));
+    let names: Vec<_> = p.held.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "moby-engine",
+            "moby-tini",
+            "netavark",
+            "aardvark-dns",
+            "containers-common",
+            "passt",
+            "slirp4netns",
+            "catatonit"
+        ]
+    );
+    assert_eq!(p.held[0], held("moby-engine", "28.5.2-1.el9"));
+}
+
 #[test]
 fn dnf_check_update_unknown_lines_fail_closed() {
     for out in [
