@@ -149,7 +149,7 @@ env:
   # auto without keep) runs every scenario.
   E2E_FAIL_FAST: ${{ (inputs.fail_fast == 'true' || (inputs.fail_fast == 'auto' && inputs.keep)) && 'true' || '' }}
   # Pebble (ACME test CA) for the domains service test (also in the CI override).
-  PEBBLE_IMG: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+  PEBBLE_IMG: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
   # runner=ec2 (ec2-start): the runners' image, Ubuntu 26.04 amd64 (gp3) in
   # EC2_REGION, pinned. Looked up with `.github/ci/ec2-runner/ami.sh`
   # (SSM /aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id,
@@ -1141,7 +1141,7 @@ jobs:
                 - "8053:8053/udp"
                 - "8053:8053/tcp"
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -1164,7 +1164,7 @@ jobs:
             # port 8053 (mail-templates-checkout.sh): no DNS or SMTP leaves
             # the runner.
             pebble-mail:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               profiles: [ci-mail]
               command: ["-config", "/ci/pebble.json", "-dnsserver", "127.0.0.1:53"]
               environment:
@@ -2650,7 +2650,7 @@ jobs:
               volumes:
                 - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -3011,7 +3011,7 @@ jobs:
               volumes:
                 - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -3385,7 +3385,7 @@ jobs:
               volumes:
                 - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -3764,7 +3764,7 @@ jobs:
               volumes:
                 - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -4075,7 +4075,7 @@ jobs:
               volumes:
                 - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -4397,7 +4397,7 @@ jobs:
                 domains-egress:
                   ipv4_address: 172.30.87.53
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "172.30.87.53:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -4698,7 +4698,7 @@ jobs:
                 domains-egress:
                   ipv4_address: 172.30.87.53
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "172.30.87.53:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
@@ -4968,7 +4968,7 @@ jobs:
               volumes:
                 - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
             pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
               command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "domains:8053"]
               environment:
                 PEBBLE_VA_NOSLEEP: "1"
