@@ -647,9 +647,29 @@ def pg_primary() -> str:
     return c["status"]["currentPrimary"]
 
 
-def psql(pod: str, sql: str, timeout: float = 8) -> str:
-    return K("-n", PG_NS, "exec", "-i", pod, "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
-             "-d", "postgres", "-f", "-", inp=sql, timeout=timeout)
+# The API server couldn't reach the pod's kubelet: the exec never started.
+# k3s' servers reach kubelets through tunnels every agent opens to every
+# server; after a server node restarts, the other nodes' tunnels to it come
+# back a few seconds after it is Ready, and until then the requests the
+# load balancer gives that server answer 502 (k3d run 52518462187: a SELECT
+# went through, the DROP 0.7 s later "error dialing backend: proxy error
+# from 127.0.0.1:6443 while dialing 10.215.0.1:10250, code 502").
+KUBELET_TUNNEL_ERR = re.compile(r"unable to upgrade connection: error dialing backend")
+
+
+def psql(pod: str, sql: str, timeout: float = 8, tunnel_wait: float = 0) -> str:
+    """psql in the pod; `tunnel_wait` s of retries while the API server
+    can't dial the kubelet (KUBELET_TUNNEL_ERR: nothing ran, so a retry
+    never runs the SQL twice), for the calls right after a node restart."""
+    deadline = time.time() + tunnel_wait
+    while True:
+        try:
+            return K("-n", PG_NS, "exec", "-i", pod, "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v",
+                     "ON_ERROR_STOP=1", "-d", "postgres", "-f", "-", inp=sql, timeout=timeout)
+        except AssertionError as e:
+            if not KUBELET_TUNNEL_ERR.search(str(e)) or time.time() > deadline:
+                raise
+            time.sleep(2)
 
 
 class Writer(threading.Thread):
@@ -717,14 +737,15 @@ def cnpg_failover() -> None:
     if node:
         start_node(node)
     want = {n for n, _ in w.committed}
-    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;").split()}
+    # After start_node: the restarted server's kubelet tunnels (psql).
+    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;", tunnel_wait=60).split()}
     lost = sorted(want - got)
     note(f"ha_cnpg_failover: {len(want)} rows committed, {len(lost)} lost, {w.failures} failed attempts")
     assert not lost, f"committed rows lost: {lost[:20]}"
     # The node's own loss is detected by the kubelet's lease (k3s'
     # node-monitor grace); the failover itself is CNPG's: 60 s from there.
     assert 0 <= d2 <= 60, f"writes resumed {d2:.1f} s after the node went NotReady (> 60)"
-    psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
+    psql(pg_primary(), "DROP TABLE e2e_ha_rows;", tunnel_wait=60)
 
 
 # ── core PostgreSQL's major upgrade on CloudNativePG (database upgrades,
