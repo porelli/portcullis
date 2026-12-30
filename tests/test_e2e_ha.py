@@ -109,6 +109,23 @@ class CnpgSettled(unittest.TestCase):
             why = m.cnpg_unsettled(c)
             self.assertTrue(why and word in why, (c, why))
 
+
+class PgRecloneWanted(unittest.TestCase):
+    """settle()'s runbook step: only the Postgres instances status names for
+    a re-clone on their own live node (core #255 run 52798072733)."""
+
+    def test_names_crashloop_and_rewind_failed(self):
+        st = {"stuck_replicas": [{"kind": "cnpg", "reason": "rewind_failed", "pod": "pg-2"},
+                                 {"kind": "cnpg", "reason": "crashloop", "pod": "pg-3"},
+                                 {"kind": "cnpg", "pod": "pg-4"},
+                                 {"kind": "set", "reason": "crashloop", "pod": "vault-1"}]}
+        self.assertEqual(m.pg_reclone_wanted(st), ["pg-2", "pg-3"])
+
+    def test_nothing_or_unreadable(self):
+        for st in ({}, {"stuck_replicas": None}, {"stuck_replicas": []}, {"stuck_replicas": ["x"]}):
+            self.assertEqual(m.pg_reclone_wanted(st), [], st)
+
+
 class SentinelSettled(unittest.TestCase):
     """Task 36 ruling R36-6 (k3d 46890274408 ha_sentinel_promotion): the
     next scenario starts only once the Sentinels report a master with a

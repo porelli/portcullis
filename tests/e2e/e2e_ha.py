@@ -449,12 +449,49 @@ def uncordon_all(timeout: float = 120) -> None:
     wait_for("the nodes listed (to uncordon)", done, timeout, 5)
 
 
+# The Postgres instances `status` names as re-cloned by `ha repair-replicas`
+# on their own live node (a crash loop, a pg_rewind that keeps failing).
+PG_RECLONE_REASONS = ("crashloop", "rewind_failed")
+PG_REPAIR_CHECK_S = 60
+
+
+def pg_reclone_wanted(status: dict) -> list[str]:
+    """The postgres instances status' stuck_replicas lists for a re-clone
+    on their own live node (sorted; none when the list is unreadable)."""
+    st = status.get("stuck_replicas")
+    return sorted({x.get("pod", "") for x in st if isinstance(x, dict) and x.get("kind") == "cnpg"
+                   and x.get("reason") in PG_RECLONE_REASONS}) if isinstance(st, list) else []
+
+
 def settle(timeout: float = 600) -> None:
     """Between scenarios: every killed node started again, every node Ready
-    and schedulable, every core workload at its replicas, CNPG healthy."""
+    and schedulable, every core workload at its replicas, CNPG healthy.
+    A Postgres instance that can't come back by itself — `status` names it
+    for `ha repair-replicas` (core #255 run 52798072733: a former primary
+    whose pg_rewind was cut by its node's restart and fails ever since) — is
+    repaired once, as the runbook says an operator does, and noted."""
     for n in list(killed):
         start_node(n)
     uncordon_all(min(timeout, 120))
+    repair = {"done": False, "checked": 0.0}
+
+    def pg_runbook(c: dict) -> None:
+        st = c.get("status", {})
+        if repair["done"] or st.get("readyInstances") == c["spec"]["instances"] or time.time() - repair["checked"] < PG_REPAIR_CHECK_S:
+            return
+        repair["checked"] = time.time()
+        rc, out = cli("status", "--json", timeout=300, log="settle-cli.log")
+        try:
+            bad = pg_reclone_wanted(json.loads(out[out.index("{"):]))
+        except ValueError:
+            bad = []
+        if not bad:
+            return
+        repair["done"] = True
+        note(f"settle: CNPG {st.get('readyInstances')}/{c['spec']['instances']}; status names {bad} for a re-clone: ha repair-replicas (the runbook)")
+        rc, out = cli("ha", "repair-replicas", "--yes", timeout=900, log="settle-cli.log")
+        last = out.strip().splitlines()[-1][:200] if out.strip() else "(no output)"
+        note(f"settle: ha repair-replicas exit {rc}: {last}")
 
     def ok():
         bad = [n["metadata"]["name"] for n in Kj("get", "nodes")["items"]
@@ -465,7 +502,9 @@ def settle(timeout: float = 600) -> None:
                 want = w["spec"].get("replicas", 1)
                 have = w.get("status", {}).get("readyReplicas", 0) or 0
                 assert have >= want, f"{kind[:-1]} {w['metadata']['name']}: {have}/{want} ready"
-        why = cnpg_unsettled(Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG))
+        c = Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG)
+        pg_runbook(c)
+        why = cnpg_unsettled(c)
         assert not why, why
         # Every lldap pod Ready: its readiness is a login that needs its database
         # (Task 33b ruling), so a pod whose database pool is still stuck
@@ -752,13 +791,13 @@ def cnpg_failover() -> None:
 #    plan 4 part B; e2e-ha-k3d-phases.sh init starts the Cluster on
 #    PostgreSQL 17 through charts/portcullis/kube-images.json) ──
 
-def cli(*args: str, timeout: float = 3600) -> tuple[int, str]:
+def cli(*args: str, timeout: float = 3600, log: str = "db-upgrade-cli.log") -> tuple[int, str]:
     """./portcullis <args> from the checkout (the job's environment): its
-    exit code and its output (stdout + stderr)."""
+    exit code and its output (stdout + stderr), appended to the artifact log."""
     r = subprocess.run(["./portcullis", *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     out = r.stdout + r.stderr
     os.makedirs(ART, exist_ok=True)
-    with open(os.path.join(ART, "db-upgrade-cli.log"), "a") as f:
+    with open(os.path.join(ART, log), "a") as f:
         f.write(f"$ ./portcullis {' '.join(args)}\n{out}\n[exit {r.returncode}]\n")
     return r.returncode, out
 
