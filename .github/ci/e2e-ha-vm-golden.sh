@@ -35,6 +35,9 @@
 #              the restarted Pebble (below) → $D/golden-restored (then
 #              keep-check says `up`: this checkout's images and code go up
 #              onto it)
+#   restore-vms <vm>…  the host-care e2e's fallback (e2e-hostcare-vm.sh
+#              golden): only the named VMs' root volumes replaced from that
+#              set, host keys checked, nothing lit → $D/golden-replaced
 #   prune      keep the newest complete set and the one before; delete
 #              every other golden snapshot (incomplete sets once a day old)
 #   plan       a dry run of restore: read-only AWS calls; prints the set it
@@ -79,7 +82,7 @@ field() { inv ".vms[] | select(.vm == \"$1\") | .$2"; }
 resolve() {
   local v out n
   mkdir -p "$D"
-  for v in $VMS; do
+  for v in ${RESOLVE_VMS:-$VMS}; do
     out="$(E "$(region "$v")" describe-instances --filters Name=tag:portcullis-ci,Values=ha-vm "Name=tag:pc-ha-vm,Values=$v" \
       Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId')"
     n="$(jq length <<<"$out")"
@@ -412,6 +415,40 @@ restore() {
   note "golden set $(jq -r .set <<<"$PICK"): restored and healthy after $(( $(date +%s) - t0 )) s"
 }
 
+# restore_vms <vm>… — the host-care e2e's fallback (e2e-hostcare-vm.sh
+# golden) for the VMs it couldn't put back: only those root volumes
+# replaced from the newest matching set (the same pick as restore), the
+# host keys checked, no marker on them; nothing else — no zone, no light,
+# no health (a set is a held, dark HA install: the next job's reset makes
+# the VM fresh). The other VMs are never touched. No set → nothing changes
+# (the VMs stay marked). The names replaced → $D/golden-replaced.
+restore_vms() {
+  local v seen=" " why
+  [ $# -gt 0 ] || { echo "usage: $0 restore-vms <vm>…" >&2; exit 2; }
+  for v in "$@"; do
+    case " $VMS " in *" $v "*) ;; *) echo "FAIL: $v isn't one of $VMS" >&2; exit 2 ;; esac
+    case "$seen" in *" $v "*) echo "FAIL: $v is named twice" >&2; exit 2 ;; esac
+    seen="$seen$v "
+  done
+  mkdir -p "$D"; rm -f -- "$D/golden-replaced"
+  STAMP="$(this_stamp)"
+  PICK="$(pick "$(sets "$(snapshots)")" "$(jq -r .infra <<<"$STAMP")" "$(jq -r .k3s <<<"$STAMP" | tr -c 'A-Za-z0-9+=._:/@ \n-' _)" 2>"$D/golden-why")"
+  if [ -z "$PICK" ]; then
+    why="$(cat "$D/golden-why")"; note "restore-vms: $why — $* stay as they are"; return 0
+  fi
+  export PICK
+  RESOLVE_VMS="$*" resolve
+  note "restore-vms $*: from golden set $(jq -r .set <<<"$PICK")"
+  each rs_one "$@" || fail "the root volume of a VM couldn't be replaced (see above)"
+  each ssh_back "$@" || fail "a replaced VM doesn't answer over SSH with its pinned host key"
+  for v in "$@"; do
+    hostkeys "$v"
+    vmq "$v" 'test ! -e /var/lib/e2e-hostcare-dirty' || fail "$v: the set's volume carries the host-care marker"
+  done
+  printf '%s\n' "$*" > "$D/golden-replaced"
+  note "restore-vms: $* replaced from set $(jq -r .set <<<"$PICK") (left dark: the next reset makes them fresh)"
+}
+
 # ── prune ──
 prune_set() { # prune_set <set>: every snapshot of that set
   local snaps
@@ -463,8 +500,9 @@ case "${1:-}" in
   tools) tools ;;
   save) save ;;
   restore) restore ;;
+  restore-vms) shift; restore_vms "$@" ;;
   prune) prune ;;
   plan) plan ;;
   sets) sets "$(snapshots)" ;;
-  *) echo "usage: $0 tools|save|restore|prune|plan|sets" >&2; exit 2 ;;
+  *) echo "usage: $0 tools|save|restore|restore-vms <vm>…|prune|plan|sets" >&2; exit 2 ;;
 esac

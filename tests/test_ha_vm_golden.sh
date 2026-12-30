@@ -114,6 +114,7 @@ case "$cmd" in
   *"golden-flip.sh && chmod"*) cat > "$F/golden-flip.sh"; exit 0 ;;
   *"~/e2e-ha/golden-flip.sh"*) echo "flip: done"; exit "${FAKE_FLIP_RC:-0}" ;;
   *"ha status --json"*) cat "$F/status.json"; exit 0 ;;
+  *"test ! -e /var/lib/e2e-hostcare-dirty"*) [ -z "${FAKE_MARKED:-}" ] ;;
   *"get deployments,statefulsets -o json"*) echo '{"items": [{"spec": {"replicas": 1}, "status": {"readyReplicas": 1}}]}'; exit 0 ;;
   *) [ -t 0 ] || cat >/dev/null; exit 0 ;;
 esac
@@ -256,6 +257,45 @@ expect_rc "restore: no compatible set → exit 0" "$rc" 0
 expect_in "restore: says fresh" "$out" "the fresh install instead"
 expect_not_in "restore: nothing replaced" "$(cat "$W/aws/log")" "create-replace-root-volume-task"
 expect_in "keep-check: full without a marker" "$(E2E_HA_VM_BASE=golden bash .github/ci/e2e-ha-vm-setup.sh keep-check 2>&1)" "keep: full (vm_base=golden: no golden install restored"
+
+# 6b. restore-vms (the host-care e2e's fallback): only the named VMs, no
+# light / zone / flip / health; the names into golden-replaced.
+reset_world
+add_set 20261201T000000Z-aaaaaaa "$INFRA"
+add_set 20261202T000000Z-bbbbbbb "$INFRA"
+out="$(bash "$G" restore-vms vm1 vm2 2>&1)"; rc=$?
+expect_rc "restore-vms: exit 0" "$rc" 0
+log="$(cat "$W/aws/log")"
+expect_in "restore-vms: vm1 replaced from the newest set" "$log" "create-replace-root-volume-task --instance-id i-0fakevm1000000 --snapshot-id snap-0vm120261202T000000Z-bbbbbbb --delete-replaced-root-volume"
+expect_in "restore-vms: vm2 replaced" "$log" "create-replace-root-volume-task --instance-id i-0fakevm2000000 --snapshot-id snap-0vm220261202T000000Z-bbbbbbb"
+expect_not_in "restore-vms: vm3 never touched" "$log" "i-0fakevm3"
+expect_not_in "restore-vms: vm4 never touched" "$log" "i-0fakevm4"
+expect_not_in "restore-vms: vm3 / vm4 never resolved" "$log" "Values=vm3"
+expect_not_in "restore-vms: nothing lit" "$(cat "$W/vm/log")" "e2e-ha-host light"
+expect_not_in "restore-vms: no flip" "$(cat "$W/vm/log")" "golden-flip"
+expect_in "restore-vms: the marker check on vm2" "$(cat "$W/vm/log")" "vm2: test ! -e /var/lib/e2e-hostcare-dirty"
+expect_rc "restore-vms: golden-replaced names them" "$(cat "$W/d/golden-replaced" 2>/dev/null)" "vm1 vm2"
+[ ! -e "$W/d/golden-restored" ] && ok "restore-vms: no golden-restored (keep-check never says up for it)" || bad "restore-vms: wrote golden-restored"
+expect_rc "restore-vms: no ids in the output" "$(noids <<<"$out" | wc -l | tr -d ' ')" 0
+reset_world
+add_set 20261202T000000Z-bbbbbbb "$INFRA"
+out="$(FAKE_MARKED=1 bash "$G" restore-vms vm1 2>&1)"; rc=$?
+expect_rc "restore-vms: a marked volume → fails" "$rc" 1
+[ ! -e "$W/d/golden-replaced" ] && ok "restore-vms: no golden-replaced after a failure" || bad "restore-vms: golden-replaced after a failure"
+reset_world
+add_set 20261203T000000Z-ccccccc "other-infra-hash"
+out="$(bash "$G" restore-vms vm2 2>&1)"; rc=$?
+expect_rc "restore-vms: no compatible set → exit 0" "$rc" 0
+expect_in "restore-vms: says they stay" "$out" "vm2 stay as they are"
+expect_not_in "restore-vms: nothing replaced without a set" "$(cat "$W/aws/log")" "create-replace-root-volume-task"
+[ ! -e "$W/d/golden-replaced" ] && ok "restore-vms: no golden-replaced without a set" || bad "restore-vms: golden-replaced without a set"
+reset_world
+for bad_list in "vm9" "vm1 vm1" ""; do
+  # shellcheck disable=SC2086  # the list's words
+  out="$(bash "$G" restore-vms $bad_list 2>&1)"; rc=$?
+  expect_rc "restore-vms '$bad_list' → exit 2" "$rc" 2
+done
+[ ! -s "$W/aws/log" ] && ok "restore-vms: a bad list makes no AWS call" || bad "restore-vms: AWS called for a bad list"
 
 # 7. prune: the newest two complete sets kept, the third deleted; a young
 # incomplete set kept, an old one deleted; never an untagged snapshot.
