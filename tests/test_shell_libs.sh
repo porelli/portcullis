@@ -3685,7 +3685,7 @@ SJ="$( (require_cmd() { :; }; dc() { :; }; rt_health() { echo healthy; }; kc_log
         dns_status_json() { cat "$DNSR"; }; dns_traefik_account_uri() { echo https://acme/acct/1; }; dns_main_env_uri() { echo https://acme/acct/1; }
         status_run true 2>/dev/null) || true)"
 expect_eq "status --json: dns.main / dns.domains" "$(printf '%s' "$SJ" | jq -c '[.dns.main.name, (.dns.domains | keys), .ok]')" '["ci.example.org",["team-b.test"],false]'
-expect_eq "status --json has runtime{}" "$(printf '%s' "$SJ" | jq -c '[.runtime.name, .runtime.version, .runtime.rootless, .runtime.checks, (.problems | type)]')" '["docker","29.0.0",false,[],"number"]'
+expect_eq "status --json has runtime{}" "$(printf '%s' "$SJ" | jq -c '[.runtime.name, .runtime.version, .runtime.rootless, [.runtime.checks[].status], (.problems | type)]')" '["docker","29.0.0",false,["ok"],"number"]'
 
 # ══ HA: the CAA account flip to the front door (Task 29, spec §11.2) ═══
 # dns_flip_main_account <uri>: relax → settle → issue → re-pin, with the
@@ -3931,6 +3931,9 @@ if [ "$1" = version ] && [ "$3" = "{{json .Server.Components}}" ]; then
   case "$e" in
     down) exit 1 ;;
     "Podman Engine") echo '[{"Name":"Podman Engine","Version":"5.4.2"}]' ;;
+    old24) echo '[{"Name":"Engine","Version":"24.0.9","Details":{"ApiVersion":"1.43"}}]' ;;
+    old24-noapi) echo '[{"Name":"Engine","Version":"24.0.7"}]' ;;
+    new25) echo '[{"Name":"Engine","Version":"25.0.3+dfsg1","Details":{"ApiVersion":"1.44"}}]' ;;
     *) echo '[{"Name":"Engine","Version":"29.0.0"}]' ;;
   esac
   exit 0
@@ -4129,11 +4132,19 @@ case "$OUT" in *"fail	Podman's network pool isn't pinned (no probe network could
 expect_eq "runtime_host_checks: docker → nothing" "$(rt 'CONTAINER_RUNTIME=docker runtime_host_checks')" "rc=0"
 OUT="$(rt "$RT_HOST; loginctl() { echo no; }; RT_PROC_PORT_START='$WORK/rt/port1024'; runtime_require_host")"
 case "$OUT" in *"isn't prepared for rootless Podman"*"  - linger is off"*"  - net.ipv4.ip_unprivileged_port_start = 1024"*"rc=1") t_pass "runtime_require_host: lists every failed item, refuses" ;; *) t_fail "runtime_require_host: $OUT" ;; esac
-expect_eq "runtime_require_host: docker → no-op" "$(rt 'CONTAINER_RUNTIME=docker runtime_require_host')" "rc=0"
+expect_eq "runtime_require_host: docker 29 → ok" "$(rt 'CONTAINER_RUNTIME=docker runtime_require_host')" "rc=0"
+expect_eq "runtime_require_host: docker 25 (API 1.44, distribution build) → ok" "$(rt 'export STUB_DOCKER_SOCK_ENGINE=new25; CONTAINER_RUNTIME=docker runtime_require_host')" "rc=0"
+for e in old24 old24-noapi; do
+  OUT="$(rt "export STUB_DOCKER_SOCK_ENGINE=$e; CONTAINER_RUNTIME=docker runtime_require_host; echo after")"
+  case "$OUT" in *"is too old: Portcullis needs Docker Engine 25 or later"*"rc=1") case "$OUT" in *after*) t_fail "runtime_require_host: docker $e went on: $OUT" ;; *) t_pass "runtime_require_host: docker $e → refused" ;; esac ;; *) t_fail "runtime_require_host: docker $e: $OUT" ;; esac
+done
+expect_eq "runtime_require_host: every caller (init, up, upgrade, restore, worker join) runs it before pulling" \
+  "$(grep -c '^  runtime_require_host$' "$HERE/../scripts/lib/stack.sh"):$(grep -c '^  runtime_require_host$' "$HERE/../scripts/lib/backup.sh"):$(grep -c '^  runtime_require_host$' "$HERE/../scripts/lib/worker.sh")" "3:1:1"
 OUT="$(rt "$RT_HOST; export STUB_PODMAN_SOCK_ENGINE='Podman Engine'; runtime_export; runtime_status_json")"
 expect_eq "runtime_status_json: podman" "$(printf '%s\n' "$OUT" | head -n1 | jq -c '[.name, .version, .rootless, .subuid_start, .subuid_count, .subgid_count, .port_start, (.checks | length > 5), ([.checks[] | select(.status == "fail")] | length)]')" \
   '["podman","5.4.2",true,100000,65536,65536,80,true,0]'
-expect_eq "runtime_status_json: docker" "$(rt 'CONTAINER_RUNTIME=docker runtime_status_json' | head -n1 | jq -c '[.name, .version, .rootless, .checks]')" '["docker","29.0.0",false,[]]'
+expect_eq "runtime_status_json: docker" "$(rt 'CONTAINER_RUNTIME=docker runtime_status_json' | head -n1 | jq -c '[.name, .version, .rootless, [.checks[].status]]')" '["docker","29.0.0",false,["ok"]]'
+expect_eq "runtime_status_json: docker 24 → a failed check (status counts it as a problem)" "$(rt 'export STUB_DOCKER_SOCK_ENGINE=old24; CONTAINER_RUNTIME=docker runtime_status_json' | head -n1 | jq -c '[.api_version, [.checks[].status], (.checks[0].text | test("Docker Engine 25 or later"))]')" '["1.43",["fail"],true]'
 
 # Local images: podman build from the merged config, never the compat /build.
 cat > "$STUB_DIR/rt-config.json" <<'JSON'
@@ -4636,13 +4647,16 @@ case "$OUT" in
   *) t_fail "stack_compose_up never healthy: $OUT" ;;
 esac
 expect_eq "stack_compose_up never healthy: one up only" "$(printf '%s\n' "$OUT" | grep -c '^compose up ')" "1"
-# Keycloak's healthcheck budget: start_period 300 s, interval / retries kept.
-expect_eq "keycloak healthcheck: start_period 300s, interval 10s, retries 12, CMD-SHELL" \
-  "$(awk '/^  keycloak:/{k=1} k && /^  [a-z]/ && !/^  keycloak:/{k=0} k' "$HERE/../docker-compose.yml" | grep -E '^      (test|interval|retries|start_period):' | sed -E 's/^ +//; s/^(test: \["CMD-SHELL").*/\1/')" \
+# Keycloak's healthcheck budget: start_period 300 s at a 2 s start cadence,
+# then every 30 s, retries 5 (K8s liveness stays 240 s: the chart's own
+# liveFailures, a kube-live delta).
+expect_eq "keycloak healthcheck: start_period 300s, start_interval 2s, interval 30s, retries 5, CMD-SHELL" \
+  "$(awk '/^  keycloak:/{k=1} k && /^  [a-z]/ && !/^  keycloak:/{k=0} k' "$HERE/../docker-compose.yml" | grep -E '^      (test|interval|retries|start_period|start_interval):' | sed -E 's/^ +//; s/^(test: \["CMD-SHELL").*/\1/')" \
   'test: ["CMD-SHELL"
-interval: 10s
-retries: 12
-start_period: 300s'
+interval: 30s
+retries: 5
+start_period: 300s
+start_interval: 2s'
 
 # ── network_state under rootless Podman: its compat inspect has no IPRange
 # (Podman keeps the range as a lease range: first+1 .. last); the range is
@@ -8511,8 +8525,8 @@ expect_eq "init: a seed that was already there → no probe" "$KS_OLD_OUT" no-pr
 # compose / chart / overlay: one mechanism everywhere (LLDAP_KEY_SEED_FILE).
 CY="$HERE/../docker-compose.yml"
 expect_eq "compose lldap: the seed by file, no key file, no plain seed, no image entrypoint, no config file" \
-  "$(yq -o=json '.services.lldap' "$CY" | jq -c '[.environment.LLDAP_KEY_SEED_FILE, .environment.LLDAP_KEY_FILE, (.environment | has("LLDAP_KEY_SEED")), .entrypoint, .command, (.volumes | index("./secrets/lldap/key-seed:/run/portcullis/lldap/key-seed:ro") != null), .healthcheck.test[-1]]')" \
-  '["/run/portcullis/lldap/key-seed","",false,["tini","--","/app/lldap"],["run","--config-file","/dev/null"],true,"/dev/null"]'
+  "$(yq -o=json '.services.lldap' "$CY" | jq -c '[.environment.LLDAP_KEY_SEED_FILE, .environment.LLDAP_KEY_FILE, (.environment | has("LLDAP_KEY_SEED")), .entrypoint, .command, (.volumes | index("./secrets/lldap/key-seed:/run/portcullis/lldap/key-seed:ro") != null), .healthcheck.test[0], (.healthcheck.test[-1] | test("^wget -q -T 2 -O /dev/null http://127\\.0\\.0\\.1:17170/health && printf .* \\| nc -w 2 127\\.0\\.0\\.1 3890 \\| tr -c .* \\| grep -qx top$"))]')" \
+  '["/run/portcullis/lldap/key-seed","",false,["tini","--","/app/lldap"],["run","--config-file","/dev/null"],true,"CMD-SHELL",true]'
 expect_eq "the SELinux overlay labels the seed for LLDAP alone (Z)" \
   "$(grep -c 'source: ./secrets/lldap/key-seed, target: /run/portcullis/lldap/key-seed, read_only: true, bind: {selinux: Z}' "$HERE/../docker-compose.podman-selinux.yml")" 1
 expect_eq "nothing else mounts LLDAP's seed" "$(grep -c '^ *- \./secrets/lldap' "$CY")" 1

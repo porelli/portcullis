@@ -45,6 +45,22 @@
 #keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{background-position-y:calc(-38 * var(--pc-u));animation:pc-gate-rise 560ms cubic-bezier(.2,.7,.3,1) .08s both}
 @media (prefers-reduced-motion:reduce){.pc-gate{animation:none}#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{animation:none;background-position-y:calc(-4 * var(--pc-u))}}
 
+/* The brand line off the art: on wide screens the arch reaches the top of
+   the page and, in the column's flow, the mark sat on its stone (the mark's
+   arch is the stone's colour: in dark it vanished) with the gate's bars
+   passing behind the name. There the brand line is one row in the band
+   above the arch's crown, which neither the stone nor the gate ever reaches
+   (--pc-band: the crown's outer edge is 32 units above the page's bottom;
+   at 560 px tall the band is 48 px), and the card keeps its place. Narrow
+   screens keep the column (the art starts below it), and so does a page
+   with the impersonation banner (the band is under it). */
+@media (min-width:641px) and (min-height:560px){
+  .pc-art-on:not(:has(.pc-imp)) .pc-main{padding-top:calc(80px + 48px + 8px + 1.5 * 22px + 20px)}
+  .pc-art-on:not(:has(.pc-imp)) .pc-brandline{--pc-band:calc(100vh - 32 * var(--pc-u));position:absolute;top:0;left:50%;transform:translateX(-50%);height:min(var(--pc-band),112px);max-width:min(90vw,40rem);margin:0;flex-direction:row;justify-content:center;gap:10px;font-size:20px;white-space:nowrap}
+  .pc-art-on:not(:has(.pc-imp)) .pc-brandline .mark{width:32px;height:32px}
+  .pc-art-on:not(:has(.pc-imp)) #kc-header-wrapper{overflow:hidden;text-overflow:ellipsis}
+}
+
 /* The card: the attempted user, "Try another way", the info band, the foot */
 #kc-header-wrapper{overflow-wrap:anywhere;text-align:center}
 .pc-who-line .pc-who-name{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}

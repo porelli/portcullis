@@ -385,6 +385,14 @@ class TestKeycloakCss(unittest.TestCase):
         self.assertNotIn('#keycloak-bg::before', self.css)
         self.assertNotIn('#keycloak-bg::after', self.css)
 
+    def test_brandline_off_the_art(self):
+        # Wide screens: the brand line sits in the band above the arch's
+        # crown, where neither the stone nor the moving bars ever reach.
+        for want in ('--pc-band:calc(100vh - 32 * var(--pc-u))',
+                     '@media (min-width:641px) and (min-height:560px)'):
+            with self.subTest(want=want):
+                self.assertIn(want, self.css)
+
 
 class TestKeycloakMessages(unittest.TestCase):
     """Message overrides (plan 10b Task 4)."""
