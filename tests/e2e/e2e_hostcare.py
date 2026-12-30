@@ -1055,8 +1055,8 @@ def hc_worker_ops_block() -> None:
                                           "server": WORKER})
     else:
         assert code == 200, f"GET /api/instances/{W_ECHO}: {code}"
-    code, ans = hubapi("PUT", f"/api/instances/{W_ECHO}/settings", {"values": {"echo_stop_grace": "600s"}})
-    assert code == 200, f"PUT {W_ECHO}'s settings: {code} {str(ans)[:300]}"
+    # (Enabled already, on a re-run: the restart this save queues ends first.)
+    settings_and_restart(W_ECHO, {"echo_stop_grace": "600s"})
     hub_op("POST", "/api/templates/enable", {"id": W_ECHO}, timeout=900)
     code, rows = hubapi("GET", "/api/instances")
     rows = rows if isinstance(rows, list) else (rows.get("instances") or []) if isinstance(rows, dict) else []
@@ -1069,6 +1069,7 @@ def hc_worker_ops_block() -> None:
     assert code == 202, f"POST {W_ECHO}'s backup: {code} {str(ans)[:300]}"
     acc = e2e_ops.accepted(ans, instance=W_ECHO)
     t_b = time.time()
+    reset_err = None
     try:
         with at(WORKER):
             def listed():
@@ -1110,10 +1111,44 @@ def hc_worker_ops_block() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"    ({W_ECHO}'s backup: {redact(str(e))[:200]})", flush=True)
         # The slow stop back to the template's default (1s): putback's
-        # worker leave and later stops never wait out 600 s.
-        code, _ = hubapi("PUT", f"/api/instances/{W_ECHO}/settings", {"values": {"echo_stop_grace": "1s"}})
-        if code not in (200, 202):
-            print(f"    ({W_ECHO}'s echo_stop_grace back to 1s: HTTP {code})", flush=True)
+        # worker leave and later stops never wait out 600 s. The save
+        # queues a background restart whose down still waits out the old
+        # 600 s: waited for here, so hc_worker_metrics /
+        # hc_worker_reboot_window never meet it as operation_running.
+        try:
+            settings_and_restart(W_ECHO, {"echo_stop_grace": "1s"})
+        except Exception as e:  # noqa: BLE001
+            print(f"    ({W_ECHO}'s reset: {redact(str(e))[:300]})", flush=True)
+            reset_err = e
+    if reset_err:
+        raise reset_err
+
+
+def settings_and_restart(iid: str, values: dict, timeout: float = 1200) -> None:
+    """PUT an instance's settings and, when the answer owes a restart (the
+    Hub ran or queued a delivery for an enabled instance, effect restart;
+    unclear = owed), wait until that restart's record ended, ok: the
+    first `restart` record whose op_id isn't the one current before the
+    save (the restart is queued in the background and replaces it). No
+    such record within the timeout fails."""
+    import e2e_ops
+    code, r = hubapi("GET", f"/api/instances/{iid}/op")
+    assert code == 200 and isinstance(r, dict) and r.get("op_id"), f"{iid}'s current op record: {code} {str(r)[:200]}"
+    before = r["op_id"]
+    code, ans = hubapi("PUT", f"/api/instances/{iid}/settings", {"values": values})
+    assert code == 200 and isinstance(ans, dict), f"PUT {iid}'s settings: {code} {str(ans)[:300]}"
+    if "deliveries" not in ans or ans.get("effect", "restart") != "restart":
+        return
+
+    def ended():
+        c, rec = hubapi("GET", f"/api/instances/{iid}/op")
+        if c != 200 or not isinstance(rec, dict) or rec.get("op") != "restart" or rec.get("op_id") == before:
+            return None
+        return rec if rec.get("running") is False else None
+    t0 = time.time()
+    rec = wait(ended, timeout, f"{iid}'s queued restart ended", every=10)
+    assert rec.get("ok") is True, f"{iid}'s restart after the settings save failed: {e2e_ops.describe(rec)}"
+    print(f"    {iid}'s restart after the settings save: {time.time() - t0:.0f} s", flush=True)
 
 
 def hc_worker_metrics() -> None:

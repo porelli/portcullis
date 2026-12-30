@@ -673,6 +673,8 @@ def hostcare_worker_carrier():
     assert code == 200 and isinstance(v, dict) and v.get("state") == "off", f"w1's host care before: {code} {str(v)[:300]}"
     hu, hg = worker_ids("w1")
     started: list[dict] = []
+    slow: list[str] = []  # echo_stop_grace set to 150s, reset in the finally
+    reset_err = None
     try:
         # 1. The tree as ./portcullis host enable makes it (root, mkdir 0750,
         # chown -h to the agent's host ids), and hostcare's status.json, root's.
@@ -717,6 +719,7 @@ def hostcare_worker_carrier():
         for iid, srv in (("hcw1", "w1"), ("hcw0", "")):
             run_op("POST", "/api/instances", {"template": "echo", "id": iid, "label": iid.upper(),
                                               "hosts": {"echo": f"{iid}.{DOMAIN}"}, "server": srv})
+            slow.insert(0, iid)
             hub_ok("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "150s"}}, want=(200,))
             run_op("POST", "/api/templates/enable", {"id": iid}, timeout=900)
         # The primary's backup first, running before w1's starts: a push
@@ -779,14 +782,56 @@ def hostcare_worker_carrier():
                 e2e_ops.wait(get, acc, 600)
             except Exception as e:  # noqa: BLE001
                 print(f"    (the {acc.get('instance')} backup: {redact(str(e))[:200]})", flush=True)
-        # The slow stop back to the template's default (1s), so no later
-        # case or leave waits out 150 s per stop.
-        for iid in ("hcw1", "hcw0"):
-            code, _ = hub("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "1s"}})
-            if code not in (200, 202, 404):
-                print(f"    ({iid}'s echo_stop_grace back to 1s: HTTP {code})", flush=True)
+        # The slow stop back to the template's default (1s). An env delivery
+        # on an enabled instance queues a background restart whose down
+        # still waits out the old 150 s grace: waited for here, so it never
+        # overlaps rogue_worker and the later cases.
+        for iid in slow:
+            try:
+                before = current_op_id(iid)
+                code, ans = hub("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "1s"}})
+                assert code == 200 and isinstance(ans, dict), f"{iid}'s echo_stop_grace back to 1s: HTTP {code} {str(ans)[:200]}"
+                if restart_owed(ans):
+                    wait_restart(iid, before)
+            except Exception as e:  # noqa: BLE001
+                print(f"    ({iid}: {redact(str(e))[:300]})", flush=True)
+                reset_err = reset_err or e
         if wroot("w1", "test", "-e", W_HC, check=False).returncode == 0:
             rm_tree("w1")
+    if reset_err:
+        raise reset_err
+
+
+def restart_owed(saved: dict) -> bool:
+    """A settings save's answer owes a restart: the Hub ran (or queued,
+    when busy) a delivery — `deliveries` is there only for an enabled
+    instance with a change — and the effect isn't a lesser one. Unclear
+    = owed (the wait then fails closed rather than skipping)."""
+    return "deliveries" in saved and saved.get("effect", "restart") == "restart"
+
+
+def current_op_id(iid: str) -> str:
+    """The op_id of the instance's current record (read before a save, so
+    the restart it queues is told apart from any older record)."""
+    code, r = hub("GET", f"/api/instances/{iid}/op")
+    assert code == 200 and isinstance(r, dict) and r.get("op_id"), f"{iid}'s current op record: {code} {str(r)[:200]}"
+    return r["op_id"]
+
+
+def wait_restart(iid: str, before: str, timeout: float = 1200) -> dict:
+    """The restart a settings save queued (in the background: it replaces
+    the instance's current record, `before` its op_id at the save) until
+    it ended, ok. No such record within the timeout fails."""
+    def done():
+        code, r = hub("GET", f"/api/instances/{iid}/op")
+        if code != 200 or not isinstance(r, dict) or r.get("op") != "restart" or r.get("op_id") == before:
+            return None
+        return r if r.get("running") is False else None
+    t0 = time.time()
+    rec = wait_for(f"{iid}'s queued restart ended", done, timeout, every=5)
+    assert rec.get("ok") is True, f"{iid}'s restart after the settings reset failed: {e2e_ops.describe(rec)}"
+    print(f"    {iid}'s restart after the reset: {time.time() - t0:.0f} s", flush=True)
+    return rec
 
 
 def rm_tree(name: str) -> None:
