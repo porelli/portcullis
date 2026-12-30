@@ -604,8 +604,10 @@ groups:
             {{ $labels.server }} has failed systemd units. Run systemctl --failed there and
             check their logs with journalctl -u <unit>.
 
+      # Any severity of io_error, the newest of them: dropped from the series,
+      # or two of them would collide under the alert's own severity label.
       - alert: PortcullisHostDiskErrors
-        expr: time() - portcullis_host_kernel_error_last_timestamp_seconds{category="io_error"} < 86400
+        expr: time() - max without (severity) (portcullis_host_kernel_error_last_timestamp_seconds{category="io_error"}) < 86400
         for: 0m
         labels: {severity: warning}
         annotations:

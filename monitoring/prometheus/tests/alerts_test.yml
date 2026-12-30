@@ -1047,6 +1047,10 @@ tests:
         values: '-604200x20'
       - series: 'portcullis_host_kernel_error_last_timestamp_seconds{server="se3",category="io_error",severity="warning"}'
         values: '-85800x20'
+      # A second severity of io_error on the same server: still one alert, by
+      # the newest of them.
+      - series: 'portcullis_host_kernel_error_last_timestamp_seconds{server="se3",category="io_error",severity="critical"}'
+        values: '-86100x20'
       - series: 'portcullis_host_kernel_error_last_timestamp_seconds{server="se4",category="oom_kill",severity="warning"}'
         values: '0x20'
       - series: 'portcullis_host_kernel_error_last_timestamp_seconds{server="se4",category="segfault",severity="note"}'
