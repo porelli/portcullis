@@ -519,6 +519,21 @@ def apt_update(tries: int = 3, pause: float = 20) -> None:
         time.sleep(pause)
 
 
+def runtime_fake() -> tuple[str, str] | None:
+    """Ruling R50: the runtime package the local freeze made the fixture
+    offer at <version>+pc99 (empty), as ~/e2e-hostcare/runtime-fake says:
+    (name, installed version). The VM target has none (R49's checks only);
+    the local one must have it."""
+    rc, o = on("cat ~/e2e-hostcare/runtime-fake", timeout=30, check=False)
+    if TARGET == "vm":
+        assert rc != 0, "a runtime fake on the VM target: only the local freeze adds one"
+        return None
+    assert rc == 0, "~/e2e-hostcare/runtime-fake missing: the local freeze picks one (R50)"
+    parts = o.split()
+    assert len(parts) == 2 and parts[0] in RUNTIME, f"runtime-fake isn't '<runtime package> <version>': {o.strip()[:200]}"
+    return parts[0], parts[1]
+
+
 def hc_enable_restore() -> None:
     if TARGET == "vm":
         clock_off()
@@ -592,6 +607,11 @@ def hc_enable_restore() -> None:
     frozen = dict(line.split(" ", 1) for line in out("cat ~/e2e-hostcare/frozen/packages").splitlines() if " " in line)
     changed = sorted(k for k in set(now) | set(frozen) if now.get(k) != frozen.get(k))
     assert changed == ["pc-hc-e2e"], f"the automatic run changed more than pc-hc-e2e: {changed[:20]}"
+    fake = runtime_fake()
+    if fake:
+        name, v = fake
+        now_v = out(f"dpkg-query -W -f '${{Version}}' {name}").strip()
+        assert now_v == v, f"{name} is {now_v} after the automatic run (want {v}: host care must hold the fixture's {v}+pc99)"
     run_once()
     held = sorted(h["name"] for h in status()["updates"]["held"])
     # The simulation must succeed: a failed one would make `want` empty.
@@ -600,6 +620,9 @@ def hc_enable_restore() -> None:
     sim = "\n".join(ln.split()[1] for ln in sim_all.splitlines() if ln.startswith("Inst ") and len(ln.split()) > 1)
     want = sorted({p for p in sim.split() if p in RUNTIME})
     assert held == want, f"updates.held {held}, apt would upgrade the runtime packages {want}"
+    if fake:
+        # R50: a runtime upgrade really pending, and held (want non-empty).
+        assert fake[0] in held, f"updates.held {held} lacks the pending runtime fake {fake[0]} {fake[1]}+pc99"
     # disable: the host as frozen (pc-hc-e2e's version aside).
     disable()
     subprocess.run(["bash", PRIOR, "snapshot", HOST, "after_disable"], check=True, cwd=ROOT, timeout=600)

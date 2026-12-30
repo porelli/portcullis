@@ -14,8 +14,10 @@
 # hc_old_kernels runs, the domain check, and the pin built from fixture apt
 # roots written here (every .sources / .list, mirror+file lists, the
 # refusals; never this host's /etc/apt) plus its effect check (a simulated
-# dist-upgrade changes only pc-hc-e2e). dpkg, dpkg-query and uname are faked
-# for the local putback. Run by CI unit-tests; needs jq.
+# dist-upgrade changes only pc-hc-e2e), the R50 runtime fake (local freeze
+# only: picked, pinned, wanted by the effect check), install's init then
+# dns setup. dpkg, dpkg-query, apt-cache, apt-get and uname are faked for
+# the local target. Run by CI unit-tests; needs jq.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 H=.github/ci/e2e-hostcare-vm.sh
@@ -463,14 +465,39 @@ done
 # 6. The local target: no marker at freeze or putback, no reset; putback's
 # body runs here under the fake sudo (nothing changes).
 # This host's dpkg and kernel are faked too (dpkg -s: not installed;
-# dpkg-query: $FAKE_DPKG; uname -r: a fixed release), so nothing here reads
-# its package database.
+# dpkg-query: $FAKE_DPKG — "<package> <status> <version>" lines, the whole
+# list for a ${Package} format, one package's version for ${Version};
+# apt-cache policy <p>: its candidate from $FAKE_APTCACHE; apt-get -s: the
+# simulated upgrade $FAKE_SIM; uname -r: a fixed release), so nothing here
+# reads its package database.
 printf '#!/usr/bin/env bash\nexit 1\n' > "$W/sudo/dpkg"
-printf '#!/usr/bin/env bash\ncat "${FAKE_DPKG:?}"\n' > "$W/sudo/dpkg-query"
+cat > "$W/sudo/dpkg-query" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *'${Package}'*) cat "${FAKE_DPKG:?}" ;;
+  *'${Version}'*) awk -v p="${@: -1}" '$1 == p {printf "%s", $3; f = 1; exit} END {exit !f}' "${FAKE_DPKG:?}" ;;
+  *) cat "${FAKE_DPKG:?}" ;;
+esac
+EOF
+cat > "$W/sudo/apt-cache" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = policy ] || exit 0
+awk -v p="${2:-}" '$1 == p {print p ":"; print "  Installed: (faked)"; print "  Candidate: " $2}' "${FAKE_APTCACHE:?}"
+EOF
+cat > "$W/sudo/apt-get" <<'EOF'
+#!/usr/bin/env bash
+echo "apt-get $*" >> "${FAKE_LOG:?}"
+case " $* " in *" -s "*) printf '%s\n' "${FAKE_SIM-}" ;; esac
+exit 0
+EOF
 printf '#!/usr/bin/env bash\n[ "${1:-}" = -r ] && { echo 6.8.0-1001-aws; exit 0; }\necho Linux\n' > "$W/sudo/uname"
-chmod 755 "$W/sudo/dpkg" "$W/sudo/dpkg-query" "$W/sudo/uname"
-printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nbase-files ii 13ubuntu10\n' > "$W/dpkg"
-export PATH="$W/sudo:$PATH" HOME="$W/home" FAKE_DPKG="$W/dpkg"
+chmod 755 "$W/sudo/dpkg" "$W/sudo/dpkg-query" "$W/sudo/apt-cache" "$W/sudo/apt-get" "$W/sudo/uname"
+# The runner has moby-tini (R50 picks it) and docker-ce.
+printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nbase-files ii 13ubuntu10\ndocker-ce ii 5:29.1.3-1~ubuntu.24.04~noble\nmoby-tini ii 0.19.0-1\npc-hc-e2e ii 1.0\n' > "$W/dpkg"
+printf 'pc-hc-e2e 1.1\nmoby-tini 0.19.0-1+pc99\n' > "$W/aptcache"
+SIM_OK="Inst moby-tini [0.19.0-1] (0.19.0-1+pc99 Ubuntu:noble-security [amd64])
+Inst pc-hc-e2e [1.0] (1.1 Ubuntu:noble-security [all])"
+export PATH="$W/sudo:$PATH" HOME="$W/home" FAKE_DPKG="$W/dpkg" FAKE_APTCACHE="$W/aptcache" FAKE_SIM="$SIM_OK"
 echo 6.8.0-1001-aws > "$W/home/e2e-hostcare/before/kernel"
 printf 'base-files 13ubuntu10\nlinux-image-6.8.0-1001-aws 6.8.0-1001.1\n' > "$W/home/e2e-hostcare/before/packages"
 : > "$LOG"
@@ -497,6 +524,70 @@ expect_in "apt update retry (3 failures): says so" "$out" "apt-get update failed
 expect_not_in "apt update retry (3 failures): no install" "$log" "$APT_INST"
 expect_not_in "apt update retry (3 failures): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
 rm -f "$W/apt-n"
+
+# 6a. Ruling R50, the local target only: an installed runtime package
+# (moby-tini first, then adapter.rs RUNTIME_PACKAGES' order, "ii" only) is
+# offered again by the fixture at <installed>+pc99 and pinned by a second
+# record like pc-hc-e2e's; the effect check wants exactly both; its name
+# and version go to ~/e2e-hostcare/runtime-fake. Fail closed otherwise.
+RT_ORDER="$(sed -n '/^RUNTIME_FAKE_ORDER="/,/"$/p' "$H" | sed 's/^RUNTIME_FAKE_ORDER=//' | tr -d '"' | xargs)"
+RT_ADAPTER="$(sed -n '/pub const RUNTIME_PACKAGES/,/^];/p' hostcare/src/adapter.rs | grep -o '"[^"]*"' | tr -d '"' | xargs)"
+expect_rc "R50 order: moby-tini first, then RUNTIME_PACKAGES' order (the same set)" \
+  "$RT_ORDER" "moby-tini $(printf '%s\n' $RT_ADAPTER | grep -vx moby-tini | xargs)"
+expect_rc "R50 order: 31 names" "$(wc -w <<<"$RT_ORDER" | tr -d ' ')" 31
+STATE="$W/home/e2e-hostcare/runtime-fake"
+# r50 [VAR=value…] — one local freeze; sets prc, pout, log, pin, state.
+r50() {
+  : > "$LOG"; rm -f "$W/pin" "$STATE" "$W/apt-n"
+  pout="$(env "$@" bash "$H" local freeze 2>&1)"; prc=$?
+  log="$(cat "$LOG")"; pin="$(cat "$W/pin" 2>/dev/null)"; state="$(cat "$STATE" 2>/dev/null)"
+}
+fixture_line() { grep -F 'SUDO bash -s -- install ' <<<"$log" | head -1; }
+r50
+expect_rc "R50 local freeze: exit 0" "$prc" 0
+expect_in "R50 local freeze: moby-tini picked" "$pout" "the runtime fake (R50): moby-tini 0.19.0-1 installed, the fixture offers 0.19.0-1+pc99"
+expect_rc "R50 local freeze: the pin's two fixture records" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500 moby-tini|<local>|500"
+expect_rc "R50 local freeze: every site still at -1" "$(pin_records | awk -F'|' '$1 == "*" && $3 != "-1"' | grep -c . || true)" 0
+expect_rc "R50 local freeze: the fixture builds it from the installed version" "$(fixture_line | awk '{print $(NF-1), $NF}')" "moby-tini 0.19.0-1"
+expect_in "R50 local freeze: the effect check wants exactly both" "$pout" "a dist-upgrade would change only moby-tini and pc-hc-e2e"
+expect_rc "R50 local freeze: the state for the scenario" "$state" "moby-tini 0.19.0-1"
+expect_rc "R50 local freeze: the state after the frozen snapshot" \
+  "$(( $(line_of "$log" "PRIOR snapshot local frozen") > $(line_of "$log" "SUDO bash -s -- install") ))" 1
+# Not moby-tini ("rc": removed, config kept) → the first "ii" one in order.
+printf 'base-files ii 13ubuntu10\nmoby-tini rc 0.19.0-1\nrunc ii 1.3.0-0ubuntu2\ncontainerd.io ii 1.7.27-1\npc-hc-e2e ii 1.0\n' > "$W/dpkg-ord"
+r50 FAKE_DPKG="$W/dpkg-ord"
+expect_rc "R50 (no moby-tini): containerd.io, the first installed in order" "$(fixture_line | awk '{print $(NF-1), $NF}')" "containerd.io 1.7.27-1"
+expect_rc "R50 (no moby-tini): its pin record" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500 containerd.io|<local>|500"
+# … whose candidate here (no aptcache line) isn't the fake: refused, no state.
+expect_rc "R50 (fake not the candidate): freeze fails" "$prc" 1
+expect_in "R50 (fake not the candidate): says so" "$pout" "containerd.io isn't 1.7.27-1 with the fixture's 1.7.27-1+pc99 its candidate"
+expect_rc "R50 (fake not the candidate): no state" "$state" ""
+expect_not_in "R50 (fake not the candidate): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
+# No runtime package installed: refused before the pin and the fixture.
+printf 'base-files ii 13ubuntu10\nmoby-tini rc 0.19.0-1\npc-hc-e2e ii 1.0\n' > "$W/dpkg-none"
+r50 FAKE_DPKG="$W/dpkg-none"
+expect_rc "R50 (none installed): freeze fails" "$prc" 1
+expect_in "R50 (none installed): says so" "$pout" "no host-care runtime package is installed"
+[ -z "$pin" ] && ok "R50 (none installed): nothing pinned" || bad "R50 (none installed): a pin was written"
+expect_rc "R50 (none installed): no fixture repo" "$(fixture_line)" ""
+# The effect check: both, nothing else.
+for c in "the fake not offered|Inst pc-hc-e2e [1.0] (1.1)" "something else too|$SIM_OK
+Inst openssl [3.0.13] (3.0.14)"; do
+  label="${c%%|*}"; r50 FAKE_SIM="${c#*|}"
+  expect_rc "R50 effect ($label): freeze fails" "$prc" 1
+  expect_in "R50 effect ($label): says so" "$pout" "would change more than moby-tini and pc-hc-e2e (or not it)"
+  expect_rc "R50 effect ($label): no state" "$state" ""
+  expect_not_in "R50 effect ($label): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
+done
+# The VM target never adds it (R49's checks only there).
+: > "$LOG"; rm -f "$W/pin"
+bash "$H" vm freeze >/dev/null 2>&1; rc=$?
+log="$(cat "$LOG")"; pin="$(cat "$W/pin" 2>/dev/null)"
+expect_rc "R50 vm freeze: exit 0" "$rc" 0
+expect_rc "R50 vm freeze: the pin body gets the apt root alone" "$(grep -c -x -F "PINBODY vm1 $A_PLAIN" <<<"$log")" 1
+expect_rc "R50 vm freeze: pc-hc-e2e the one fixture record" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500"
+expect_rc "R50 vm freeze: the fixture repo without a runtime package" "$(grep -c -x -F 'vm1: sudo bash -s -- install noble' <<<"$log")" 1
+expect_not_in "R50 vm freeze: no runtime-fake state written" "$log" "> ~/e2e-hostcare/runtime-fake"
 : > "$LOG"; export GITHUB_OUTPUT="$W/out4"; : > "$GITHUB_OUTPUT"
 out="$(bash "$H" local putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"

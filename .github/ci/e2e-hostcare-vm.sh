@@ -31,7 +31,12 @@
 #             pc-hc-e2e 1.0 from it (it offers 1.1); the pin's effect (a
 #             simulated dist-upgrade changes only pc-hc-e2e); then the
 #             snapshot `frozen`. Local: only with
-#             RUNNER_ENVIRONMENT=github-hosted (every local phase)
+#             RUNNER_ENVIRONMENT=github-hosted (every local phase), and
+#             (ruling R50, local only) one installed host-care runtime
+#             package offered by the fixture repo at <installed>+pc99 as
+#             an empty .deb, pinned like pc-hc-e2e: the effect check then
+#             wants exactly both, and hc_enable_restore proves host care
+#             holds it (RUNTIME_FAKE_BODY, ~/e2e-hostcare/runtime-fake)
 #   install   ./portcullis init --runtime docker (vm1: this commit's files
 #             at ~/portcullis, Pebble as the ACME CA as e2e-ha-vm does, the
 #             test-hooks hostcare binary staged in ~/e2e-hostcare), then a
@@ -191,7 +196,10 @@ snapshot() {
 # comments). origin "" also matches the fixture's file: source, so the pin
 # always ends with the one specific record Package: pc-hc-e2e, origin "",
 # 500 (a specific record beats every general one; no archive has that
-# package). Anything else — a remote mirror list (mirror:, mirror+http(s):,
+# package). Its optional $2 (local target, ruling R50) is the runtime
+# package the fixture repo also offers: a second record of that shape,
+# Package: <it>, origin "", 500 (every archive site stays at -1, so only
+# the fixture's empty copy can be its candidate). Anything else — a remote mirror list (mirror:, mirror+http(s):,
 # never fetched here), file:, cdrom:, an unreadable or empty list, a mirror
 # that isn't http(s) — fails the freeze closed, naming it and printing every
 # URIs / deb line read.
@@ -201,6 +209,8 @@ set -euo pipefail
 export LC_ALL=C
 a="${1:-/etc/apt}"
 [[ "$a" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "pin: a bad apt root $a" >&2; exit 2; }
+fake="${2:-}"
+[ -z "$fake" ] || [[ "$fake" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || { echo "pin: a bad runtime package name $fake" >&2; exit 2; }
 d822=(); lists=()
 for f in "$a"/sources.list.d/*.sources; do
   [ -f "$f" ] || continue
@@ -256,11 +266,33 @@ t="$(mktemp)"
 { echo "# e2e-hostcare freeze (.github/ci/e2e-hostcare-vm.sh): no version from these sites is ever a candidate"
   for s in $sites; do printf "\nPackage: *\nPin: origin \"%s\"\nPin-Priority: -1\n" "$s"; done
   if [ "$local_site" = 1 ]; then printf "\n# mirror+file: sources (apt records no host for them)\nPackage: *\nPin: origin \"\"\nPin-Priority: -1\n"; fi
-  printf "\n# the fixture (file:, origin \"\"): the one package that may move\nPackage: pc-hc-e2e\nPin: origin \"\"\nPin-Priority: 500\n"; } > "$t"
+  printf "\n# the fixture (file:, origin \"\"): the one package that may move\nPackage: pc-hc-e2e\nPin: origin \"\"\nPin-Priority: 500\n"
+  if [ -n "$fake" ]; then printf "\n# the fixture'"'"'s empty runtime package (R50): host care must hold it\nPackage: %s\nPin: origin \"\"\nPin-Priority: 500\n" "$fake"; fi; } > "$t"
 sudo install -m 0644 "$t" "$a/preferences.d/90-e2e-hostcare"
 rm -f "$t"
 if [ "$local_site" = 1 ]; then sites="$sites origin-\"\"(mirror+file)"; fi
-echo "pinned at -1: $(echo $sites); pc-hc-e2e at 500"
+echo "pinned at -1: $(echo $sites); pc-hc-e2e at 500${fake:+; $fake at 500 (the runtime fake)}"
+}'
+
+# Ruling R50 (local target only): the host-care runtime packages in the
+# order the fake is picked — moby-tini first (no files anything else needs
+# at once if the hold ever failed), then hostcare/src/adapter.rs
+# RUNTIME_PACKAGES' order (tests/test_hostcare_vm.sh holds the set equal).
+RUNTIME_FAKE_ORDER="moby-tini docker-ce docker-ce-cli containerd containerd.io podman runc crun conmon k3s k3s-selinux
+docker-buildx-plugin docker-compose-plugin moby-engine moby-cli moby-containerd moby-runc moby-buildx moby-compose
+docker.io docker-cli docker-compose-v2 docker-buildx docker-compose netavark aardvark-dns containers-common
+golang-github-containers-common passt slirp4netns catatonit"
+# The first of them installed ("ii"): "<name> <version>"; none → exit 1.
+RUNTIME_FAKE_BODY='{
+exec </dev/null
+set -euo pipefail
+export LC_ALL=C
+inst="$(dpkg-query -W -f "\${Package} \${db:Status-Abbrev} \${Version}\n" | awk "\$2 == \"ii\" {print \$1, \$3}")"
+for p in '"$(echo $RUNTIME_FAKE_ORDER)"'; do
+  v="$(printf "%s\n" "$inst" | awk -v p="$p" "\$1 == p {print \$2; exit}")"
+  [ -z "$v" ] || { printf "%s %s\n" "$p" "$v"; exit 0; }
+done
+echo "no host-care runtime package is installed" >&2; exit 1
 }'
 
 # The kernels hc_old_kernels installs: three of this flavour older than
@@ -325,7 +357,19 @@ freeze_one() {
       || fail "$h: the dirty marker couldn't be written: nothing was changed"
     echo "$h: marked $MARKER ($RUN) before any change"
   fi
-  on "$h" 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence; mkdir -p ~/e2e-hostcare' </dev/null
+  on "$h" 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence ~/e2e-hostcare/runtime-fake; mkdir -p ~/e2e-hostcare' </dev/null
+  # Ruling R50, the local target only (the hosted runner is thrown away; a
+  # VM keeps R49's installed-set checks): the runtime package the fixture
+  # repo offers again at <installed>+pc99, empty. fake / fake_v stay empty
+  # on a VM, and nothing below adds it then.
+  local fake="" fake_v="" pick
+  if [ "$TARGET" = local ]; then
+    pick="$(on "$h" "bash -s" <<<"$RUNTIME_FAKE_BODY")" || fail "$h: no host-care runtime package is installed to offer an upgrade of (R50)"
+    read -r fake fake_v <<<"$pick"
+    [[ " $(echo $RUNTIME_FAKE_ORDER) " == *" $fake "* ]] && [[ "$fake_v" =~ ^[0-9][A-Za-z0-9.+~:-]*$ ]] \
+      || fail "$h: the runtime package picked isn't of the expected shape: $pick"
+    echo "$h: the runtime fake (R50): $fake $fake_v installed, the fixture offers $fake_v+pc99"
+  fi
   # Only when hc_old_kernels runs (no other scenario needs its state):
   # without the .debs it fails closed (its dpkg -i finds none).
   if [ "$h" = vm1 ] && old_kernels_wanted; then
@@ -336,23 +380,33 @@ freeze_one() {
   # A failed pin stops the freeze (vm2 isn't frozen then: fail closed; the
   # always() putback puts back what vm1's freeze did and leaves the
   # untouched vm2 as it was).
-  on "$h" "bash -s -- $APT" <<<"$PIN_BODY" || fail "$h: the pin (its sources above)"
+  on "$h" "bash -s -- $APT${fake:+ $fake}" <<<"$PIN_BODY" || fail "$h: the pin (its sources above)"
   code="$(on "$h" '. /etc/os-release && printf %s "$VERSION_CODENAME"' </dev/null)"
   [[ "$code" =~ ^[a-z]+$ ]] || fail "$h: no VERSION_CODENAME"
-  on_root_script "$h" "$FIXTURE" install "$code" || fail "$h: the fixture repo"
+  on_root_script "$h" "$FIXTURE" install "$code" $fake $fake_v || fail "$h: the fixture repo"
   on "$h" "$APT_UPDATE_FN"'set -e; apt_update sudo
     sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=600 install -y -qq pc-hc-e2e=1.0 >/dev/null
     [ "$(dpkg-query -W -f "\${Version}" pc-hc-e2e)" = 1.0 ]
     apt-cache policy pc-hc-e2e | grep -q -E "^[[:space:]]+Candidate: 1\.1$"' </dev/null \
     || fail "$h: pc-hc-e2e 1.0 isn't installed with 1.1 its candidate"
-  # The pin's effect: nothing real may upgrade, only the fixture.
-  local eff
+  if [ -n "$fake" ]; then
+    # Still the installed version (nothing installed it), the fake its candidate.
+    on "$h" "[ \"\$(dpkg-query -W -f '\${Version}' $fake)\" = '$fake_v' ] && apt-cache policy $fake | grep -q -F -x '  Candidate: $fake_v+pc99'" </dev/null \
+      || fail "$h: $fake isn't $fake_v with the fixture's $fake_v+pc99 its candidate"
+  fi
+  # The pin's effect: nothing real may upgrade, only the fixture (and, R50,
+  # its runtime fake: both, nothing else).
+  local eff want="Inst pc-hc-e2e"
+  [ -z "$fake" ] || want="$(printf 'Inst %s\n' pc-hc-e2e "$fake" | LC_ALL=C sort)"
   eff="$(on "$h" "bash -s" <<<"$EFFECT_BODY")" || fail "$h: the effect check (apt-get -s dist-upgrade) failed"
-  [ "$eff" = "Inst pc-hc-e2e" ] \
-    || fail "$h: with the pin a dist-upgrade would change more than pc-hc-e2e (or not it): $(printf '%s\n' "$eff" | head -n 40 | xargs)"
-  echo "$h: the pin holds: a dist-upgrade would change only pc-hc-e2e"
+  [ "$(printf '%s\n' "$eff" | LC_ALL=C sort)" = "$want" ] \
+    || fail "$h: with the pin a dist-upgrade would change more than $(echo $want | sed 's/Inst //g; s/ / and /') (or not it): $(printf '%s\n' "$eff" | head -n 40 | xargs)"
+  echo "$h: the pin holds: a dist-upgrade would change only $(echo $want | sed 's/Inst //g; s/ / and /')"
   bash "$PRIOR" snapshot "$h" frozen
-  echo "$h: frozen (pc-hc-e2e 1.0, the archive pinned, the fixture repo offers 1.1)"
+  if [ -n "$fake" ]; then
+    on "$h" "printf '%s %s\n' $fake '$fake_v' > ~/e2e-hostcare/runtime-fake" </dev/null || fail "$h: the runtime fake's state"
+  fi
+  echo "$h: frozen (pc-hc-e2e 1.0, the archive pinned, the fixture repo offers 1.1${fake:+; $fake $fake_v with $fake_v+pc99 offered})"
 }
 
 freeze() {
@@ -649,10 +703,13 @@ elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcul
 else
   say "1. host care was off"
 fi
-# 2. the fixture package, repo, key and pin.
+# 2. the fixture package, repo, key and pin. The R50 runtime fake (local)
+# is only offered, never installed: its .deb goes with the repo and its pin
+# record with the pin file; the real package it shadows stays untouched.
+rm -f "$HOME/e2e-hostcare/runtime-fake"
 if dpkg -s pc-hc-e2e >/dev/null 2>&1; then step "2. pc-hc-e2e purged" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq pc-hc-e2e; fi
-step "2. the fixture repo removed" sudo bash -c "$(cat "$HOME/e2e-hostcare/fixture-repo.sh")" fixture-repo.sh remove
-step "2. the pin removed" sudo rm -f "$apt/preferences.d/90-e2e-hostcare"
+step "2. the fixture repo removed (pc-hc-e2e and any runtime fake)" sudo bash -c "$(cat "$HOME/e2e-hostcare/fixture-repo.sh")" fixture-repo.sh remove
+step "2. the pin removed (both fixture records)" sudo rm -f "$apt/preferences.d/90-e2e-hostcare"
 step "2. the package lists refreshed" apt_update sudo
 # 3. every kernel package not in before.
 b="$HOME/e2e-hostcare/before/packages"
