@@ -8407,7 +8407,7 @@ expect_eq "init: a seed that was already there → no probe" "$KS_OLD_OUT" no-pr
 # compose / chart / overlay: one mechanism everywhere (LLDAP_KEY_SEED_FILE).
 CY="$HERE/../docker-compose.yml"
 expect_eq "compose lldap: the seed by file, no key file, no plain seed, no image entrypoint, no config file" \
-  "$(yq -o=json '.services.lldap' "$CY" | jq -c '[.environment.LLDAP_KEY_SEED_FILE, .environment.LLDAP_KEY_FILE, (.environment | has("LLDAP_KEY_SEED")), .entrypoint, .command, (.volumes | index("./secrets/lldap/key-seed:/run/portcullis/lldap/key-seed:ro") != null), .healthcheck.test[0], (.healthcheck.test[-1] | test("^wget -q -T 2 -O /dev/null http://127\\.0\\.0\\.1:17170/health && printf .* \\| nc -w 2 127\\.0\\.0\\.1 3890 \\| tr -c .* \\| grep -qx top$"))]')" \
+  "$(yq -o=json '.services.lldap' "$CY" | jq -c '[.environment.LLDAP_KEY_SEED_FILE, .environment.LLDAP_KEY_FILE, (.environment | has("LLDAP_KEY_SEED")), .entrypoint, .command, (.volumes | index("./secrets/lldap/key-seed:/run/portcullis/lldap/key-seed:ro") != null), .healthcheck.test[0], (.healthcheck.test[-1] | test("^wget -q -T 2 -O /dev/null http://127\\.0\\.0\\.1:17170/health && r=\\$\\$\\(printf .* \\| nc -w 2 127\\.0\\.0\\.1 3890\\) && case \"\\$\\$r\" in \\*objectClass1\\?\\?\\?top\\*\\) ;; \\*\\) exit 1 ;; esac$"))]')" \
   '["/run/portcullis/lldap/key-seed","",false,["tini","--","/app/lldap"],["run","--config-file","/dev/null"],true,"CMD-SHELL",true]'
 expect_eq "the SELinux overlay labels the seed for LLDAP alone (Z)" \
   "$(grep -c 'source: ./secrets/lldap/key-seed, target: /run/portcullis/lldap/key-seed, read_only: true, bind: {selinux: Z}' "$HERE/../docker-compose.podman-selinux.yml")" 1
