@@ -1021,18 +1021,20 @@ def hc_worker_enable_settings() -> None:
         got = json.loads(out(f"sudo cat {W_HC}/settings.json"))
         assert got.get("seq") == want and got.get("mode") == "A" and got.get("window") == body["window"] \
             and got.get("actor") == "admin", f"the agent's settings.json: {got}"
-        run_once()
-        st = status()["settings"]
-        assert st["source"] == "hub" and st["seq"] == want and st["effective"]["mode"] == "A" and st["refused"] is None, \
-            f"vm2's settings after the Hub's save: {st}"
 
-        # The Hub's running-ops push (every 30 s while it reads on: 60 s).
+        # The Hub's running-ops push (every 30 s while it reads on): within
+        # 60 s of the Hub reading on, checked before the run below.
         def ops():
             return on(f"sudo test -f {W_HC}/running-ops.json", check=False)[0] == 0 \
                 and json.loads(out(f"sudo cat {W_HC}/running-ops.json")).get("v") == 1
         wait(ops, max(5.0, 60 - (time.time() - t_on)), "the Hub's running-ops.json on vm2", every=5)
+        print(f"    running-ops.json on vm2 {time.time() - t_on:.0f} s after the Hub read on", flush=True)
         assert mode_owner(f"{W_HC}/running-ops.json") == f"640 {AGENT_IDS}", \
             f"running-ops.json is {mode_owner(f'{W_HC}/running-ops.json')} (want 640 {AGENT_IDS})"
+        run_once()
+        st = status()["settings"]
+        assert st["source"] == "hub" and st["seq"] == want and st["effective"]["mode"] == "A" and st["refused"] is None, \
+            f"vm2's settings after the Hub's save: {st}"
 
 
 def hc_worker_ops_block() -> None:
@@ -1044,15 +1046,16 @@ def hc_worker_ops_block() -> None:
     # The Hub pushes running-ops only while it reads vm2's host care on.
     wait(lambda: hub_view(WORKER).get("state") == "on", 90, "the Hub reads vm2's host care on", every=5)
     # The CI template echo on vm2, its backup slowed by the stop grace
-    # (compose waits out the SIGTERM-ignoring hold): 420 s covers the push
-    # (≤ 60 s) and the host-care run with margin.
+    # (compose waits out the SIGTERM-ignoring hold): 600 s covers the push
+    # (≤ 60 s) and the host-care run with a wide margin (the times are
+    # printed for tuning).
     code, _ = hubapi("GET", f"/api/instances/{W_ECHO}")
     if code == 404:
         hub_op("POST", "/api/instances", {"template": "echo", "id": W_ECHO, "label": "HCW", "hosts": {"echo": f"{W_ECHO}.{DOMAIN}"},
                                           "server": WORKER})
     else:
         assert code == 200, f"GET /api/instances/{W_ECHO}: {code}"
-    code, ans = hubapi("PUT", f"/api/instances/{W_ECHO}/settings", {"values": {"echo_stop_grace": "420s"}})
+    code, ans = hubapi("PUT", f"/api/instances/{W_ECHO}/settings", {"values": {"echo_stop_grace": "600s"}})
     assert code == 200, f"PUT {W_ECHO}'s settings: {code} {str(ans)[:300]}"
     hub_op("POST", "/api/templates/enable", {"id": W_ECHO}, timeout=900)
     code, rows = hubapi("GET", "/api/instances")
@@ -1072,15 +1075,28 @@ def hc_worker_ops_block() -> None:
                 d = json.loads(out(f"sudo cat {W_HC}/running-ops.json"))
                 return d if any(o.get("key") == W_ECHO and o.get("op_id") == acc["op_id"] for o in d.get("ops") or []) else None
             wait(listed, max(5.0, 60 - (time.time() - t_b)), f"{W_ECHO}'s backup in vm2's running-ops.json", every=5)
+            t_listed = time.time() - t_b
             p0, b0 = boot_id(HOST), boot_id()
+            t_req = host_now()
             pc("host reboot --at now", timeout=300)
-            st = postponed("operation_running", timeout=300)
+
+            # This request's postponement (postponed.at at or after it), not an earlier one's.
+            def this_postponed():
+                st = status()
+                p = reboot_of(st).get("postponed") or {}
+                ok = p.get("reason") == "operation_running" and p.get("at") and parse_iso(p["at"]) >= t_req
+                return st if ok else None
+            st = wait(this_postponed, 300, "reboot.postponed operation_running for this request", every=10)
+            t_post = time.time() - t_b
             assert (reboot_of(st).get("request") or {}).get("state") == "accepted", f"the CLI request: {reboot_of(st)}"
             no_reboot(b0)
         assert boot_id(HOST) == p0, "vm1 rebooted (a worker's request)"
         rec = hubapi("GET", acc["poll"])[1]
+        t_done = time.time() - t_b
+        print(f"    timing (from the backup's 202): listed {t_listed:.0f} s, postponed {t_post:.0f} s, "
+              f"checks done {t_done:.0f} s (stop grace 600 s)", flush=True)
         assert isinstance(rec, dict) and rec.get("running") is True, \
-            f"{W_ECHO}'s backup ended before the check (the 420 s margin too short?): {e2e_ops.describe(rec)}"
+            f"{W_ECHO}'s backup ended before the check (the 600 s margin too short?): {e2e_ops.describe(rec)}"
     finally:
         # Host care off first: the accepted CLI request goes with its state
         # (it would reboot vm2 at the next run once the backup ended).
@@ -1090,9 +1106,14 @@ def hc_worker_ops_block() -> None:
                 on("sudo rm -f /var/run/reboot-required", check=False)
         hubapi("POST", f"/api/instances/{W_ECHO}/op/stop", {"op_id": acc["op_id"]})
         try:
-            e2e_ops.wait(lambda p: hubapi("GET", p)[1], acc, 900)
+            e2e_ops.wait(lambda p: hubapi("GET", p)[1], acc, 1200)
         except Exception as e:  # noqa: BLE001
             print(f"    ({W_ECHO}'s backup: {redact(str(e))[:200]})", flush=True)
+        # The slow stop back to the template's default (1s): putback's
+        # worker leave and later stops never wait out 600 s.
+        code, _ = hubapi("PUT", f"/api/instances/{W_ECHO}/settings", {"values": {"echo_stop_grace": "1s"}})
+        if code not in (200, 202):
+            print(f"    ({W_ECHO}'s echo_stop_grace back to 1s: HTTP {code})", flush=True)
 
 
 def hc_worker_metrics() -> None:
@@ -1115,22 +1136,35 @@ def hc_worker_metrics() -> None:
         f"vm2's host-care metric: {res}"
 
 
+def worker_backups() -> str:
+    """vm2's checkout backups/: "absent", else its entries (a worker never has one)."""
+    rc, o = on(f"if [ -e {CK}/backups ]; then ls -1A {CK}/backups; else echo '<absent>'; fi", host=WORKER, check=False)
+    assert rc == 0, f"vm2's {CK}/backups can't be listed (exit {rc})"
+    return o.strip() or "<empty>"
+
+
 def hc_worker_reboot_window() -> None:
     worker_ready()
     with at(WORKER):
         begin = (host_now() // 60 + 3) * 60
         start = out(f"date -d @{begin} +%H:%M").strip()
         fresh_on(f"--mode C --grace 1 --window daily@{start}+60")
+        # The re-enabled config is still a worker's: no core to back up.
+        cfg = json.loads(out("sudo cat /etc/portcullis-hostcare/config.json"))
+        assert (cfg.get("carrier"), cfg.get("holds_core")) == ("worker", False), \
+            f"vm2's config.json after fresh_on: carrier {cfg.get('carrier')}, holds_core {cfg.get('holds_core')}"
         clock(0)
         on("sudo touch /var/run/reboot-required")
         run_once()  # the announcement, at hostcare's real now
         assert reboot_of(status()).get("required") is True, f"vm2: reboot not required: {reboot_of(status())}"
     n_backups, p0 = backups(), boot_id(HOST)
+    w_backups = worker_backups()
     with at(WORKER):
         clock((1 + 1) * 86400)  # grace (1 day) + the 24 h announcement
         assert host_now() < begin + 50 * 60, "the window was nearly over before the clock moved (enable took too long)"
         wait(lambda: host_now() >= begin + 30, 600, "vm2's window opened", every=10)
         b0 = boot_id()
+        t_run = host_now()
         run_no_block()
         wait_reboot(b0)
         last = last_result()
@@ -1140,7 +1174,15 @@ def hc_worker_reboot_window() -> None:
     worker_ready()
     with at(WORKER):
         status_ok()
-    # A worker holds no core: no backup on vm1, and vm1 kept running.
+        # A worker holds no core: the run took no backup step (hostcare's
+        # step 4 runs ./portcullis backup, and its output and any failure
+        # reach the journal as "./portcullis backup …"; operator.rs).
+        rc, j = on(f"sudo journalctl -u portcullis-host.service --since @{t_run} --no-pager -o short-iso", check=False)
+        assert rc == 0 and "portcullis-host" in j, f"vm2's portcullis-host journal since the run is unreadable or empty (exit {rc})"
+        hits = [ln for ln in j.splitlines() if "./portcullis backup" in ln]
+        assert not hits, f"vm2's run took a backup step: {redact(hits[0])[:300]}"
+    assert worker_backups() == w_backups, f"vm2's {CK}/backups changed: {w_backups} → {worker_backups()}"
+    # And none on vm1; vm1 kept running.
     assert backups() == n_backups, "vm1 took a core backup for vm2's reboot"
     assert boot_id(HOST) == p0, "vm1 rebooted with vm2"
 

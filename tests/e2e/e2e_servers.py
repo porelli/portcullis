@@ -644,6 +644,12 @@ def worker_status_doc(server: str) -> str:
     return json.dumps(doc, separators=(",", ":"))
 
 
+def iso_time(s: str) -> int:
+    """An RFC 3339 UTC time (…Z, fractions dropped) as epoch seconds."""
+    import calendar
+    return calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
 def wstat(name: str, path: str) -> tuple[str, int, int]:
     """(mode, uid, gid) of path on the worker's host, as root."""
     f = wroot(name, "stat", "-c", "%a %u %g", path).stdout.split()
@@ -713,25 +719,36 @@ def hostcare_worker_carrier():
                                               "hosts": {"echo": f"{iid}.{DOMAIN}"}, "server": srv})
             hub_ok("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "150s"}}, want=(200,))
             run_op("POST", "/api/templates/enable", {"id": iid}, timeout=900)
-        for iid in ("hcw1", "hcw0"):
-            started.append(e2e_ops.accepted(hub_ok("POST", f"/api/instances/{iid}/backups", {}, want=(202,)), instance=iid))
+        # The primary's backup first, running before w1's starts: a push
+        # that lists hcw1's backup is then one the Hub computed while
+        # hcw0's ran too (its written_at at or after hcw0's start).
+        started.append(e2e_ops.accepted(hub_ok("POST", "/api/instances/hcw0/backups", {}, want=(202,)), instance="hcw0"))
+
+        def hcw0_running():
+            r = get(started[0]["poll"])
+            return r if isinstance(r, dict) and r.get("running") is True and r.get("at") else None
+        rec0 = wait_for("hcw0's backup running", hcw0_running, 60)
+        hcw0_at = iso_time(rec0["at"])
+        started.append(e2e_ops.accepted(hub_ok("POST", "/api/instances/hcw1/backups", {}, want=(202,)), instance="hcw1"))
         t_b = time.time()
         rows = get("/api/instances")
         rows = rows if isinstance(rows, list) else rows.get("instances", [])
         on_w1 = {r["id"] for r in rows if r.get("server") == "w1"}
         assert "hcw1" in on_w1 and "hcw0" not in on_w1, f"the instances' servers: {[(r.get('id'), r.get('server')) for r in rows]}"
-        backup_id = started[0]["op_id"]
+        backup_id = started[1]["op_id"]
 
         def with_backup():
             d = wdoc("w1", "running-ops.json")
-            return d if any(o.get("key") == "hcw1" and o.get("op_id") == backup_id for o in d.get("ops", [])) else None
+            listed = any(o.get("key") == "hcw1" and o.get("op_id") == backup_id for o in d.get("ops", []))
+            return d if listed and iso_time(d["written_at"]) >= hcw0_at else None
         ops = wait_for("hcw1's backup in w1's running-ops.json", with_backup, max(5.0, 60 - (time.time() - t_b)))
+        assert iso_time(ops["written_at"]) >= hcw0_at, f"the snapshot {ops['written_at']} predates hcw0's backup ({rec0['at']})"
         keys = [o.get("key") for o in ops["ops"]]
         bad = [k for k in keys if not isinstance(k, str) or k == "hcw0" or k == "_mail" or k.startswith("_domain.")
                or (k.startswith("_server.") and k != "_server.w1") or (not k.startswith("_") and k not in on_w1)]
         assert not bad, f"w1's running ops list another server's ops: {bad} (all: {keys})"
-        # The primary's backup is running meanwhile (its record says so).
-        rec0 = get(started[1]["poll"])
+        # The primary's backup is still running (its record says so).
+        rec0 = get(started[0]["poll"])
         assert isinstance(rec0, dict) and rec0.get("running") is True, f"hcw0's backup isn't running: {e2e_ops.describe(rec0)}"
         for acc in started:
             e2e_ops.check_ok(acc, e2e_ops.wait(get, acc, 600))
@@ -762,6 +779,12 @@ def hostcare_worker_carrier():
                 e2e_ops.wait(get, acc, 600)
             except Exception as e:  # noqa: BLE001
                 print(f"    (the {acc.get('instance')} backup: {redact(str(e))[:200]})", flush=True)
+        # The slow stop back to the template's default (1s), so no later
+        # case or leave waits out 150 s per stop.
+        for iid in ("hcw1", "hcw0"):
+            code, _ = hub("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "1s"}})
+            if code not in (200, 202, 404):
+                print(f"    ({iid}'s echo_stop_grace back to 1s: HTTP {code})", flush=True)
         if wroot("w1", "test", "-e", W_HC, check=False).returncode == 0:
             rm_tree("w1")
 
