@@ -149,11 +149,10 @@ func (s *Server) takeSnapshotTraced(ctx context.Context, tr *snapTrace) (*Snapsh
 			fencing[p.Spec.NodeName] = true
 		}
 	}
-	ca, err := s.claimAffinities(ctx)
+	ca, err := s.claimAffinities(ctx, tr)
 	if err != nil {
 		return nil, err
 	}
-	tr.mark("claims+volumes")
 	selected := selectedLabelKeys(pods.Items)
 	volumeLabelKeys(pods.Items, ca, selected)
 	names := map[string]bool{}

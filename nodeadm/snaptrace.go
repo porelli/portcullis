@@ -16,20 +16,23 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/flowcontrol"
+	"k8s.io/client-go/tools/metrics"
 )
 
 // snapSlow: a snapshot that took this long is logged (the front door's
 // request budget is 3 s).
 var snapSlow = 2 * time.Second
 
-// kubeThrottleWait: the time every kube client spent waiting on its
-// client-side rate limiter, in total (nanoseconds).
+// kubeThrottleWait: the time every kube client in the process spent
+// waiting on its client-side rate limiter, in total (nanoseconds). It is
+// process-wide, not the snapshot's own: a trace reports its growth over
+// the snapshot, every loop's waits included.
 var kubeThrottleWait atomic.Int64
 
 type snapTrace struct {
@@ -50,6 +53,9 @@ func startSnapTrace(inflight *atomic.Int64) *snapTrace {
 
 // mark ends a step.
 func (t *snapTrace) mark(step string) {
+	if t == nil {
+		return
+	}
 	now := time.Now()
 	t.steps = append(t.steps, fmt.Sprintf("%s %s", step, now.Sub(t.last).Round(time.Millisecond)))
 	t.last = now
@@ -75,44 +81,21 @@ func (t *snapTrace) done() string {
 		now.Sub(t.start).Round(time.Millisecond), strings.Join(parts, ", "), t.atOnce, waited.Round(time.Millisecond))
 }
 
-// countingLimiter is client-go's default rate limiter (the same QPS and
-// burst: nothing about the throttling changes) that adds its waits to
-// kubeThrottleWait.
-type countingLimiter struct {
-	flowcontrol.RateLimiter
+// throttleCount is client-go's rate limiter latency hook
+// (tools/metrics.RateLimiterLatency): every request's wait on its client's
+// own limiter, added to kubeThrottleWait. The limiters themselves are
+// client-go's, untouched: each API group client keeps its own (the fence's
+// Lease renewals share no bucket with the snapshot's lists).
+type throttleCount struct{}
+
+func (throttleCount) Observe(_ context.Context, _ string, _ url.URL, latency time.Duration) {
+	kubeThrottleWait.Add(int64(latency))
 }
 
-func newCountingLimiter(qps float32, burst int) countingLimiter {
-	return countingLimiter{flowcontrol.NewTokenBucketRateLimiter(qps, burst)}
-}
+var throttleOnce sync.Once
 
-func (l countingLimiter) Wait(ctx context.Context) error {
-	t := time.Now()
-	err := l.RateLimiter.Wait(ctx)
-	kubeThrottleWait.Add(int64(time.Since(t)))
-	return err
-}
-
-func (l countingLimiter) Accept() {
-	t := time.Now()
-	l.RateLimiter.Accept()
-	kubeThrottleWait.Add(int64(time.Since(t)))
-}
-
-// withCountingLimiter: a copy of cfg with its own counting limiter, built
-// as client-go builds the default one (DefaultQPS / DefaultBurst when unset).
-func withCountingLimiter(cfg *rest.Config) *rest.Config {
-	c := rest.CopyConfig(cfg)
-	if c.RateLimiter != nil {
-		return c
-	}
-	qps, burst := c.QPS, c.Burst
-	if qps == 0 {
-		qps = rest.DefaultQPS
-	}
-	if burst == 0 {
-		burst = rest.DefaultBurst
-	}
-	c.RateLimiter = newCountingLimiter(qps, burst)
-	return c
+// registerThrottleCount installs throttleCount (client-go's metrics.Register
+// is itself once per process: the first caller's hooks win).
+func registerThrottleCount() {
+	throttleOnce.Do(func() { metrics.Register(metrics.RegisterOpts{RateLimiterLatency: throttleCount{}}) })
 }

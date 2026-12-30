@@ -3,11 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -32,12 +37,12 @@ func TestSnapshotErrorSaysWhereTheTimeWent(t *testing.T) {
 			t.Fatalf("snapshot %d: %v, want context.Canceled wrapped", i, e)
 		}
 		msg := e.Error()
-		for _, want := range []string{"listing the volumes: context canceled (snapshot ", "nodes ", "pods ", "state ", "client rate limiter waits meanwhile "} {
+		for _, want := range []string{"listing the volumes: context canceled (snapshot ", "nodes ", "pods ", "state ", "claims ", "client rate limiter waits meanwhile "} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("snapshot %d: %q lacks %q", i, msg, want)
 			}
 		}
-		if strings.Contains(msg, "claims+volumes") {
+		if strings.Contains(msg, ", volumes ") {
 			t.Errorf("snapshot %d: %q marks the step that failed as done", i, msg)
 		}
 	}
@@ -66,27 +71,54 @@ func TestSlowSnapshotLogged(t *testing.T) {
 	if n := h.s.snapInflight.Load(); n != 0 {
 		t.Errorf("%d snapshots still counted in flight after a good one", n)
 	}
-	if l := h.logs.String(); !strings.Contains(l, "slow snapshot") || !strings.Contains(l, "claims+volumes ") || !strings.Contains(l, "longhorn ") {
+	if l := h.logs.String(); !strings.Contains(l, "slow snapshot") || !strings.Contains(l, "volumes ") || !strings.Contains(l, "longhorn ") {
 		t.Errorf("no slow snapshot warning with its steps: %s", l)
 	}
 }
 
-// TestCountingLimiterCountsWaits: the limiter's waits are counted (and it
-// throttles as client-go's default does: the second token of a burst-1
-// bucket waits).
-func TestCountingLimiterCountsWaits(t *testing.T) {
-	l := newCountingLimiter(20, 1)
-	defer l.Stop()
+// TestClientsKeepTheirOwnLimiters (review of #259): the clients built as
+// run() builds them keep client-go's own limiter per API group — the
+// fence's Lease renewals (coordination) share no bucket with the
+// snapshot's lists (core).
+func TestClientsKeepTheirOwnLimiters(t *testing.T) {
+	registerThrottleCount()
+	kube, err := kubernetes.NewForConfig(boundKubeLocal(&rest.Config{Host: "https://10.43.0.1:443"}, "10.0.0.1:6443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, coord, policy := kube.CoreV1().RESTClient().GetRateLimiter(), kube.CoordinationV1().RESTClient().GetRateLimiter(), kube.PolicyV1().RESTClient().GetRateLimiter()
+	if core == nil || coord == nil || policy == nil {
+		t.Fatalf("a group client without client-go's limiter: core %v, coordination %v, policy %v", core, coord, policy)
+	}
+	if core == coord || core == policy || coord == policy {
+		t.Error("API group clients share one rate limiter")
+	}
+	if core.QPS() != rest.DefaultQPS {
+		t.Errorf("core QPS %v, want client-go's default %v", core.QPS(), rest.DefaultQPS)
+	}
+}
+
+// TestThrottleCountCountsWaits: client-go's latency hook adds a request's
+// wait on its client's limiter to kubeThrottleWait (a burst-1 bucket: the
+// second request waits about 50 ms).
+func TestThrottleCountCountsWaits(t *testing.T) {
+	registerThrottleCount()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"x"}}`))
+	}))
+	defer srv.Close()
+	kube, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL, QPS: 20, Burst: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	before := kubeThrottleWait.Load()
 	for range 2 {
-		if err := l.Wait(context.Background()); err != nil {
+		if _, err := kube.CoreV1().Namespaces().Get(context.Background(), "x", metav1.GetOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if d := time.Duration(kubeThrottleWait.Load() - before); d < 30*time.Millisecond {
 		t.Errorf("counted %s of waits, want about 50 ms", d)
-	}
-	if l.QPS() != 20 {
-		t.Errorf("QPS %v", l.QPS())
 	}
 }
