@@ -22,7 +22,9 @@ HOST_LIB_DIR=/usr/local/lib/portcullis
 HOST_ETC_DIR=/etc/portcullis-hostcare
 HOST_UNIT_DIR=/etc/systemd/system
 HOST_SYSTEMD_RUN=/run/systemd/system
+HOST_STATE_DIR=/var/lib/portcullis-hostcare
 HOST_PRIOR=/var/lib/portcullis-hostcare/prior.json
+HOST_MOUNTINFO=/proc/self/mountinfo
 HOST_IMAGE=portcullis-hostcare:local
 HOST_UNITS="portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service"
 HOST_STAYS_ON_MSG="host care stays on with its previous settings: fix the cause and run ./portcullis host enable again"
@@ -664,12 +666,357 @@ host_enable() {
   fi
 }
 
+# ── host disable (§21.15) ─────────────────────────────────
+
+# Step 1's order (the timer and the request path first: nothing starts a
+# run while the services are stopped).
+HOST_UNITS_STOP="portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service"
+HOST_STILL_ON_MSG="host care is still on: run ./portcullis host disable (step 1 first)"
+
+_host_there() { [ -e "$1" ] || [ -L "$1" ]; }
+
+# _host_root_there <path> — the path exists (-e or -L), checked as root
+# (the state dir is 0700 root). No answer refuses (fail closed).
+_host_root_there() {
+  local a
+  # shellcheck disable=SC2016  # $1 is the inner shell's
+  a="$(_host_root sh -c 'if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi' sh "$1" </dev/null)" || a=""
+  case "$a" in
+    present) return 0 ;;
+    absent) return 1 ;;
+    *) fail "host care: can't check $1 as root" ;;
+  esac
+}
+
+# _host_root_phys — PORTCULLIS_ROOT's physical path (what config.json's
+# checkout and the tree are built from, ruling R2): absolute, not /, no
+# control character. Every removal path starts with it or a constant.
+_host_root_phys() {
+  local r
+  r="$(cd -P "${PORTCULLIS_ROOT:-}" 2>/dev/null && pwd)" || r=""
+  case "$r" in
+    /?*) [[ "$r" != *[[:cntrl:]]* ]] && [[ "$r" != *'%'* ]] && printf '%s\n' "$r" && return 0 ;;
+  esac
+  echo "host care: PORTCULLIS_ROOT ('${PORTCULLIS_ROOT:-}') must be an existing absolute directory other than /" >&2
+  return 1
+}
+
+# _host_leftover <root|plain> — something of host care is left (judged from
+# files on disk only, never the engine): sets _HOST_LEFT to the first one
+# found and returns 0; returns 1 when nothing is left. root: the state dir
+# is checked as root; plain: as the caller.
+_HOST_LEFT=""
+_host_leftover() {
+  local how="$1" u p r
+  _HOST_LEFT=""
+  r="$(_host_root_phys)" || exit 1
+  for u in $HOST_UNITS; do
+    _host_there "$HOST_UNIT_DIR/$u" && { _HOST_LEFT="$HOST_UNIT_DIR/$u"; return 0; }
+  done
+  for p in "$HOST_ETC_DIR/config.json" "$HOST_BIN" "$r/hostcare-data" "$r/monitoring/textfile/host.prom"; do
+    _host_there "$p" && { _HOST_LEFT="$p"; return 0; }
+  done
+  # A worker's tree (plan 04's carrier).
+  if [ "$(worker_role)" = worker ] && _host_there "$r/worker-data/hostcare"; then
+    _HOST_LEFT="$r/worker-data/hostcare"; return 0
+  fi
+  # The overlay in the compose file list runtime_export would export.
+  _runtime_hostcare_on && { _HOST_LEFT="the Hub's host-care overlay"; return 0; }
+  if [ "$how" = root ]; then
+    _host_root_there "$HOST_STATE_DIR" && { _HOST_LEFT="$HOST_STATE_DIR"; return 0; }
+  else
+    _host_there "$HOST_STATE_DIR" && { _HOST_LEFT="$HOST_STATE_DIR"; return 0; }
+  fi
+  return 1
+}
+
+# _host_unit_off <unit> — the unit is neither enabled nor running, read as
+# the operator (bounded, stdin closed). Off: is-enabled disabled, static,
+# masked or not found; is-active inactive or failed. Any other answer, or
+# none, is on.
+_host_unit_off() {
+  local out
+  out="$(timeout 10 systemctl is-enabled "$1" </dev/null 2>&1)" || true
+  case "$out" in
+    disabled|static|masked|not-found) ;;
+    *"No such file or directory"|*"not found"*) [[ "$out" != *$'\n'* ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  out="$(timeout 10 systemctl is-active "$1" </dev/null 2>&1)" || true
+  case "$out" in inactive|failed) return 0 ;; *) return 1 ;; esac
+}
+
+# host_disable_hub_only — step 2 on its own (§21.15): the Hub recreated
+# without the host-care overlay, as the operator; only while every unit is
+# off. It never adds the overlay and touches nothing else.
+host_disable_hub_only() {
+  local u
+  for u in $HOST_UNITS_STOP; do
+    _host_unit_off "$u" || fail "$HOST_STILL_ON_MSG"
+  done
+  need_env
+  runtime_export --hostcare-overlay off
+  rt_up_service hub || fail "the Hub couldn't be recreated without host care: fix the cause and run ./portcullis host disable --hub-only again"
+  ok "The Hub runs without host care"
+}
+
+# _host_disable_script <src dir> <cli|print> — steps 3–6 (§21.15) as one
+# POSIX sh script for root. It decides the branch itself from S and P; a
+# missing binary / config.json (P present) is installed from <src dir>.
+# The paths are the HOST_* constants and PORTCULLIS_ROOT's physical path.
+# The body is one brace group, so sh has parsed all of it before anything
+# runs (a heredoc on stdin stays intact).
+_host_disable_script() {
+  local r
+  r="$(_host_root_phys)" || return 1
+  printf '%s\n' "R=$(_sq "$r")" "S=$(_sq "$HOST_STATE_DIR")" "P=$(_sq "$HOST_PRIOR")" \
+    "BIN=$(_sq "$HOST_BIN")" "LIB=$(_sq "$HOST_LIB_DIR")" "ETC=$(_sq "$HOST_ETC_DIR")" \
+    "UD=$(_sq "$HOST_UNIT_DIR")" "MI=$(_sq "$HOST_MOUNTINFO")" "SRC=$(_sq "$1")" "MODE=$2" \
+    "UNITS=$(_sq "$HOST_UNITS")"
+  cat <<'SCRIPT'
+{
+  set -eu
+  there() { [ -e "$1" ] || [ -L "$1" ]; }
+  T="$R/hostcare-data"; PROM="$R/monitoring/textfile/host.prom"; CFG="$ETC/config.json"; STAGE="$R/tmp/hostcare-install"
+  case "$R" in /?*) ;; *) echo "host care: the checkout path '$R' isn't absolute: nothing was changed" >&2; exit 1 ;; esac
+  # Already off: nothing of host care is left.
+  left=no
+  for u in $UNITS; do if there "$UD/$u"; then left=yes; fi; done
+  for p in "$CFG" "$BIN" "$T" "$S" "$PROM"; do if there "$p"; then left=yes; fi; done
+  if [ "$left" = no ]; then
+    echo "host care is already off"
+    exit 0
+  fi
+  # Step 3: hostcare disable, only with prior.json (a dangling or
+  # other-type entry is hostcare's to refuse).
+  warn=no prior=no
+  if there "$P"; then
+    prior=yes bin=no cfg=no
+    if [ ! -e "$BIN" ]; then
+      if [ -f "$SRC/hostcare" ] && [ ! -L "$SRC/hostcare" ]; then bin=yes; else
+        echo "prior.json is kept; the hostcare binary is missing and nothing was staged: run ./portcullis host disable again as the operator" >&2
+        exit 1
+      fi
+    fi
+    if [ ! -e "$CFG" ]; then
+      if [ -f "$SRC/config.json" ] && [ ! -L "$SRC/config.json" ]; then cfg=yes; else
+        echo "prior.json is kept; config.json is missing and nothing was staged: run ./portcullis host disable again as the operator" >&2
+        exit 1
+      fi
+    fi
+    if [ "$bin" = yes ]; then install -d -m 0755 "$LIB"; install -o 0 -g 0 -m 0755 "$SRC/hostcare" "$BIN"; fi
+    if [ "$cfg" = yes ]; then install -d -m 0755 "$ETC"; install -o 0 -g 0 -m 0644 "$SRC/config.json" "$CFG"; fi
+    rc=0
+    "$BIN" disable </dev/null || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "hostcare disable failed (exit $rc): prior.json is kept; fix what it says above and run ./portcullis host disable again" >&2
+      exit 1
+    fi
+  elif there "$S"; then
+    warn=yes
+  fi
+  # Step 4: without prior.json the leftovers go here: no mount at or under
+  # them, a symlinked top unlinked only, never followed.
+  if [ "$prior" = no ]; then
+    if [ ! -r "$MI" ]; then echo "host care: can't read $MI: nothing was removed" >&2; exit 1; fi
+    rT=$(realpath -m -- "$T"); rP=$(realpath -m -- "$PROM"); rS=$(realpath -m -- "$S")
+    hit=$(awk '{ print $5 }' "$MI" | while IFS= read -r mp; do
+      mp=$(printf '%b' "$(printf '%s' "$mp" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+      mp=$(realpath -m -- "$mp")
+      for t in "$rT" "$rP" "$rS"; do
+        case "$mp" in "$t"|"$t"/*) printf '%s\n' "$mp"; exit 0 ;; esac
+      done
+    done)
+    if [ -n "$hit" ]; then
+      echo "a mount is at or under host care's files: $hit (unmount it, then run ./portcullis host disable again): nothing was removed" >&2
+      exit 1
+    fi
+    for top in "$T" "$S"; do
+      if [ -L "$top" ]; then
+        tg=$(readlink -- "$top" || true)
+        rm -f -- "$top"
+        echo "$top was a symlink to $tg: removed the link only, $tg was left as it is"
+      elif [ -e "$top" ]; then
+        rm -r --one-file-system -- "$top" </dev/null || true
+      fi
+    done
+    if there "$PROM"; then rm -f -- "$PROM"; fi
+  fi
+  # Step 5: the gone-check.
+  for p in "$T" "$S"; do
+    if there "$p"; then
+      echo "$p is still there: the units, config.json and the binary were kept; remove it (or fix the cause), then run ./portcullis host disable again" >&2
+      exit 1
+    fi
+  done
+  # Step 6: the units, config.json, the binary, the staged files.
+  for u in $UNITS; do if there "$UD/$u"; then rm -f -- "$UD/$u"; fi; done
+  systemctl daemon-reload || echo "host care: systemctl daemon-reload failed: run it by hand" >&2
+  if there "$CFG"; then rm -f -- "$CFG"; fi
+  if [ -d "$ETC" ] && [ ! -L "$ETC" ]; then rmdir -- "$ETC"; fi
+  if there "$BIN"; then rm -f -- "$BIN"; fi
+  if [ -d "$LIB" ] && [ ! -L "$LIB" ]; then rmdir -- "$LIB" 2>/dev/null || true; fi
+  if [ -d "$STAGE" ] && [ ! -L "$STAGE" ]; then
+    for f in hostcare config.json settings.json $UNITS; do rm -f -- "$STAGE/$f"; done
+    rmdir -- "$STAGE" 2>/dev/null || echo "host care: $STAGE holds other files: remove it by hand" >&2
+  fi
+  if [ "$warn" = yes ]; then
+    echo "no prior.json: the package-manager configuration was not restored; check it by hand" >&2
+    exit 1
+  fi
+  if [ "$MODE" = print ]; then echo "Host care is off; the package-manager configuration is as it was before enable"; fi
+}
+SCRIPT
+}
+
+# _host_disable_print — no root (S-round): change nothing, print the steps
+# with who runs them. A missing binary / config.json is staged for the
+# script's P branch (the operator can read both paths); the state dir is
+# root-only, so the script itself judges "already off" and the branch.
+_host_disable_print() {
+  local stage u script
+  local -a units=()
+  for u in $HOST_UNITS_STOP; do if _host_there "$HOST_UNIT_DIR/$u"; then units+=("$u"); fi; done
+  stage="$(_host_stage)"
+  if [ ! -e "$HOST_BIN" ] || [ ! -e "$HOST_ETC_DIR/config.json" ]; then
+    _host_stage_clear || exit 1
+    [ -d "$PORTCULLIS_ROOT/tmp" ] || mkdir -m 0700 "$PORTCULLIS_ROOT/tmp" || fail "could not make $PORTCULLIS_ROOT/tmp"
+    mkdir -m 0700 "$stage" || fail "could not make $stage"
+    if [ ! -e "$HOST_BIN" ] && ! ( need_env >&2 && _host_build_image && _host_extract "$stage/hostcare" ); then
+      rm -f -- "$stage/hostcare"
+      warn "the hostcare binary couldn't be built to stage it: the script stops if prior.json needs it"
+    fi
+    if [ ! -e "$HOST_ETC_DIR/config.json" ] && ! ( need_env >&2 && host_config_json primary ) > "$stage/config.json"; then
+      rm -f -- "$stage/config.json"
+      warn "config.json couldn't be written to stage it: the script stops if prior.json needs it"
+    fi
+  fi
+  script="$(_host_disable_script "$stage" print)" || exit 1
+  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these in this order:"
+  echo "# step 1 (root)"
+  if [ "${#units[@]}" -gt 0 ]; then
+    echo "sudo systemctl disable --now ${units[*]}"
+    echo "sudo systemctl disable --runtime ${units[*]}"
+  else
+    echo "#   no unit file is left: nothing to stop"
+  fi
+  echo "# step 2 (operator)"
+  echo "cd $(_sq "$PORTCULLIS_HOME") && ./portcullis host disable --hub-only"
+  echo "# steps 3–6 (root)"
+  echo "sudo sh -eu <<'EOF'"
+  printf '%s\n' "$script"
+  echo "EOF"
+  exit 1
+}
+
+# host_disable — turn host care off on this primary (§21.15 "disable"):
+# from whatever is left, in order, never half-off; a re-run finishes.
+host_disable() {
+  local u script rc=0 what=""
+  local -a units=()
+  [ "$HOST_HUB_ONLY" != true ] || { host_disable_hub_only; return 0; }
+  # A worker or a Kubernetes install host (ruling R10): only "already off".
+  local where=""
+  if _host_kube; then where="on Kubernetes"; elif [ "$(worker_role)" = worker ]; then where="on a worker"; fi
+  if [ -n "$where" ]; then
+    if [ -z "$HOST_NODE" ] && [ "$HOST_ALL_NODES" = false ] && ! _host_leftover plain; then
+      ok "host care is already off"
+      return 0
+    fi
+    fail "host care $where isn't wired in yet: nothing was changed${_HOST_LEFT:+ ($_HOST_LEFT is left)}"
+  fi
+  _host_root_probe || _host_disable_print
+  if ! _host_leftover root; then
+    ok "host care is already off"
+    return 0
+  fi
+  need_env
+
+  # Step 1: every unit stopped and disabled (a runtime enablement too).
+  for u in $HOST_UNITS_STOP; do if _host_there "$HOST_UNIT_DIR/$u"; then units+=("$u"); fi; done
+  if [ "${#units[@]}" -gt 0 ]; then
+    { _host_root systemctl disable --now "${units[@]}" </dev/null \
+      && _host_root systemctl disable --runtime "${units[@]}" </dev/null; } \
+      || fail "could not stop and disable the host care units (${units[*]}): nothing else was changed; fix it and run ./portcullis host disable again"
+  fi
+
+  # Step 2: the Hub stops writing hostcare-data/hub first.
+  runtime_export --hostcare-overlay off
+  rt_up_service hub || fail "the Hub couldn't be recreated without host care: nothing else was changed (the units are stopped and disabled); fix it and run ./portcullis host disable again"
+
+  # Step 3's restore: with prior.json, a missing binary / config.json is
+  # put back first; nothing else changes when either can't be.
+  _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
+  if _host_root_there "$HOST_PRIOR"; then
+    if [ ! -e "$HOST_BIN" ] && ! { _host_build_image && _host_extract "$_HOST_TMP/hostcare"; }; then
+      what="the hostcare binary (it couldn't be built from $PORTCULLIS_HOME/hostcare)"
+    elif [ ! -e "$HOST_ETC_DIR/config.json" ] && ! host_config_json primary > "$_HOST_TMP/config.json"; then
+      what="config.json (it couldn't be written again)"
+    fi
+    [ -z "$what" ] || fail "prior.json is kept; host care can only be turned off with it: fix $what and run ./portcullis host disable again"
+  fi
+
+  # Steps 3–6 as root, in one script (the same one print mode shows).
+  script="$(_host_disable_script "$_HOST_TMP" cli)" || exit 1
+  _host_root sh -eu -c "$script" sh </dev/null || rc=$?
+  [ "$rc" = 0 ] || exit 1
+
+  # Step 7: the tree is gone, so no overlay.
+  runtime_export
+  ok "Host care is off; the package-manager configuration is as it was before enable"
+}
+
+# ── host run / reboot / clear-hold ────────────────────────
+# The installed binary as root, from the files on disk only (no .env, no
+# engine, no CLI lock: rulings R14, R15).
+
+_host_require_on() {
+  _host_there "$HOST_ETC_DIR/config.json" || fail "host care is off (./portcullis host enable)"
+}
+
+# _host_root_or_print <cmd…> [&& <cmd…>] — root available, or the exact
+# command line printed and exit 1.
+_host_root_or_print() {
+  local a line="sudo"
+  _host_root_probe && return 0
+  for a in "$@"; do
+    if [ "$a" = "&&" ]; then line="$line && sudo"; else line="$line $(_sq "$a")"; fi
+  done
+  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run this:"
+  printf '  %s\n' "$line"
+  exit 1
+}
+
+host_run() {
+  local rc=0
+  _host_require_on
+  _host_root_or_print "$HOST_BIN" run
+  _host_root "$HOST_BIN" run || rc=$?
+  [ "$rc" != 6 ] || echo "a host care run is already going" >&2
+  exit "$rc"
+}
+
+host_reboot() {
+  local user kind=reboot_window
+  user="$(_host_user)" || exit 1
+  _host_require_on
+  [ "$HOST_AT" != now ] || kind=reboot_now
+  _host_root_or_print "$HOST_BIN" request --kind "$kind" --actor "cli:$user" "&&" systemctl start --no-block portcullis-host.service
+  _host_root "$HOST_BIN" request --kind "$kind" --actor "cli:$user" || exit 1
+  _host_root systemctl start --no-block portcullis-host.service \
+    || fail "the request is stored, but portcullis-host.service didn't start: the next hourly run acts on it"
+}
+
+host_clear_hold() {
+  local user
+  user="$(_host_user)" || exit 1
+  _host_require_on
+  _host_root_or_print "$HOST_BIN" clear-hold --actor "cli:$user"
+  _host_root "$HOST_BIN" clear-hold --actor "cli:$user" || exit 1
+}
+
 # The subcommands (parsed by cmd_host into the HOST_* variables).
-host_disable() { fail "not implemented yet"; }
 host_status() { fail "not implemented yet"; }
-host_run() { fail "not implemented yet"; }
-host_reboot() { fail "not implemented yet"; }
-host_clear_hold() { fail "not implemented yet"; }
 
 # shellcheck disable=SC2034  # HOST_*: read by the host_<sub> functions
 cmd_host() {

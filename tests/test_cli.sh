@@ -714,19 +714,49 @@ while IFS='|' read -r root args; do
   hc "$root" host $args
   expect_eq "($root) 'host $args' parses" "$RC:$(printf '%s' "$ERR" | grep -c 'not implemented yet')" "1:1"
 done <<'EOF'
-docker|disable
-docker|disable --hub-only
-kube|disable --node x
-kube|disable --all-nodes
-worker|disable
 docker|status --json
+worker|status
+EOF
+# run / reboot / clear-hold with host care off (no config.json here) refuse
+# before any root step, on a primary and a worker alike (R14: no need_env).
+while IFS='|' read -r root args; do
+  # shellcheck disable=SC2086
+  hc "$root" host $args
+  expect_eq "host_off_refuses: ($root) 'host $args' → exit 1, host care is off" "$RC:$(printf '%s' "$ERR" | grep -c 'host care is off (./portcullis host enable)')" "1:1"
+done <<'EOF'
 docker|run
 docker|reboot
 docker|reboot --at now
 docker|reboot --at window
 docker|clear-hold
-worker|status
+worker|run
+worker|clear-hold
 EOF
+# R10: disable on a worker / Kubernetes: "already off" from the files on
+# disk, anything left (or --node / --all-nodes) isn't wired in yet.
+for root in worker kube; do
+  hc "$root" host disable
+  expect_eq "host_disable_already_off ($root): nothing left → exit 0, already off" "$RC:$(printf '%s%s' "$OUT" "$ERR" | grep -c 'host care is already off')" "0:1"
+done
+mkdir "$HC/worker/hostcare-data"
+hc worker host disable
+expect_eq "host disable on a worker with a leftover → exit 1, not wired in yet, nothing changed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "host care on a worker isn't wired in yet"):$([ -d "$HC/worker/hostcare-data" ] && echo kept)" "1:1:kept"
+rmdir "$HC/worker/hostcare-data"
+for args in "--node x" "--all-nodes"; do
+  # shellcheck disable=SC2086
+  hc kube host disable $args
+  expect_eq "host disable $args on Kubernetes → exit 1, not wired in yet" "$RC:$(printf '%s' "$ERR" | grep -c "host care on Kubernetes isn't wired in yet")" "1:1"
+done
+for root in worker kube; do
+  hc "$root" host disable --hub-only
+  expect_eq "host_disable_hub_only_usage: on $root → exit 2" "$RC" 2
+done
+for args in "--hub-only --node x" "--hub-only --all-nodes"; do
+  # shellcheck disable=SC2086
+  hc docker host disable $args
+  expect_eq "host_disable_hub_only_usage: '$args' → exit 2" "$RC" 2
+done
 expect_eq "host help and argument handling never call an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
 # R10: enable on a worker or a Kubernetes install host isn't wired in yet.
 hc worker host enable
@@ -762,11 +792,29 @@ case "$1" in
     [ "${HE_LEAVE_PRIOR:-0}" = 0 ] || { mkdir -p "$HE_SYS/var/lib/portcullis-hostcare"; : > "$HE_SYS/var/lib/portcullis-hostcare/prior.json"; }
     [ "${HE_ENABLE_RC:-0}" = 0 ] || { echo "${HE_ENABLE_ERR:-the run lock is busy}" >&2; exit "$HE_ENABLE_RC"; } ;;
   status) echo "Host care (stub status)" ;;
+  disable)
+    # What hostcare disable removes (§21.14), or a failure / a leftover.
+    cp "$HE_SYS/etc/portcullis-hostcare/config.json" "$HE_SYS/cfg-seen" 2>/dev/null || true
+    [ "${HE_DISABLE_RC:-0}" = 0 ] || { echo "${HE_DISABLE_ERR:-disable failed}" >&2; exit "$HE_DISABLE_RC"; }
+    /bin/rm -f "$PORTCULLIS_ROOT/monitoring/textfile/host.prom"
+    case "${HE_DISABLE_LEAVE:-}" in
+      tree) ;;
+      dangling) /bin/rm -rf "$PORTCULLIS_ROOT/hostcare-data"; ln -s "$PORTCULLIS_ROOT/nowhere" "$PORTCULLIS_ROOT/hostcare-data" ;;
+      *) /bin/rm -rf "$PORTCULLIS_ROOT/hostcare-data" ;;
+    esac
+    /bin/rm -rf "$HE_SYS/var/lib/portcullis-hostcare" ;;
+  run) exit "${HE_HC_RC:-0}" ;;
+  request|clear-hold)
+    echo "stored"
+    [ -z "${HE_HC_ERR:-}" ] || echo "$HE_HC_ERR" >&2
+    exit "${HE_HC_RC:-0}" ;;
   *) exit 2 ;;
 esac
 STUB
 cat > "$HE/bin/docker" <<'STUB'
 #!/usr/bin/env bash
+# HE_ENGINE_FAIL=1: an engine that fails every call.
+[ -z "${HE_ENGINE_FAIL:-}" ] || { echo "docker $* (engine down)" >> "$HE_LOG"; exit 1; }
 [ "$1 $3" = "version {{json .Server.Components}}" ] && { echo '[{"Name":"Engine","Version":"29.0.0"}]'; exit 0; }
 case "$1" in
   build) echo "docker $*" >> "$HE_LOG"; [ "${HE_BUILD_RC:-0}" = 0 ] ;;
@@ -774,7 +822,10 @@ case "$1" in
   cp) echo "docker $*" >> "$HE_LOG"; cp "$HE_BIN_SRC" "$3" ;;
   rm) echo "docker $*" >> "$HE_LOG" ;;
   run) echo "docker run $*" >> "$HE_LOG"; [ "${HE_RUN_RC:-0}" = 0 ] ;;
-  compose) echo "docker compose ${*: -1} [${COMPOSE_FILE:-}]" >> "$HE_LOG"; [ "${HE_UP_RC:-0}" = 0 ] ;;
+  compose)
+    echo "docker compose ${*: -1} [${COMPOSE_FILE:-}]" >> "$HE_LOG"
+    if [ -d "$PORTCULLIS_ROOT/hostcare-data/hub" ]; then echo "compose-hubdir yes" >> "$HE_LOG"; else echo "compose-hubdir no" >> "$HE_LOG"; fi
+    [ "${HE_UP_RC:-0}" = 0 ] ;;
   *) echo "docker unexpected: $*" >> "$HE_LOG"; exit 99 ;;
 esac
 STUB
@@ -785,7 +836,7 @@ case "$1" in build|unshare) exit 0 ;; *) exit 99 ;; esac
 STUB
 cat > "$HE/bin/sudo" <<'STUB'
 #!/usr/bin/env bash
-echo "sudo $*" >> "$HE_LOG"
+a="$*"; echo "sudo ${a%%$'\n'*}" >> "$HE_LOG"   # a script's first line only
 [ "$1" = -n ] || exit 1   # never an interactive sudo in the tests
 shift
 [ "$1" != test ] || [ "${HE_TEST_FAIL:-0}" = 0 ] || exit 1
@@ -802,8 +853,38 @@ while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esa
 exec /usr/bin/install "${a[@]}"
 STUB
 printf '#!/usr/bin/env bash\necho "chown $*" >> "$HE_LOG"\n' > "$HE/bin/chown"
+# rm: recorded, then the real one.
+printf '#!/usr/bin/env bash\necho "rm $*" >> "$HE_LOG"\nexec /bin/rm "$@"\n' > "$HE/bin/rm"
+printf '#!/usr/bin/env bash\necho "rmdir $*" >> "$HE_LOG"\nexec /bin/rmdir "$@"\n' > "$HE/bin/rmdir"
 cat > "$HE/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+# With $HE_SYS/sc: each unit's is-enabled / is-active answer in
+# sc/<unit>.is-enabled|is-active (default disabled / inactive; notfound =
+# systemd's "No such file" answer); disable --now / --runtime change them.
+sc="$HE_SYS/sc"
+if [ -d "$sc" ]; then
+  case "$1" in
+    is-enabled|is-active)
+      v="$(cat "$sc/$2.$1" 2>/dev/null)" || v=""
+      if [ -z "$v" ]; then if [ "$1" = is-enabled ]; then v=disabled; else v=inactive; fi; fi
+      case "$v" in
+        notfound) echo "Failed to get unit file state for $2: No such file or directory" >&2; exit 1 ;;
+        enabled*|static|alias|indirect|generated|transient|linked*|active) echo "$v"; exit 0 ;;
+        *) echo "$v"; exit 3 ;;
+      esac ;;
+    disable)
+      echo "systemctl $*" >> "$HE_LOG"
+      [ "${HE_SYSTEMCTL_RC:-0}" = 0 ] || exit 1
+      how="$2"; shift 2
+      for u in "$@"; do
+        case "$how:$(cat "$sc/$u.is-enabled" 2>/dev/null)" in
+          --now:enabled|--runtime:enabled-runtime) echo disabled > "$sc/$u.is-enabled" ;;
+        esac
+        [ "$how" != --now ] || echo inactive > "$sc/$u.is-active"
+      done
+      exit 0 ;;
+  esac
+fi
 if [ "$*" = "is-enabled portcullis-host.timer" ]; then
   if [ "${HE_TIMER:-}" = enabled ] || grep -q '^systemctl enable --now portcullis-host.timer' "$HE_LOG"; then echo enabled; exit 0; fi
   echo disabled; exit 1
@@ -835,6 +916,7 @@ he_reset() {
   mkdir -p "$HE/root/hostcare" "$HE/sys/run/systemd/system" "$HE/sys/etc/systemd/system" "$HE/sys/usr/local/lib" "$HE/sys/etc" "$HE/xdg"
   printf 'PORTCULLIS_DOMAIN=h.example\nCONTAINER_RUNTIME=%s\n' "${1:-docker}" > "$HE/root/.env"
   : > "$HE/root/docker-compose.yml"; : > "$HE/root/hostcare/Dockerfile"
+  printf '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n' > "$HE/sys/mountinfo"
   : > "$HE/log"; rm -f "$HE/stdin"
 }
 HE_ETC="$HE/sys/etc/portcullis-hostcare" HE_LIBD="$HE/sys/usr/local/lib/portcullis" HE_UNITS="$HE/sys/etc/systemd/system"
@@ -851,6 +933,7 @@ he() {
         HOST_BIN="$HE_SYS/usr/local/lib/portcullis/hostcare" HOST_LIB_DIR="$HE_SYS/usr/local/lib/portcullis"
         HOST_ETC_DIR="$HE_SYS/etc/portcullis-hostcare" HOST_UNIT_DIR="$HE_SYS/etc/systemd/system"
         HOST_SYSTEMD_RUN="$HE_SYS/run/systemd/system" HOST_PRIOR="$HE_SYS/var/lib/portcullis-hostcare/prior.json"
+        HOST_STATE_DIR="$HE_SYS/var/lib/portcullis-hostcare" HOST_MOUNTINFO="$HE_SYS/mountinfo"
         # A rootless Podman map (unused under docker): 0 → 1000, 1… → 100000….
         _RT_UID_OP=1000 _RT_UID_START=100000 _RT_UID_N=65536 _RT_GID_OP=1000 _RT_GID_START=100000 _RT_GID_N=65536
         '"$1" ) >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
@@ -1133,6 +1216,385 @@ expect_eq "host_units_docker_vs_podman: podman → user@<uid>.service" "$RC:$OUT
 After=network-online.target user@1000.service"
 he 'host_units "$PORTCULLIS_ROOT/u" worker; grep -h "^PathModified=" "$PORTCULLIS_ROOT/u/"*'
 expect_eq "host_units: a worker's request path is worker-data/hostcare" "$RC:$OUT" "0:PathModified=$HE/root/worker-data/hostcare/request.json"
+
+# contract 34a2cf4: enable turns the units on before the Hub's recreate,
+# whose COMPOSE_FILE then has the overlay.
+he_reset
+he 'cmd_host enable'
+HE_ENABLE_STEPS=" $(he_steps) "
+case "$HE_ENABLE_STEPS" in
+  *" enable-now enable-boot hub "*) t_pass "host_enable_units_before_hub: systemctl enable --now of the timer before rt_up_service hub" ;;
+  *) t_fail "host_enable_units_before_hub: $HE_ENABLE_STEPS" ;;
+esac
+expect_eq "host_enable_units_before_hub: the Hub's COMPOSE_FILE has the overlay" \
+  "$(grep -c '^docker compose hub .*docker-compose\.hostcare\.yml' "$HE/log")" 1
+
+# ── host care: host disable / run / reboot / clear-hold (plan 02 Task 4) ──
+HE_STATE="$HE/sys/var/lib/portcullis-hostcare"
+HE_ALL_UNITS="portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service"
+# hd_on — host care on: binary, config, units (timer + path enabled, the
+# services static), the tree with running-ops.json, the state dir with
+# prior.json, host.prom.
+hd_on() {
+  local u
+  mkdir -p "$HE_LIBD" "$HE_ETC" "$HE/root/hostcare-data/hub" "$HE/root/hostcare-data/host" "$HE_STATE" \
+    "$HE/root/monitoring/textfile" "$HE/sys/sc"
+  cp "$HE/hostcare" "$HE_INSTALLED"
+  echo '{"v":1,"carrier":"primary"}' > "$HE_ETC/config.json"
+  for u in $HE_ALL_UNITS; do echo '[Unit]' > "$HE_UNITS/$u"; done
+  echo enabled > "$HE/sys/sc/portcullis-host.timer.is-enabled"
+  echo enabled > "$HE/sys/sc/portcullis-host-request.path.is-enabled"
+  echo static > "$HE/sys/sc/portcullis-host.service.is-enabled"
+  echo static > "$HE/sys/sc/portcullis-host-boot.service.is-enabled"
+  echo active > "$HE/sys/sc/portcullis-host.timer.is-active"
+  echo '{"v":1,"files":[]}' > "$HE_STATE/prior.json"
+  echo 'portcullis_host_up 1' > "$HE/root/monitoring/textfile/host.prom"
+  echo '{}' > "$HE/root/hostcare-data/hub/running-ops.json"
+  echo '{}' > "$HE/root/hostcare-data/host/status.json"
+}
+# hd_left — what is left of host care.
+hd_left() {
+  local s=""
+  [ -z "$(find "$HE_UNITS" -name 'portcullis-host*' 2>/dev/null)" ] || s="$s units"
+  if [ -e "$HE_ETC/config.json" ]; then s="$s config"; fi
+  if [ -e "$HE_ETC" ]; then s="$s etc"; fi
+  if [ -e "$HE_INSTALLED" ]; then s="$s bin"; fi
+  if [ -e "$HE_LIBD" ]; then s="$s lib"; fi
+  if [ -e "$HE/root/hostcare-data" ] || [ -L "$HE/root/hostcare-data" ]; then s="$s tree"; fi
+  if [ -e "$HE_STATE" ]; then s="$s state"; fi
+  if [ -e "$HE_STATE/prior.json" ] || [ -L "$HE_STATE/prior.json" ]; then s="$s prior"; fi
+  if [ -e "$HE/root/monitoring/textfile/host.prom" ]; then s="$s prom"; fi
+  echo "${s# }"
+}
+HD_ALL="units config etc bin lib tree state prior prom"
+# hd_steps — the disable log as step names.
+hd_steps() {
+  awk '
+    /^sudo -n systemctl disable --now / { print "stop"; next }
+    /^sudo -n systemctl disable --runtime / { print "runtime"; next }
+    /^docker compose hub / { print "hub"; next }
+    /^docker build / { print "build"; next }
+    /^hostcare disable$/ { print "hostcare-disable"; next }
+    /^install -o 0 -g 0 -m 0755 / { print "install-bin"; next }
+    /^install -o 0 -g 0 -m 0644 .*config\.json$/ { print "install-config"; next }
+    /^rm -r --one-file-system -- .*\/hostcare-data$/ { print "rm-tree"; next }
+    /^rm -r --one-file-system -- .*\/portcullis-hostcare$/ { print "rm-state"; next }
+    /^rm -f -- .*\/host\.prom$/ { print "rm-prom"; next }
+    /^rm -f -- .*\/portcullis-host[^ \/]*$/ { print "rm-unit"; next }
+    /^systemctl daemon-reload$/ { print "daemon-reload"; next }
+    /^rm -f -- .*\/config\.json$/ { print "rm-config"; next }
+    /^rm -f -- .*\/hostcare$/ { print "rm-bin"; next }' "$HE/log" | uniq | paste -sd' ' -
+}
+# hd_script — the printed root script (between the heredoc markers) into
+# $HE/script.sh; hd_sh runs it with sh (the tests' "root").
+hd_script() { printf '%s\n' "$OUT" | awk '/^sudo sh -eu <<'"'"'EOF'"'"'$/ { f = 1; next } /^EOF$/ { f = 0 } f' > "$HE/script.sh"; }
+hd_sh() {
+  RC=0
+  ( cd / && env PATH="$HE/bin:$PATH" HE_LOG="$HE/log" HE_SYS="$HE/sys" PORTCULLIS_ROOT="$HE/root" sh -eu "$HE/script.sh" ) \
+    >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?
+  OUT="$(cat "$WORK/out")"; ERR="$(cat "$WORK/err")"
+}
+HD_NOPRIOR="no prior.json: the package-manager configuration was not restored; check it by hand"
+HD_INVALID="prior.json is invalid (prior.json: v): fix $HE_STATE/prior.json by hand (or put back a copy of it), then run the disable again; nothing was changed"
+
+he_reset; hd_on
+he 'cmd_host disable'
+HD_OK_ERR="$ERR"
+expect_eq "host_disable_order_and_literal_paths: exit 0, the ok line" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'Host care is off; the package-manager configuration is as it was before enable')" "0:1"
+expect_eq "host_disable_order_and_literal_paths: units stopped, the Hub recreated, hostcare disable, then the unit files / config / binary" \
+  "$(hd_steps)" "stop runtime hub hostcare-disable rm-unit daemon-reload rm-config rm-bin"
+expect_eq "host_disable_order_and_literal_paths: the removals are exactly the literal paths" \
+  "$(grep -E '^(rm -f --|rmdir --) ' "$HE/log" | sort)" \
+  "$(printf '%s\n' "rm -f -- $HE_ETC/config.json" "rm -f -- $HE_INSTALLED" \
+     "rm -f -- $HE_UNITS/portcullis-host-boot.service" "rm -f -- $HE_UNITS/portcullis-host-request.path" \
+     "rm -f -- $HE_UNITS/portcullis-host.service" "rm -f -- $HE_UNITS/portcullis-host.timer" \
+     "rmdir -- $HE_ETC" "rmdir -- $HE_LIBD" | sort)"
+expect_eq "host_disable_order_and_literal_paths: nothing of host care is left" "$(hd_left)" ""
+expect_eq "host_disable_step1_disables_all_units: disable --now and --runtime of all four, as root" \
+  "$(grep '^sudo -n systemctl disable' "$HE/log")" \
+  "sudo -n systemctl disable --now portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service
+sudo -n systemctl disable --runtime portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service"
+expect_eq "host_disable_overlay_gone_before_tree: the Hub recreated without the overlay while hostcare-data/hub existed, before hostcare disable" \
+  "$(grep -nE '^docker compose hub |^compose-hubdir|^hostcare disable$' "$HE/log" | cut -d: -f2- | sed "s|$HE/root/docker-compose.yml||" | paste -sd'|' -)" \
+  "docker compose hub []|compose-hubdir yes|hostcare disable"
+expect_eq "host_disable_removes_hostcare_data_tree: no hostcare-data/ (running-ops.json included)" \
+  "$([ -e "$HE/root/hostcare-data" ] && echo left || echo gone)" gone
+he 'runtime_export; echo "CF=${COMPOSE_FILE:-}"'
+expect_eq "host_disable_removes_hostcare_data_tree: the next runtime_export adds no overlay" "$(printf '%s' "$OUT" | grep -c hostcare)" 0
+he_reset; hd_on
+HE_ENGINE_FAIL=1 he 'cmd_host disable --hub-only'
+expect_eq "host disable --hub-only while on is refused before the engine" "$RC:$(grep -c 'engine down' "$HE/log" || true)" "1:0"
+
+# A state dir without prior.json: the CLI removes the leftovers itself.
+he_reset; hd_on; rm -f "$HE_STATE/prior.json"
+mkdir -p "$HE/outside"; echo keep > "$HE/outside/file"; ln -s "$HE/outside" "$HE/root/hostcare-data/hub/link"
+he 'cmd_host disable'
+HD_WARN_ERR="$ERR"
+expect_eq "host_disable_no_prior_json_removes_leftover: exit 1, the warning, hostcare disable not run" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "$HD_NOPRIOR"):$(grep -c '^hostcare disable' "$HE/log" || true)" "1:1:0"
+expect_eq "host_disable_no_prior_json_removes_leftover: tree, state dir, host.prom, config, binary and units gone; the link's target kept" \
+  "$(hd_left):$(cat "$HE/outside/file")" ":keep"
+expect_eq "host_disable_step3_removes_nothing: the tree, host.prom and the state dir go in step 4, then the gone-check, then step 6" \
+  "$(hd_steps)" "stop runtime hub rm-tree rm-state rm-prom rm-unit daemon-reload rm-config rm-bin"
+# The warning only for a state dir without prior.json.
+expect_eq "host_disable_warning_only_without_prior: never with prior.json present" "$(printf '%s' "$HD_OK_ERR" | grep -c 'no prior.json' || true)" 0
+expect_eq "host_disable_warning_only_without_prior: with a state dir but no prior.json" "$(printf '%s' "$HD_WARN_ERR" | grep -c 'no prior.json')" 1
+
+# S-round: a re-run after an interrupted step 6.
+he_reset; mkdir -p "$HE_ETC" "$HE/sys/sc"; echo '{}' > "$HE_ETC/config.json"; echo '[Unit]' > "$HE_UNITS/portcullis-host.timer"
+he 'cmd_host disable'
+expect_eq "host_disable_rerun_after_interrupted_step6: no state dir → exit 0, no warning, the config and the unit removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'no prior.json' || true):$(hd_left):$(grep -c '^sudo -n systemctl disable --now portcullis-host.timer$' "$HE/log")" "0:0::1"
+expect_eq "host_disable_warning_only_without_prior: never with no state dir" "$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" 0
+
+# Already off: judged from the files on disk, never the engine.
+he_reset
+HE_ENGINE_FAIL=1 he 'cmd_host disable'
+expect_eq "host_disable_already_off_without_engine: exit 0, already off, no engine call, no root step" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off'):$(grep -c '^docker' "$HE/log" || true):$(grep -c '^sudo -n systemctl' "$HE/log" || true)" "0:1:0:0"
+he_reset; mkdir -p "$HE_STATE"
+he 'cmd_host disable'
+expect_eq "host_disable_already_off_checks_state_and_prom: only the state dir left → not already off, it is removed (no prior.json: exit 1)" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'already off' || true):$(hd_left)" "1:0:"
+he_reset; mkdir -p "$HE/root/monitoring/textfile"; echo x > "$HE/root/monitoring/textfile/host.prom"
+he 'cmd_host disable'
+expect_eq "host_disable_already_off_checks_state_and_prom: only host.prom left → removed, exit 0" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'already off' || true):$(hd_left)" "0:0:"
+expect_eq "host_disable_state_absent_removes_prom: removed in step 4, no warning" \
+  "$(hd_steps | grep -o 'rm-prom'):$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" "rm-prom:0"
+he 'cmd_host disable'
+expect_eq "host_disable_already_off_checks_state_and_prom: nothing left → already off, exit 0" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off')" "0:1"
+
+# P present: a missing binary / config is put back first.
+he_reset; hd_on; rm -f "$HE_INSTALLED"
+he 'cmd_host disable'
+expect_eq "host_disable_prior_present_binary_missing_reinstalls: built, installed root-owned 0755, then hostcare disable; no warning" \
+  "$RC:$(hd_steps):$(grep -c "^install -o 0 -g 0 -m 0755 $HE/root/tmp/hostcare\.[^/]*/hostcare $HE_INSTALLED$" "$HE/log"):$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" \
+  "0:stop runtime hub build install-bin hostcare-disable rm-unit daemon-reload rm-config rm-bin:1:0"
+he_reset; hd_on; rm -f "$HE_ETC/config.json"
+he 'cmd_host disable'
+expect_eq "host_disable_prior_present_config_missing_regenerates: config.json written again (0644), then hostcare disable reads it" \
+  "$RC:$(hd_steps):$(jq -r '.carrier + " " + .in_dir' "$HE/sys/cfg-seen")" \
+  "0:stop runtime hub install-config hostcare-disable rm-unit daemon-reload rm-config rm-bin:primary $HE/root/hostcare-data/hub"
+he_reset; hd_on; rm -f "$HE_INSTALLED"
+HE_BUILD_RC=1 he 'cmd_host disable'
+expect_eq "host_disable_prior_present_cannot_restore_touches_nothing: exit 1, the message, prior.json, tree, config and units kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'prior.json is kept; host care can only be turned off with it: fix the hostcare binary'):$(hd_left):$(grep -c '^hostcare disable' "$HE/log" || true)" \
+  "1:1:units config etc lib tree state prior prom:0"
+he_reset; hd_on; cp "$HE_STATE/prior.json" "$HE/prior.copy"
+HE_DISABLE_RC=1 HE_DISABLE_ERR="$HD_INVALID" he 'cmd_host disable'
+expect_eq "host_disable_invalid_prior_message: passed through, exit 1, prior.json unchanged, nothing else removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HD_INVALID"):$(cmp -s "$HE_STATE/prior.json" "$HE/prior.copy" && echo same):$(hd_left)" "1:1:same:$HD_ALL"
+he_reset; hd_on
+HE_DISABLE_RC=1 HE_DISABLE_ERR="disable stopped at step 3 (apt): boom" he 'cmd_host disable'
+expect_eq "host_disable_stops_on_hostcare_failure: exit 1, its stderr, the units stopped, nothing removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'boom'):$(hd_steps):$(hd_left)" "1:1:stop runtime hub hostcare-disable:$HD_ALL"
+# T-round: a dangling or other-type prior.json goes to hostcare disable.
+for kind in dangling dir; do
+  he_reset; hd_on; rm -f "$HE_STATE/prior.json"
+  if [ "$kind" = dangling ]; then ln -s "$HE/nowhere" "$HE_STATE/prior.json"; else mkdir "$HE_STATE/prior.json"; fi
+  HE_DISABLE_RC=1 HE_DISABLE_ERR="$HD_INVALID" he 'cmd_host disable'
+  expect_eq "host_disable_dangling_prior_goes_to_hostcare ($kind): hostcare disable runs, its exit 1 passed through, no leftover removal, no warning" \
+    "$RC:$(grep -c '^hostcare disable$' "$HE/log"):$(printf '%s' "$ERR" | grep -cF "$HD_INVALID"):$(grep -c '^rm -r --one-file-system' "$HE/log" || true):$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" "1:1:1:0:0"
+done
+
+# Step 4's guards: mounts, a symlinked top, the gone-check.
+he_reset; hd_on; rm -f "$HE_STATE/prior.json"
+printf '40 22 0:50 / %s rw - tmpfs tmpfs rw\n' "$HE/root/hostcare-data/hub" >> "$HE/sys/mountinfo"
+he 'cmd_host disable'
+expect_eq "host_disable_refuses_mount_under_tree: exit 1 naming the mount, nothing removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "a mount is at or under host care's files: $HE/root/hostcare-data/hub"):$(hd_left):$(hd_steps)" "1:1:units config etc bin lib tree state prom:stop runtime hub"
+he_reset; hd_on; rm -f "$HE_STATE/prior.json"; mkdir "$HE_STATE/x y"
+printf '40 22 0:50 / %s rw - tmpfs tmpfs rw\n' "$HE_STATE/x\\040y" >> "$HE/sys/mountinfo"
+he 'cmd_host disable'
+expect_eq "host_disable_step3_removes_nothing: a mount under the state dir (an escaped name) → exit 1 naming it, nothing removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "a mount is at or under host care's files: $HE_STATE/x y"):$(hd_left)" "1:1:units config etc bin lib tree state prom"
+he_reset; mkdir -p "$HE/elsewhere/hub" "$HE_ETC"; echo keep > "$HE/elsewhere/hub/f"; echo '{}' > "$HE_ETC/config.json"
+ln -s "$HE/elsewhere" "$HE/root/hostcare-data"
+he 'cmd_host disable'
+expect_eq "host_disable_symlinked_top_unlinks_link_only: the link gone, the target kept, the message" \
+  "$RC:$(hd_left):$(cat "$HE/elsewhere/hub/f"):$(printf '%s' "$OUT" | grep -c "$HE/root/hostcare-data was a symlink to $HE/elsewhere: removed the link only, $HE/elsewhere was left as it is")" "0::keep:1"
+he_reset; hd_on
+HE_DISABLE_LEAVE=dangling he 'cmd_host disable'
+expect_eq "host_disable_gone_check_sees_dangling_symlink: exit 1 naming it before the final removals" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "$HE/root/hostcare-data is still there"):$(hd_left)" "1:1:units config etc bin lib tree"
+he_reset; hd_on
+HE_DISABLE_LEAVE=tree he 'cmd_host disable'
+expect_eq "host_disable_tree_left_after_success_not_removed: the CLI removes nothing of it, the gone-check names it, config / binary / units kept" \
+  "$RC:$(grep -c '^rm -r --one-file-system' "$HE/log" || true):$(printf '%s' "$ERR" | grep -c "$HE/root/hostcare-data is still there"):$(hd_left)" "1:0:1:units config etc bin lib tree"
+he_reset; hd_on; rm -f "$HE_STATE/prior.json"; chmod 0555 "$HE/root/hostcare-data/host"
+he 'cmd_host disable'
+chmod 0755 "$HE/root/hostcare-data/host"
+expect_eq "host_disable_tree_left_fails_before_removals: the tree can't be removed → exit 1 naming it; config, binary, units kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "$HE/root/hostcare-data is still there"):$(hd_left)" "1:1:units config etc bin lib tree"
+
+# I1: re-runs pick up from whatever is left.
+he_reset; hd_on
+HE_DISABLE_RC=1 he 'cmd_host disable'
+expect_eq "host_disable_rerun_after_failure: a failed hostcare disable leaves everything" "$RC:$(hd_left)" "1:$HD_ALL"
+he 'cmd_host disable'
+expect_eq "host_disable_rerun_after_failure: the second run finishes" "$RC:$(hd_left)" "0:"
+echo '[Unit]' > "$HE_UNITS/portcullis-host-boot.service"
+he 'cmd_host disable'
+expect_eq "host_disable_rerun_after_failure: a third run with only a unit file left removes it" "$RC:$(hd_left)" "0:"
+he 'cmd_host disable'
+expect_eq "host_disable_rerun_after_failure: nothing left → already off" "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off')" "0:1"
+
+# U-round: step 1 clears a runtime enablement.
+he_reset; hd_on; echo enabled-runtime > "$HE/sys/sc/portcullis-host.timer.is-enabled"
+HE_DISABLE_RC=1 he 'cmd_host disable'
+expect_eq "host_disable_step1_clears_runtime_enablement: disable --runtime of the timer, is-enabled then disabled" \
+  "$(grep -c '^sudo -n systemctl disable --runtime portcullis-host.timer ' "$HE/log"):$(cat "$HE/sys/sc/portcullis-host.timer.is-enabled")" "1:disabled"
+: > "$HE/log"
+he 'cmd_host disable --hub-only'
+expect_eq "host_disable_step1_clears_runtime_enablement: --hub-only then allowed, the Hub without the overlay" \
+  "$RC:$(grep '^docker compose hub ' "$HE/log")" "0:docker compose hub []"
+he 'runtime_export; echo "CF=${COMPOSE_FILE:-}"'
+expect_eq "host_disable_step1_clears_runtime_enablement: runtime_export adds no overlay" "$(printf '%s' "$OUT" | grep -c hostcare)" 0
+
+# --hub-only: step 2 alone, as the operator, while every unit is off.
+he_reset; mkdir -p "$HE/sys/sc" "$HE/root/hostcare-data/hub"
+he 'cmd_host disable --hub-only'
+expect_eq "host_disable_hub_only_entry: the Hub recreated without the overlay, no sudo, nothing removed" \
+  "$RC:$(grep '^docker compose hub ' "$HE/log"):$(grep -c '^sudo' "$HE/log" || true):$(grep -c '^rm' "$HE/log" || true):$(hd_left)" "0:docker compose hub []:0:0:tree"
+he_reset; mkdir -p "$HE/sys/sc"
+he 'cmd_host disable --hub-only'
+expect_eq "host_disable_hub_only_entry: already off → the same, exit 0" "$RC:$(grep -c '^docker compose hub \[\]$' "$HE/log"):$(grep -c '^sudo' "$HE/log" || true)" "0:1:0"
+for st in "portcullis-host.timer.is-enabled enabled" "portcullis-host.service.is-active active"; do
+  he_reset; mkdir -p "$HE/sys/sc"; echo "${st#* }" > "$HE/sys/sc/${st%% *}"
+  he 'cmd_host disable --hub-only'
+  expect_eq "host_disable_hub_only_refused_while_on (${st}): exit 1, still on, no Hub recreate" \
+    "$RC:$(printf '%s' "$ERR" | grep -c 'host care is still on: run ./portcullis host disable (step 1 first)'):$(grep -c '^docker compose' "$HE/log" || true)" "1:1:0"
+done
+he_reset; mkdir -p "$HE/sys/sc"
+echo static > "$HE/sys/sc/portcullis-host.service.is-enabled"; echo static > "$HE/sys/sc/portcullis-host-boot.service.is-enabled"
+he 'cmd_host disable --hub-only'
+expect_eq "host_disable_hub_only_static_not_enabled: static services, disabled timer and path → allowed" "$RC" 0
+for w in disabled static masked notfound; do
+  for a in inactive failed; do
+    he_reset; mkdir -p "$HE/sys/sc"
+    for u in $HE_ALL_UNITS; do echo "$w" > "$HE/sys/sc/$u.is-enabled"; echo "$a" > "$HE/sys/sc/$u.is-active"; done
+    he 'cmd_host disable --hub-only'
+    expect_eq "host_disable_hub_only_off_states: is-enabled $w, is-active $a → allowed" "$RC" 0
+  done
+done
+for st in is-enabled:enabled is-enabled:enabled-runtime is-enabled:linked is-enabled:alias is-enabled:indirect \
+          is-enabled:generated is-enabled:transient is-enabled:bogus is-active:active is-active:activating \
+          is-active:deactivating is-active:reloading is-active:bogus; do
+  he_reset; mkdir -p "$HE/sys/sc"; echo "${st#*:}" > "$HE/sys/sc/portcullis-host-request.path.${st%%:*}"
+  he 'cmd_host disable --hub-only'
+  expect_eq "host_disable_hub_only_off_states: $st → exit 1 still on" "$RC:$(printf '%s' "$ERR" | grep -c 'host care is still on')" "1:1"
+done
+
+# Print mode (sudo fails): the CLI changes nothing and prints the steps.
+he_reset; hd_on
+hd_snap() { find "$HE/root" "$HE/sys" -path "$HE/sys/sc" -prune -o -printf '%p %s %T@\n' 2>/dev/null | sort; }
+HD_BEFORE="$(hd_snap)"
+HE_SUDO=fail he 'cmd_host disable'
+expect_eq "host_disable_print_mode_order: exit 1, no Hub recreate, no root step, no file touched" \
+  "$RC:$(grep -c '^docker compose' "$HE/log" || true):$(grep '^sudo' "$HE/log" | paste -sd' ' -):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same)" "1:0:sudo -n true:same"
+expect_eq "host_disable_print_mode_order: step 1 (root), step 2 (operator), steps 3–6 (root), in order" \
+  "$(printf '%s\n' "$OUT" | grep -E '^# step' | paste -sd'|' -)" "# step 1 (root)|# step 2 (operator)|# steps 3–6 (root)"
+expect_eq "host_disable_print_mode_order: step 1's two commands, step 2's hub-only" \
+  "$(printf '%s\n' "$OUT" | grep -cxE 'sudo systemctl disable --(now|runtime) portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service'):$(printf '%s\n' "$OUT" | grep -c "&& ./portcullis host disable --hub-only$")" "2:1"
+hd_script
+HD_LN() { grep -nF -- "$1" "$HE/script.sh" | head -n1 | cut -d: -f1; }
+HD_ORDER="$(HD_LN 'host care is already off') $(HD_LN '"$BIN" disable') $(HD_LN 'print $5') $(HD_LN 'rm -r --one-file-system') $(HD_LN 'is still there') $(HD_LN 'rm -f -- "$UD/$u"')"
+expect_eq "host_disable_print_mode_order: already-off test, hostcare disable, the mount guard, the removal, the gone-check, then step 6" \
+  "$(printf '%s\n' $HD_ORDER | sort -n | paste -sd' ' -):$(printf '%s\n' $HD_ORDER | wc -l | tr -d ' ')" "$(printf '%s\n' $HD_ORDER | paste -sd' ' -):6"
+he_reset; mkdir -p "$HE_STATE"; chmod 0000 "$HE/sys/var/lib"
+HE_SUDO=fail he 'cmd_host disable'
+chmod 0755 "$HE/sys/var/lib"
+expect_eq "host_disable_print_mode_never_tests_root_paths: only the (unreadable) state dir left → not judged off, the script printed, exit 1" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^==> host care is already off' || true):$(printf '%s\n' "$OUT" | grep -c "^sudo sh -eu <<'EOF'$")" "1:0:1"
+expect_eq "host_disable_print_mode_never_tests_root_paths: the CLI never looked inside the state dir (the already-off test is the script's)" \
+  "$(printf '%s\n' "$OUT" | grep -c '^  *echo "host care is already off"')" 1
+expect_eq "host disable print mode: the missing binary and config staged (0700), the Hub untouched" \
+  "$(file_mode "$HE/root/tmp/hostcare-install"):$(ls "$HE/root/tmp/hostcare-install" | paste -sd' ' -):$(grep -c '^docker compose' "$HE/log" || true)" "700:config.json hostcare:0"
+expect_eq "host disable print mode: the printed script is POSIX sh" "$(printf '%s\n' "$OUT" | awk '/^sudo sh -eu <</ { f = 1; next } /^EOF$/ { f = 0 } f' | sh -n 2>&1; echo $?)" 0
+
+# The printed script, run with sh against test roots.
+he_reset; hd_on
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+hd_sh
+expect_eq "host_disable_printed_script_branches: prior.json present → hostcare disable runs, everything removed, exit 0" \
+  "$RC:$(grep -c '^hostcare disable$' "$HE/log"):$(hd_left):$(printf '%s' "$OUT" | grep -c 'Host care is off')" "0:1::1"
+he_reset; hd_on; rm -f "$HE_STATE/prior.json"
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+hd_sh
+expect_eq "host_disable_printed_script_branches: prior.json absent, state dir present → no hostcare disable, removed, the warning, exit 1" \
+  "$RC:$(grep -c '^hostcare disable' "$HE/log" || true):$(hd_left):$(printf '%s' "$ERR" | grep -c "$HD_NOPRIOR")" "1:0::1"
+he_reset; hd_on
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+HE_DISABLE_RC=1 HE_DISABLE_ERR="$HD_INVALID" hd_sh
+expect_eq "host_disable_printed_script_branches: an invalid prior.json → the fix-by-hand text, exit 1, nothing else removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HD_INVALID"):$(hd_left)" "1:1:$HD_ALL"
+hd_sh
+expect_eq "host_disable_printed_script_branches: the script run again finishes" "$RC:$(hd_left)" "0:"
+hd_sh
+expect_eq "host_disable_printed_script_branches: and once more → already off" "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off')" "0:1"
+he_reset; hd_on; rm -f "$HE_INSTALLED"
+HE_SUDO=fail HE_BUILD_RC=1 he 'cmd_host disable'; hd_script; : > "$HE/log"
+HD_BEFORE="$(hd_snap)"
+hd_sh
+expect_eq "host_disable_printed_script_prior_unstaged_exits_1: binary missing, nothing staged → exit 1 with the text, nothing changed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'prior.json is kept; the hostcare binary is missing and nothing was staged: run ./portcullis host disable again as the operator'):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same)" "1:1:same"
+cp "$HE/hostcare" "$HE/root/tmp/hostcare-install/hostcare"
+hd_sh
+expect_eq "host_disable_printed_script_prior_unstaged_exits_1: with a staged binary → installed, hostcare disable runs, the staging dir removed" \
+  "$RC:$(grep -c "^install -o 0 -g 0 -m 0755 $HE/root/tmp/hostcare-install/hostcare $HE_INSTALLED$" "$HE/log"):$(grep -c '^hostcare disable$' "$HE/log"):$(hd_left):$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo gone)" "0:1:1::gone"
+
+# host run / reboot / clear-hold: the installed binary as root, no lock,
+# no .env or engine needed (R14, R15).
+he_reset; mkdir -p "$HE_LIBD" "$HE_ETC"; cp "$HE/hostcare" "$HE_INSTALLED"; echo '{}' > "$HE_ETC/config.json"
+for rc in 0 1 6; do
+  : > "$HE/log"
+  HE_ENGINE_FAIL=1 HE_HC_RC=$rc he 'cmd_host run'
+  expect_eq "host_run_passes_exit_6: hostcare run exit $rc → exit $rc as root, no engine" \
+    "$RC:$(grep -c "^sudo -n $HE_INSTALLED run$" "$HE/log"):$(grep -c '^docker' "$HE/log" || true):$(printf '%s' "$ERR" | grep -c 'a host care run is already going' || true)" \
+    "$rc:1:0:$([ "$rc" = 6 ] && echo 1 || echo 0)"
+done
+: > "$HE/log"
+HE_ENGINE_FAIL=1 he 'cmd_host reboot'
+expect_eq "host_reboot_default_window: request reboot_window as cli:pc, then the service started" \
+  "$RC:$(grep -E '^sudo -n ' "$HE/log" | grep -v '^sudo -n true$' | paste -sd'|' -):$(grep -c '^docker' "$HE/log" || true)" \
+  "0:sudo -n $HE_INSTALLED request --kind reboot_window --actor cli:pc|sudo -n systemctl start --no-block portcullis-host.service:0"
+: > "$HE/log"
+he 'cmd_host reboot --at now'
+expect_eq "host reboot --at now: reboot_now" "$RC:$(grep -c "^sudo -n $HE_INSTALLED request --kind reboot_now --actor cli:pc$" "$HE/log")" "0:1"
+for rc in 2 4 5; do
+  : > "$HE/log"
+  HE_HC_RC=$rc HE_HC_ERR="hc says $rc" he 'cmd_host reboot'
+  expect_eq "host reboot: hostcare exit $rc → exit 1, its stderr, no service start" \
+    "$RC:$(printf '%s' "$ERR" | grep -c "hc says $rc"):$(grep -c 'systemctl start' "$HE/log" || true)" "1:1:0"
+done
+: > "$HE/log"
+HE_HC_ERR="host care: $HE_STATE/cli-request.json.applying is stuck: remove it" he 'cmd_host reboot'
+expect_eq "host reboot: a stuck side file's path passed through unchanged, exit 0" \
+  "$RC:$(printf '%s' "$ERR" | grep -cxF "host care: $HE_STATE/cli-request.json.applying is stuck: remove it"):$(printf '%s' "$OUT" | grep -c '^stored$')" "0:1:1"
+: > "$HE/log"
+he 'cmd_host clear-hold'
+expect_eq "host clear-hold: clear-hold --actor cli:pc as root" "$RC:$(grep -c "^sudo -n $HE_INSTALLED clear-hold --actor cli:pc$" "$HE/log")" "0:1"
+HE_HC_RC=5 he 'cmd_host clear-hold'
+expect_eq "host clear-hold: a hostcare failure → exit 1" "$RC" 1
+for sub in reboot clear-hold; do
+  : > "$HE/log"
+  HE_USER=Bad.User he "cmd_host $sub"
+  expect_eq "host $sub: a user name outside the actor rule is refused before root" "$RC:$(printf '%s' "$ERR" | grep -c "isn't a lower-case Unix name"):$(grep -c '^sudo' "$HE/log" || true)" "1:1:0"
+done
+: > "$HE/log"
+HE_SUDO=fail he 'cmd_host reboot'
+expect_eq "host reboot without root: the one exact command printed, exit 1" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -cxF "  sudo '$HE_INSTALLED' 'request' '--kind' 'reboot_window' '--actor' 'cli:pc' && sudo 'systemctl' 'start' '--no-block' 'portcullis-host.service'")" "1:1"
+HE_SUDO=fail he 'cmd_host run'
+expect_eq "host run without root: the command printed, exit 1" "$RC:$(printf '%s\n' "$OUT" | grep -cxF "  sudo '$HE_INSTALLED' 'run'")" "1:1"
+he_reset
+for sub in run reboot clear-hold; do
+  he "cmd_host $sub"
+  expect_eq "host_off_refuses: $sub without config.json → exit 1, no root step" "$RC:$(printf '%s' "$ERR" | grep -c 'host care is off (./portcullis host enable)'):$(grep -c '^sudo' "$HE/log" || true)" "1:1:0"
+done
 
 # test_worker_join_reads_stdin: the code reaches `portcullis-agent join`
 # on stdin only; .env is the worker's; worker-data 0751 10008:10001.
