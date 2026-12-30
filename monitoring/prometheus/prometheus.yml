@@ -104,6 +104,13 @@ scrape_configs:
       - source_labels: [__name__]
         regex: 'wg_link_.*|portcullis_agent_.*|portcullis_host_.*'
         action: keep
+      # Defence in depth: a worker's host series always carries wg's
+      # server=<id> (never empty, never primary: the primary's come from
+      # the textfile, job portcullis), so one without it, or naming primary,
+      # is dropped.
+      - source_labels: [__name__, server]
+        regex: 'portcullis_host_.*;(primary)?'
+        action: drop
 
   # The wired mail provider (contract §19.8, P7): the Hub writes
   # mail_slot/mail-targets.json (file_sd; [] while nothing is wired, so

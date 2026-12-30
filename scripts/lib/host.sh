@@ -168,6 +168,8 @@ help_host_status() {
 Usage: portcullis host status [--json]
 
 Host care: updates, a pending or scheduled reboot, kernel errors and checks.
+On a worker the status is in the agent's worker-data/hostcare, so it is read
+as root (directly or sudo -n, never a prompt) through the installed hostcare.
 
   --json   for machines
 EOF
@@ -459,7 +461,7 @@ HOST_READ_TIMEOUT=10     # seconds
 # as base64, which keeps NULs (a shell variable would drop them silently).
 # Call it directly, not in $(…). GNU coreutils.
 _host_read_capped() {
-  local f="$1" cap="$2" b64 n m rc=0
+  local f="$1" cap="$2" b64 rc=0
   _HOST_READ="" _HOST_READ_WHY=""
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then _HOST_READ_WHY="it is missing"; return 1; fi
   if [ -L "$f" ] || [ ! -f "$f" ]; then _HOST_READ_WHY="it isn't a regular file"; return 1; fi
@@ -477,6 +479,14 @@ _host_read_capped() {
     4|124|137) _HOST_READ_WHY="it isn't a regular file"; return 1 ;;
     *) _HOST_READ_WHY="it can't be read (permissions)"; return 1 ;;
   esac
+  _host_read_b64 "$b64" "$cap"
+}
+
+# _host_read_b64 <base64> <cap> — _host_read_capped's checks on bytes read
+# (base64, at most <cap> + 1 bytes): more than <cap> bytes or a NUL refused;
+# else the bytes in _HOST_READ.
+_host_read_b64() {
+  local b64="$1" cap="$2" n m
   n="$(printf '%s' "$b64" | base64 -d | wc -c)" && m="$(printf '%s' "$b64" | base64 -d | tr -d '\0' | wc -c)" \
     || { _HOST_READ_WHY="it can't be read (permissions)"; return 1; }
   if [ "$n" -gt "$cap" ]; then _HOST_READ_WHY="it is larger than 64 KiB"; return 1; fi
@@ -486,12 +496,62 @@ _host_read_capped() {
   _HOST_READ="${_HOST_READ%x}"
 }
 
-# _host_status_seq <status.json> — its settings.seq (a strict integer from 1
-# to 2^53 − 2, so seq + 1 stays valid); exit 1 for a missing, unreadable,
-# oversized or malformed file.
+# _host_worker_read <quiet|any> — a worker's status.json (ruling R23). The
+# tree is the agent's (0750, 10008:10001): the operator can't traverse it, so
+# the root-owned binary reads it as root: `hostcare status --json` opens
+# out_dir component by component without following a link, reads a regular
+# file under §21.6's 64 KiB cap, decodes it strictly and prints its exact
+# bytes. Those bytes get _host_read_capped's checks again (at most 64 KiB, no
+# NUL). quiet: root only directly or by `sudo -n` (status never prompts);
+# any: _host_root (an interactive sudo too). Returns 0 with the bytes in
+# _HOST_READ, or 1 with _HOST_READ_WHY; _HOST_READ_NOROOT=true when root
+# couldn't be had (nothing was read: not "missing"). Call it directly.
+_host_worker_read() {
+  local how="$1" b64 errf err rc=0
+  _HOST_READ="" _HOST_READ_WHY="" _HOST_READ_NOROOT=false
+  if [ -z "${_HOST_ROOT:-}" ]; then
+    if [ "$how" = any ]; then
+      _host_root_probe || _HOST_READ_NOROOT=true
+    elif [ "$(id -u)" = 0 ]; then
+      _HOST_ROOT=direct
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      _HOST_ROOT=sudo
+    else
+      _HOST_READ_NOROOT=true
+    fi
+  fi
+  if [ "$_HOST_READ_NOROOT" = true ]; then
+    _HOST_READ_WHY="it can't be read without root (worker-data/hostcare is the agent's; this needs sudo -n or root)"
+    return 1
+  fi
+  errf="$(mktemp)" || { _HOST_READ_WHY="it can't be read (no temporary file for hostcare's errors)"; return 1; }
+  b64="$(set -o pipefail
+    _host_root timeout -k 2 "$HOST_READ_TIMEOUT" "$HOST_BIN" status --json --config "$HOST_ETC_DIR/config.json" \
+      </dev/null 2>"$errf" | head -c "$((HOST_STATUS_CAP + 1))" | base64 -w0)" || rc=$?
+  err="$(head -c 512 -- "$errf" | head -n1)" || err=""
+  rm -f -- "$errf"
+  err="${err#hostcare: }"
+  case "$rc:$err" in
+    0:*) ;;
+    *:"no status yet ("*) _HOST_READ_WHY="it is missing"; return 1 ;;
+    124:*|137:*) _HOST_READ_WHY="it can't be read (hostcare status timed out)"; return 1 ;;
+    *:?*) _HOST_READ_WHY="hostcare status refused it: ${err//[[:cntrl:]]/?}"; return 1 ;;
+    *) _HOST_READ_WHY="it can't be read (hostcare status failed, exit $rc)"; return 1 ;;
+  esac
+  _host_read_b64 "$b64" "$HOST_STATUS_CAP"
+}
+
+# _host_status_seq <status.json>|--worker — its settings.seq (a strict
+# integer from 1 to 2^53 − 2, so seq + 1 stays valid); exit 1 for a missing,
+# unreadable, oversized or malformed file. --worker: read as root
+# (_host_worker_read any).
 _host_status_seq() {
   local seq
-  _host_read_capped "$1" "$HOST_STATUS_CAP" || return 1
+  if [ "$1" = --worker ]; then
+    _host_worker_read any || return 1
+  else
+    _host_read_capped "$1" "$HOST_STATUS_CAP" || return 1
+  fi
   seq="$(printf '%s' "$_HOST_READ" | jq -er '.settings.seq | if type == "number" and . == floor and . >= 1 and . < 9007199254740991 then . else error("bad seq") end' 2>/dev/null)" || return 1
   [[ "$seq" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
   printf '%s\n' "$seq"
@@ -668,7 +728,16 @@ host_enable() {
   status="$out/status.json"
   [ ! -e "$HOST_ETC_DIR/config.json" ] && [ ! -L "$HOST_ETC_DIR/config.json" ] || first=false
   if [ "$first" = true ]; then
+    # No config.json: `hostcare status` can't run, and a worker's tree only
+    # exists while host care is on, so the operator's read (missing → 1).
     seq="$(_host_status_seq "$status")" && seq=$((seq + 1)) || seq=1
+  elif [ "$carrier" = worker ]; then
+    # The agent's tree: only root reads it (ruling R23), so no print mode.
+    _host_root_probe \
+      || fail "host care is on: its settings seq is in $status, which only root can read (worker-data/hostcare is the agent's), and neither root, sudo -n nor an interactive sudo works here: nothing was changed; run ./portcullis host enable where sudo works"
+    seq="$(_host_status_seq --worker)" \
+      || fail "can't read the settings seq from $status as root ($HOST_BIN status --json; host care is on): nothing was changed; run ./portcullis host run, then enable again"
+    seq=$((seq + 1))
   else
     seq="$(_host_status_seq "$status")" \
       || fail "can't read the settings seq from $status (host care is on): nothing was changed; run ./portcullis host run, then enable again"
@@ -690,6 +759,8 @@ host_enable() {
   host_units "$_HOST_TMP/units" "$carrier" || exit 1
   # The writer's host ids: the Hub's 10001:10001, or the agent's 10008:10001.
   if [ "$carrier" = worker ]; then
+    # 10001 (CT_UID_HUB's number) is also the shared group: the agent runs
+    # as 10008 with group 10001 (docker-compose.worker.yml), like the Hub.
     hu="$(ct_host_id "$CT_UID_AGENT")" && hg="$(ct_host_gid "$CT_UID_HUB")" || exit 1
   else
     hu="$(ct_host_id "$CT_UID_HUB")" && hg="$(ct_host_gid "$CT_UID_HUB")" || exit 1
@@ -957,11 +1028,14 @@ _host_disable_script() {
         rm -f -- "$top"
         echo "$top was a symlink to $tg: removed the link only, $tg was left as it is"
       elif [ -e "$top" ]; then
+        # The retry is for the tree ($T) only: on a worker the running agent
+        # can write a file (a request) there between rm's walk and its rmdir.
+        # $S is root's alone and the units are stopped: one try, no retry.
         n=1
         while :; do
           if err=$(LC_ALL=C rm -r --one-file-system -- "$top" 2>&1 </dev/null); then break; fi
-          case "$err" in
-            *"Directory not empty"*) if [ "$n" -lt 5 ] && there "$top"; then n=$((n + 1)); sleep 1; continue; fi ;;
+          case "$top:$err" in
+            "$T:"*"Directory not empty"*) if [ "$n" -lt 5 ] && there "$top"; then n=$((n + 1)); sleep 1; continue; fi ;;
           esac
           printf '%s\n' "$err" >&2
           break
@@ -1251,15 +1325,26 @@ _host_status_collect() {
   _host_there "$HOST_ETC_DIR/config.json" || return 0
   _HS_ENABLED=true
 
-  local file why="" doc age written
+  local file why="" doc age written got=0
   file="$(_host_status_file)"
-  if _host_read_capped "$file" "$HOST_STATUS_CAP"; then
+  # A worker's tree is the agent's: read as root, never prompting (R23).
+  _HOST_READ_NOROOT=false
+  if [ "$(worker_role)" = worker ]; then
+    _host_worker_read quiet || got=1
+  else
+    _host_read_capped "$file" "$HOST_STATUS_CAP" || got=1
+  fi
+  if [ "$got" = 0 ]; then
     doc="$(printf '%s' "$_HOST_READ" | jq -ce -s "$HOST_STATUS_JQ_DEFS"' if length == 1 and (.[0] | valid) then .[0] else empty end' 2>/dev/null)" \
       && _HS_DOC="$doc" || why="it isn't a valid status document"
   else
     why="$_HOST_READ_WHY"
   fi
-  if [ -n "$why" ]; then
+  if [ "$_HOST_READ_NOROOT" = true ]; then
+    # Nothing read: neither "missing" nor any fact of an older read.
+    _HS_STALE=true
+    _HS_EXTRA+=("host care's status can't be read without root on a worker (worker-data/hostcare is the agent's): run it where sudo -n works, or as root")
+  elif [ -n "$why" ]; then
     _HS_STALE=true
     _HS_EXTRA+=("host care's status.json is unreadable: $why")
   else

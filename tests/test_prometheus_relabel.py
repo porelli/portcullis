@@ -79,6 +79,22 @@ class RelabelTest(unittest.TestCase):
             self.assertFalse(kept(self.wg, s), s)
         self.assertFalse(kept(self.wg, {"__name__": "portcullis_host_info"}))
 
+    def test_link_drops_host_series_without_a_worker_server(self):
+        # Defence in depth: wg always sets server=<worker id>, so a host
+        # series with no / an empty server or server=primary never passes
+        # job link (the primary's come from the textfile, job portcullis).
+        for s in ({"__name__": "portcullis_host_info"},
+                  {"__name__": "portcullis_host_info", "server": ""},
+                  {"__name__": "portcullis_host_reboot_hold", "server": "primary"}):
+            self.assertFalse(kept(self.link, s), s)
+        # A worker whose id merely contains "primary" still passes, and the
+        # rule touches no other family.
+        for s in ({"__name__": "portcullis_host_info", "server": "primary2"},
+                  {"__name__": "portcullis_host_info", "server": "w1"},
+                  {"__name__": "portcullis_agent_up", "server": "primary"},
+                  {"__name__": "wg_link_open_streams"}):
+            self.assertTrue(kept(self.link, s), s)
+
     def test_link_keeps_only_link_and_agent(self):
         self.assertTrue(kept(self.link, {"__name__": "portcullis_agent_up", "server": "w1"}))
         self.assertTrue(kept(self.link, {"__name__": "wg_link_open_streams"}))

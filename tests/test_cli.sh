@@ -813,7 +813,18 @@ case "$1" in
     # A failure that left host changes and prior.json behind (run.rs).
     [ "${HE_LEAVE_PRIOR:-0}" = 0 ] || { mkdir -p "$HE_SYS/var/lib/portcullis-hostcare"; : > "$HE_SYS/var/lib/portcullis-hostcare/prior.json"; }
     [ "${HE_ENABLE_RC:-0}" = 0 ] || { echo "${HE_ENABLE_ERR:-the run lock is busy}" >&2; exit "$HE_ENABLE_RC"; } ;;
-  status) echo "Host care (stub status)" ;;
+  status)
+    [ "${2:-}" = --json ] || { echo "Host care (stub status)"; exit 0; }
+    # A worker's tree (R23): the operator's view of the agent's 0750 tree is
+    # mode 0 here (hw_foreign); only "root" (sudo's HE_AS_ROOT) gets in.
+    [ "$3 $4" = "--config $HE_SYS/etc/portcullis-hostcare/config.json" ] || { echo "hostcare: bad argv $*" >&2; exit 2; }
+    d="$PORTCULLIS_ROOT/worker-data/hostcare"
+    [ "${HE_AS_ROOT:-}" = 1 ] || { echo "hostcare: $d: Permission denied" >&2; exit 1; }
+    [ -z "${HE_HC_STATUS_ERR:-}" ] || { echo "hostcare: $HE_HC_STATUS_ERR" >&2; exit 1; }
+    m="$(stat -c %a "$d" 2>/dev/null)" || { echo "hostcare: no status yet ($d/status.json)" >&2; exit 1; }
+    chmod 0750 "$d"; rc=0
+    if [ -f "$d/status.json" ]; then cat "$d/status.json"; else echo "hostcare: no status yet ($d/status.json)" >&2; rc=1; fi
+    chmod "$m" "$d"; exit "$rc" ;;
   disable)
     # What hostcare disable removes (§21.14), or a failure / a leftover.
     cp "$HE_SYS/etc/portcullis-hostcare/config.json" "$HE_SYS/cfg-seen" 2>/dev/null || true
@@ -863,6 +874,7 @@ a="$*"; echo "sudo ${a%%$'\n'*}" >> "$HE_LOG"   # a script's first line only
 shift
 [ "$1" != test ] || [ "${HE_TEST_FAIL:-0}" = 0 ] || exit 1
 [ "${HE_SUDO:-ok}" = ok ] || { echo "sudo: a password is required" >&2; exit 1; }
+export HE_AS_ROOT=1
 exec "$@"
 STUB
 # install: recorded, then the real one without -o / -g (the tests aren't root).
@@ -994,6 +1006,7 @@ he_steps() {
     /^sudo -n systemctl enable --now portcullis-host.timer portcullis-host-request.path$/ { print "enable-now"; next }
     /^sudo -n systemctl enable portcullis-host-boot.service$/ { print "enable-boot"; next }
     /^sudo -n rm / { print "rm"; next }
+    /^sudo -n timeout -k 2 [0-9]+ .*hostcare status --json / { print "status-read"; next }
     /^docker compose hub / { print "hub"; next }
     /^sudo / && $0 != "sudo -n true" { print "other-sudo: " $0 }' "$HE/log" | paste -sd' ' -
 }
@@ -1284,7 +1297,7 @@ hw_reset
 he "$HW_AGENT"'cmd_host enable'
 expect_eq "host_enable_worker_makes_dir_and_config: exit 0" "$RC" 0
 expect_eq "host_enable_worker_makes_dir_and_config: the tree as root, binary, config, units, daemon-reload, hostcare enable, units enabled; no Hub" \
-  "$(he_steps)" "other-sudo: sudo -n mkdir -m 0750 -- $HW_TREE other-sudo: sudo -n chown -h 10008:10001 -- $HW_TREE dirs binary config units daemon-reload hostcare-enable enable-now enable-boot"
+  "$(he_steps)" "other-sudo: sudo -n mkdir -m 0750 -- $HW_TREE other-sudo: sudo -n chown -h 10008:10001 -- $HW_TREE dirs binary config units daemon-reload hostcare-enable enable-now enable-boot status-read"
 expect_eq "host_enable_worker_makes_dir_and_config: worker-data/hostcare 0750, 10008:10001 (as root, never following a link: no ct_own helper)" \
   "$(file_mode "$HW_TREE"):$(grep -c '^docker run' "$HE/log" || true)" "750:0"
 expect_eq "host_enable_worker_makes_dir_and_config: no hostcare-data/, no out_dir chown 0:0, no Hub recreate" \
@@ -1298,14 +1311,67 @@ expect_eq "host_enable_worker_makes_dir_and_config: the boot unit after the engi
 PathModified=$HW_TREE/request.json"
 case "$OUT" in *"Host care is on: mode C"*) t_pass "host enable on a worker prints the settings" ;; *) t_fail "host enable on a worker: $OUT $ERR" ;; esac
 expect_eq "host enable on a worker: the settings document on hostcare's stdin, seq 1" "$(jq -c '[.mode, .seq]' "$HE/stdin")" '["C",1]'
+# R23: the tree is the agent's (0750, 10008:10001), so the operator can't
+# traverse it. hw_foreign gives the operator that view (no bits: the tests
+# aren't root and can't chown); hw_put writes into it as the agent would.
+hw_foreign() { chmod 0 "$HW_TREE"; }
+hw_put() { chmod 0750 "$HW_TREE"; cat > "$HW_TREE/status.json"; chmod 0 "$HW_TREE"; }
+hw_foreign; : > "$HE/log"
 he "$HW_AGENT"'cmd_host status --json'
-expect_eq "host status on a worker after enable: enabled, reads worker-data/hostcare/status.json" \
-  "$(printf '%s' "$OUT" | jq -c '[.enabled, .problems[0]]')" '[true,"host care'"'"'s status.json is unreadable: it is missing"]'
-# A second enable: the seq from the worker's status.json.
-echo '{"settings":{"seq":6}}' > "$HW_TREE/status.json"; : > "$HE/log"
+expect_eq "host_status_worker_reads_as_root: no status yet → missing, read as root through the installed binary (sudo -n)" \
+  "$(printf '%s' "$OUT" | jq -c '[.enabled, .status, .problems[0]]'):$(grep -c "^sudo -n timeout -k 2 10 $HE_INSTALLED status --json --config $HE_ETC/config.json$" "$HE/log")" \
+  '[true,null,"host care'"'"'s status.json is unreadable: it is missing"]:1'
+# The contract's full vector, fresh, seq 6.
+HW_DOC="$(jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.cases[0].doc | .written_at = $now | .settings.seq = 6' \
+  "$HERE/../hostcare/testdata/contract/status_vectors.json")"
+printf '%s\n' "$HW_DOC" | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: the agent's 0750 tree read through hostcare status --json, the document as written, fresh" \
+  "$(printf '%s' "$OUT" | jq -c '[.stale, .status.settings.seq, (.status == $d)]' --argjson d "$HW_DOC")" '[false,6,true]'
+he "$HW_AGENT"'cmd_host status'
+expect_eq "host_status_worker_reads_as_root: the Host block shows its facts" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^  · mode ')" "0:1"
+printf 'garbage\n' | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: an invalid document is still refused" \
+  "$(printf '%s' "$OUT" | jq -c '[.status, .problems[0]]')" '[null,"host care'"'"'s status.json is unreadable: it isn'"'"'t a valid status document"]'
+# Without root: never "missing", never a fact; text and JSON both say so.
+HW_NOROOT="host care's status can't be read without root on a worker (worker-data/hostcare is the agent's): run it where sudo -n works, or as root"
+HE_SUDO=fail he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_without_root: status null, stale, the no-root problem, nothing says missing" \
+  "$(printf '%s' "$OUT" | jq -c '[.enabled, .status, .stale, .problems[0]]'):$(printf '%s' "$OUT" | grep -c missing || true)" \
+  "$(jq -cn --arg p "$HW_NOROOT" '[true, null, true, $p]'):0"
+HE_SUDO=fail he "$HW_AGENT"'cmd_host status'
+expect_eq "host_status_worker_without_root: the Host block says it, no missing, no settings line" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -cF "$HW_NOROOT"):$(printf '%s\n' "$OUT" | grep -c 'missing\|mode \|updates:' || true)" "0:1:0"
+# The same checks as the operator's read: a NUL, more than 64 KiB, an error.
+printf '{"a":1}\0\n' | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: a NUL byte in what hostcare prints is refused" \
+  "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: it isn't a valid status document"
+head -c 70000 /dev/zero | tr '\0' ' ' | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: more than 64 KiB is refused" \
+  "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: it is larger than 64 KiB"
+HE_HC_STATUS_ERR="$HW_TREE/status.json: not a regular file" he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: hostcare's refusal is named" \
+  "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: hostcare status refused it: $HW_TREE/status.json: not a regular file"
+# A second enable: the seq from the worker's status.json, read as root.
+printf '%s\n' "$HW_DOC" | hw_put; : > "$HE/log"
 HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
-expect_eq "host enable again on a worker: seq 6 → 7 from worker-data/hostcare/status.json, the tree kept" \
-  "$RC:$(jq -c '[.mode, .seq]' "$HE/stdin"):$(file_mode "$HW_TREE")" '0:["A",7]:750'
+expect_eq "host enable again on a worker: seq 6 → 7 from worker-data/hostcare/status.json (as root: the seq, then the Host block)" \
+  "$RC:$(jq -c '[.mode, .seq]' "$HE/stdin"):$(grep -c "^sudo -n timeout -k 2 10 $HE_INSTALLED status --json" "$HE/log")" '0:["A",7]:2'
+expect_eq "host enable again on a worker: the tree kept" "$(chmod 0750 "$HW_TREE"; file_mode "$HW_TREE"; hw_foreign)" 750
+# Without root a second enable refuses before anything (no print mode).
+: > "$HE/log"; rm -f "$HE/stdin"
+HE_SUDO=fail HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
+expect_eq "host_enable_worker_again_without_root_refuses: exit 1, the message, no build, no install, nothing printed to run" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'which only root can read (worker-data/hostcare is the agent'"'"'s), and neither root, sudo -n nor an interactive sudo works here: nothing was changed'):$(grep -cE '^(docker build|install)' "$HE/log" || true):$([ -e "$HE/stdin" ] && echo ran || echo none)" \
+  "1:1:0:none"
+HE_HC_STATUS_ERR="no status yet ($HW_TREE/status.json)" HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
+expect_eq "host enable again on a worker, no status.json (as root): refused, nothing changed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "can't read the settings seq from $HW_TREE/status.json as root"):$(grep -cE '^(docker build)' "$HE/log" || true)" "1:1:0"
+chmod 0750 "$HW_TREE"
 # Under rootless Podman: the mapped 10008 (print mode: no root here).
 hw_reset podman
 HE_SUDO=fail he "$HE_POD$HW_AGENT"'cmd_host enable'

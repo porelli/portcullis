@@ -1063,7 +1063,7 @@ tests:
             exp_annotations:
               summary: "primary: a filesystem has errors or is read-only"
               description: >-
-                The kernel on primary reported a filesystem error or remounted one read-only in the last 7 days. See ./portcullis host status and the Hub's Host care section, then run e2fsck on that filesystem and check the disk.
+                The kernel on primary reported a filesystem error or remounted one read-only in the last 7 days. On primary, run ./portcullis host status (or see the Hub's Host care section), then run e2fsck on that filesystem there and check the disk.
       - eval_time: 10m
         alertname: PortcullisHostFilesystemReadOnly
         exp_alerts: []
@@ -1074,7 +1074,7 @@ tests:
             exp_annotations:
               summary: "se1: a filesystem has recorded errors"
               description: >-
-                A filesystem on se1 has recorded errors since its last check. Run e2fsck on it at the next maintenance; ./portcullis host status and the Hub's Host care section name the device.
+                A filesystem on se1 has recorded errors since its last check. At the next maintenance on se1, run e2fsck on it; ./portcullis host status there (or the Hub's Host care section) names the device.
       - eval_time: 10m
         alertname: PortcullisHostFilesystemErrorsRecorded
         exp_alerts: []
@@ -1085,7 +1085,7 @@ tests:
             exp_annotations:
               summary: "se2: the kernel reported a hardware error"
               description: >-
-                se2 logged a machine check (processor, memory or board) in the last 7 days. See ./portcullis host status and the Hub's Host care section, then test or replace the hardware.
+                se2 logged a machine check (processor, memory or board) in the last 7 days. On se2, run ./portcullis host status (or see the Hub's Host care section), then test or replace that server's hardware.
       - eval_time: 10m
         alertname: PortcullisHostHardwareError
         exp_alerts: []
@@ -1096,7 +1096,7 @@ tests:
             exp_annotations:
               summary: "se3: disk I/O errors"
               description: >-
-                The kernel on se3 reported I/O errors in the last day: a disk may be failing. Check that you have a current backup, then see ./portcullis host status for the device and check it (smartctl -a).
+                The kernel on se3 reported I/O errors in the last day: a disk may be failing. Check that you have a current backup, then run ./portcullis host status on se3 for the device and check it there (smartctl -a).
       - eval_time: 10m
         alertname: PortcullisHostDiskErrors
         exp_alerts: []
@@ -1121,7 +1121,7 @@ tests:
             exp_annotations: &reboot_soon
               summary: "primary reboots within 24 hours"
               description: >-
-                Host care has scheduled an automatic reboot of primary within 24 hours. Plan for the downtime; ./portcullis host status and the Hub's Host care section show the time and the reboot policy.
+                Host care has scheduled an automatic reboot of primary within 24 hours. Plan for the downtime; on primary, ./portcullis host status shows the time and the reboot policy (so does the Hub's Host care section).
       - eval_time: 47h59m
         alertname: PortcullisHostRebootSoon
         exp_alerts:
@@ -1149,7 +1149,7 @@ tests:
             exp_annotations:
               summary: "primary's reboot is postponed"
               description: >-
-                The reboot of primary is postponed, reason backup_failed: see the Hub's Host care section.
+                The reboot of primary is postponed, reason backup_failed. On primary, run ./portcullis host status, or see the Hub's Host care section.
       - eval_time: 5m
         alertname: PortcullisHostRebootHold
         exp_alerts: []
@@ -1160,7 +1160,7 @@ tests:
             exp_annotations:
               summary: "primary: automatic reboots are on hold"
               description: >-
-                primary came back unhealthy after a host-care reboot; no more automatic reboots until you run ./portcullis host clear-hold on it (Kubernetes node: sudo /usr/local/lib/portcullis/hostcare clear-hold --actor <you>).
+                primary came back unhealthy after a host-care reboot; no more automatic reboots until you run ./portcullis host clear-hold on primary (a Kubernetes node: sudo /usr/local/lib/portcullis/hostcare clear-hold --actor <you> on that node).
 
   # Checks by severity: each alert fires at its own level after its own `for`,
   # not one level below.
@@ -1193,7 +1193,7 @@ tests:
             exp_annotations:
               summary: "primary: the boot partition is almost full"
               description: >-
-                Kernel updates on primary can fail. Remove old kernels with the distribution's package manager, then check ./portcullis host status.
+                Kernel updates on primary can fail. On primary, remove old kernels with the distribution's package manager, then run ./portcullis host status there.
       - eval_time: 59m
         alertname: PortcullisHostOSPastEndOfLife
         exp_alerts: []
@@ -1204,7 +1204,7 @@ tests:
             exp_annotations:
               summary: "primary: the operating system is past its end of life"
               description: >-
-                primary's OS release gets no more security updates. Upgrade it to a supported release; ./portcullis host status shows the current one.
+                primary's OS release gets no more security updates. Upgrade primary to a supported release; ./portcullis host status on primary shows the current one.
       - eval_time: 59m
         alertname: PortcullisHostRebootOverdue
         exp_alerts: []
@@ -1215,7 +1215,7 @@ tests:
             exp_annotations:
               summary: "primary: a reboot is overdue"
               description: >-
-                primary has needed a reboot for longer than the grace period, so installed updates aren't in effect. Run ./portcullis host reboot on it, or see the Hub's Host care section.
+                primary has needed a reboot for longer than the grace period, so installed updates aren't in effect. Run ./portcullis host reboot on primary, or see the Hub's Host care section.
       - eval_time: 29m
         alertname: PortcullisHostClockNotSynced
         exp_alerts: []
@@ -1226,7 +1226,7 @@ tests:
             exp_annotations:
               summary: "primary's clock is not synchronised"
               description: >-
-                Certificates and sign-in codes depend on the time. Check the time service on primary (timedatectl status).
+                Certificates and sign-in codes depend on the time. On primary, check the time service (timedatectl status).
       - eval_time: 29m
         alertname: PortcullisHostFailedUnits
         exp_alerts: []
@@ -1237,7 +1237,7 @@ tests:
             exp_annotations:
               summary: "primary: system services have failed"
               description: >-
-                primary has failed systemd units. Run systemctl --failed there and check their logs with journalctl -u <unit>.
+                primary has failed systemd units. On primary, run systemctl --failed and check their logs with journalctl -u <unit>.
 
   # Low disk: warning and critical checks of either disk; not a note, not
   # another check's severity.
@@ -1264,17 +1264,17 @@ tests:
             exp_annotations:
               summary: "primary: low disk space"
               description: >-
-                The disk_root check on primary reports low space. Free space or grow that disk; ./portcullis host status shows the figures.
+                The disk_root check on primary reports low space. Free space or grow that disk on primary; ./portcullis host status there shows the figures.
           - exp_labels: {severity: warning, server: se1, check: disk_data}
             exp_annotations:
               summary: "se1: low disk space"
               description: >-
-                The disk_data check on se1 reports low space. Free space or grow that disk; ./portcullis host status shows the figures.
+                The disk_data check on se1 reports low space. Free space or grow that disk on se1; ./portcullis host status there shows the figures.
           - exp_labels: {severity: warning, server: se2, check: disk_data}
             exp_annotations:
               summary: "se2: low disk space"
               description: >-
-                The disk_data check on se2 reports low space. Free space or grow that disk; ./portcullis host status shows the figures.
+                The disk_data check on se2 reports low space. Free space or grow that disk on se2; ./portcullis host status there shows the figures.
 
   # Stale: primary's status was written at t=0 and never again (older than
   # 3 h from t=3h1m, then 15m); se1 keeps writing.
@@ -1298,7 +1298,7 @@ tests:
             exp_annotations:
               summary: "primary: host care stopped reporting"
               description: >-
-                No host care status from primary for over 3 hours: its updates, reboots and checks are unknown. Run ./portcullis host run on it and check journalctl -u portcullis-host.service.
+                No host care status from primary for over 3 hours: its updates, reboots and checks are unknown. On primary, run ./portcullis host run and check journalctl -u portcullis-host.service.
 
   # Notes never alert: every check at severity 1, a segfault note, no hold,
   # a fresh status.

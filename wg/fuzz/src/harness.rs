@@ -129,11 +129,12 @@
 //! a series; the merge
 //! starts with `wg_link_agent_scrape_ok`, one series per agent in order,
 //! 1 exactly for the agents read; every other family is named
-//! `portcullis_agent_*`, not empty, sorted and unique by name; every
-//! series carries exactly one `server` label, an agent that was read, and
-//! its labels sorted by name; and no agent has more series in a family
-//! than it gave there without a `server` label naming another agent (a
-//! forged series never passes); every series' other labels are exactly
+//! `portcullis_agent_*` or `portcullis_host_*`, not empty, sorted and
+//! unique by name; every series carries exactly one `server` label, an
+//! agent that was read, and its labels sorted by name; and no agent has
+//! more series in a family than it gave there without a `server` label
+//! naming another agent (in a `portcullis_host_*` family: without any
+//! `server` label; a forged series never passes); every series' other labels are exactly
 //! those of a series its agent gave in that family; a family's type is
 //! the first agent's (in order) that gave it an exposable series.
 //!
@@ -1912,6 +1913,9 @@ const AGENT_FAMILIES: usize = 2000;
 const AGENT_SERIES: usize = 20000;
 const AGENT_LABELS: usize = 128;
 const AGENT_PREFIX: &str = "portcullis_agent_";
+/// Host care's families (ruling R19): exposed too, a series only without
+/// any `server` label.
+const HOST_PREFIX: &str = "portcullis_host_";
 
 pub fn agent_body(data: &[u8]) {
     let mut r = In(data);
@@ -1950,10 +1954,15 @@ pub fn agent_body(data: &[u8]) {
     let mut offered = Offered::default();
     for (id, f) in &scrapes {
         for (name, fam) in f.iter().flatten() {
+            let host = name.starts_with(HOST_PREFIX);
             let own: Vec<_> = fam
                 .metric
                 .iter()
-                .filter(|m| m.label.iter().all(|l| l.name != "server" || l.value == *id))
+                .filter(|m| {
+                    m.label
+                        .iter()
+                        .all(|l| l.name != "server" || (!host && l.value == *id))
+                })
                 .collect();
             for m in &f_labels_check(name, &own) {
                 offered
@@ -1966,7 +1975,7 @@ pub fn agent_body(data: &[u8]) {
                 .counts
                 .entry((name.clone(), id.clone()))
                 .or_default() += own.len();
-            if !own.is_empty() && name.starts_with(AGENT_PREFIX) {
+            if !own.is_empty() && (host || name.starts_with(AGENT_PREFIX)) {
                 offered.first_type.entry(name.clone()).or_insert(fam.typ);
             }
         }
@@ -2038,7 +2047,11 @@ fn agent_merge_invariants(out: &[Family], given: &[(String, bool)], offered: &Of
         .collect();
     let mut last: Option<&str> = None;
     for f in rest {
-        assert!(f.name.starts_with(AGENT_PREFIX), "{:?} exposed", f.name);
+        assert!(
+            f.name.starts_with(AGENT_PREFIX) || f.name.starts_with(HOST_PREFIX),
+            "{:?} exposed",
+            f.name
+        );
         assert!(
             last.is_none_or(|l| l < f.name.as_str()),
             "families out of order at {:?}",
