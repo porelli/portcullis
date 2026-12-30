@@ -440,6 +440,32 @@ docker-compose.yml: f: volume nocopy on /v
 a workflow's inline compose override has a CMD healthcheck argument with whitespace:
 .github/workflows/x.yml:2
 rc=1"
+# start_interval: needs a start_period; never left in a Podman file set
+# (compose refuses it below Engine API 1.44); a !reset in the overlay passes.
+rm -f "$WORK/hl/.github/workflows/x.yml"
+cat > "$WORK/hl/si.yml" <<'YML'
+services:
+  g:
+    image: docker.io/library/alpine:3
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 30s
+      start_interval: 2s
+  h:
+    image: docker.io/library/alpine:3
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 30s
+      start_period: 60s
+      start_interval: 2s
+YML
+printf 'services:\n  g:\n    healthcheck:\n      start_period: 60s\n' > "$WORK/hl/si-fix.yml"
+printf 'services:\n  g:\n    healthcheck:\n      start_interval: !reset null\n' > "$WORK/hl/si-podman-g.yml"
+printf 'services:\n  g:\n    healthcheck:\n      start_interval: !reset null\n  h:\n    healthcheck:\n      start_interval: !reset null\n' > "$WORK/hl/si-podman-gh.yml"
+expect_eq "lint_healthchecks.sh: start_interval without a start_period, or left in a Podman file set, fails; reset there passes" \
+  "$(PATH="${PATH#"$WORK/bin:"}" "$WORK/hl/tests/lint_healthchecks.sh" "$WORK/hl-root/.env" si.yml "si.yml -f si-fix.yml" "si.yml -f si-podman-g.yml" "si.yml -f si-podman-gh.yml" 2>&1; echo "rc=$?")" "si.yml: g: healthcheck start_interval without a start_period (compose refuses it)
+si.yml -f si-podman-g.yml: h: healthcheck start_interval on Podman (compose refuses it below API 1.44: reset it in the Podman overlay)
+rc=1"
 
 # GitHub refuses a workflow file over 500 KB (startup_failure, no jobs):
 # tests/lint_ci_size.sh keeps ci.yml under 450,000 bytes, also in CI.
@@ -563,8 +589,9 @@ expect_eq "kube_resolve_images fails closed on a pin it can't read (never a fall
   "$(grep -c 'json="$(kube_image_pins)" || fail ' "$HERE/../scripts/lib/kube.sh")" 1
 expect_eq "the SELinux overlay adds only label=disable to security_opt (compose appends: a repeated no-new-privileges is a duplicate newer compose refuses)" \
   "$(grep -v '^[[:space:]]*#' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml" | grep -c 'no-new-privileges'):$(grep -c '^    security_opt: \["label=disable"\]$' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml")" "0:2"
-expect_eq "docker-compose.podman.yml sets restart: always and nothing else (podman-restart.service starts only those at boot)" \
-  "$(grep -vE '^[[:space:]]*(#|$)|^services:$|^  [a-z][a-z0-9-]*:$|^    restart: always$' "$ROOT_DIR_SOCK/docker-compose.podman.yml"):$(grep -c '^    restart: always$' "$ROOT_DIR_SOCK/docker-compose.podman.yml" | awk '{print ($1 >= 20)}')" ":1"
+HC_RESET='^    healthcheck:$|^      start_interval: !reset null$|^      interval: [0-9]+s$|^      retries: [0-9]+$'
+expect_eq "docker-compose.podman.yml sets restart: always and the start_interval reset, nothing else (podman-restart.service starts only always at boot; compose refuses start_interval on Podman)" \
+  "$(grep -vE "^[[:space:]]*(#|\$)|^services:\$|^  [a-z][a-z0-9-]*:\$|^    restart: always\$|$HC_RESET" "$ROOT_DIR_SOCK/docker-compose.podman.yml"):$(grep -c '^    restart: always$' "$ROOT_DIR_SOCK/docker-compose.podman.yml" | awk '{print ($1 >= 20)}'):$(grep -c '^      start_interval: !reset null$' "$ROOT_DIR_SOCK/docker-compose.podman.yml" | awk '{print ($1 >= 18)}')" ":1:1"
 expect_eq "the SELinux overlay never names the engine socket" "$(grep -c 'docker.sock\|ENGINE_SOCKET' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml")" 0
 expect_eq "no ct_own \"\$(id -u)… in the CLI (ct_operator_id)" "$(grep -rnF 'ct_own "$(id -u)' "$HERE/../scripts/lib" "$HERE/../portcullis" || true)" ""
 # ── worker servers (contract §17.7) ──
@@ -774,8 +801,8 @@ for files in "-f docker-compose.worker.yml" "-f docker-compose.worker.yml -f doc
       and .networks["socket-proxy-agent"].internal == true
       and ([.services | to_entries[] | select(.value.networks | has("socket-proxy-agent")) | .key] | sort == ["agent", "socket-proxy-agent"])' 2>&1)" true
 done
-expect_eq "worker Podman overlay: restart always on both, nothing else" \
-  "$(grep -vE '^[[:space:]]*(#|$)|^services:$|^  (agent|socket-proxy-agent):$|^    restart: always$' "$ROOT_DIR_SOCK/docker-compose.worker.podman.yml"):$(grep -c '^    restart: always$' "$ROOT_DIR_SOCK/docker-compose.worker.podman.yml")" ":2"
+expect_eq "worker Podman overlay: restart always on both, the socket proxy's start_interval reset, nothing else" \
+  "$(grep -vE "^[[:space:]]*(#|\$)|^services:\$|^  (agent|socket-proxy-agent):\$|^    restart: always\$|$HC_RESET" "$ROOT_DIR_SOCK/docker-compose.worker.podman.yml"):$(grep -c '^    restart: always$' "$ROOT_DIR_SOCK/docker-compose.worker.podman.yml"):$(grep -c '^      start_interval: !reset null$' "$ROOT_DIR_SOCK/docker-compose.worker.podman.yml")" ":2:1"
 expect_eq "worker SELinux overlay: label=disable on exactly the agent and its socket proxy, and nothing else in their security_opt" \
   "$(yq -o=json '.services' "$ROOT_DIR_SOCK/docker-compose.worker.podman-selinux.yml" | jq -c '. as $s | ([$s | to_entries[] | select((.value.security_opt // []) | index("label=disable")) | .key] | sort) as $l
       | {label_disable: $l, other: [$s | to_entries[] | .value.security_opt // [] | .[] | select(. != "label=disable")]}')" \

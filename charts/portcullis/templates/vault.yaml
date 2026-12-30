@@ -21,7 +21,7 @@ unsealed voter; a standby forwards to the leader). */ -}}
   "memory" "512Mi" "nets" (list "portcullis") "egress" true
   "hashes" (list "config-vault" "secrets-vault-unseal" "secrets-vault-join-tls")
   "command" (list "/bin/sh" "/vault/portcullis/entrypoint.sh")
-  "health" (dict "test" (list "vault" "status") "interval" 5 "timeout" 3 "retries" 5 "startPeriod" 30)
+  "health" (dict "test" (list "vault" "status") "interval" 30 "timeout" 3 "retries" 3 "startPeriod" 60 "startInterval" 2 "liveFailures" 5)
   "ports" (list (dict "name" "vault" "port" 8200) (dict "name" "cluster" "port" 8201) (dict "name" "join" "port" 8202))
   "env" (list
     (dict "name" "VAULT_ADDR" "value" "http://127.0.0.1:8200")
@@ -67,7 +67,10 @@ after a partition healed, every write on it "node is not the leader"):
 then it leaves the Service, and liveness restarts it after 60 s. The probe
 reads only sys/leader (no token) and never seals or steps down. 60 s is well past an ordinary failover (raft at
 performance_multiplier 1: an election in 3–6 s, then the lock); the
-startup probe (vault status) still guards the unseal. */ -}}
+startup probe (vault status) still guards the unseal. The probes stay the
+`vault status` exec (kube-exec delta; compose checks sys/health over HTTP):
+compose's cadence (30 s, retries 3, start 60 s every 2 s) on the probes'
+10 s period, liveness 5 × 10 s = 50 s as before (kube-live). */ -}}
 {{- if .Values.ha.enabled }}
 {{- $_ := set $s "health" (merge (dict "serving" (list "/bin/sh" "/vault/portcullis/serving.sh") "liveGrace" 60) $s.health) }}
 {{- end }}

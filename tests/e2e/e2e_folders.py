@@ -500,7 +500,14 @@ def main() -> int:
         here = svc("docker-compose.yml", "docker-compose.ci.yml")
         main_svc.pop("image", None)
         here.pop("image", None)
+        # The healthcheck's cadence (interval, retries, start_period,
+        # start_interval) is core's to tune and grants nothing: compared
+        # apart, the probe itself (test, timeout) must stay main's.
+        hc_main, hc_here = main_svc.pop("healthcheck", {}), here.pop("healthcheck", {})
         assert here == main_svc, f"socket-proxy-hub differs from main's:\n{json.dumps(here)}\n{json.dumps(main_svc)}"
+        probe = ("test", "timeout")
+        assert {k: hc_here.get(k) for k in probe} == {k: hc_main.get(k) for k in probe}, \
+            f"socket-proxy-hub's healthcheck probe differs from main's:\n{json.dumps(hc_here)}\n{json.dumps(hc_main)}"
         hub_c = docker("compose", "ps", "-q", "hub").stdout.strip()
         info = json.loads(docker("inspect", hub_c).stdout)[0]
         env = dict(x.split("=", 1) for x in info["Config"]["Env"])

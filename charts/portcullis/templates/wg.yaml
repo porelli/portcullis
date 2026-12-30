@@ -11,7 +11,7 @@ read-only: portcullis.published, contract §4), no hub-data. */ -}}
   "memory" "128Mi" "nets" (list "portcullis-vpn" "portcullis-vpn-edge" "wg-egress" "portcullis-metrics-wg") "egress" true
   "extraLabels" (dict "portcullis.io/ingress" "bound")
   "hashes" (list "secrets-wg")
-  "health" (dict "test" (list "/wg" "healthcheck") "interval" 10 "timeout" 5 "retries" 3 "startPeriod" 15)
+  "health" (dict "test" (list "/wg" "healthcheck") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 120 "startInterval" 2)
   "ports" (concat (list (dict "name" "people" "port" (int .Values.wg.people.port) "protocol" "UDP") (dict "name" "metrics" "port" 9100)) (include "portcullis.wgEdgePorts" . | fromYamlArray))
   "env" (list
     (dict "name" "WG_POD_IP" "valueFrom" (dict "fieldRef" (dict "fieldPath" "status.podIP")))

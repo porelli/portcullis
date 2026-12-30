@@ -33,7 +33,7 @@ search domain. */ -}}
   "extraLabels" (dict "portcullis.io/ingress" "bound")
   "token" true "serviceAccount" "traefik"
   "hashes" (list "portcullis-env" "config-traefik-dynamic" "certs" "secrets-certs" "secrets-domains-certs-endpoint")
-  "health" (dict "test" (list "traefik" "healthcheck" "--ping") "interval" 10 "timeout" 5 "retries" 5 "startPeriod" 20)
+  "health" (dict "test" (list "traefik" "healthcheck" "--ping") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2)
   "ports" (list (dict "name" "web" "port" 8000) (dict "name" "websecure" "port" 8443) (dict "name" "kcinternal" "port" 8081)
     (dict "name" "vpnsecure" "port" 8444) (dict "name" "ping" "port" 8080) (dict "name" "metrics" "port" 8082))
   "env" (concat (list

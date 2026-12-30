@@ -7,7 +7,7 @@ Kubernetes (contract §19.12). */ -}}
   "name" "domains" "uid" .Values.uids.domains "gid" .Values.uids.domains "pin" true "groups" (list .Values.uids.hub)
   "memory" "256Mi" "nets" (list "portcullis-domains" "portcullis-certs" "domains-egress") "egress" true
   "hashes" (list "secrets-domains" "secrets-domains-certs-endpoint" "domains-env")
-  "health" (dict "test" (list "domains" "healthcheck") "interval" 10 "timeout" 5 "retries" 3)
+  "health" (dict "test" (list "domains" "healthcheck") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 120 "startInterval" 2)
   "ports" (list (dict "name" "api" "port" 8080) (dict "name" "certs" "port" 8443))
   "env" (list
     (dict "name" "PORTCULLIS_DOMAIN" "value" (include "portcullis.domain" .))
