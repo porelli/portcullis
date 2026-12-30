@@ -2201,7 +2201,7 @@ NODEADM_NS, NODEADM_SNI = "portcullis-nodeadm", "nodeadm.portcullis-nodeadm.svc"
 # The Hub's only answer to turning host care on (U2; the Hub's
 # internal/hub/hostcare_kube.go HostCareOnNodeText, byte for byte).
 HOSTCARE_ON_NODE_TEXT = ("host care is turned on on the node itself: ./portcullis host enable on the install host, "
-                         "sudo nodeagent hostcare enable on another node, or the join command's --hostcare")
+                         "sudo /usr/local/lib/portcullis/nodeagent hostcare enable on another node, or the join command's --hostcare")
 HOSTCARE_CLI_ACTOR = "cli:e2e"
 
 

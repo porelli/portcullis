@@ -13,7 +13,7 @@
 #   host reboot [--at window|now]
 #   host clear-hold
 
-HOST_NODE_ENABLE_MSG="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare"
+HOST_NODE_ENABLE_MSG="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo /usr/local/lib/portcullis/nodeagent hostcare enable on another node, or the join command's --hostcare"
 
 # The installed paths (§21.1). Plain globals (never read from the
 # environment): the tests point them at a scratch tree after sourcing.
@@ -1345,13 +1345,13 @@ _host_kube_enable() {
   _host_root_probe || _host_kube_enable_print "$user"
 
   # Step 0: this node's state (nodeagent re-checks it under its lock).
-  out="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null)" || fail "this node's host-care state can't be read (sudo nodeagent hostcare state): nothing was changed"
+  out="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null)" || fail "this node's host-care state can't be read (sudo /usr/local/lib/portcullis/nodeagent hostcare state): nothing was changed"
   case "$out" in
     on)
       ok "host care is already on"
       [ "$HOST_SETTINGS_GIVEN" = false ] || info "$HOST_KUBE_ON_HUB_MSG"
       return 0 ;;
-    incomplete) fail "an earlier enable or disable didn't finish; run sudo nodeagent hostcare disable" ;;
+    incomplete) fail "an earlier enable or disable didn't finish; run sudo /usr/local/lib/portcullis/nodeagent hostcare disable" ;;
     off) ;;
     *) fail "nodeagent hostcare state answered '${out//[[:cntrl:]]/?}': nothing was changed" ;;
   esac
@@ -1385,7 +1385,7 @@ _host_kube_enable() {
     if [ "$state" != off ]; then
       state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
     fi
-    [ "$state" = off ] || fail "nodeagent hostcare enable failed (exit $rc) and this node's host care reads ${state//[^a-z]/?}: run sudo nodeagent hostcare disable (the cluster's settings stay)"
+    [ "$state" = off ] || fail "nodeagent hostcare enable failed (exit $rc) and this node's host care reads ${state//[^a-z]/?}: run sudo /usr/local/lib/portcullis/nodeagent hostcare disable (the cluster's settings stay)"
     [ "$rc" != 6 ] || fail "nodeagent hostcare enable is busy (exit 6): nothing of host care was left on this node; try again in a few minutes"
     fail "nodeagent hostcare enable failed (exit $rc): nothing of host care was left on this node (the cluster's settings stay)"
   fi
@@ -1396,7 +1396,7 @@ _host_kube_enable() {
   else
     ok "Host care is on on this node ($_HK_ID), with the cluster's settings"
   fi
-  info "Other nodes are turned on on each node itself: sudo nodeagent hostcare enable there, or join it with --hostcare"
+  info "Other nodes are turned on on each node itself: sudo /usr/local/lib/portcullis/nodeagent hostcare enable there, or join it with --hostcare"
 }
 
 # _host_kube_hub_cmd — the `kubectl … exec -i <the Hub pod> -c hub -- hub
@@ -1495,7 +1495,7 @@ _host_kube_disable() {
   if [ "$rc" != 0 ]; then
     [ "$rc" = 6 ] || rc=1
     [ "$hub_ok" = true ] || warn "$hub_err"
-    warn "sudo nodeagent hostcare disable failed (exit $rc): this node isn't off yet; run ./portcullis host disable again"
+    warn "sudo /usr/local/lib/portcullis/nodeagent hostcare disable failed (exit $rc): this node isn't off yet; run ./portcullis host disable again"
     exit "$rc"
   fi
   [ "$hub_ok" = true ] || fail "$hub_err (host care is off on this node)"

@@ -806,7 +806,7 @@ docker|reboot --at|--at needs a value
 docker|reboot now|unknown argument: now
 docker|clear-hold --force|unknown argument: --force
 EOF
-HC_NODE_MSG="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare"
+HC_NODE_MSG="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo /usr/local/lib/portcullis/nodeagent hostcare enable on another node, or the join command's --hostcare"
 for root in none docker kube worker; do
   for args in "--node x" "--node" "--mode A --node x" "--node=x"; do
     # shellcheck disable=SC2086
@@ -2259,7 +2259,7 @@ hk_steps() {
     /^kubectl unexpected/ { print $0 }' "$HE/log" | paste -sd' ' -
 }
 hk_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
-HK_ON_NODE="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo nodeagent hostcare enable on another node, or the join command's --hostcare"
+HK_ON_NODE="host care is turned on on the node itself: ./portcullis host enable on the install host, sudo /usr/local/lib/portcullis/nodeagent hostcare enable on another node, or the join command's --hostcare"
 
 hk_reset
 HK_K3S=yes he "$HK_PRE"'cmd_host enable --mode A --window daily@04:30 --grace 7 --all-updates'
@@ -2282,7 +2282,7 @@ expect_eq "host_enable_kube_install_host: the install host's config.json on node
 expect_eq "host_enable_kube_install_host: the CLI itself writes nothing under /etc/portcullis-hostcare (nodeagent wrote it)" \
   "$(grep -v '^nodeagent ' "$HE/log" | grep -c 'portcullis-hostcare' || true):$(cmp -s "$HE_ETC/config.json" "$HE/sys/na-config" && echo nodeagents)" "0:nodeagents"
 expect_eq "host_enable_kube_install_host: other nodes are turned on on themselves" \
-  "$(printf '%s\n' "$OUT$ERR" | grep -c 'sudo nodeagent hostcare enable')" 1
+  "$(printf '%s\n' "$OUT$ERR" | grep -c 'sudo /usr/local/lib/portcullis/nodeagent hostcare enable')" 1
 expect_eq "host_enable_kube_no_binary_before_enable: nodeagent's enable installs hostcare (absent before it), the CLI never writes it" \
   "$(grep -c '^nodeagent hostcare enable --config-stdin (hostcare binary absent)$' "$HE/log"):$(grep -v '^nodeagent ' "$HE/log" | grep -c "$HE_INSTALLED" || true):$([ -e "$HE_INSTALLED" ] && echo installed)" "1:0:installed"
 
@@ -2299,7 +2299,7 @@ expect_eq "host_enable_kube_already_on_touches_nothing: config.json's bytes and 
 hk_reset
 HK_K3S=yes HK_STATE=incomplete he "$HK_PRE"'cmd_host enable'
 expect_eq "host_enable_kube_incomplete_refuses: exit 1 with nodeagent's text, nothing sent or written" \
-  "$RC:$(printf '%s' "$ERR" | grep -c "an earlier enable or disable didn't finish; run sudo nodeagent hostcare disable"):$(hk_steps):$([ -e "$HE/sys/hub-settings" ] && echo sent || echo none):$([ -e "$HE_ETC" ] && echo etc || echo none)" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "an earlier enable or disable didn't finish; run sudo /usr/local/lib/portcullis/nodeagent hostcare disable"):$(hk_steps):$([ -e "$HE/sys/hub-settings" ] && echo sent || echo none):$([ -e "$HE_ETC" ] && echo etc || echo none)" \
   "1:1:na-state:none:none"
 
 hk_reset
@@ -2327,7 +2327,7 @@ expect_eq "host enable on Kubernetes: the Hub refusing the settings (R30's text)
 hk_reset
 HK_K3S=yes HK_ENABLE_RC=1 HK_STATE_AFTER=incomplete he "$HK_PRE"'cmd_host enable'
 expect_eq "host enable on Kubernetes: a failed enable leaving the node incomplete → exit 1 pointing to sudo nodeagent hostcare disable, never 'nothing left'" \
-  "$RC:$(hk_steps | awk '{print $1, $2, $3, $4, $NF}'):$(printf '%s' "$ERR" | grep -c 'host care reads incomplete: run sudo nodeagent hostcare disable'):$(printf '%s' "$ERR" | grep -c 'nothing of host care was left' || true)" \
+  "$RC:$(hk_steps | awk '{print $1, $2, $3, $4, $NF}'):$(printf '%s' "$ERR" | grep -c 'host care reads incomplete: run sudo /usr/local/lib/portcullis/nodeagent hostcare disable'):$(printf '%s' "$ERR" | grep -c 'nothing of host care was left' || true)" \
   "1:na-state hub-status hub-settings na-enable na-state:1:0"
 hk_reset
 HK_K3S=yes HK_ENABLE_RC=1 he "$HK_PRE"'cmd_host enable'
