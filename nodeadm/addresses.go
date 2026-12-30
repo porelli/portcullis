@@ -393,10 +393,11 @@ func (s *Server) dropRemoved(ctx context.Context, st *nodeadmState) {
 	if len(gone) == 0 {
 		return
 	}
-	if err := s.mutate(ctx, func(st *nodeadmState) error {
+	if err := s.mutateDropping(ctx, func(st *nodeadmState, drop func(string)) error {
 		for _, id := range gone {
 			if r := st.Nodes[id]; r != nil && r.Removed && st.Ops[id] == nil {
 				delete(st.Nodes, id)
+				drop(id) // its host-care state too (Ruling R4)
 				// Its back-off and maintenance mark go with it (review
 				// round 4 nit 1: a node re-enrolled under the name starts clean).
 				delete(st.Remediations, id)
@@ -412,6 +413,12 @@ func (s *Server) dropRemoved(ctx context.Context, st *nodeadmState) {
 		delete(st.Nodes, id)
 		delete(st.Remediations, id)
 		delete(st.Maintenance, id)
+		if hc := st.HostCare; hc != nil {
+			delete(hc.PinnedTZ, id)
+			delete(hc.Offs, id)
+			delete(hc.LastOff, id)
+			delete(hc.LastWindowAt, id)
+		}
 		s.log.Info("removed node left the admission params: dropped", "node", id)
 	}
 }

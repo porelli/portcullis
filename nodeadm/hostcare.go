@@ -1147,12 +1147,62 @@ func hcNum2(s string) (int, bool) {
 
 // ── request bodies ──
 
+// hcReadBody reads the body of a host-care route that carries a §21
+// document (Ruling R5, §20.2): over the 64 KiB cap it is the reader's
+// too_large, 400 {"error","kind":"too_large"}, not readBody's bare 413.
+// doc names the document for the error text ("" for a route envelope).
+func hcReadBody(r *http.Request, doc string) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		return nil, errMalformed
+	}
+	if len(b) > maxBody {
+		return nil, hcAPIError(hcFault("too_large"), doc)
+	}
+	return b, nil
+}
+
+// mutateDropping is s.mutate for a path that deletes or replaces node
+// records (Ruling R4): drop(id), called by fn, clears that node's
+// host-care state in the same mutation (its pinned zone, off order, last
+// off and last window start; its window-log entries stay, as history) and,
+// once the mutation is saved, its stored report and relayed request in
+// memory. A name enrolled again starts off: no report, nothing pending.
+// hcMu is held throughout (order hcMu, then stateMu), so a report stored
+// meanwhile can't outlive the drop.
+func (s *Server) mutateDropping(ctx context.Context, fn func(st *nodeadmState, drop func(id string)) error) error {
+	s.hcMu.Lock()
+	defer s.hcMu.Unlock()
+	var ids map[string]bool
+	err := s.mutate(ctx, func(st *nodeadmState) error {
+		ids = map[string]bool{} // fn runs again on a conflict
+		drop := func(id string) {
+			ids[id] = true
+			if hc := st.HostCare; hc != nil {
+				delete(hc.PinnedTZ, id)
+				delete(hc.Offs, id)
+				delete(hc.LastOff, id)
+				delete(hc.LastWindowAt, id)
+			}
+		}
+		return fn(st, drop)
+	})
+	if err != nil {
+		return err
+	}
+	for id := range ids {
+		delete(s.hcStatus, id)
+		delete(s.hcRequests, id)
+	}
+	return nil
+}
+
 // hcBody reads a host-care route's body strictly (§20.2 "Invalid
 // documents": an unknown key, an enabled or on for one, is unknown_key):
 // a JSON object with exactly keys (each present, none null), the values'
 // nodes returned by key.
 func hcBody(r *http.Request, keys ...string) ([]byte, map[string]*jnode, error) {
-	b, err := readBody(r)
+	b, err := hcReadBody(r, "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1425,7 +1475,7 @@ func (s *Server) handleHostCareRequest(w http.ResponseWriter, r *http.Request) e
 // PUT /v1/hostcare/running-ops <§21.5>: the Hub's running operations,
 // memory only (a restarted nodeadm has no copy: every node busy).
 func (s *Server) handleHostCareRunningOps(w http.ResponseWriter, r *http.Request) error {
-	b, err := readBody(r)
+	b, err := hcReadBody(r, "running ops")
 	if err != nil {
 		return err
 	}

@@ -170,9 +170,10 @@ func (s *Server) handleCodes(w http.ResponseWriter, r *http.Request) error {
 	}
 	key := sha256.Sum256(secret)
 	now := s.now()
-	err = s.mutate(ctx, func(st *nodeadmState) error {
+	err = s.mutateDropping(ctx, func(st *nodeadmState, drop func(string)) error {
 		if n, ok := st.Nodes[req.ServerID]; ok && n.Serial == "" && !n.Removed && n.JoinedAt == nil {
 			delete(st.Nodes, req.ServerID)
+			drop(req.ServerID) // its host-care state too (Ruling R4)
 		}
 		// A rejoin under the same name (review M5): the old Node must be
 		// gone (the cluster list above refuses a terminating one) and its
@@ -454,7 +455,7 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	var code codeRecord
-	err = s.mutate(r.Context(), func(st *nodeadmState) error {
+	err = s.mutateDropping(r.Context(), func(st *nodeadmState, drop func(string)) error {
 		cur := st.Codes[req.ServerID]
 		if cur == nil || cur.KeySHA256 != c.KeySHA256 || cur.Used {
 			return errProof
@@ -477,6 +478,9 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) error {
 		}
 		cur.Used, cur.KeySHA256 = true, ""
 		code = *cur
+		// A new identity replaces any record under the name: the old one's
+		// host-care state goes with it (Ruling R4).
+		drop(req.ServerID)
 		st.Nodes[req.ServerID] = &nodeRecord{Role: cur.Role, Class: cur.Class, Site: cur.Site, MeshIP: cur.MeshIP,
 			Ingress: cur.Ingress, Storage: cur.Storage, Mesh: req.Mesh, Forward: forward, EnrolledAt: now, JoinState: joinEnrolled}
 		delete(st.NodeNet, req.ServerID) // a new identity: recorded again at its first Ready
@@ -494,9 +498,10 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		// The code is burnt; the serial-less record goes so a new code can
 		// be issued for the id at once.
-		if derr := s.mutate(r.Context(), func(st *nodeadmState) error {
+		if derr := s.mutateDropping(r.Context(), func(st *nodeadmState, drop func(string)) error {
 			if n := st.Nodes[req.ServerID]; n != nil && n.Serial == "" && !n.Removed {
 				delete(st.Nodes, req.ServerID)
+				drop(req.ServerID)
 			}
 			return nil
 		}); derr != nil {
