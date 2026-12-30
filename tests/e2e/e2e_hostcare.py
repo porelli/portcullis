@@ -361,10 +361,10 @@ def wait_reboot(b0: str, timeout: float = 900) -> str:
 def domains_health() -> str:
     """The domains service's container health (missing when none runs)."""
     i = out("docker ps -q --filter label=com.docker.compose.project=portcullis "
-            "--filter label=com.docker.compose.service=domains", check=False).strip()
+            "--filter label=com.docker.compose.service=domains", timeout=60, check=False).strip()
     if not i:
         return "missing"
-    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", check=False).strip() or "unknown"
+    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", timeout=60, check=False).strip() or "unknown"
 
 
 def reseed_zone(t_boot: float, window: float = POST_BOOT_WINDOW, every: float = RESEED_EVERY) -> None:
@@ -376,7 +376,8 @@ def reseed_zone(t_boot: float, window: float = POST_BOOT_WINDOW, every: float = 
             if h != "healthy":
                 last = f"the domains service is {h}"
             else:
-                rc, o = pc("dns setup --yes", timeout=300, check=False)
+                # Never past the window: the attempt gets what is left of it.
+                rc, o = pc("dns setup --yes", timeout=max(30.0, window - (time.time() - t_boot)), check=False)
                 if rc == 0:
                     print(f"  fake DNS zone re-seeded {time.time() - t_boot:.0f} s after the boot", flush=True)
                     return
