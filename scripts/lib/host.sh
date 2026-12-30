@@ -432,14 +432,56 @@ WantedBy=multi-user.target
 UNIT
 }
 
+HOST_STATUS_CAP=65536    # §21.6: status.json; config.json is read under it too
+HOST_READ_TIMEOUT=10     # seconds
+
+# _host_read_capped <file> <cap> — the one way a document is read. Returns 0
+# with the file's exact bytes in _HOST_READ, or 1 with the reason in
+# _HOST_READ_WHY (and _HOST_READ empty). The file is opened once and both the
+# checks and the bytes come from that descriptor, so a swap after a check
+# can't change what is read: the caller hands _HOST_READ to jq on stdin,
+# never the path. Refused: a symlink or anything but a regular file (also when
+# swapped in before the open: the descriptor must be the object the path
+# itself names, not one a link there points to), more than <cap> bytes, a NUL
+# byte. The open and the read are in a child under `timeout`: opening a FIFO
+# swapped in after the tests would otherwise block forever. The bytes travel
+# as base64, which keeps NULs (a shell variable would drop them silently).
+# Call it directly, not in $(…). GNU coreutils.
+_host_read_capped() {
+  local f="$1" cap="$2" b64 n m rc=0
+  _HOST_READ="" _HOST_READ_WHY=""
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then _HOST_READ_WHY="it is missing"; return 1; fi
+  if [ -L "$f" ] || [ ! -f "$f" ]; then _HOST_READ_WHY="it isn't a regular file"; return 1; fi
+  if [ ! -r "$f" ]; then _HOST_READ_WHY="it can't be read (permissions)"; return 1; fi
+  # shellcheck disable=SC2016  # $1, $2 are the inner shell's
+  b64="$(set -o pipefail
+    timeout -k 2 "$HOST_READ_TIMEOUT" bash -c '
+      exec 3<"$1" || exit 3
+      [ -f /dev/fd/3 ] || exit 4
+      fd=$(stat -L -c %d:%i /dev/fd/3) && at=$(stat -c %d:%i -- "$1") && [ "$fd" = "$at" ] || exit 4
+      exec head -c "$2" <&3
+    ' bash "$f" "$((cap + 1))" 2>/dev/null | base64 -w0)" || rc=$?
+  case "$rc" in
+    0) ;;
+    4|124|137) _HOST_READ_WHY="it isn't a regular file"; return 1 ;;
+    *) _HOST_READ_WHY="it can't be read (permissions)"; return 1 ;;
+  esac
+  n="$(printf '%s' "$b64" | base64 -d | wc -c)" && m="$(printf '%s' "$b64" | base64 -d | tr -d '\0' | wc -c)" \
+    || { _HOST_READ_WHY="it can't be read (permissions)"; return 1; }
+  if [ "$n" -gt "$cap" ]; then _HOST_READ_WHY="it is larger than 64 KiB"; return 1; fi
+  if [ "$n" != "$m" ]; then _HOST_READ_WHY="it isn't a valid status document"; return 1; fi
+  # The x keeps trailing newlines through $(…).
+  _HOST_READ="$(printf '%s' "$b64" | base64 -d && echo x)" || { _HOST_READ="" _HOST_READ_WHY="it can't be read (permissions)"; return 1; }
+  _HOST_READ="${_HOST_READ%x}"
+}
+
 # _host_status_seq <status.json> — its settings.seq (a strict integer from 1
 # to 2^53 − 2, so seq + 1 stays valid); exit 1 for a missing, unreadable,
 # oversized or malformed file.
 _host_status_seq() {
-  local f="$1" seq
-  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 1
-  [ "$(wc -c < "$f")" -le 65536 ] || return 1
-  seq="$(jq -er '.settings.seq | if type == "number" and . == floor and . >= 1 and . < 9007199254740991 then . else error("bad seq") end' "$f" 2>/dev/null)" || return 1
+  local seq
+  _host_read_capped "$1" "$HOST_STATUS_CAP" || return 1
+  seq="$(printf '%s' "$_HOST_READ" | jq -er '.settings.seq | if type == "number" and . == floor and . >= 1 and . < 9007199254740991 then . else error("bad seq") end' 2>/dev/null)" || return 1
   [[ "$seq" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
   printf '%s\n' "$seq"
 }
@@ -1037,7 +1079,6 @@ host_clear_hold() {
 # `version`. Never root, the engine or need_env (ruling R14), and never
 # anything but a report: host care doesn't change ./portcullis status's exit
 # code. Whatever can't be read is a problem, never healthy.
-HOST_STATUS_CAP=65536    # §21.6
 HOST_STATUS_STALE=7200   # seconds
 HOST_SEMVER_RE='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 
@@ -1084,15 +1125,6 @@ _host_status_file() {
   fi
 }
 
-# _host_file_fault <file> — why it can't be read; nothing when it can.
-_host_file_fault() {
-  if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "it is missing"
-  elif [ ! -f "$1" ] || [ -L "$1" ]; then echo "it isn't a regular file"
-  elif [ ! -r "$1" ]; then echo "it can't be read (permissions)"
-  elif ! [ "$(wc -c < "$1")" -le "$HOST_STATUS_CAP" ]; then echo "it is larger than 64 KiB"
-  fi
-}
-
 # _host_checkout_version — `version` of [package] in hostcare/Cargo.toml.
 _host_checkout_version() {
   local v
@@ -1130,12 +1162,13 @@ _host_status_collect() {
   _host_there "$HOST_ETC_DIR/config.json" || return 0
   _HS_ENABLED=true
 
-  local file why doc age written
+  local file why="" doc age written
   file="$(_host_status_file)"
-  why="$(_host_file_fault "$file")"
-  if [ -z "$why" ]; then
-    doc="$(jq -ce -s "$HOST_STATUS_JQ_DEFS"' if length == 1 and (.[0] | valid) then .[0] else empty end' "$file" 2>/dev/null)" \
+  if _host_read_capped "$file" "$HOST_STATUS_CAP"; then
+    doc="$(printf '%s' "$_HOST_READ" | jq -ce -s "$HOST_STATUS_JQ_DEFS"' if length == 1 and (.[0] | valid) then .[0] else empty end' 2>/dev/null)" \
       && _HS_DOC="$doc" || why="it isn't a valid status document"
+  else
+    why="$_HOST_READ_WHY"
   fi
   if [ -n "$why" ]; then
     _HS_STALE=true
@@ -1172,7 +1205,8 @@ _host_status_collect() {
   fi
 
   local cfg="$HOST_ETC_DIR/config.json" there="" home
-  if [ -n "$(_host_file_fault "$cfg")" ] || ! there="$(jq -er '.checkout | strings' "$cfg" 2>/dev/null)"; then
+  if ! _host_read_capped "$cfg" "$HOST_STATUS_CAP" \
+     || ! there="$(printf '%s' "$_HOST_READ" | jq -er '.checkout | strings' 2>/dev/null)"; then
     _HS_EXTRA+=("host care's config.json is unreadable: run ./portcullis host enable again")
   else
     home="$(cd -P "$PORTCULLIS_HOME" 2>/dev/null && pwd)" || home=""

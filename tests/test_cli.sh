@@ -1800,6 +1800,93 @@ expect_eq "host_status_hostcare_data_missing" "$(hs_problems)" "$HS_HUBMSG"
 he 'cmd_host status'
 expect_eq "host_status_hostcare_data_missing: the warning line" "$(printf '%s\n' "$OUT" | grep -cxF "  ! $HS_HUBMSG")" 1
 
+# ── host care: status.json / config.json are opened once (SEC1) ──
+# A file swapped between a check and a read must never bypass the type check
+# or the cap: the bytes come from one descriptor, jq reads them on stdin.
+HS_SHIM="$HE/shim"
+# hs_shim <tool> <shell code> — a PATH shim running the code, then the real tool.
+hs_shim() {
+  rm -rf "${HS_SHIM:?}"; mkdir -p "$HS_SHIM"
+  printf '#!/usr/bin/env bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" > "$HS_SHIM/$1"
+  chmod +x "$HS_SHIM/$1"
+}
+HS_WITH='PATH="$HE_SYS/../shim:$PATH"; '
+hs_seq() { he "$HS_WITH"'_host_status_seq "$PORTCULLIS_ROOT/hostcare-data/host/status.json"'; }
+# The other file: a larger, valid-looking one with another seq.
+hs_other() { { jq -c '.settings.seq = 99' "$HS_STATUS"; head -c 70000 /dev/zero | tr '\0' ' '; } > "$HS_STATUS.other"; }
+
+hs_on
+hs_shim jq 'printf "%s\n" "$@" >> "$HE_SYS/jq-argv"'
+he "$HS_WITH"'cmd_host status --json'
+expect_eq "host_read_jq_stdin: status with a jq shim reads both documents" "$(printf '%s' "$OUT" | jq -c '[.status.settings.seq, .problems]')" '[7,[]]'
+hs_seq
+expect_eq "host_read_jq_stdin: the seq" "$RC:$OUT" "0:7"
+expect_eq "host_read_jq_stdin: jq never gets status.json's or config.json's path" \
+  "$([ -s "$HE/sys/jq-argv" ] && echo ran):$(grep -cE '(status|config)\.json$|^/.*hostcare' "$HE/sys/jq-argv" || true)" "ran:0"
+
+# A swap after the open (the shim of the reader, head -c): the original bytes.
+for how in 'mv -f "$o" "$f"' 'ln -sfn "$o" "$f"'; do
+  hs_on; hs_other
+  hs_shim head 'f="$PORTCULLIS_ROOT/hostcare-data/host/status.json" o="$PORTCULLIS_ROOT/hostcare-data/host/status.json.other"
+[ "$1" != -c ] || [ ! -e "$o" ] || { '"$how"'; : > "$HE_SYS/swapped"; }'
+  hs_seq
+  expect_eq "host_read_swap_after_open ($how): the seq of the opened file" "$RC:$OUT:$([ -e "$HE/sys/swapped" ] && echo swapped)" "0:7:swapped"
+done
+
+# A swap between the path tests and the open (the shim of timeout, which runs
+# the opening child), and between the open and the identity check (stat).
+for tool in timeout stat; do
+  for how in 'mv -f "$o" "$f"' 'ln -sfn "$o" "$f"' 'rm -f "$f"; mkfifo "$f"'; do
+    # A regular file renamed over the path before the open is simply the file.
+    [ "$tool:${how%% *}" != timeout:mv ] || continue
+    hs_on; hs_other
+    hs_shim "$tool" 'f="$PORTCULLIS_ROOT/hostcare-data/host/status.json" o="$PORTCULLIS_ROOT/hostcare-data/host/status.json.other"
+[ -e "$HE_SYS/swapped" ] || case "$*" in *status.json*|*/dev/fd/*) '"$how"'; : > "$HE_SYS/swapped" ;; esac'
+    he "$HS_WITH"'HOST_READ_TIMEOUT=2; _host_status_seq "$PORTCULLIS_ROOT/hostcare-data/host/status.json"'
+    expect_eq "host_read_swap ($tool, $how): refused, nothing of the other file" "$RC:$OUT:$([ -e "$HE/sys/swapped" ] && echo swapped)" "1::swapped"
+  done
+done
+hs_on; hs_other
+hs_shim timeout 'f="$PORTCULLIS_ROOT/hostcare-data/host/status.json"
+case "$*" in *status.json*) ln -sfn "$f.other" "$f" ;; esac'
+he "$HS_WITH"'cmd_host status --json'
+expect_eq "host_read_swap: status.json swapped for a symlink before the open" "$(hs_problems)" \
+  "host care's status.json is unreadable: it isn't a regular file"
+
+# The cap: exactly 64 KiB is read, one byte more is refused.
+hs_pad() { head -c "$(($1 - $(wc -c < "$2")))" /dev/zero | tr '\0' ' ' >> "$2"; }
+hs_on; hs_pad 65536 "$HS_STATUS"; hs_json
+expect_eq "host_read_cap: status.json of 65536 bytes" "$(printf '%s' "$OUT" | jq -c '[.status != null, .problems]')" '[true,[]]'
+he '_host_status_seq "$PORTCULLIS_ROOT/hostcare-data/host/status.json"'
+expect_eq "host_read_cap: the seq at 65536 bytes" "$RC:$OUT" "0:7"
+printf ' ' >> "$HS_STATUS"; hs_bad "65537 bytes" "it is larger than 64 KiB"
+he '_host_status_seq "$PORTCULLIS_ROOT/hostcare-data/host/status.json"'
+expect_eq "host_read_cap: no seq at 65537 bytes" "$RC:$OUT" "1:"
+HS_CFGMSG="host care's config.json is unreadable: run ./portcullis host enable again"
+hs_on; hs_pad 65536 "$HE_ETC/config.json"; hs_json
+expect_eq "host_read_cap: config.json of 65536 bytes" "$(hs_problems)" ""
+printf ' ' >> "$HE_ETC/config.json"; hs_json
+expect_eq "host_read_cap: config.json of 65537 bytes" "$(hs_problems)" "$HS_CFGMSG"
+
+# Not a regular file (no hang on a FIFO) and NUL bytes, at all three sites.
+for what in fifo dir symlink nul; do
+  case "$what" in nul) why="it isn't a valid status document" ;; *) why="it isn't a regular file" ;; esac
+  hs_spoil() {
+    case "$what" in
+      fifo) rm -f "$1"; mkfifo "$1" ;;
+      dir) rm -f "$1"; mkdir "$1" ;;
+      symlink) mv "$1" "$1.real"; ln -s "$1.real" "$1" ;;
+      nul) printf '\0' >> "$1" ;;
+    esac
+  }
+  hs_on; hs_spoil "$HS_STATUS"; hs_bad "$what" "$why"
+  he '_host_status_seq "$PORTCULLIS_ROOT/hostcare-data/host/status.json"'
+  expect_eq "host_read_refuses ($what): no seq" "$RC:$OUT" "1:"
+  hs_on; hs_spoil "$HE_ETC/config.json"; hs_json
+  expect_eq "host_read_refuses ($what): config.json" "$(hs_problems)" "$HS_CFGMSG"
+done
+rm -rf "${HS_SHIM:?}"
+
 # test_worker_join_reads_stdin: the code reaches `portcullis-agent join`
 # on stdin only; .env is the worker's; worker-data 0751 10008:10001.
 WK="$WORK/wk-join"; mkdir -p "$WK/bin" "$WK/root" "$WK/engine" "$WK/srv" "$WK/mnt"
