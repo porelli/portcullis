@@ -295,6 +295,35 @@ rm -rf "$RT"; mkdir -p "$RT/vm2"; : > "$RT/vm2/no-passwd"; do_reset
 expect_eq "reset: no home directory from getent: the leftovers can't be checked" "$rc" "1"
 expect_in "reset: no home directory: says so" "$out" "vm2: can't check for host-care leftovers"
 
+# reset / prep take an optional VM list (ruling R30): none = every inventory
+# VM (the HA job), vm1 vm2 = the host-care job's, vm3 / vm4 never touched.
+rm -rf "$RT"
+do_reset
+expect_eq "reset (no list): exit 0" "$rc" "0"
+for v in vm1 vm2 vm3 vm4; do expect_in "reset (no list): $v reset" "$log" "$v: sudo systemctl disable k3s.service"; done
+expect_in "reset (no list): says which" "$out" "reset and rebooted: vm1 vm2 vm3 vm4"
+: > "$W/vm1/log"; bash "$S" reset vm1 vm2 > "$W/said" 2>&1; rc=$?; log="$(cat "$W/vm1/log")"
+expect_eq "reset vm1 vm2: exit 0" "$rc" "0"
+for v in vm1 vm2; do expect_in "reset vm1 vm2: $v reset" "$log" "$v: sudo systemctl disable k3s.service"; done
+expect_not_in "reset vm1 vm2: vm3 never touched" "$log" "vm3:"
+expect_not_in "reset vm1 vm2: vm4 never touched" "$log" "vm4:"
+expect_in "reset vm1 vm2: says which" "$(cat "$W/said")" "reset and rebooted: vm1 vm2"
+for bad in "vm9" "vm1 vm1" "../vm1"; do
+  : > "$W/vm1/log"
+  # shellcheck disable=SC2086  # the list's words
+  out="$(bash "$S" reset $bad 2>&1)"; rc=$?
+  expect_eq "reset $bad: refused (exit 2)" "$rc" "2"
+  expect_eq "reset $bad: nothing done" "$(cat "$W/vm1/log")" ""
+done
+: > "$W/vm1/log"; out="$(bash "$S" prep vm2 2>&1)"; rc=$?; log="$(cat "$W/vm1/log")"
+expect_eq "prep vm2: exit 0" "$rc" "0"
+expect_in "prep vm2: vm2 prepared" "$log" "vm2: sudo E2E_TOOLS="
+for v in vm1 vm3 vm4; do expect_not_in "prep vm2: $v never touched" "$log" "$v:"; done
+: > "$W/vm1/log"; bash "$S" prep >/dev/null 2>&1; log="$(cat "$W/vm1/log")"
+for v in vm1 vm2 vm3 vm4; do expect_in "prep (no list): $v prepared" "$log" "$v: sudo E2E_TOOLS="; done
+out="$(bash "$S" prep vm5 2>&1)"; rc=$?
+expect_eq "prep vm5: refused (exit 2)" "$rc" "2"
+
 # access_refuses_hostcare_dirty
 acc() {
   out="$(E2E_HA_VM_BASE="$1" E2E_HA_VM_DIR="$AD" E2E_HA_VM_INVENTORY="$(cat "$W/d/inventory.json")" E2E_HA_VM_SSH_KEY=k E2E_HA_VM_KNOWN_HOSTS=h bash "$S" access 2>&1)"; rc=$?

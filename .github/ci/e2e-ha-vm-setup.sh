@@ -10,6 +10,8 @@
 #            into $E2E_HA_VM_DIR (0700; the key 0600), every address masked;
 #            each VM answers over SSH with its host key pinned, and none is
 #            marked host-care-dirty (a warning only with vm_base=golden)
+#   reset [vm…], prep [vm…]  every inventory VM, or only the named ones
+#            (the host-care job: vm1 vm2; vm3 / vm4 never touched)
 #   reset    every VM in parallel: a marked VM refused; host care put back
 #            (and a leftover of it fails the reset); then k3s and Portcullis uninstalled, the
 #            harness's state wiped (the test disk, faults, fixtures, trust,
@@ -93,6 +95,24 @@ K() {
   printf '%s\n' "$out" >&2
   return "$rc"
 }
+# pick <vm>… — SEL: the named VMs (each in the inventory, none twice), or
+# every inventory VM when none is named (the HA job; the host-care job
+# names vm1 vm2, so vm3 / vm4 are never touched).
+pick() {
+  local all h
+  all="$(vms)" || fail "can't read the inventory's VMs"
+  SEL=()
+  if [ $# = 0 ]; then
+    while IFS= read -r h; do SEL+=("$h"); done <<<"$all"
+    return 0
+  fi
+  for h in "$@"; do
+    grep -qxF -- "$h" <<<"$all" || { echo "FAIL: $h isn't in the inventory" >&2; exit 2; }
+    case " ${SEL[*]} " in *" $h "*) echo "FAIL: $h is named twice" >&2; exit 2 ;; esac
+    SEL+=("$h")
+  done
+}
+picked() { case " ${SEL[*]} " in *" $1 "*) return 0 ;; esac; return 1; }
 each() { # each <fn> <vm>…: fn on every VM in parallel, every failure named
   local fn="$1" pids=() names=() rc=0 i; shift
   for h in "$@"; do "$fn" "$h" > "$D/log-$fn-$h" 2>&1 & pids+=($!); names+=("$h"); done
@@ -304,14 +324,15 @@ EOF
   echo "$1: reset (boot $(vmq "$1" cat /proc/sys/kernel/random/boot_id))"
 }
 
-# shellcheck disable=SC2046  # one VM name per word
+# reset [vm…] — the named VMs (default: every inventory VM).
 reset() {
-  each reset_one $(vms)
+  pick "$@"
+  each reset_one "${SEL[@]}"
   # What was done to host care, in the job log (each VM's log is shown only
   # when it fails).
   local h
-  for h in $(vms); do grep -F "$h: host care:" "$D/log-reset_one-$h" || true; done
-  echo "PASS: the four VMs reset and rebooted"
+  for h in "${SEL[@]}"; do grep -F "$h: host care:" "$D/log-reset_one-$h" || true; done
+  echo "PASS: the VMs reset and rebooted: ${SEL[*]}"
 }
 
 prep_one() {
@@ -445,7 +466,7 @@ fixtures() {
   # main hosts had it, so vm4's (edge) rejoin after its removal failed
   # "unable to get local issuer certificate"; its first join had come
   # before step 9, under core's certificate.
-  for h in $(vms); do
+  for h in "${SEL[@]}"; do
     vm "$h" 'sudo install -m 0644 /dev/stdin /usr/local/share/ca-certificates/e2e-ha-pebble-root.crt && sudo update-ca-certificates >/dev/null 2>&1' < "$D/pebble-root.crt"
   done
   echo "PASS: Pebble (validity $PEBBLE_VALIDITY s) and the S3 server on vm1"
@@ -455,11 +476,12 @@ peers_key() {
   # vm1's key for the image copies to its peers (the harness's k3s wrapper
   # there), its known_hosts the pinned host keys under the addresses vm1
   # uses (private in the region, the mesh address for vm4 once it joined).
-  local w; w="$(mktemp -d)"; chmod 700 "$w"
+  local w peers=() h; w="$(mktemp -d)"; chmod 700 "$w"
+  for h in "${SEL[@]}"; do [ "$h" = vm1 ] || peers+=("$h"); done
   ssh-keygen -q -t ed25519 -N '' -C e2e-ha-vm-peers -f "$w/peer"
-  for h in vm2 vm3 vm4; do vm "$h" 'umask 077; mkdir -p ~/.ssh; sed -i "/e2e-ha-vm-peers$/d" ~/.ssh/authorized_keys 2>/dev/null; cat >> ~/.ssh/authorized_keys' < "$w/peer.pub"; done
+  for h in ${peers[@]+"${peers[@]}"}; do vm "$h" 'umask 077; mkdir -p ~/.ssh; sed -i "/e2e-ha-vm-peers$/d" ~/.ssh/authorized_keys 2>/dev/null; cat >> ~/.ssh/authorized_keys' < "$w/peer.pub"; done
   : > "$w/known_hosts"; : > "$w/ssh_config"
-  for h in vm2 vm3 vm4; do
+  for h in ${peers[@]+"${peers[@]}"}; do
     local pub addr
     pub="$(field "$h" public)"
     addr="$(field "$h" private)"; [ "$(field "$h" site)" = main ] || addr="10.215.0.4"
@@ -501,16 +523,21 @@ EOF
   rm -rf "$w"
 }
 
+# prep [vm…] — the named VMs (default: every inventory VM); vm1's fixtures
+# and its peer key only when vm1 is named, trusted / authorised on the named
+# VMs only.
 prep() {
-  # shellcheck disable=SC2046  # one VM name per word
-  each prep_one $(vms)
-  # prep_one added vm1's user to the docker group inside the multiplexed
-  # connection, whose session keeps its old groups (fresh VMs: "permission
-  # denied" on the docker socket): the next call opens a new session.
-  ssh -F "$D/ssh_config" -O exit vm1 >/dev/null 2>&1 || true
-  fixtures
-  peers_key
-  echo "PASS: the VMs prepared (packages, faults, the Longhorn test disk on the servers, vm1's fixtures)"
+  pick "$@"
+  each prep_one "${SEL[@]}"
+  if picked vm1; then
+    # prep_one added vm1's user to the docker group inside the multiplexed
+    # connection, whose session keeps its old groups (fresh VMs: "permission
+    # denied" on the docker socket): the next call opens a new session.
+    ssh -F "$D/ssh_config" -O exit vm1 >/dev/null 2>&1 || true
+    fixtures
+    peers_key
+  fi
+  echo "PASS: the VMs prepared (packages, faults, the Longhorn test disk on the servers, vm1's fixtures): ${SEL[*]}"
 }
 
 images() {
@@ -935,8 +962,8 @@ status() {
 case "${1:-}" in
   tools) tools ;;
   access) access ;;
-  reset) reset ;;
-  prep) prep ;;
+  reset) shift; reset "$@" ;;
+  prep) shift; prep "$@" ;;
   images) images ;;
   install) install; cluster ;;
   init) install ;;
