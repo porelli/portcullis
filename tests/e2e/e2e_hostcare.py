@@ -117,8 +117,10 @@ APP = "e2e-hc-app"
 APP_SRC = "/run/e2e-hostcare/app"
 ALPINE = "docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
 # hostcare/src/adapter.rs RUNTIME_PACKAGES, exactly and in its order
-# (rulings R47, R51, R52); the harness's freeze picks the R50 fake from it in
-# this order too (.github/ci/e2e-hostcare-vm.sh RUNTIME_ORDER).
+# (rulings R47, R51, R52; tests/test_hostcare_vm.sh holds it equal). The
+# harness's local freeze picks the R50 fake from its own copy,
+# .github/ci/e2e-hostcare-vm.sh RUNTIME_FAKE_ORDER: moby-tini first, then
+# this order.
 RUNTIME_ORDER = ("docker-ce", "docker-ce-cli", "containerd", "containerd.io", "podman", "runc", "crun", "conmon",
                  "k3s", "k3s-selinux", "docker-buildx-plugin", "docker-compose-plugin",
                  "moby-engine", "moby-cli", "moby-containerd", "moby-runc", "moby-buildx", "moby-compose", "moby-tini",
@@ -358,33 +360,46 @@ def wait_reboot(b0: str, timeout: float = 900) -> str:
     return b
 
 
-def domains_health() -> str:
-    """The domains service's container health (missing when none runs)."""
+def domains_health(timeout: float = 60) -> str:
+    """The domains service's container health (missing when none runs);
+    `timeout` bounds the two docker calls together."""
+    t0 = time.time()
     i = out("docker ps -q --filter label=com.docker.compose.project=portcullis "
-            "--filter label=com.docker.compose.service=domains", timeout=60, check=False).strip()
+            "--filter label=com.docker.compose.service=domains", timeout=timeout, check=False).strip()
     if not i:
         return "missing"
-    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", timeout=60, check=False).strip() or "unknown"
+    rest = timeout - (time.time() - t0)
+    if rest <= 0:
+        return "unknown"
+    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", timeout=rest, check=False).strip() or "unknown"
+
+
+RESEED_MIN_LEFT = 5  # s: with this little of the window left, no new step starts
 
 
 def reseed_zone(t_boot: float, window: float = POST_BOOT_WINDOW, every: float = RESEED_EVERY) -> None:
-    """The fake provider's records written again after a reboot (see wait_reboot)."""
+    """The fake provider's records written again after a reboot (see
+    wait_reboot). Every step — the health check's docker calls and each
+    dns setup — gets at most what is left of the window, so nothing runs
+    past it; with RESEED_MIN_LEFT s or less left it raises."""
     last = "not tried"
+
+    def left() -> float:
+        return window - (time.time() - t_boot)
+
     while True:
-        try:
-            h = domains_health()
-            if h != "healthy":
-                last = f"the domains service is {h}"
-            else:
-                # Never past the window: the attempt gets what is left of it.
-                rc, o = pc("dns setup --yes", timeout=max(30.0, window - (time.time() - t_boot)), check=False)
-                if rc == 0:
-                    print(f"  fake DNS zone re-seeded {time.time() - t_boot:.0f} s after the boot", flush=True)
-                    return
-                last = f"dns setup exit {rc}: {o.strip()[-300:]}"
-        except AssertionError as e:  # a command that timed out: try again
-            last = str(e)[-300:]
-        if time.time() - t_boot + every > window:
+        if left() <= RESEED_MIN_LEFT:
+            raise AssertionError(redact(f"the fake DNS zone wasn't re-seeded within {window:.0f} s of the boot ({last})"))
+        h = domains_health(timeout=min(60.0, left()))
+        if h != "healthy":
+            last = f"the domains service is {h}"
+        elif left() > RESEED_MIN_LEFT:
+            rc, o = pc("dns setup --yes", timeout=min(300.0, left()), check=False)
+            if rc == 0:
+                print(f"  fake DNS zone re-seeded {time.time() - t_boot:.0f} s after the boot", flush=True)
+                return
+            last = f"dns setup exit {rc}" + (" (timed out)" if rc == 124 else f": {o.strip()[-300:]}")
+        if left() - every <= RESEED_MIN_LEFT:
             raise AssertionError(redact(f"the fake DNS zone wasn't re-seeded within {window:.0f} s of the boot ({last})"))
         time.sleep(every)
 
