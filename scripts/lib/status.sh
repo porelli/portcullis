@@ -344,7 +344,7 @@ status_run() {
     # Host care (contract §21.15): reported only, never part of $problems.
     local host_json=""
     if declare -F host_status_json >/dev/null; then
-      host_json="$(host_status_json)" || host_json='{"enabled":true,"status":null,"stale":true,"problems":["host care'\''s state can'\''t be read"]}'
+      host_json="$(host_status_json)" || host_json="$(host_status_fallback_json)"
     fi
     jq -n --arg d "${PORTCULLIS_DOMAIN:-}" --argjson s "$services" --argjson v "$vault_json" --argjson vpn "$vpn_json" --argjson srv "$servers_json" --argjson ssh "$ssh_json" \
       --argjson k "$kc" --argjson l "$lldap" --arg t "$traefik" --argjson p "$problems" --arg sh "$shadows" --arg mr "$mcp_refusing" --arg dn "$dns_json" \
