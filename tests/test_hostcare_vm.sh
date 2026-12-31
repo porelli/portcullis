@@ -23,6 +23,16 @@ H=.github/ci/e2e-hostcare-vm.sh
 # would be refused by every local phase (local_compose): the cases that
 # need a value set it themselves (5c).
 unset COMPOSE_FILE
+# Nor anything else a CI job's (or a dispatch's) environment sets that the
+# phases select on: E2E_SCENARIOS naming no hc_worker_* skips vm2's Docker
+# and join, the workflow's PORTCULLIS_DOMAIN / PORTCULLIS_PUBLIC_IPV4 feed
+# local_env, the runner's GITHUB_OUTPUT / GITHUB_STEP_SUMMARY would get this
+# dry run's golden=needed and summary lines. Each case that needs one sets
+# it itself.
+unset E2E_SCENARIOS E2E_FAIL_FAST E2E_PY E2E_HC_APT E2E_HA_VM_ACME_CA \
+  HUB_LOCAL HUB_IMAGE KEYCLOAK_LOCAL KEYCLOAK_IMAGE RELAY_IMAGE AGENT_IMAGE \
+  PORTCULLIS_DOMAIN PORTCULLIS_PUBLIC_IPV4 \
+  RUNNER_ENVIRONMENT RUNNER_TEMP GITHUB_OUTPUT GITHUB_STEP_SUMMARY
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 pass=0 failn=0
 ok() { pass=$((pass + 1)); echo "ok: $1"; }

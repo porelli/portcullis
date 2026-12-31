@@ -16,7 +16,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "e2e"))
+# The job's (a dispatch's) selection never reaches these tests: each case
+# that needs one sets it itself.
 os.environ.pop("E2E_SCENARIOS", None)
+os.environ.pop("E2E_FAIL_FAST", None)
 import scenarios  # noqa: E402
 
 
