@@ -249,6 +249,32 @@ class VmJobGroup(unittest.TestCase):
         self.assertEqual(len(aws), 1)
         self.assertIn("steps.putback.outputs.golden == 'needed'", aws[0]["if"])
 
+    def test_ha_vm_hostcare_step(self):
+        # Ruling R39 (plan 05 Task 7B): the ha_vm_hostcare_* scenarios run
+        # as their own step after the drills (180 min; the drills keep 270),
+        # the job's timeout raised by those 180; the always() put-back after.
+        job = CI["jobs"]["e2e-ha-vm"]
+        self.assertEqual(job["timeout-minutes"], 390 + 180)
+        steps = job["steps"]
+        runs = [s.get("run", "") for s in steps]
+        drills = next(i for i, r in enumerate(runs) if "e2e-ha-vm-chaos.sh scenarios drills" in r)
+        hc = next(i for i, r in enumerate(runs) if "e2e-ha-vm-chaos.sh scenarios hostcare" in r)
+        end = next(i for i, r in enumerate(runs) if "e2e-ha-vm-setup.sh hostcare-end" in r)
+        self.assertLess(drills, hc)
+        self.assertLess(hc, end)
+        self.assertEqual(steps[drills]["timeout-minutes"], 270)
+        self.assertEqual(steps[drills].get("id"), "drills")
+        self.assertEqual(steps[hc]["timeout-minutes"], 180)
+        cond = " ".join(str(steps[hc]["if"]).split())
+        self.assertTrue(cond.startswith("!cancelled()"), cond)
+        self.assertIn("steps.drills.outcome == 'success'", cond)
+        self.assertIn("steps.drills.outcome == 'failure' && env.E2E_FAIL_FAST != 'true'", cond)
+        self.assertTrue(str(steps[end]["if"]).startswith("always()"))
+        # Exactly one run of each part; the bare `scenarios` (no part) is
+        # refused by the script, so no step may use it.
+        self.assertEqual(sum("chaos.sh scenarios" in r for r in runs), 2)
+        self.assertNotIn("e2e_ha_vm.py", " ".join(r for r in runs if "chaos.sh" not in r))
+
     def test_hostcare_local_never_on_the_builder(self):
         # It preps, pins and enables host care on its own machine (prep isn't
         # put back): a throwaway GitHub-hosted runner only, whatever the inputs.

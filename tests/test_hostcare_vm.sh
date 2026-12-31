@@ -63,7 +63,10 @@ first="$(printf '%s' "$cmd" | head -1)"
 printf '%s: %s\n' "$h" "$first" >> "$L"
 case "$cmd" in
   *"> /var/lib/e2e-hostcare-dirty"*) echo "MARK $h $(grep -o '[0-9A-Za-z-]* host-care e2e[^"]*' <<<"$cmd" | head -1)" >> "$L"; exit 0 ;;
-  "sudo rm -f /var/lib/e2e-hostcare-dirty") echo "UNMARK $h" >> "$L"; exit 0 ;;
+  # freeze's scratch reset: a stdin body for the operator's sh.
+  "sh -s") body="$(cat)"; echo "SCRATCH $h $(printf '%s' "$body" | tr '\n' ';')" >> "$L"; exit 0 ;;
+  # The unmark: the rm a stdin body for root's sh (never in the ssh string).
+  "sudo sh -s") body="$(cat)"; [ "$body" = "rm -f /var/lib/e2e-hostcare-dirty" ] && echo "UNMARK $h" >> "$L"; exit 0 ;;
   ". /etc/os-release"*) printf noble; exit 0 ;;
   "uname -r") echo 6.8.0-1001-aws; exit 0 ;;
   "cat ~/e2e-hostcare/before/kernel") echo 6.8.0-1001-aws; exit 0 ;;
@@ -76,13 +79,13 @@ case "$cmd" in
     echo "joined"; exit "${FAKE_JOIN_RC:-0}" ;;
   "~/e2e-hostcare/pc worker status --json") echo '{"agent": {"state": "ready", "server_id": "vm2"}}'; exit 0 ;;
   "~/e2e-hostcare/hubapi GET /api/servers/vm2") printf '200\n{"state": "ready"}\n'; exit 0 ;;
-  "test -e ~/e2e-hostcare/worker-joining") [ -z "${FAKE_NO_JOIN:-}" ] ;;
+  "test -e ~/e2e-hostcare/worker-joining") [ -n "${FAKE_JOINED:-}" ] ;;
   "bash -s"|"bash -s -- "*)
     body="$(cat)"; arg="${cmd#bash -s}"; arg="${arg# -- }"
     case "$body" in
       *putback-ok*)
-        echo "PUTBACK $h $arg" >> "$L"
         echo "putback: steps on $h"
+        echo "PUTBACK $h $arg" >> "$L"
         v="FAKE_PUTBACK_FAIL_$h"; [ -n "${!v:-}" ] && { echo "putback: FAILED: 2. the fixture repo removed"; exit 0; }
         echo putback-ok; exit 0 ;;
       *docker-compose-v2*) echo "DOCKERBODY $h" >> "$L"; exit "${FAKE_DOCKER_RC:-0}" ;;
@@ -187,6 +190,8 @@ expect_rc "freeze: exit 0" "$rc" 0
 for v in vm1 vm2; do
   expect_rc "freeze: $v's first command is the marker" "$(grep "^$v: " <<<"$log" | head -1 | grep -c 'e2e-hostcare-dirty')" 1
   expect_in "freeze: $v's marker names the run" "$log" "MARK $v 4242-2 host-care e2e in progress"
+  expect_in "freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
+  expect_not_in "freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
 done
 expect_in "freeze: vm1 downloads the kernels" "$log" "DEBS vm1"
 expect_not_in "freeze: vm2 downloads none" "$log" "DEBS vm2"
@@ -310,12 +315,15 @@ out="$(FAKE_CHECKOUT=1 bash "$H" vm putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
 expect_rc "putback: exit 0" "$rc" 0
 expect_in "putback: down -v on vm1" "$log" "DOWN vm1"
+expect_rc "putback: the Docker carrier, on vm1 with the checkout" "$(grep -c "^PUTBACK vm1 .* $A_PLAIN docker\$" <<<"$log")" 1
+expect_rc "putback: the Docker carrier, on vm2 without one" "$(grep -c "^PUTBACK vm2 \$HOME/no-checkout $A_PLAIN docker\$" <<<"$log")" 1
 for v in vm1 vm2; do
   expect_in "putback: $v's putback snapshot" "$log" "PRIOR snapshot $v putback"
   expect_in "putback: compare $v before putback" "$log" "PRIOR compare $v before putback"
   expect_rc "putback: $v's putback compare before its marker goes" \
     "$(( $(line_of "$log" "PRIOR compare $v before putback") < $(line_of "$log" "UNMARK $v") ))" 1
   expect_in "putback: $v unmarked" "$log" "UNMARK $v"
+  expect_not_in "putback: $v's unmark has no rm in its ssh string" "$(grep "^$v: " <<<"$log")" "rm -f /var/lib/e2e-hostcare-dirty"
 done
 expect_rc "putback: down -v before the putback snapshots" "$(( $(line_of "$log" "DOWN vm1") < $(line_of "$log" "PRIOR snapshot vm1 putback") ))" 1
 expect_in "putback: the reset of both" "$log" "RESET vm1 vm2"
@@ -522,6 +530,62 @@ expect_rc "local putback (differs): exit 1" "$rc" 1
 expect_not_in "local putback (differs): no marker" "$(cat "$LOG")" "e2e-hostcare-dirty"
 expect_not_in "local putback (differs): no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
 
+# 6b. The ha target (plan 05 Task 7, e2e-ha-vm-setup.sh hostcare-begin /
+# hostcare-end): all four VMs; snapshot = `before` of each; freeze marks
+# each first, no kernel .debs; putback: carrier kubernetes, no down -v,
+# reset or prep, the check is compare before final; clean VMs unmarked,
+# a difference marked again and named in the summary, no golden.
+export GITHUB_STEP_SUMMARY="$W/sum-ha" GITHUB_OUTPUT="$W/out-ha"; : > "$GITHUB_STEP_SUMMARY"; : > "$GITHUB_OUTPUT"
+: > "$LOG"
+bash "$H" ha snapshot >/dev/null 2>&1; rc=$?
+expect_rc "ha snapshot: exit 0" "$rc" 0
+expect_rc "ha snapshot: before on each of the four, nothing else" "$(grep -c '^PRIOR snapshot vm[1-4] before$' "$LOG") $(wc -l < "$LOG" | tr -d ' ')" "4 4"
+: > "$LOG"
+out="$(bash "$H" ha freeze 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "ha freeze: exit 0" "$rc" 0
+for v in vm1 vm2 vm3 vm4; do
+  expect_rc "ha freeze: $v's first command is the marker" "$(grep "^$v: " <<<"$log" | head -1 | grep -c 'e2e-hostcare-dirty')" 1
+  expect_in "ha freeze: $v pinned" "$log" "PINBODY $v $A_PLAIN"
+  expect_in "ha freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
+  expect_not_in "ha freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
+  expect_in "ha freeze: $v's frozen snapshot" "$log" "PRIOR snapshot $v frozen"
+done
+expect_not_in "ha freeze: no kernel .debs" "$log" "DEBS"
+: > "$LOG"
+out="$(FAKE_CHECKOUT=1 bash "$H" ha putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "ha putback: exit 0" "$rc" 0
+for v in vm1 vm2 vm3 vm4; do
+  expect_rc "ha putback: $v with the kubernetes carrier, no checkout" "$(grep -c "^PUTBACK $v \$HOME/no-checkout $A_PLAIN kubernetes\$" <<<"$log")" 1
+  expect_in "ha putback: compare $v before final" "$log" "PRIOR compare $v before final"
+  expect_rc "ha putback: $v compared before its marker goes" "$(( $(line_of "$log" "PRIOR compare $v before final") < $(line_of "$log" "UNMARK $v") ))" 1
+  expect_not_in "ha putback: $v's unmark has no rm in its ssh string" "$(grep "^$v: " <<<"$log")" "rm -f /var/lib/e2e-hostcare-dirty"
+done
+expect_not_in "ha putback: no putback-named compare" "$log" "before putback"
+for x in DOWN RESET PREP BAD-DOWN; do expect_not_in "ha putback: no $x" "$log" "$x"; done
+expect_rc "ha putback: no new marker" "$(grep -c '^MARK ' <<<"$log")" 0
+expect_not_in "ha putback: no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
+: > "$LOG"
+out="$(FAKE_DIFF="vm3:final" FAKE_PUTBACK_FAIL_vm4=1 bash "$H" ha putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "ha putback (vm3 differs, vm4's steps failed): exit 1" "$rc" 1
+for v in vm1 vm2; do expect_in "ha putback (some differ): $v unmarked" "$log" "UNMARK $v"; done
+for v in vm3 vm4; do
+  expect_not_in "ha putback (some differ): $v never unmarked" "$log" "UNMARK $v"
+  expect_in "ha putback (some differ): $v marked again" "$log" "MARK $v 4242-2 host-care e2e: not put back"
+done
+expect_not_in "ha putback (vm4's steps failed): no compare of vm4" "$log" "PRIOR compare vm4"
+expect_in "ha putback (some differ): the summary names them" "$(cat "$GITHUB_STEP_SUMMARY")" "FAIL: not put back, marked /var/lib/e2e-hostcare-dirty"
+expect_in "ha putback (some differ): vm3 and vm4 in that line" "$(grep 'FAIL: not put back' "$GITHUB_STEP_SUMMARY")" "vm3 vm4"
+expect_in "ha putback (vm3 differs): its diff in the summary" "$(cat "$GITHUB_STEP_SUMMARY")" "+linux-image-x"
+expect_not_in "ha putback (some differ): no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
+expect_rc "ha putback (some differ): no reset" "$(grep -c '^RESET' <<<"$log")" 0
+for p in install up golden "" ; do
+  bash "$H" ha "$p" >/dev/null 2>&1; rc=$?
+  expect_rc "ha '$p' → exit 2 (snapshot, freeze, putback only)" "$rc" 2
+done
+
 # 7. exec: only vm1, vm2 or local.
 bash "$H" exec vm3 true >/dev/null 2>&1; rc=$?
 expect_rc "exec vm3 → exit 2" "$rc" 2
@@ -617,11 +681,11 @@ unset E2E_PY
 # 8c. putback: a joined vm2 gets its checkout (worker leave, host disable
 # with the CLI); a vm2 that never joined the no-checkout path.
 : > "$LOG"; export GITHUB_OUTPUT="$W/out8"; : > "$GITHUB_OUTPUT"
-bash "$H" vm putback >/dev/null 2>&1
+FAKE_JOINED=1 bash "$H" vm putback >/dev/null 2>&1
 # shellcheck disable=SC2016  # the host's $HOME
 expect_in "putback (joined): vm2's checkout" "$(cat "$LOG")" 'PUTBACK vm2 $HOME/portcullis'
 : > "$LOG"
-FAKE_NO_JOIN=1 bash "$H" vm putback >/dev/null 2>&1
+bash "$H" vm putback >/dev/null 2>&1
 # shellcheck disable=SC2016
 expect_in "putback (never joined): vm2's no-checkout path" "$(cat "$LOG")" 'PUTBACK vm2 $HOME/no-checkout'
 # The body itself on a fake worker checkout: 0. worker leave, 1. host

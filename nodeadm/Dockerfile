@@ -3,7 +3,11 @@
 # the Hub's portcullis-nodeagent image (its files /nodeagent-linux-amd64 and
 # /nodeagent-linux-arm64), pinned by digest once the Hub publishes it (plan
 # Task 36, ruling P20); before that CI passes a directory built from the
-# sibling Hub checkout (`--build-context nodeagent=<dir>`).
+# sibling Hub checkout (`--build-context nodeagent=<dir>`). The hostcare
+# binaries (/node/hostcare-<arch>, §20.3) come from the named build context
+# `hostcare`: core's portcullis-hostcare image (hostcare/Dockerfile), by
+# digest in images.yml, the locally built one in CI's HA jobs
+# (`--build-context hostcare=docker-image://portcullis-hostcare:ci`).
 # golang:1.27.4-alpine3.24
 FROM docker.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 WORKDIR /app
@@ -24,6 +28,8 @@ RUN apk add --no-cache ca-certificates \
 COPY --from=builder /nodeadm /usr/local/bin/nodeadm
 COPY --from=nodeagent --chmod=0444 /nodeagent-linux-amd64 /usr/local/lib/portcullis/nodeagent-amd64
 COPY --from=nodeagent --chmod=0444 /nodeagent-linux-arm64 /usr/local/lib/portcullis/nodeagent-arm64
+COPY --from=hostcare --chmod=0444 /hostcare-linux-amd64 /usr/local/lib/portcullis/hostcare-amd64
+COPY --from=hostcare --chmod=0444 /hostcare-linux-arm64 /usr/local/lib/portcullis/hostcare-arm64
 # Non-root, restricted. Reads the enroll bearer (group 10010), writes
 # nothing on disk: its state is the Secret nodeadm-state, its own key stays
 # in memory. No etcd key (an etcd member removal is a nodeagent op).

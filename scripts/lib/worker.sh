@@ -293,7 +293,7 @@ worker_status() {
   local j h=""
   j="$(worker_status_json)"
   if [ "${2:-}" = host ] && [ "$1" = true ] && declare -F host_status_json >/dev/null; then
-    h="$(host_status_json)" || h='{"enabled":true,"status":null,"stale":true,"problems":["host care'\''s state can'\''t be read"]}'
+    h="$(host_status_json)" || h="$(host_status_fallback_json)"
     j="$(printf '%s' "$j" | jq --slurpfile host <(printf '%s' "$h") '. + (if ($host | length) == 0 then {} else {host: $host[0]} end)')"
   fi
   if [ "$1" = true ]; then printf '%s\n' "$j"

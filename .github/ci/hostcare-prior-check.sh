@@ -10,7 +10,9 @@
 # below with `bash -s`, so they can't drift.
 #
 # One sorted file per kind: files (path, type, mode, owner, sha256 or link
-# target), units (is-enabled / is-active words), packages, kernel.
+# target), units (is-enabled / is-active words), packages, kernel. The files
+# include nodeagent's host-care tree and markers (plan 05: a Kubernetes
+# node), the units nodeagent's transient hostcare unit.
 #
 # compare prints a unified diff per kind. Exit 0: identical; 1: different;
 # 2: anything else (a missing snapshot is never "identical"). snapshot: 0, or
@@ -42,7 +44,9 @@ walk() {
   export LC_ALL=C
   local r="$1" p f meta data
   for p in /etc/apt/apt.conf.d /etc/apt/preferences.d /etc/apt/sources.list.d /etc/needrestart /etc/systemd/system \
-           /etc/portcullis-hostcare /var/lib/portcullis-hostcare /usr/local/lib/portcullis/hostcare; do
+           /etc/portcullis-hostcare /var/lib/portcullis-hostcare /usr/local/lib/portcullis/hostcare \
+           /var/lib/portcullis/nodeagent/hostcare /var/lib/portcullis/nodeagent/hostcare-disabling \
+           /var/lib/portcullis/nodeagent/hostcare-off-pending; do
     if [ -e "$r$p" ] || [ -L "$r$p" ]; then find "$r$p" -print0; fi
   done | while IFS= read -r -d '' f; do
     meta="$(stat -c '%F|%a|%u:%g' -- "$f")"
@@ -71,7 +75,8 @@ units() {
   local all u en ac
   all="$(systemctl list-unit-files --no-legend --no-pager </dev/null)"
   { printf '%s\n' apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service \
-      portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service
+      portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service \
+      portcullis-nodeagent-hostcare.service
     awk '$1 ~ /^portcullis-host/ { print $1 }' <<<"$all"
   } | sort -u | while IFS= read -r u; do
     en="$(word is-enabled "$u")"

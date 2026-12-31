@@ -5,7 +5,8 @@
 #             image from this checkout with its binaries (`--build-context
 #             nodeagent=…`, ruling P20) and GO_TAGS=testprovider (the
 #             documentation ranges as public addresses, as the front door's
-#             testprovider build)
+#             testprovider build); the hostcare image from this checkout, its
+#             binaries in nodeadm's (`--build-context hostcare=…`)
 #   init      on the k3d cluster `ha` (e2e-ha-k3d-install.sh main): .env for
 #             kubernetes (K1 local images, the fake DNS provider of the
 #             testprovider domains build, nodeadm on: the k3s version and
@@ -141,9 +142,15 @@ images)
     [ "$i" = 3 ] && fail "the nodeagent image didn't build"
     sleep 20
   done
+  for i in 1 2 3; do
+    docker buildx build --load --provenance=false -t portcullis-hostcare:ci hostcare && break
+    [ "$i" = 3 ] && fail "the hostcare image didn't build"
+    sleep 20
+  done
   docker buildx build --load --provenance=false --build-arg GO_TAGS=testprovider \
-    --build-context nodeagent=docker-image://portcullis-nodeagent:ci -t portcullis-nodeadm:ci nodeadm
-  echo "PASS: portcullis-nodeagent:ci, portcullis-nodeadm:ci (testprovider)"
+    --build-context nodeagent=docker-image://portcullis-nodeagent:ci \
+    --build-context hostcare=docker-image://portcullis-hostcare:ci -t portcullis-nodeadm:ci nodeadm
+  echo "PASS: portcullis-nodeagent:ci, portcullis-hostcare:ci, portcullis-nodeadm:ci (testprovider)"
   ;;
 init)
   # nodeadm's image in every node's containerd by its digest (the CLI's own
