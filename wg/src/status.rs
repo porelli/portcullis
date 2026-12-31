@@ -331,7 +331,7 @@ fn create_temp(dir: &Path) -> Result<(PathBuf, std::fs::File), String> {
     let mut last = None;
     for _ in 0..10_000 {
         let mut r = [0u8; 4];
-        getrandom::getrandom(&mut r).map_err(|_| "status: no randomness".to_string())?;
+        getrandom::fill(&mut r).map_err(|_| "status: no randomness".to_string())?;
         let name = dir.join(format!(".status-{}.json", u32::from_ne_bytes(r)));
         match std::fs::OpenOptions::new()
             .read(true)

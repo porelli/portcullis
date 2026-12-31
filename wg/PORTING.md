@@ -3587,7 +3587,7 @@ harness needs is refused in an optimised build without them).
 - **Locks.** `fuzz/Cargo.lock` was resolved offline from wg's lock
   (`cargo metadata --offline` on a copy of ../Cargo.lock): it adds only
   libfuzzer-sys 0.4.13, arbitrary 1.5.0 and jobserver 0.1.36 (group-gate's
-  fuzz lock's versions; getrandom 0.4.4 is the fuzz-only range). The
+  fuzz lock's versions; getrandom 0.4.4 was then the fuzz-only range; wg itself moved to it later). The
   dev-dependencies' windows-link 0.100.0 is kept through a
   `cfg(any())` dependency (never built) so `rust-hardening.sh locks wg`
   finds every version of ../Cargo.lock.
