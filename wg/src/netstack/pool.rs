@@ -43,21 +43,23 @@ const _: () = assert!(POOL_LARGE <= POOL);
 /// Per-socket buffers of accepted connections (W6: 16 KiB each way).
 pub(crate) const RX_BUFFER: usize = 16 * 1024;
 pub(crate) const TX_BUFFER: usize = 16 * 1024;
-/// A socket that hears nothing from its peer for this long is aborted
-/// (smoltcp's timeout, counted from the peer's last packet): with data
-/// unacknowledged (gVisor gives up after its retries, minutes) and, since
-/// keep-alive is on, also when idle. Without keep-alive smoltcp aborts an
-/// idle connection here too (0.14 `dispatch`: `timed_out` needs only the
-/// peer's last packet and the timeout), which cut synchronous Hub-to-agent
-/// calls that wait longer than this for their answer.
+/// A socket that hears nothing from its peer for this long is aborted,
+/// idle or not (smoltcp's timeout, counted from the peer's last packet;
+/// 0.14 `dispatch`: `timed_out` needs only that packet and the timeout,
+/// not unacknowledged data; gVisor gives up on unacknowledged data after
+/// its retries, minutes, and never on an idle connection). Keep-alive
+/// (`TCP_KEEP_ALIVE`) makes a live idle peer answer, so only a silent one
+/// reaches it; without it, synchronous Hub-to-agent calls waiting longer
+/// than this for their answer were cut.
 pub(crate) const TCP_TIMEOUT: Duration = Duration::from_secs(120);
 /// An idle socket probes its peer after this long without a packet either
-/// way (smoltcp's keep-alive ACK, RFC 1122), and again each interval: a
-/// live peer answers each probe, which restarts `TCP_TIMEOUT`, so an idle
-/// connection lives until either side closes it, as gVisor's (keep-alive
-/// off there, and no idle timeout). A peer that stops answering is still
-/// aborted at `TCP_TIMEOUT` after its last packet, having missed 7 probes
-/// (15 s is Go's own TCP keep-alive idle and interval, `net.Dialer`).
+/// way (smoltcp's keep-alive: one byte at SND.NXT - 1, RFC 1122), and again
+/// each interval: a live peer answers each probe, which restarts
+/// `TCP_TIMEOUT`, so an idle connection lives until either side closes it,
+/// as gVisor's (keep-alive off there, and no idle timeout). A peer that
+/// stops answering is still aborted at `TCP_TIMEOUT` after its last packet,
+/// having missed 7 probes. 15 s is Go's own TCP keep-alive idle and
+/// interval (`net.Dialer`; Go gives up after 9 probes, ~150 s; we at 120 s).
 pub(crate) const TCP_KEEP_ALIVE: Duration = Duration::from_secs(15);
 // Several probes fit in the timeout, so a lost one or two never abort a
 // live idle connection.

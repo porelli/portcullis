@@ -41,6 +41,19 @@ struct Pair {
     to_agent: Vec<Vec<u8>>,
     /// The agent's packets reach the hub (false: the agent is gone).
     agent_alive: bool,
+    /// TCP payload sizes of every segment the hub sent, in order.
+    hub_payloads: Vec<usize>,
+}
+
+/// The TCP payload length of an IPv4 packet (0 for anything else).
+fn tcp_payload(p: &[u8]) -> usize {
+    if p.len() < 40 || p[9] != 6 {
+        return 0;
+    }
+    let ihl = usize::from(p[0] & 0x0f) * 4;
+    let total = usize::from(u16::from_be_bytes([p[2], p[3]]));
+    let doff = usize::from(p[ihl + 12] >> 4) * 4;
+    total.saturating_sub(ihl + doff)
 }
 
 impl Pair {
@@ -51,12 +64,15 @@ impl Pair {
             to_hub: Vec::new(),
             to_agent: Vec::new(),
             agent_alive: true,
+            hub_payloads: Vec::new(),
         }
     }
 
     /// One poll round on each stack, carrying what each sent to the other.
     fn step(&mut self) {
         let h = self.hub.manual_step(std::mem::take(&mut self.to_hub));
+        self.hub_payloads
+            .extend(h.sent.iter().map(|s| tcp_payload(&s.packet)));
         self.to_agent.extend(h.sent.into_iter().map(|s| s.packet));
         let a = self.agent.manual_step(std::mem::take(&mut self.to_agent));
         if self.agent_alive {
@@ -65,7 +81,7 @@ impl Pair {
     }
 
     /// Steps both stacks (letting the tasks run in between) until `task`
-    /// finishes; the clocks don't move.
+    /// finishes; the clocks move only with real time (milliseconds).
     async fn drive<T>(&mut self, task: tokio::task::JoinHandle<T>) -> T {
         for _ in 0..2000 {
             if task.is_finished() {
@@ -87,7 +103,18 @@ impl Pair {
         }
     }
 
-    /// A hub-dialled connection the agent accepted, one request answered.
+    /// Hub keep-alive probes sent since `from` (smoltcp's probe: one byte
+    /// at SND.NXT - 1).
+    fn hub_probes(&self, from: usize) -> usize {
+        self.hub_payloads[from..]
+            .iter()
+            .filter(|&&n| n == 1)
+            .count()
+    }
+
+    /// A hub-dialled connection the agent accepted, one request read and
+    /// acknowledged: nothing unacknowledged either way, so what follows
+    /// is idle (not a retransmission).
     async fn connected(&mut self) -> (TunnelStream, TunnelStream) {
         let ln = Arc::new(self.agent.listen_tcp(PORT).unwrap());
         let hub = self.hub.clone();
@@ -107,6 +134,9 @@ impl Pair {
             a
         });
         let a = self.drive(echo).await;
+        // Past smoltcp's 10 ms delayed ACK: the agent's ACK of the request
+        // goes out and reaches the hub.
+        self.idle(Duration::from_millis(500)).await;
         (h, a)
     }
 }
@@ -129,10 +159,17 @@ async fn read_n(p: &mut Pair, mut s: TunnelStream, n: usize) -> Result<Vec<u8>, 
 async fn idle_connection_outlives_the_tcp_timeout() {
     let mut p = Pair::new();
     let (h, mut a) = p.connected().await;
-    // Ten minutes of silence, in 5 s steps (well within the keep-alive).
+    let from = p.hub_payloads.len();
+    // Ten minutes of silence, in 5 s steps (shorter than the 15 s
+    // keep-alive interval, so no probe is late).
     for _ in 0..120 {
         p.idle(Duration::from_secs(5)).await;
     }
+    assert!(
+        p.hub_probes(from) >= 30,
+        "the hub sent {} keep-alive probes in 10 min",
+        p.hub_probes(from)
+    );
     let w = tokio::spawn(async move { a.write_all(b"done").await.map(|_| a) });
     let _a = p
         .drive(w)
@@ -146,12 +183,15 @@ async fn idle_connection_outlives_the_tcp_timeout() {
 
 // A peer that stops answering is still given up: keep-alive only keeps a
 // connection whose peer answers the probes, so the hub's socket ends at
-// the timeout (counted from the agent's last packet), not later.
+// the timeout (counted from the agent's last packet), not later. Nothing
+// is unacknowledged, so this is the keep-alive path (the hub probes, gets
+// no answer), not the retransmission timeout.
 #[tokio::test]
 async fn dead_peer_is_given_up_at_the_tcp_timeout() {
     let mut p = Pair::new();
     let (h, _a) = p.connected().await;
     p.agent_alive = false;
+    let from = p.hub_payloads.len();
     let read = tokio::spawn(async move {
         let mut s = h;
         let mut b = [0u8; 1];
@@ -170,6 +210,16 @@ async fn dead_peer_is_given_up_at_the_tcp_timeout() {
     assert!(
         idle >= Duration::from_secs(115),
         "given up after {idle:?}, before the timeout"
+    );
+    let sent = &p.hub_payloads[from..];
+    assert!(
+        sent.iter().all(|&n| n <= 1),
+        "the hub retransmitted data, so this wasn't idle: {sent:?}"
+    );
+    assert!(
+        p.hub_probes(from) >= 5,
+        "the hub sent {} keep-alive probes before giving up",
+        p.hub_probes(from)
     );
     let r = read.await.unwrap();
     assert!(
