@@ -359,7 +359,7 @@ impl Msg {
     /// `SetQuestion`: a random id (`dns.Id`, crypto/rand).
     pub fn set_question(&mut self, z: &str, t: u16) -> Result<&mut Msg, String> {
         let mut b = [0u8; 2];
-        getrandom::getrandom(&mut b).map_err(|e| format!("dns: reading random id failed: {e}"))?;
+        getrandom::fill(&mut b).map_err(|e| format!("dns: reading random id failed: {e}"))?;
         Ok(self.set_question_with_id(z, t, u16::from_be_bytes(b)))
     }
 

@@ -304,7 +304,7 @@ fn genkey(path: &Path) -> Result<(), &'static str> {
 fn new_p256_key() -> Result<p256::SecretKey, &'static str> {
     for _ in 0..64 {
         let mut d = Zeroizing::new([0u8; 32]);
-        getrandom::getrandom(d.as_mut_slice()).map_err(|_| "no randomness")?;
+        getrandom::fill(d.as_mut_slice()).map_err(|_| "no randomness")?;
         if let Ok(k) = p256::SecretKey::from_slice(d.as_slice()) {
             return Ok(k);
         }

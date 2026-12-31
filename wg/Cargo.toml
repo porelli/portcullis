@@ -31,7 +31,7 @@ gotatun = { version = "=0.11.0", default-features = false, features = ["ring"] }
 smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv4-fragmentation", "socket-tcp", "socket-udp", "auto-icmp-echo-reply", "async", "fragmentation-buffer-size-8192", "reassembly-buffer-size-8192", "reassembly-buffer-count-4"] }
 # genkey / keypair / the public key (gotatun's version).
 x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
-getrandom = "=0.2.17"
+getrandom = "=0.4.4"
 # genkey-tls and link-csr (P-256 keys and the CSR signature).
 # The RustCrypto generation on crypto-bigint 0.7, as gocompat.
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
