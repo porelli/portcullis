@@ -186,6 +186,8 @@ func TestFrontdoorVectorsPinTheRules(t *testing.T) {
 		"probe rounds counted again": {noFresh: true},
 		"gaps restarting the count":  {gapResets: true},
 		"gaps counted as passing":    {gapCountsAsPassing: true},
+		"streaks never expiring":     {noExpiry: true},
+		"stale rounds as observed":   {staleAdvances: true},
 		"orphans kept":               {keepOrphans: true},
 		"one owner per address":      {oneOwner: true},
 		"fail static on verdicts":    {verdictFailStatic: true},
@@ -342,6 +344,76 @@ func TestNoObservationKeepsCounts(t *testing.T) {
 	}
 }
 
+// TestStaleRoundsDontAdvance (user ruling 2026-12-31, "expire old
+// streaks"): a round in which a node's judging probers sent only stale
+// rounds is no information, the same as a missed round: the 2 min of
+// passing pause over it, and a run of them longer than ExpireAfter starts
+// a removal streak over. Switched off (stale rounds kept as observed
+// time), both fail.
+func TestStaleRoundsDontAdvance(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+		"e1": {Site: "edge", Ingress: true, Public: []string{"203.0.113.1"}},
+		"e2": {Site: "edge", Ingress: true, Public: []string{"203.0.113.2"}},
+	}
+	ready := map[string]bool{"n1": true, "n2": true, "e1": true, "e2": true}
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	round := func(prober, site string, s int, n2ok bool) ProbeRound {
+		res := map[string]ProbeResult{}
+		for id := range nodes {
+			res[id] = ProbeResult{OK: true, Class: "ok"}
+		}
+		if !n2ok {
+			res["n2"] = ProbeResult{OK: false, Class: "timeout"}
+		}
+		return ProbeRound{T: at(s), Prober: prober, Site: site, ReachedAny: true, EgressOK: true, Results: res}
+	}
+	// run: rounds at secs; the edge probers resend their round of
+	// stalledAt from stallFrom to stallTo.
+	run := func(r rules, pub []string, secs []int, stallFrom, stallTo, stalledAt int, n2ok bool) []int {
+		e := newEngine([]string{"example.org"}, r)
+		set := map[string][]string{"example.org": append([]string(nil), pub...)}
+		var got []int
+		for _, s := range secs {
+			edge := s
+			if s >= stallFrom && s <= stallTo {
+				edge = stalledAt
+			}
+			probes := []ProbeRound{round("n1", "main", s, true), round("n2", "main", s, true),
+				round("e1", "edge", edge, n2ok), round("e2", "edge", edge, n2ok)}
+			for _, c := range e.Step(at(s), Inputs{Lease: true, Nodes: nodes, Ready: ready, Probes: probes, Published: clone(set)}) {
+				set[c.Name] = applyChange(set[c.Name], c)
+				e.Applied(c.Name, at(s))
+				got = append(got, s)
+			}
+		}
+		return got
+	}
+	for _, off := range []bool{false, true} {
+		r := rules{staleAdvances: off}
+		// Addition: n2 passing; the edge probers stall on their 30 s round
+		// from 40 to 90: the add moves 60 s later (180, not 120).
+		want := []int{180}
+		if off {
+			want = []int{120}
+		}
+		if got := run(r, []string{"198.51.100.1", "203.0.113.1", "203.0.113.2"}, every(0, 300), 40, 90, 30, true); !slices.Equal(got, want) {
+			t.Errorf("stale advances=%v: added at %v, want %v", off, got, want)
+		}
+		// Removal: n2 failing at 0 and 10, the edge probers stall on their
+		// 10 s round from 20 to 150 (140 s), failing again from 160: the
+		// streak expired, so 3 new rounds (180, not 160).
+		want = []int{180}
+		if off {
+			want = []int{160}
+		}
+		if got := run(r, []string{"198.51.100.1", "198.51.100.2", "203.0.113.1", "203.0.113.2"}, every(0, 200), 20, 150, 10, false); !slices.Equal(got, want) {
+			t.Errorf("stale advances=%v: removed at %v, want %v", off, got, want)
+		}
+	}
+}
+
 // TestSeededLastChangeInEveryStatus: a front door that starts and can't
 // finish a round yet (no snapshot, or the provider unread) still writes a
 // status, from the engine's view before any Step. That status carries the
@@ -448,27 +520,62 @@ func TestGapPausesTheAdd(t *testing.T) {
 	}
 }
 
-// TestGapNeverCountsAsPassing: a run of missed rounds is no information,
-// however long: after a 10 min gap the add still needs its 2 min of
-// observed passing (the 10 s up to the first missed round count, as
-// between any two rounds).
+// TestGapNeverCountsAsPassing: a run of missed rounds is no information:
+// after a 100 s gap the add still needs its 2 min of observed passing (the
+// 10 s up to the first missed round count, as between any two rounds).
 func TestGapNeverCountsAsPassing(t *testing.T) {
 	pub := []string{"198.51.100.1", "198.51.100.3"}
-	at, _ := gapCase(t, pub, append([]int{0}, every(600, 800)...), always)
-	if !slices.Equal(at, []int{710}) {
-		t.Errorf("added at %v, want [710] (10 s before the gap + 110 s after it)", at)
+	at, _ := gapCase(t, pub, append([]int{0}, every(100, 300)...), always)
+	if !slices.Equal(at, []int{210}) {
+		t.Errorf("added at %v, want [210] (10 s before the gap + 110 s after it)", at)
 	}
-	// Only missed rounds after the first passing one: nothing is due
-	// before 2 min of rounds.
-	at, _ = gapCase(t, pub, append([]int{0}, every(1000, 1100)...), always)
-	if len(at) != 0 {
-		t.Errorf("added at %v after a 1000 s gap and 100 s of rounds", at)
+}
+
+// TestGapExpiresTheStreaks (user ruling 2026-12-31, "expire old
+// streaks"): a gap of more than ExpireAfter (2 min) between a node's
+// observations starts its counts over: an addition needs 2 min of passing
+// after it, a removal 3 new unhealthy rounds.
+func TestGapExpiresTheStreaks(t *testing.T) {
+	pub := []string{"198.51.100.1", "198.51.100.3"}
+	if at, _ := gapCase(t, pub, append(every(0, 50), every(600, 800)...), always); !slices.Equal(at, []int{720}) {
+		t.Errorf("add: at %v, want [720] (the 60 s before a 550 s gap expired)", at)
+	}
+	if at, _ := gapCase(t, pub, append([]int{0}, every(1000, 1100)...), always); len(at) != 0 {
+		t.Errorf("add: at %v after a 1000 s gap and 100 s of rounds", at)
+	}
+	pub = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	down := func(int) bool { return false }
+	for _, c := range []struct {
+		name string
+		secs []int
+		want []int
+	}{
+		{"2 rounds, a 5 min gap, 1 more: not removed", []int{0, 10, 310}, nil},
+		{"2 rounds, a 5 min gap, 3 new ones", append([]int{0, 10}, every(310, 400)...), []int{330}},
+		{"1 round, a 5 min gap, 3 new ones", append([]int{0}, every(300, 400)...), []int{320}},
+	} {
+		if at, _ := gapCase(t, pub, c.secs, down); !slices.Equal(at, c.want) {
+			t.Errorf("%s: removed at %v, want %v", c.name, at, c.want)
+		}
+	}
+}
+
+// TestExpiryBoundary: a gap of exactly ExpireAfter still pauses; one
+// second more starts the streak over.
+func TestExpiryBoundary(t *testing.T) {
+	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	down := func(int) bool { return false }
+	if at, _ := gapCase(t, pub, []int{0, 10, 130}, down); !slices.Equal(at, []int{130}) {
+		t.Errorf("a 120 s gap: removed at %v, want [130] (paused: the third round removes)", at)
+	}
+	if at, _ := gapCase(t, pub, []int{0, 10, 131, 141, 151}, down); !slices.Equal(at, []int{151}) {
+		t.Errorf("a 121 s gap: removed at %v, want [151] (expired: 3 new rounds)", at)
 	}
 }
 
 // TestGapPausesTheRemoval: the removal path follows the same rule: only
-// observed unhealthy rounds count towards the 3, and a gap neither
-// restarts nor completes the streak.
+// observed unhealthy rounds count towards the 3, and a gap of up to
+// ExpireAfter neither restarts nor completes the streak.
 func TestGapPausesTheRemoval(t *testing.T) {
 	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
 	down := func(int) bool { return false }
@@ -478,8 +585,8 @@ func TestGapPausesTheRemoval(t *testing.T) {
 		want []int
 	}{
 		{"no gap", every(0, 100), []int{20}},
-		{"2 rounds, a 5 min gap, the third", append([]int{0, 10}, every(300, 400)...), []int{300}},
-		{"1 round, a 5 min gap: two more needed", append([]int{0}, every(300, 400)...), []int{310}},
+		{"2 rounds, a 100 s gap, the third", append([]int{0, 10}, every(110, 200)...), []int{110}},
+		{"1 round, a 100 s gap: two more needed", append([]int{0}, every(100, 200)...), []int{110}},
 		{"gaps between each", []int{0, 100, 200, 300}, []int{200}},
 	} {
 		if at, _ := gapCase(t, pub, c.secs, down); !slices.Equal(at, c.want) {
@@ -498,12 +605,12 @@ func TestGapThenConflictingObservationResets(t *testing.T) {
 	if !slices.Equal(at, []int{210}) {
 		t.Errorf("add: at %v, want [210] (the NotReady round at 80 restarts the 2 min)", at)
 	}
-	// Removal: NotReady at 0 and 10, a gap, Ready at 300, NotReady from
-	// 310: 3 new rounds (330).
+	// Removal: NotReady at 0 and 10, a gap, Ready at 100, NotReady from
+	// 110: 3 new rounds (130).
 	pub = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
-	at, _ = gapCase(t, pub, append([]int{0, 10}, every(300, 400)...), func(s int) bool { return s == 300 })
-	if !slices.Equal(at, []int{330}) {
-		t.Errorf("removal: at %v, want [330] (the Ready round at 300 restarts the streak)", at)
+	at, _ = gapCase(t, pub, append([]int{0, 10}, every(100, 200)...), func(s int) bool { return s == 100 })
+	if !slices.Equal(at, []int{130}) {
+		t.Errorf("removal: at %v, want [130] (the Ready round at 100 restarts the streak)", at)
 	}
 }
 
@@ -512,9 +619,14 @@ func TestGapThenConflictingObservationResets(t *testing.T) {
 // counts observed time only, not nodeadm's outage.
 func TestGapPausesTheUnhealthySince(t *testing.T) {
 	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
-	_, e := gapCase(t, pub, []int{0, 600}, func(int) bool { return false })
-	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 9, 50, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("unhealthy since %v, want %v (10 s observed + the 590 s missed moved)", got, want)
+	_, e := gapCase(t, pub, []int{0, 100}, func(int) bool { return false })
+	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 1, 30, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("unhealthy since %v, want %v (10 s observed + the 90 s missed moved)", got, want)
+	}
+	// Past ExpireAfter the streak starts again at the new round.
+	_, e = gapCase(t, pub, []int{0, 600}, func(int) bool { return false })
+	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 10, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("after a 600 s gap: unhealthy since %v, want %v", got, want)
 	}
 }
 
