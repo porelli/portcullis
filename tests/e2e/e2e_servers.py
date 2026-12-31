@@ -22,7 +22,9 @@ Cases, in this order (one function each):
   hostcare_worker_carrier         (Podman job) host care's worker carrier, the agent: worker-data/hostcare
                                   as host enable makes it (root, the agent's subuid / subgid) with a root
                                   fixture status.json (the shared vector, server w1, carrier worker) → the
-                                  Hub reads on; a settings save → the agent's settings.json (0640, its
+                                  Hub reads on; wg's link /metrics on the primary has exactly one
+                                  portcullis_host_info{server="w1", carrier="worker"} 1 (the agent renders
+                                  it from status.json, link adds server); a settings save → the agent's settings.json (0640, its
                                   host ids, the next seq); running-ops.json within 60 s with w1's backup
                                   in it and never the primary's; the tree gone → PUT 409, GET off
   rogue_worker                    .github/ci/e2e-servers-rogue.sh (dind job: two workers)
@@ -662,6 +664,37 @@ def wdoc(name: str, file: str) -> dict:
     return json.loads(wroot(name, "cat", f"{W_HC}/{file}").stdout)
 
 
+METRIC_LABEL_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"')
+
+
+def wg_metrics() -> str:
+    """wg's /metrics on the primary (the link role's agent families
+    included), through a throwaway curl on portcullis-metrics-wg. A failed
+    read raises (never an empty answer)."""
+    p = sh("docker", "run", "--rm", "--network", "portcullis_portcullis-metrics-wg", os.environ["CURL_IMG"],
+           "-sSf", "--max-time", "15", "http://wg-metrics:9100/metrics", timeout=60)
+    assert "# TYPE" in p.stdout, f"wg's /metrics answered no metric families: {p.stdout[:300]}"
+    return p.stdout
+
+
+def host_info_series(server: str, timeout: float = 60) -> list[tuple[dict, str]]:
+    """Every portcullis_host_info series wg's /metrics gives for <server>
+    ((labels, value) pairs), polled until there is at least one (each
+    /metrics fetches the agents live). Never within the timeout, or the
+    endpoint unreadable all along: fails with the last answer or error."""
+    def series():
+        found = []
+        for line in wg_metrics().splitlines():
+            m = re.fullmatch(r"portcullis_host_info\{(.*)\} (\S+)", line.strip())
+            if not m:
+                continue
+            labels = dict(METRIC_LABEL_RE.findall(m.group(1)))
+            if labels.get("server") == server:
+                found.append((labels, m.group(2)))
+        return found or None
+    return wait_for(f'portcullis_host_info{{server="{server}"}} in wg\'s link /metrics', series, timeout, every=5)
+
+
 def hostcare_worker_carrier():
     needs("w1")  # join_ok
     assert KIND == "podman", "the carrier case runs on the Podman worker (its subuid map)"
@@ -691,6 +724,15 @@ def hostcare_worker_carrier():
         assert code == 200 and v.get("state") == "on" and isinstance(st, dict), f"w1's host care: {code} {str(v)[:300]}"
         assert st.get("server") == "w1" and st.get("carrier") == "worker" and st.get("written_at") == json.loads(doc)["written_at"], \
             f"the status the Hub read isn't the fixture: {str(st)[:300]}"
+        # 2b. The metrics leg (§21.10): the agent renders portcullis_host_*
+        # from status.json on every /v1/metrics, and wg's link role fetches
+        # the agents live on each of its own /metrics (no interval of its
+        # own; 5 s per gather), adding server=w1. Read on the primary from a
+        # throwaway curl on portcullis-metrics-wg (wg-metrics:9100, the only
+        # address wg's metrics bind to). An unreadable endpoint never passes.
+        host_info = host_info_series("w1")
+        assert len(host_info) == 1 and host_info[0][0].get("carrier") == "worker" and host_info[0][1] == "1", \
+            f"wg's link /metrics: portcullis_host_info for w1: {host_info}"
         # 3. A settings save lands as the agent's settings.json, the next seq
         # (the status's settings.seq and refused.seq, the higher + 1).
         s = json.loads(doc)["settings"]
@@ -818,15 +860,19 @@ def current_op_id(iid: str) -> str:
     return r["op_id"]
 
 
-def wait_restart(iid: str, before: str, timeout: float = 1200) -> dict:
+def wait_restart(iid: str, before: str, timeout: float = 600) -> dict:
     """The restart a settings save queued (in the background: it replaces
     the instance's current record, `before` its op_id at the save) until
-    it ended, ok. No such record within the timeout fails."""
+    it ended, ok. No such record within the timeout fails. The Hub omits
+    `running` once a record ended (`json:"running,omitempty"`), so absent
+    or false is ended, as e2e_ops.wait reads it. 600 s: the restart waits
+    out the old 150 s grace; two waits stay inside the Servers step."""
     def done():
         code, r = hub("GET", f"/api/instances/{iid}/op")
-        if code != 200 or not isinstance(r, dict) or r.get("op") != "restart" or r.get("op_id") == before:
+        if code != 200 or not isinstance(r, dict) or r.get("op") != "restart" \
+                or not r.get("op_id") or r.get("op_id") == before:
             return None
-        return r if r.get("running") is False else None
+        return r if not r.get("running") else None
     t0 = time.time()
     rec = wait_for(f"{iid}'s queued restart ended", done, timeout, every=5)
     assert rec.get("ok") is True, f"{iid}'s restart after the settings reset failed: {e2e_ops.describe(rec)}"

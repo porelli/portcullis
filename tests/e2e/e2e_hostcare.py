@@ -1055,22 +1055,27 @@ def hc_worker_ops_block() -> None:
                                           "server": WORKER})
     else:
         assert code == 200, f"GET /api/instances/{W_ECHO}: {code}"
-    # (Enabled already, on a re-run: the restart this save queues ends first.)
-    settings_and_restart(W_ECHO, {"echo_stop_grace": "600s"})
-    hub_op("POST", "/api/templates/enable", {"id": W_ECHO}, timeout=900)
-    code, rows = hubapi("GET", "/api/instances")
-    rows = rows if isinstance(rows, list) else (rows.get("instances") or []) if isinstance(rows, dict) else []
-    srv = [r.get("server") for r in rows if isinstance(r, dict) and r.get("id") == W_ECHO]
-    assert code == 200 and srv == [WORKER], f"{W_ECHO}'s server: {srv} (want [{WORKER!r}])"
-    with at(WORKER):
-        made_rr = not exists("/var/run/reboot-required")
-        on("sudo touch /var/run/reboot-required")
-    code, ans = hubapi("POST", f"/api/instances/{W_ECHO}/backups", {})
-    assert code == 202, f"POST {W_ECHO}'s backup: {code} {str(ans)[:300]}"
-    acc = e2e_ops.accepted(ans, instance=W_ECHO)
-    t_b = time.time()
+    # The 600 s save is inside the try: whatever fails after it (the save's
+    # own restart, the enable, the backup's start), the finally sets the
+    # grace back to 1s.
+    acc = None
+    made_rr = False
     reset_err = None
     try:
+        # (Enabled already, on a re-run: the restart this save queues ends first.)
+        settings_and_restart(W_ECHO, {"echo_stop_grace": "600s"})
+        hub_op("POST", "/api/templates/enable", {"id": W_ECHO}, timeout=900)
+        code, rows = hubapi("GET", "/api/instances")
+        rows = rows if isinstance(rows, list) else (rows.get("instances") or []) if isinstance(rows, dict) else []
+        srv = [r.get("server") for r in rows if isinstance(r, dict) and r.get("id") == W_ECHO]
+        assert code == 200 and srv == [WORKER], f"{W_ECHO}'s server: {srv} (want [{WORKER!r}])"
+        with at(WORKER):
+            made_rr = not exists("/var/run/reboot-required")
+            on("sudo touch /var/run/reboot-required")
+        code, ans = hubapi("POST", f"/api/instances/{W_ECHO}/backups", {})
+        assert code == 202, f"POST {W_ECHO}'s backup: {code} {str(ans)[:300]}"
+        acc = e2e_ops.accepted(ans, instance=W_ECHO)
+        t_b = time.time()
         with at(WORKER):
             def listed():
                 d = json.loads(out(f"sudo cat {W_HC}/running-ops.json"))
@@ -1099,17 +1104,23 @@ def hc_worker_ops_block() -> None:
         assert isinstance(rec, dict) and rec.get("running") is True, \
             f"{W_ECHO}'s backup ended before the check (the 600 s margin too short?): {e2e_ops.describe(rec)}"
     finally:
-        # Host care off first: the accepted CLI request goes with its state
-        # (it would reboot vm2 at the next run once the backup ended).
-        with at(WORKER):
-            disable()
-            if made_rr:
+        if acc is not None:
+            # Host care off first: the accepted CLI request goes with its
+            # state (it would reboot vm2 at the next run once the backup
+            # ended).
+            with at(WORKER):
+                disable()
+                if made_rr:
+                    on("sudo rm -f /var/run/reboot-required", check=False)
+            hubapi("POST", f"/api/instances/{W_ECHO}/op/stop", {"op_id": acc["op_id"]})
+            try:
+                e2e_ops.wait(lambda p: hubapi("GET", p)[1], acc, 1200)
+            except Exception as e:  # noqa: BLE001
+                print(f"    ({W_ECHO}'s backup: {redact(str(e))[:200]})", flush=True)
+        elif made_rr:
+            # The backup never started: only the marker this run made goes.
+            with at(WORKER):
                 on("sudo rm -f /var/run/reboot-required", check=False)
-        hubapi("POST", f"/api/instances/{W_ECHO}/op/stop", {"op_id": acc["op_id"]})
-        try:
-            e2e_ops.wait(lambda p: hubapi("GET", p)[1], acc, 1200)
-        except Exception as e:  # noqa: BLE001
-            print(f"    ({W_ECHO}'s backup: {redact(str(e))[:200]})", flush=True)
         # The slow stop back to the template's default (1s): putback's
         # worker leave and later stops never wait out 600 s. The save
         # queues a background restart whose down still waits out the old
@@ -1142,9 +1153,11 @@ def settings_and_restart(iid: str, values: dict, timeout: float = 1200) -> None:
 
     def ended():
         c, rec = hubapi("GET", f"/api/instances/{iid}/op")
-        if c != 200 or not isinstance(rec, dict) or rec.get("op") != "restart" or rec.get("op_id") == before:
+        if c != 200 or not isinstance(rec, dict) or rec.get("op") != "restart" \
+                or not rec.get("op_id") or rec.get("op_id") == before:
             return None
-        return rec if rec.get("running") is False else None
+        # An ended record has no `running` key (the Hub's omitempty).
+        return rec if not rec.get("running") else None
     t0 = time.time()
     rec = wait(ended, timeout, f"{iid}'s queued restart ended", every=10)
     assert rec.get("ok") is True, f"{iid}'s restart after the settings save failed: {e2e_ops.describe(rec)}"
