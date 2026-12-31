@@ -85,6 +85,7 @@ import e2e_login as base  # noqa: E402  (Authenticator, passkey_flow, shot)
 import e2e_mailcheck as mailcheck  # noqa: E402  (pure helpers, unit tested)
 import e2e_mailremote as remote  # noqa: E402
 import e2e_ops  # noqa: E402  (the Hub's 202 op records)
+import netsettle  # noqa: E402  (the runner's network quiet before a browser step)
 import scenarios  # noqa: E402  (E2E_SCENARIOS: single-scenario reruns)
 
 DOMAIN = os.environ["E2E_DOMAIN"]
@@ -1184,10 +1185,13 @@ def ensure_fake_instance() -> None:
 def remote_off_egress() -> None:
     # The remote leaves stalwart's egress network (a stop / down removes it).
     docker("network", "disconnect", "portcullis-stalwart_egress", "e2e-remote", check_rc=False)
+    netsettle.network_settled(what="the remote off stalwart's egress")
 
 
 def remote_on_egress() -> None:
+    # A veth on the runner: the next browser step waits for it (row 47).
     docker("network", "connect", "--ip", REMOTE_IP, "portcullis-stalwart_egress", "e2e-remote", check_rc=False)
+    netsettle.network_settled(what="the remote on stalwart's egress")
 
 
 def rotate_when_set() -> None:
@@ -1220,6 +1224,8 @@ def lan_only(on: bool, provider: str) -> None:
     # --provider none: the slot's settings only (the wired provider stays).
     run("./portcullis", "mail", "enable", "--lan-only", "true" if on else "false", "--provider", "none", "--yes", timeout=900)
     hub_answers()
+    # The enable's up may recreate containers: quiet before a browser step.
+    netsettle.network_settled(what=f"mail enable --lan-only {on}")
 
 
 def switch_to(inst: str) -> dict:
@@ -1249,7 +1255,14 @@ def switch_to(inst: str) -> dict:
             continue
         assert code == 202, f"switch to {inst}: HTTP {code} {scrub(json.dumps(ans))[:400]}"
         acc = e2e_ops.accepted(ans)
-        return e2e_ops.check_ok(acc, e2e_ops.wait(get_as("root"), acc, 1200))
+        rec = e2e_ops.check_ok(acc, e2e_ops.wait(get_as("root"), acc, 1200))
+        # The switch's last step downs and ups the new provider (its void
+        # mode → normal: networks removed and made again, containers
+        # attached): a browser step right after it was aborted with
+        # chrome-error:// (flaky-test row 47). The runner's network
+        # quiet first.
+        netsettle.network_settled(what=f"the switch to {inst}")
+        return rec
     raise AssertionError(f"switch to {inst}: the typed phrase was refused twice")
 
 

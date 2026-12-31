@@ -80,6 +80,7 @@ from playwright.sync_api import Page, sync_playwright
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_login as base  # noqa: E402
 import e2e_ops  # noqa: E402
+import netsettle  # noqa: E402
 import e2e_signin as s  # noqa: E402  (the stack's helpers: check, hub, kc, people_json, …)
 from e2e_signin import (AUTH, DOMAIN, ECHO_BASIC, PEOPLE, PORTAL, REALM, TIMEOUT_MS, body, check,  # noqa: E402
                         hub, hub_ok, kc, kc_user_id, mask, needs, people_as, people_json, state, until)
@@ -136,28 +137,12 @@ def goto(page: Page, url: str):
         return page.goto(url, wait_until="domcontentloaded")
 
 
-def interfaces() -> str:
-    try:
-        out = subprocess.run(["ip", "-o", "link", "show"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""  # no iproute2: nothing to compare, the wait ends after `quiet`
-    return "\n".join(sorted(ln.split(":")[1].strip() for ln in out.stdout.splitlines() if ":" in ln))
+def network_settled() -> None:
+    """The runner's network quiet for 10 s (an instance's containers
+    attach veths and bridges while they start: Chromium aborts requests
+    in flight with net::ERR_NETWORK_CHANGED); after 120 s a warning."""
+    netsettle.network_settled(quiet=10, limit=120, strict=False, what="e2e_totp")
 
-
-def network_settled(quiet: float = 10, limit: float = 120) -> None:
-    """Wait until the runner's network interfaces stopped changing for
-    `quiet` seconds (an instance's containers attach veths and bridges
-    while they start: Chromium aborts requests in flight with
-    net::ERR_NETWORK_CHANGED)."""
-    deadline, last, since = time.time() + limit, interfaces(), time.time()
-    while time.time() < deadline:
-        time.sleep(1)
-        now = interfaces()
-        if now != last:
-            last, since = now, time.time()
-        elif time.time() - since >= quiet:
-            return
-    print(f"::warning::e2e_totp: the network still changed after {limit:.0f} s", flush=True)
 
 def shot(page: Page, name: str) -> None:
     """A screenshot only (never the HTML), never of the setup page."""
