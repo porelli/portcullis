@@ -1,0 +1,105 @@
+name: Playwright browsers
+description: >-
+  Install the venv's Playwright browsers and, with deps, their OS packages,
+  from the Actions cache when it has them: the browsers keyed on the
+  Playwright version, the browsers and the runner image; the .debs that
+  install-deps fetches keyed on the image version too (older ones restored
+  as a base). Downloads are retried on network faults only, each try
+  bounded (.github/ci/playwright-install.sh; flaky-tests B, the slow Ubuntu
+  mirror).
+
+# Trust: like cached-images, entries are saved only by trusted runs (the
+# caller passes save=true for pushes to main only). apt uses a cached .deb
+# only when its hashes match the signed index (anything else is fetched
+# again); the browser cache is the same trust as the earlier per-job
+# pip / Playwright cache.
+inputs:
+  browsers:
+    description: Space-separated browsers (chromium, webkit, …)
+    default: chromium
+  deps:
+    description: "'true' = playwright install-deps too (apt, sudo)"
+    default: "true"
+  extra-packages:
+    description: More apt packages to install the same way (e.g. libnss3-tools)
+    default: ""
+  playwright:
+    description: The venv's playwright executable
+    default: /tmp/e2e-venv/bin/playwright
+  save:
+    description: "'true' = save on a cache miss (trusted pushes to main only)"
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Playwright version and cache keys
+      id: key
+      shell: bash
+      env:
+        PW: ${{ inputs.playwright }}
+        BROWSERS: ${{ inputs.browsers }}
+        EXTRA: ${{ inputs.extra-packages }}
+      run: |
+        set -euo pipefail
+        ver="$("$PW" --version | awk '{print $2}')"
+        [[ "$ver" =~ ^[0-9][0-9A-Za-z.-]*$ ]] || { echo "::error::cannot read the Playwright version ($ver)"; exit 1; }
+        b="$(tr ' ' '\n' <<<"$BROWSERS" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd- -)"
+        x="$(tr ' ' '\n' <<<"$EXTRA" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd- -)"
+        # ImageOS (ubuntu24, ubuntu26, …; unset on the builder): browser
+        # builds and packages are per distro. ImageVersion changes weekly.
+        os="${ImageOS:-self-hosted}-$RUNNER_ARCH"
+        echo "Playwright $ver, browsers $b, image $os ${ImageVersion:-}"
+        {
+          echo "browsers-key=playwright-browsers-$os-$ver-$b"
+          echo "debs-prefix=playwright-debs-$os-$ver-$b-x$x-"
+          echo "debs-key=playwright-debs-$os-$ver-$b-x$x-${ImageVersion:-none}"
+          echo "debs-dir=/var/cache/portcullis-ci-debs"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the browsers
+      id: browsers
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.key.outputs.browsers-key }}
+
+    - name: The .deb directory (the runner's, for the cache)
+      if: inputs.deps == 'true'
+      shell: bash
+      env:
+        DIR: ${{ steps.key.outputs.debs-dir }}
+      run: sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 "$DIR"
+
+    - name: Restore the OS packages
+      id: debs
+      if: inputs.deps == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.debs-dir }}
+        key: ${{ steps.key.outputs.debs-key }}
+        restore-keys: ${{ steps.key.outputs.debs-prefix }}
+
+    - name: Install (network faults retried)
+      shell: bash
+      env:
+        PW: ${{ inputs.playwright }}
+        BROWSERS: ${{ inputs.browsers }}
+        DEPS: ${{ inputs.deps }}
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+        DEBS_DIR: ${{ steps.key.outputs.debs-dir }}
+      run: bash "${GITHUB_ACTION_PATH:-.github/actions/playwright-browsers}/../../ci/playwright-install.sh"
+
+    - name: Save the browsers
+      if: inputs.save == 'true' && steps.browsers.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.key.outputs.browsers-key }}
+
+    - name: Save the OS packages
+      if: inputs.save == 'true' && inputs.deps == 'true' && steps.debs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.debs-dir }}
+        key: ${{ steps.key.outputs.debs-key }}
