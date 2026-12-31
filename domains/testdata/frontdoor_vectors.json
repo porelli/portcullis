@@ -4180,7 +4180,7 @@
   }
  },
  {
-  "name": "a run of missed rounds never counts as passing: 20 s before a 280 s gap + 100 s after it add (10:06:40)",
+  "name": "a run of missed rounds never counts as passing: 20 s before 90 s of missed rounds + 100 s after them add (10:03:30, not 10:02:00; a gap under 2 min pauses, not restarts: not 10:03:50)",
   "cross_site": false,
   "provider": "cloudflare",
   "provider_name": "Cloudflare",
@@ -4366,7 +4366,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:05:00Z",
+    "t": "2026-11-18T10:01:50Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4374,7 +4374,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:05:00Z",
+      "t": "2026-11-18T10:01:50Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4395,7 +4395,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:00Z",
+      "t": "2026-11-18T10:01:50Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4416,7 +4416,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:00Z",
+      "t": "2026-11-18T10:01:50Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4439,7 +4439,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:05:10Z",
+    "t": "2026-11-18T10:02:00Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4447,7 +4447,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:05:10Z",
+      "t": "2026-11-18T10:02:00Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4468,7 +4468,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:10Z",
+      "t": "2026-11-18T10:02:00Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4489,7 +4489,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:10Z",
+      "t": "2026-11-18T10:02:00Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4512,7 +4512,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:05:20Z",
+    "t": "2026-11-18T10:02:10Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4520,7 +4520,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:05:20Z",
+      "t": "2026-11-18T10:02:10Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4541,7 +4541,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:20Z",
+      "t": "2026-11-18T10:02:10Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4562,7 +4562,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:20Z",
+      "t": "2026-11-18T10:02:10Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4585,7 +4585,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:05:30Z",
+    "t": "2026-11-18T10:02:20Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4593,7 +4593,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:05:30Z",
+      "t": "2026-11-18T10:02:20Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4614,7 +4614,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:30Z",
+      "t": "2026-11-18T10:02:20Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4635,7 +4635,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:30Z",
+      "t": "2026-11-18T10:02:20Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4658,7 +4658,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:05:40Z",
+    "t": "2026-11-18T10:02:30Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4666,7 +4666,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:05:40Z",
+      "t": "2026-11-18T10:02:30Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4687,7 +4687,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:40Z",
+      "t": "2026-11-18T10:02:30Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4708,7 +4708,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:40Z",
+      "t": "2026-11-18T10:02:30Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4731,7 +4731,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:05:50Z",
+    "t": "2026-11-18T10:02:40Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4739,7 +4739,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:05:50Z",
+      "t": "2026-11-18T10:02:40Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4760,7 +4760,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:50Z",
+      "t": "2026-11-18T10:02:40Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4781,7 +4781,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:05:50Z",
+      "t": "2026-11-18T10:02:40Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4804,7 +4804,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:06:00Z",
+    "t": "2026-11-18T10:02:50Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4812,7 +4812,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:06:00Z",
+      "t": "2026-11-18T10:02:50Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4833,7 +4833,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:00Z",
+      "t": "2026-11-18T10:02:50Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4854,7 +4854,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:00Z",
+      "t": "2026-11-18T10:02:50Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4877,7 +4877,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:06:10Z",
+    "t": "2026-11-18T10:03:00Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4885,7 +4885,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:06:10Z",
+      "t": "2026-11-18T10:03:00Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4906,7 +4906,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:10Z",
+      "t": "2026-11-18T10:03:00Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -4927,7 +4927,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:10Z",
+      "t": "2026-11-18T10:03:00Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -4950,7 +4950,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:06:20Z",
+    "t": "2026-11-18T10:03:10Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -4958,7 +4958,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:06:20Z",
+      "t": "2026-11-18T10:03:10Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -4979,7 +4979,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:20Z",
+      "t": "2026-11-18T10:03:10Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -5000,7 +5000,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:20Z",
+      "t": "2026-11-18T10:03:10Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -5023,7 +5023,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:06:30Z",
+    "t": "2026-11-18T10:03:20Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -5031,7 +5031,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:06:30Z",
+      "t": "2026-11-18T10:03:20Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -5052,7 +5052,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:30Z",
+      "t": "2026-11-18T10:03:20Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -5073,7 +5073,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:30Z",
+      "t": "2026-11-18T10:03:20Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -5096,7 +5096,7 @@
     ]
    },
    {
-    "t": "2026-11-18T10:06:40Z",
+    "t": "2026-11-18T10:03:30Z",
     "ready": {
      "n1": true,
      "n2": true,
@@ -5104,7 +5104,7 @@
     },
     "probes": [
      {
-      "t": "2026-11-18T10:06:40Z",
+      "t": "2026-11-18T10:03:30Z",
       "prober": "n1",
       "site": "main",
       "reached_any": true,
@@ -5125,7 +5125,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:40Z",
+      "t": "2026-11-18T10:03:30Z",
       "prober": "n2",
       "site": "main",
       "reached_any": true,
@@ -5146,7 +5146,7 @@
       }
      },
      {
-      "t": "2026-11-18T10:06:40Z",
+      "t": "2026-11-18T10:03:30Z",
       "prober": "n3",
       "site": "main",
       "reached_any": true,
@@ -5179,7 +5179,7 @@
    },
    "changes": [
     {
-     "t": "2026-11-18T10:06:40Z",
+     "t": "2026-11-18T10:03:30Z",
      "name": "example.org",
      "op": "add",
      "value": "198.51.100.3"
@@ -30920,6 +30920,437 @@
   }
  },
  {
+  "name": "a gap longer than 2 min starts the counts over (\"expire old streaks\"): 2 unhealthy rounds, a 5 min gap, then 3 new ones remove (10:05:30, not 10:05:10)",
+  "cross_site": false,
+  "provider": "cloudflare",
+  "provider_name": "Cloudflare",
+  "provider_min_ttl": 60,
+  "lease": true,
+  "names": [
+   "example.org"
+  ],
+  "nodes": {
+   "n1": {
+    "site": "main",
+    "ingress": true,
+    "public": [
+     "198.51.100.1"
+    ]
+   },
+   "n2": {
+    "site": "main",
+    "ingress": true,
+    "public": [
+     "198.51.100.2"
+    ]
+   },
+   "n3": {
+    "site": "main",
+    "ingress": true,
+    "public": [
+     "198.51.100.3"
+    ]
+   }
+  },
+  "initial": {
+   "example.org": [
+    "198.51.100.1",
+    "198.51.100.2",
+    "198.51.100.3"
+   ]
+  },
+  "rounds": [
+   {
+    "t": "2026-11-18T10:00:00Z",
+    "ready": {
+     "n1": true,
+     "n2": true,
+     "n3": false
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "n3",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:00:10Z",
+    "ready": {
+     "n1": true,
+     "n2": true,
+     "n3": false
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "n3",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:05:10Z",
+    "ready": {
+     "n1": true,
+     "n2": true,
+     "n3": false
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:05:10Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:05:10Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:05:10Z",
+      "prober": "n3",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:05:20Z",
+    "ready": {
+     "n1": true,
+     "n2": true,
+     "n3": false
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:05:20Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:05:20Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:05:20Z",
+      "prober": "n3",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:05:30Z",
+    "ready": {
+     "n1": true,
+     "n2": true,
+     "n3": false
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:05:30Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:05:30Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:05:30Z",
+      "prober": "n3",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n3": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "want": {
+   "addresses": {
+    "example.org": [
+     "198.51.100.1",
+     "198.51.100.2"
+    ]
+   },
+   "changes": [
+    {
+     "t": "2026-11-18T10:05:30Z",
+     "name": "example.org",
+     "op": "remove",
+     "value": "198.51.100.3"
+    }
+   ],
+   "internal_only": true
+  },
+  "want_worst_case_text": {
+   "example.org": "worst case ~1 min for clients that hit the dead address first, on Cloudflare"
+  },
+  "want_site_worst_case_text": {
+   "main": "if site main fails: worst case ~1 min on Cloudflare"
+  }
+ },
+ {
   "name": "a probe round seen before (a stalled nodeagent) isn't counted again",
   "cross_site": true,
   "provider": "cloudflare",
@@ -31867,6 +32298,2191 @@
     ]
    },
    "changes": [],
+   "internal_only": false
+  },
+  "want_worst_case_text": {
+   "example.org": "worst case ~1 min for clients that hit the dead address first, on Cloudflare"
+  },
+  "want_site_worst_case_text": {
+   "edge": "if site edge fails: worst case ~1 min on Cloudflare",
+   "main": "if site main fails: worst case ~1 min on Cloudflare"
+  }
+ },
+ {
+  "name": "rounds carrying only stale probe results are no information, like missed rounds (\"expire old streaks\"): 2 unhealthy rounds, 140 s of a stalled site's repeated rounds, then 3 new ones remove (10:03:00, not 10:02:40)",
+  "cross_site": true,
+  "provider": "cloudflare",
+  "provider_name": "Cloudflare",
+  "provider_min_ttl": 60,
+  "lease": true,
+  "names": [
+   "example.org"
+  ],
+  "nodes": {
+   "n1": {
+    "site": "main",
+    "ingress": true,
+    "public": [
+     "198.51.100.1"
+    ]
+   },
+   "n2": {
+    "site": "main",
+    "ingress": true,
+    "public": [
+     "198.51.100.2"
+    ]
+   },
+   "e1": {
+    "site": "edge",
+    "ingress": true,
+    "public": [
+     "203.0.113.1"
+    ]
+   },
+   "e2": {
+    "site": "edge",
+    "ingress": true,
+    "public": [
+     "203.0.113.2"
+    ]
+   }
+  },
+  "initial": {
+   "example.org": [
+    "198.51.100.1",
+    "198.51.100.2",
+    "203.0.113.1",
+    "203.0.113.2"
+   ]
+  },
+  "rounds": [
+   {
+    "t": "2026-11-18T10:00:00Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:00Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:00:10Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:00:20Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:20Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:20Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:00:30Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:30Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:30Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:00:40Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:40Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:40Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:00:50Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:50Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:50Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:01:00Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:00Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:00Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:01:10Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:10Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:10Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:01:20Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:20Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:20Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:01:30Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:30Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:30Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:01:40Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:40Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:40Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:01:50Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:50Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:01:50Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:02:00Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:00Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:00Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:02:10Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:10Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:10Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:02:20Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:20Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:20Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:02:30Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:00:10Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:30Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:30Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:02:40Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:02:40Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:40Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:40Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:40Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:02:50Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:02:50Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:50Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:50Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:02:50Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "t": "2026-11-18T10:03:00Z",
+    "ready": {
+     "e1": true,
+     "e2": true,
+     "n1": true,
+     "n2": true
+    },
+    "probes": [
+     {
+      "t": "2026-11-18T10:03:00Z",
+      "prober": "e1",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:03:00Z",
+      "prober": "e2",
+      "site": "edge",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": false,
+        "class": "timeout"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:03:00Z",
+      "prober": "n1",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     },
+     {
+      "t": "2026-11-18T10:03:00Z",
+      "prober": "n2",
+      "site": "main",
+      "reached_any": true,
+      "egress_ok": true,
+      "results": {
+       "e1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "e2": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n1": {
+        "ok": true,
+        "class": "ok"
+       },
+       "n2": {
+        "ok": true,
+        "class": "ok"
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "want": {
+   "addresses": {
+    "example.org": [
+     "198.51.100.1",
+     "203.0.113.1",
+     "203.0.113.2"
+    ]
+   },
+   "changes": [
+    {
+     "t": "2026-11-18T10:03:00Z",
+     "name": "example.org",
+     "op": "remove",
+     "value": "198.51.100.2"
+    }
+   ],
    "internal_only": false
   },
   "want_worst_case_text": {

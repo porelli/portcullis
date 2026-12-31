@@ -99,6 +99,26 @@ _host_kube() {
   [ "$rt" = kubernetes ]
 }
 
+# _host_carrier — this host's carrier (§21): worker on a worker server
+# (.env's PORTCULLIS_ROLE), else primary.
+_host_carrier() { if [ "$(worker_role)" = worker ]; then echo worker; else echo primary; fi; }
+
+# _host_worker_not_kube — enable / disable on a worker refuse a
+# CONTAINER_RUNTIME=kubernetes (the shell's wins over .env): the Kubernetes
+# branch would judge the wrong host care (disable: "already off").
+_host_worker_not_kube() {
+  if [ "$(worker_role)" = worker ] && _host_kube; then
+    fail "a worker runs Docker or rootless Podman, not CONTAINER_RUNTIME=kubernetes: nothing was changed"
+  fi
+}
+
+# _host_tree_top <root> — the tree enable makes and disable removes whole
+# (§21.1): a primary's <root>/hostcare-data (<in> and <out> under it), a
+# worker's <root>/worker-data/hostcare (<in> = <out>; worker-data stays).
+_host_tree_top() {
+  if [ "$(_host_carrier)" = worker ]; then printf '%s\n' "$1/worker-data/hostcare"; else printf '%s\n' "$1/hostcare-data"; fi
+}
+
 help_host() {
   cat <<'EOF'
 Usage: portcullis host <command> [options]
@@ -160,6 +180,8 @@ help_host_status() {
 Usage: portcullis host status [--json]
 
 Host care: updates, a pending or scheduled reboot, kernel errors and checks.
+On a worker the status is in the agent's worker-data/hostcare, so it is read
+as root (directly or sudo -n, never a prompt) through the installed hostcare.
 
   --json   for machines
 EOF
@@ -460,7 +482,7 @@ HOST_READ_TIMEOUT=10     # seconds
 # as base64, which keeps NULs (a shell variable would drop them silently).
 # Call it directly, not in $(…). GNU coreutils.
 _host_read_capped() {
-  local f="$1" cap="$2" b64 n m rc=0
+  local f="$1" cap="$2" b64 rc=0
   _HOST_READ="" _HOST_READ_WHY=""
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then _HOST_READ_WHY="it is missing"; return 1; fi
   if [ -L "$f" ] || [ ! -f "$f" ]; then _HOST_READ_WHY="it isn't a regular file"; return 1; fi
@@ -478,6 +500,14 @@ _host_read_capped() {
     4|124|137) _HOST_READ_WHY="it isn't a regular file"; return 1 ;;
     *) _HOST_READ_WHY="it can't be read (permissions)"; return 1 ;;
   esac
+  _host_read_b64 "$b64" "$cap"
+}
+
+# _host_read_b64 <base64> <cap> — _host_read_capped's checks on bytes read
+# (base64, at most <cap> + 1 bytes): more than <cap> bytes or a NUL refused;
+# else the bytes in _HOST_READ.
+_host_read_b64() {
+  local b64="$1" cap="$2" n m
   n="$(printf '%s' "$b64" | base64 -d | wc -c)" && m="$(printf '%s' "$b64" | base64 -d | tr -d '\0' | wc -c)" \
     || { _HOST_READ_WHY="it can't be read (permissions)"; return 1; }
   if [ "$n" -gt "$cap" ]; then _HOST_READ_WHY="it is larger than 64 KiB"; return 1; fi
@@ -487,12 +517,66 @@ _host_read_capped() {
   _HOST_READ="${_HOST_READ%x}"
 }
 
-# _host_status_seq <status.json> — its settings.seq (a strict integer from 1
-# to 2^53 − 2, so seq + 1 stays valid); exit 1 for a missing, unreadable,
-# oversized or malformed file.
+# _host_worker_read <quiet|any> — a worker's status.json (ruling R23). The
+# tree is the agent's (0750, 10008:10001): the operator can't traverse it, so
+# the root-owned binary reads it as root: `hostcare status --json` opens
+# out_dir component by component without following a link, reads a regular
+# file under §21.6's 64 KiB cap, decodes it strictly and prints its exact
+# bytes. Those bytes get _host_read_capped's checks again (at most 64 KiB, no
+# NUL). quiet: root only directly or by `sudo -n` (status never prompts);
+# any: _host_root (an interactive sudo too). Returns 0 with the bytes in
+# _HOST_READ, or 1 with _HOST_READ_WHY; _HOST_READ_NOROOT=true when root
+# couldn't be had (nothing was read: not "missing"). Call it directly.
+_host_worker_read() {
+  local how="$1" b64 errf err rc=0
+  _HOST_READ="" _HOST_READ_WHY="" _HOST_READ_NOROOT=false
+  if [ -z "${_HOST_ROOT:-}" ]; then
+    if [ "$how" = any ]; then
+      _host_root_probe || _HOST_READ_NOROOT=true
+    elif [ "$(id -u)" = 0 ]; then
+      _HOST_ROOT=direct
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      _HOST_ROOT=sudo
+    else
+      _HOST_READ_NOROOT=true
+    fi
+  fi
+  if [ "$_HOST_READ_NOROOT" = true ]; then
+    _HOST_READ_WHY="it can't be read without root (worker-data/hostcare is the agent's; this needs sudo -n or root)"
+    return 1
+  fi
+  errf="$(mktemp)" || { _HOST_READ_WHY="it can't be read (no temporary file for hostcare's errors)"; return 1; }
+  b64="$(set -o pipefail
+    _host_root timeout -k 2 "$HOST_READ_TIMEOUT" "$HOST_BIN" status --json --config "$HOST_ETC_DIR/config.json" \
+      </dev/null 2>"$errf" | head -c "$((HOST_STATUS_CAP + 1))" | base64 -w0)" || rc=$?
+  err="$(head -c 512 -- "$errf" | head -n1)" || err=""
+  rm -f -- "$errf"
+  err="${err#hostcare: }"
+  case "$rc:$err" in
+    0:*) ;;
+    *:"no status yet ("*) _HOST_READ_WHY="it is missing"; return 1 ;;
+    124:*|137:*) _HOST_READ_WHY="it can't be read (hostcare status timed out)"; return 1 ;;
+    # Neither is hostcare's answer: timeout couldn't run the binary (126 /
+    # 127), or sudo failed after its probe (a password needed meanwhile).
+    126:*|127:*|*:"timeout: "*) _HOST_READ_WHY="it can't be read (the hostcare binary $HOST_BIN is missing or can't be run)"; return 1 ;;
+    *:"sudo: "*) _HOST_READ_WHY="it can't be read (sudo failed: ${err#sudo: })"; _HOST_READ_WHY="${_HOST_READ_WHY//[[:cntrl:]]/?}"; return 1 ;;
+    *:?*) _HOST_READ_WHY="hostcare status refused it: ${err//[[:cntrl:]]/?}"; return 1 ;;
+    *) _HOST_READ_WHY="it can't be read (hostcare status failed, exit $rc)"; return 1 ;;
+  esac
+  _host_read_b64 "$b64" "$HOST_STATUS_CAP"
+}
+
+# _host_status_seq <status.json>|--worker — its settings.seq (a strict
+# integer from 1 to 2^53 − 2, so seq + 1 stays valid); exit 1 for a missing,
+# unreadable, oversized or malformed file. --worker: read as root
+# (_host_worker_read any).
 _host_status_seq() {
   local seq
-  _host_read_capped "$1" "$HOST_STATUS_CAP" || return 1
+  if [ "$1" = --worker ]; then
+    _host_worker_read any || return 1
+  else
+    _host_read_capped "$1" "$HOST_STATUS_CAP" || return 1
+  fi
   seq="$(printf '%s' "$_HOST_READ" | jq -er '.settings.seq | if type == "number" and . == floor and . >= 1 and . < 9007199254740991 then . else error("bad seq") end' 2>/dev/null)" || return 1
   [[ "$seq" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
   printf '%s\n' "$seq"
@@ -515,10 +599,12 @@ _host_stage_clear() {
 }
 
 # The run's scratch: _HOST_TMP (under $PORTCULLIS_ROOT/tmp) and the tree
-# dirs this run made (_HOST_TREE, removed again by the EXIT trap unless
-# _HOST_KEEP_TREE=true).
+# dirs this run made (_HOST_TREE as the operator, _HOST_TREE_ROOT as root:
+# a worker's, inside the agent's worker-data), removed again by the EXIT
+# trap unless _HOST_KEEP_TREE=true.
 _HOST_TMP=""
 _HOST_TREE=""
+_HOST_TREE_ROOT=""
 _HOST_KEEP_TREE=false
 _host_cleanup() {
   local d
@@ -527,6 +613,10 @@ _host_cleanup() {
       rmdir -- "$d" 2>/dev/null || warn "left behind: $d (remove it by hand)"
     done
     _HOST_TREE=""
+  fi
+  if [ "$_HOST_KEEP_TREE" != true ] && [ -n "$_HOST_TREE_ROOT" ]; then
+    _host_root rmdir -- "$_HOST_TREE_ROOT" </dev/null 2>/dev/null || warn "left behind: $_HOST_TREE_ROOT (remove it by hand, as root)"
+    _HOST_TREE_ROOT=""
   fi
   case "$_HOST_TMP" in
     "$PORTCULLIS_ROOT"/tmp/hostcare.?*) rm -rf -- "$_HOST_TMP" ;;
@@ -550,11 +640,40 @@ _host_tree_dir() {
   _HOST_TREE="$1 $_HOST_TREE"
 }
 
-# _host_print_install <checkout> <hub uid> <hub gid> <user> — print mode:
-# the root commands in order, the files staged in tmp/hostcare-install.
+# _host_worker_tree <path> <host uid> <host gid> — a worker's tree,
+# <root>/worker-data/hostcare, 0750 owned by the agent's host ids (what
+# ct_own 10008:10001 gives), made as root: worker-data is the agent's (0751
+# 10008:10001), so the operator can't make anything in it. The agent can
+# change entries there, so root follows no symlink: mkdir makes a new
+# entry only and `chown -h` changes the entry itself, never a link's
+# target (not ct_own: its bind mount would follow one). An existing real
+# directory is kept, its owner set the same way; anything else refuses.
+_host_worker_tree() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+    fail "$1 exists and isn't a directory: remove it by hand, then run ./portcullis host enable again"
+  fi
+  [ -d "${1%/*}" ] && [ ! -L "${1%/*}" ] || fail "${1%/*} isn't a directory: is this worker joined (./portcullis worker status)?"
+  if [ ! -d "$1" ]; then
+    _host_root mkdir -m 0750 -- "$1" </dev/null || fail "could not make $1"
+    _HOST_TREE_ROOT="$1"
+  fi
+  _host_root chown -h "$2:$3" -- "$1" </dev/null || fail "could not give $1 to the agent ($2:$3)"
+}
+
+# _host_print_install <checkout> <writer uid> <writer gid> <user> <carrier>
+# — print mode: the root commands in order, the files staged in
+# tmp/hostcare-install. The writer is the Hub (primary) or the agent (worker).
 _host_print_install() {
-  local c="$1" hu="$2" hg="$3" user="$4" stage u units=""
+  local c="$1" hu="$2" hg="$3" user="$4" carrier="$5" stage u units=""
+  local -a tree=()
   stage="$(_host_stage)"
+  if [ "$carrier" = worker ]; then
+    tree=("mkdir -m 0750 -- $(_sq "$c/worker-data/hostcare")" "chown -h $hu:$hg -- $(_sq "$c/worker-data/hostcare")")
+  else
+    tree=("install -d -o $(id -u) -g $(id -g) -m 0755 $(_sq "$c/hostcare-data")"
+          "install -d -o $hu -g $hg -m 0750 $(_sq "$c/hostcare-data/hub")"
+          "install -d -o 0 -g 0 -m 0755 $(_sq "$c/hostcare-data/host")")
+  fi
   _host_stage_clear || exit 1
   mkdir -m 0700 "$stage" || fail "could not make $stage"
   cp "$_HOST_TMP/hostcare" "$_HOST_TMP/config.json" "$_HOST_TMP/settings.json" "$stage/" || fail "could not stage the files in $stage"
@@ -568,32 +687,33 @@ _host_print_install() {
   printf '  sudo %s\n' \
     "install -d -m 0755 $(_sq "$HOST_ETC_DIR")" \
     "install -o 0 -g 0 -m 0644 $(_sq "$stage/config.json") $(_sq "$HOST_ETC_DIR/config.json")" \
-    "install -d -o $(id -u) -g $(id -g) -m 0755 $(_sq "$c/hostcare-data")" \
-    "install -d -o $hu -g $hg -m 0750 $(_sq "$c/hostcare-data/hub")" \
-    "install -d -o 0 -g 0 -m 0755 $(_sq "$c/hostcare-data/host")" \
+    "${tree[@]}" \
     "install -d -m 0755 $(_sq "$HOST_LIB_DIR")" \
     "install -o 0 -g 0 -m 0755 $(_sq "$stage/hostcare") $(_sq "$HOST_BIN")" \
-    "install -o 0 -g 0 -m 0644$units $(_sq "$HOST_UNIT_DIR/")" \
-    "chown -h 0:0 $(_sq "$c/hostcare-data/host")" \
+    "install -o 0 -g 0 -m 0644$units $(_sq "$HOST_UNIT_DIR/")"
+  [ "$carrier" = worker ] || printf '  sudo %s\n' "chown -h 0:0 $(_sq "$c/hostcare-data/host")"
+  printf '  sudo %s\n' \
     "systemctl daemon-reload" \
     "$(_sq "$HOST_BIN") enable --settings-stdin < $(_sq "$stage/settings.json")" \
     "systemctl enable --now portcullis-host.timer portcullis-host-request.path" \
     "systemctl enable portcullis-host-boot.service"
-  printf 'Then, as %s (not root), recreate the Hub with host care:\n  cd %s && ./portcullis up\n' "$user" "$(_sq "$c")"
+  # A worker has no Hub (and so no overlay): nothing more.
+  [ "$carrier" = worker ] || printf 'Then, as %s (not root), recreate the Hub with host care:\n  cd %s && ./portcullis up\n' "$user" "$(_sq "$c")"
   exit 1
 }
 
-# _host_install <checkout> — step 6: binary, config, units, out_dir 0:0,
-# daemon-reload; stops at the first failure.
+# _host_install <out_dir to chown 0:0 | ""> — step 6: binary, config,
+# units, a primary's out_dir 0:0 (a worker's <out> is its <in>, the
+# agent's), daemon-reload; stops at the first failure.
 _host_install() {
-  local c="$1" u
+  local out="$1" u
   local -a units=()
   for u in $HOST_UNITS; do units+=("$_HOST_TMP/units/$u"); done
   _host_root install -d -m 0755 "$HOST_LIB_DIR" "$HOST_ETC_DIR" \
     && _host_root install -o 0 -g 0 -m 0755 "$_HOST_TMP/hostcare" "$HOST_BIN" \
     && _host_root install -o 0 -g 0 -m 0644 "$_HOST_TMP/config.json" "$HOST_ETC_DIR/config.json" \
     && _host_root install -o 0 -g 0 -m 0644 "${units[@]}" "$HOST_UNIT_DIR/" \
-    && _host_root chown -h 0:0 "$c/hostcare-data/host" \
+    && { [ -z "$out" ] || _host_root chown -h 0:0 "$out"; } \
     && _host_root systemctl daemon-reload
 }
 
@@ -611,24 +731,42 @@ _host_uninstall() {
   [ -z "$left" ] || warn "could not remove $left: remove ${files[*]} by hand"
 }
 
-# host_enable — turn host care on for this primary (§21.15 "enable").
+# host_enable — turn host care on for this primary or worker (§21.15
+# "enable"). A worker has no Hub: its tree is worker-data/hostcare (the
+# agent's files, §17.4), and there is no overlay and no Hub to recreate.
 host_enable() {
-  local checkout user first=true seq hu hg lib_made=false etc_made=false rc=0 msg err prev
-  # Plan 04 wires the worker in (ruling R10); no need_env on a worker (R14).
-  [ "$(worker_role)" != worker ] || fail "host care on a worker isn't wired in yet"
+  local checkout user first=true seq hu hg lib_made=false etc_made=false rc=0 msg err prev carrier out status
+  _host_worker_not_kube
+  # A Kubernetes install host: nodeagent carries host care (plan 05).
   if _host_kube; then _host_kube_enable; return 0; fi
+  carrier="$(_host_carrier)"
+  # A worker loads its .env as the worker's commands do (worker.sh).
+  [ "$carrier" != worker ] || export _PORTCULLIS_WORKER_CMD=1
   need_env
   _host_runtime >/dev/null || exit 1
   user="$(_host_user)" || exit 1
   [ "$(id -u)" != 0 ] || fail "run ./portcullis host enable as the operator (the account that runs ./portcullis), not as root: host care runs ./portcullis as that account; root steps go through sudo"
   checkout="$(_host_checkout)" || exit 1
   [ -d "$HOST_SYSTEMD_RUN" ] || fail "host care needs systemd"
+  # A worker's server id comes from its agent, ready (§21.2): asked first.
+  [ "$carrier" != worker ] || _host_worker_server >/dev/null || exit 1
+  if [ "$carrier" = worker ]; then out="$checkout/worker-data/hostcare"; else out="$checkout/hostcare-data/host"; fi
+  status="$out/status.json"
   [ ! -e "$HOST_ETC_DIR/config.json" ] && [ ! -L "$HOST_ETC_DIR/config.json" ] || first=false
   if [ "$first" = true ]; then
-    seq="$(_host_status_seq "$checkout/hostcare-data/host/status.json")" && seq=$((seq + 1)) || seq=1
+    # No config.json: `hostcare status` can't run, and a worker's tree only
+    # exists while host care is on, so the operator's read (missing → 1).
+    seq="$(_host_status_seq "$status")" && seq=$((seq + 1)) || seq=1
+  elif [ "$carrier" = worker ]; then
+    # The agent's tree: only root reads it (ruling R23), so no print mode.
+    _host_root_probe \
+      || fail "host care is on: its settings seq is in $status, which only root can read (worker-data/hostcare is the agent's), and neither root, sudo -n nor an interactive sudo works here: nothing was changed; run ./portcullis host enable where sudo works"
+    seq="$(_host_status_seq --worker)" \
+      || fail "can't read the settings seq from $status as root ($HOST_BIN status --json; host care is on): nothing was changed; run ./portcullis host run, then enable again"
+    seq=$((seq + 1))
   else
-    seq="$(_host_status_seq "$checkout/hostcare-data/host/status.json")" \
-      || fail "can't read the settings seq from $checkout/hostcare-data/host/status.json (host care is on): nothing was changed; run ./portcullis host run, then enable again"
+    seq="$(_host_status_seq "$status")" \
+      || fail "can't read the settings seq from $status (host care is on): nothing was changed; run ./portcullis host run, then enable again"
     seq=$((seq + 1))
   fi
 
@@ -643,18 +781,29 @@ host_enable() {
     *) fail "hostcare check-host failed (exit $rc)" ;;
   esac
   host_settings_json "$HOST_MODE" "$HOST_WINDOW" "$HOST_GRACE" "$HOST_UPDATES" "$seq" "cli:$user" > "$_HOST_TMP/settings.json" || exit 1
-  host_config_json primary > "$_HOST_TMP/config.json" || exit 1
-  host_units "$_HOST_TMP/units" primary || exit 1
-  hu="$(ct_host_id "$CT_UID_HUB")" && hg="$(ct_host_gid "$CT_UID_HUB")" || exit 1
+  host_config_json "$carrier" > "$_HOST_TMP/config.json" || exit 1
+  host_units "$_HOST_TMP/units" "$carrier" || exit 1
+  # The writer's host ids: the Hub's 10001:10001, or the agent's 10008:10001.
+  if [ "$carrier" = worker ]; then
+    # 10001 (CT_UID_HUB's number) is also the shared group: the agent runs
+    # as 10008 with group 10001 (docker-compose.worker.yml), like the Hub.
+    hu="$(ct_host_id "$CT_UID_AGENT")" && hg="$(ct_host_gid "$CT_UID_HUB")" || exit 1
+  else
+    hu="$(ct_host_id "$CT_UID_HUB")" && hg="$(ct_host_gid "$CT_UID_HUB")" || exit 1
+  fi
 
   # No root: print every root step, change nothing (U3: no tree).
-  _host_root_probe || _host_print_install "$checkout" "$hu" "$hg" "$user"
+  _host_root_probe || _host_print_install "$checkout" "$hu" "$hg" "$user" "$carrier"
 
   # Step 5: the tree (an existing one is kept).
-  _host_tree_dir "$checkout/hostcare-data" 0755
-  _host_tree_dir "$checkout/hostcare-data/hub" 0750
-  ct_own "$CT_UID_HUB:$CT_UID_HUB" "$checkout/hostcare-data/hub"
-  _host_tree_dir "$checkout/hostcare-data/host" 0755
+  if [ "$carrier" = worker ]; then
+    _host_worker_tree "$out" "$hu" "$hg"
+  else
+    _host_tree_dir "$checkout/hostcare-data" 0755
+    _host_tree_dir "$checkout/hostcare-data/hub" 0750
+    ct_own "$CT_UID_HUB:$CT_UID_HUB" "$checkout/hostcare-data/hub"
+    _host_tree_dir "$checkout/hostcare-data/host" 0755
+  fi
 
   # Steps 6–7, as root.
   [ -d "$HOST_LIB_DIR" ] || lib_made=true
@@ -665,7 +814,9 @@ host_enable() {
     prev="$_HOST_TMP/config.prev"
   fi
   rc=0 err="$_HOST_TMP/enable.err"
-  if ! _host_install "$checkout"; then
+  local root_out=""   # a primary's <out> is root's; a worker's is the agent's
+  [ "$carrier" = worker ] || root_out="$out"
+  if ! _host_install "$root_out"; then
     rc=-1 msg="installing hostcare's files failed"
   else
     _host_root "$HOST_BIN" enable --settings-stdin < "$_HOST_TMP/settings.json" 2> "$err" || rc=$?
@@ -705,13 +856,16 @@ host_enable() {
   fi
   _host_stage_clear || warn "the old staged install files are still in $(_host_stage)"
 
-  # Step 9: the Hub with the host-care overlay.
-  runtime_export
-  case ":${COMPOSE_FILE:-}:" in
-    *"/docker-compose.hostcare.yml:"*) ;;
-    *) fail "host care is on, but the Hub's host-care overlay isn't active (is portcullis-host.timer enabled?): fix it, then run ./portcullis up" ;;
-  esac
-  rt_up_service hub || fail "host care is on, but the Hub wasn't recreated with it: run ./portcullis up"
+  # Step 9: the Hub with the host-care overlay (a worker has no Hub: the
+  # agent finds worker-data/hostcare on its own, §17.4).
+  if [ "$carrier" = primary ]; then
+    runtime_export
+    case ":${COMPOSE_FILE:-}:" in
+      *"/docker-compose.hostcare.yml:"*) ;;
+      *) fail "host care is on, but the Hub's host-care overlay isn't active (is portcullis-host.timer enabled?): fix it, then run ./portcullis up" ;;
+    esac
+    rt_up_service hub || fail "host care is on, but the Hub wasn't recreated with it: run ./portcullis up"
+  fi
 
   # Step 10.
   ok "Host care is on: mode $HOST_MODE, window $(_host_window_text "$HOST_WINDOW"), grace $HOST_GRACE days, $HOST_UPDATES updates"
@@ -765,15 +919,12 @@ _host_leftover() {
   for u in $HOST_UNITS; do
     _host_there "$HOST_UNIT_DIR/$u" && { _HOST_LEFT="$HOST_UNIT_DIR/$u"; return 0; }
   done
-  for p in "$HOST_ETC_DIR/config.json" "$HOST_BIN" "$r/hostcare-data" "$r/monitoring/textfile/host.prom"; do
+  for p in "$HOST_ETC_DIR/config.json" "$HOST_BIN" "$(_host_tree_top "$r")" "$r/monitoring/textfile/host.prom"; do
     _host_there "$p" && { _HOST_LEFT="$p"; return 0; }
   done
-  # A worker's tree (plan 04's carrier).
-  if [ "$(worker_role)" = worker ] && _host_there "$r/worker-data/hostcare"; then
-    _HOST_LEFT="$r/worker-data/hostcare"; return 0
-  fi
-  # The overlay in the compose file list runtime_export would export.
-  _runtime_hostcare_on && { _HOST_LEFT="the Hub's host-care overlay"; return 0; }
+  # The overlay in the compose file list runtime_export would export (a
+  # primary's: a worker has no Hub).
+  if [ "$(_host_carrier)" = primary ] && _runtime_hostcare_on; then _HOST_LEFT="the Hub's host-care overlay"; return 0; fi
   if [ "$how" = root ]; then
     _host_root_there "$HOST_STATE_DIR" && { _HOST_LEFT="$HOST_STATE_DIR"; return 0; }
   else
@@ -825,13 +976,16 @@ host_disable_hub_only() {
 # _host_disable_script <src dir> <cli|print> — steps 3–6 (§21.15) as one
 # POSIX sh script for root. It decides the branch itself from S and P; a
 # missing binary / config.json (P present) is installed from <src dir>.
-# The paths are the HOST_* constants and PORTCULLIS_ROOT's physical path.
-# The body is one brace group, so sh has parsed all of it before anything
-# runs (a heredoc on stdin stays intact).
+# The paths are the HOST_* constants and PORTCULLIS_ROOT's physical path;
+# T is this carrier's tree (_host_tree_top). The body is one brace group,
+# so sh has parsed all of it before anything runs (a heredoc on stdin stays
+# intact). Removing the tree retries a "Directory not empty" (a file its
+# writer added meanwhile: a worker's agent keeps running, §21.15) up to 5
+# tries, 1 s apart; then the gone-check fails.
 _host_disable_script() {
   local r
   r="$(_host_root_phys)" || return 1
-  printf '%s\n' "R=$(_sq "$r")" "S=$(_sq "$HOST_STATE_DIR")" "P=$(_sq "$HOST_PRIOR")" \
+  printf '%s\n' "R=$(_sq "$r")" "T=$(_sq "$(_host_tree_top "$r")")" "S=$(_sq "$HOST_STATE_DIR")" "P=$(_sq "$HOST_PRIOR")" \
     "BIN=$(_sq "$HOST_BIN")" "LIB=$(_sq "$HOST_LIB_DIR")" "ETC=$(_sq "$HOST_ETC_DIR")" \
     "UD=$(_sq "$HOST_UNIT_DIR")" "MI=$(_sq "$HOST_MOUNTINFO")" "SRC=$(_sq "$1")" "MODE=$2" \
     "UNITS=$(_sq "$HOST_UNITS")"
@@ -839,8 +993,9 @@ _host_disable_script() {
 {
   set -eu
   there() { [ -e "$1" ] || [ -L "$1" ]; }
-  T="$R/hostcare-data"; PROM="$R/monitoring/textfile/host.prom"; CFG="$ETC/config.json"; STAGE="$R/tmp/hostcare-install"
+  PROM="$R/monitoring/textfile/host.prom"; CFG="$ETC/config.json"; STAGE="$R/tmp/hostcare-install"
   case "$R" in /?*) ;; *) echo "host care: the checkout path '$R' isn't absolute: nothing was changed" >&2; exit 1 ;; esac
+  case "$T" in "$R"/?*) ;; *) echo "host care: the tree '$T' isn't under the checkout: nothing was changed" >&2; exit 1 ;; esac
   # Already off: nothing of host care is left.
   left=no
   for u in $UNITS; do if there "$UD/$u"; then left=yes; fi; done
@@ -895,11 +1050,25 @@ _host_disable_script() {
     fi
     for top in "$T" "$S"; do
       if [ -L "$top" ]; then
+        # The target is whoever made the link's (a worker's agent): its
+        # control characters are replaced before it is printed.
         tg=$(readlink -- "$top" || true)
+        tg=$(printf '%s' "$tg" | LC_ALL=C tr '[:cntrl:]' '?')
         rm -f -- "$top"
         echo "$top was a symlink to $tg: removed the link only, $tg was left as it is"
       elif [ -e "$top" ]; then
-        rm -r --one-file-system -- "$top" </dev/null || true
+        # The retry is for the tree ($T) only: on a worker the running agent
+        # can write a file (a request) there between rm's walk and its rmdir.
+        # $S is root's alone and the units are stopped: one try, no retry.
+        n=1
+        while :; do
+          if err=$(LC_ALL=C rm -r --one-file-system -- "$top" 2>&1 </dev/null); then break; fi
+          case "$top:$err" in
+            "$T:"*"Directory not empty"*) if [ "$n" -lt 5 ] && there "$top"; then n=$((n + 1)); sleep 1; continue; fi ;;
+          esac
+          printf '%s\n' "$err" >&2
+          break
+        done
       fi
     done
     if there "$PROM"; then rm -f -- "$PROM"; fi
@@ -948,7 +1117,7 @@ _host_disable_print() {
       rm -f -- "$stage/hostcare"
       warn "the hostcare binary couldn't be built to stage it: the script stops if prior.json needs it"
     fi
-    if [ ! -e "$HOST_ETC_DIR/config.json" ] && ! ( need_env >&2 && host_config_json primary ) > "$stage/config.json"; then
+    if [ ! -e "$HOST_ETC_DIR/config.json" ] && ! ( need_env >&2 && host_config_json "$(_host_carrier)" ) > "$stage/config.json"; then
       rm -f -- "$stage/config.json"
       warn "config.json couldn't be written to stage it: the script stops if prior.json needs it"
     fi
@@ -962,8 +1131,11 @@ _host_disable_print() {
   else
     echo "#   no unit file is left: nothing to stop"
   fi
-  echo "# step 2 (operator)"
-  echo "cd $(_sq "$PORTCULLIS_HOME") && ./portcullis host disable --hub-only"
+  # A worker has no Hub: no step 2.
+  if [ "$(_host_carrier)" = primary ]; then
+    echo "# step 2 (operator)"
+    echo "cd $(_sq "$PORTCULLIS_HOME") && ./portcullis host disable --hub-only"
+  fi
   echo "# steps 3–6 (root)"
   echo "sudo sh -eu <<'EOF'"
   printf '%s\n' "$script"
@@ -971,23 +1143,18 @@ _host_disable_print() {
   exit 1
 }
 
-# host_disable — turn host care off on this primary (§21.15 "disable"):
-# from whatever is left, in order, never half-off; a re-run finishes.
+# host_disable — turn host care off on this primary or worker (§21.15
+# "disable"; a worker's is the same without step 2): from whatever is left,
+# in order, never half-off; a re-run finishes.
 host_disable() {
-  local u script rc=0 what=""
+  local u script rc=0 what="" carrier
   local -a units=()
+  _host_worker_not_kube
   [ "$HOST_HUB_ONLY" != true ] || { host_disable_hub_only; return 0; }
   if _host_kube; then _host_kube_disable; return 0; fi
-  # A worker (ruling R10): only "already off".
-  local where=""
-  if [ "$(worker_role)" = worker ]; then where="on a worker"; fi
-  if [ -n "$where" ]; then
-    if [ -z "$HOST_NODE" ] && [ "$HOST_ALL_NODES" = false ] && ! _host_leftover plain; then
-      ok "host care is already off"
-      return 0
-    fi
-    fail "host care $where isn't wired in yet: nothing was changed${_HOST_LEFT:+ ($_HOST_LEFT is left)}"
-  fi
+  carrier="$(_host_carrier)"
+  # A worker loads its .env as the worker's commands do (worker.sh).
+  [ "$carrier" != worker ] || export _PORTCULLIS_WORKER_CMD=1
   # Off already (U3: off means nothing is created): judged as the caller
   # first, so print mode on an off host neither builds nor stages anything.
   # Only when the caller can see the state dir's place at all: an
@@ -1012,9 +1179,15 @@ host_disable() {
       || fail "could not stop and disable the host care units (${units[*]}): nothing else was changed; fix it and run ./portcullis host disable again"
   fi
 
-  # Step 2: the Hub stops writing hostcare-data/hub first.
-  runtime_export --hostcare-overlay off
-  rt_up_service hub || fail "the Hub couldn't be recreated without host care: nothing else was changed (the units are stopped and disabled); fix it and run ./portcullis host disable again"
+  # Step 2: the Hub stops writing hostcare-data/hub first. A worker has no
+  # Hub; its agent keeps running (it runs the worker's apps) and writes into
+  # worker-data/hostcare until the tree is gone: the removals retry
+  # ENOTEMPTY (hostcare's and step 4's), after which the agent's writes
+  # answer 409 off and create nothing (§17.4).
+  if [ "$carrier" = primary ]; then
+    runtime_export --hostcare-overlay off
+    rt_up_service hub || fail "the Hub couldn't be recreated without host care: nothing else was changed (the units are stopped and disabled); fix it and run ./portcullis host disable again"
+  fi
 
   # Step 3's restore: with prior.json, a missing binary / config.json is
   # put back first; nothing else changes when either can't be.
@@ -1022,7 +1195,7 @@ host_disable() {
   if _host_root_there "$HOST_PRIOR"; then
     if [ ! -e "$HOST_BIN" ] && ! { _host_build_image && _host_extract "$_HOST_TMP/hostcare"; }; then
       what="the hostcare binary (it couldn't be built from $PORTCULLIS_HOME/hostcare)"
-    elif [ ! -e "$HOST_ETC_DIR/config.json" ] && ! host_config_json primary > "$_HOST_TMP/config.json"; then
+    elif [ ! -e "$HOST_ETC_DIR/config.json" ] && ! host_config_json "$carrier" > "$_HOST_TMP/config.json"; then
       what="config.json (it couldn't be written again)"
     fi
     [ -z "$what" ] || fail "prior.json is kept; host care can only be turned off with it: fix $what and run ./portcullis host disable again"
@@ -1525,7 +1698,9 @@ _host_kube_disable_print() {
 
 # ── host status (§21.6, §21.15) ───────────────────────────
 # Files only: status.json (0644), config.json and the installed binary's
-# `version`. Never root, the engine or need_env (ruling R14), and never
+# `version`. Never the engine or need_env (ruling R14), and on a primary
+# never root; on a worker status.json is read as root (directly or by
+# `sudo -n`, never a prompt: _host_worker_read quiet, ruling R23). Never
 # anything but a report: host care doesn't change ./portcullis status's exit
 # code. Whatever can't be read is a problem, never healthy.
 HOST_STATUS_STALE=7200   # seconds
@@ -1611,15 +1786,26 @@ _host_status_collect() {
   _host_there "$HOST_ETC_DIR/config.json" || return 0
   _HS_ENABLED=true
 
-  local file why="" doc age written
+  local file why="" doc age written got=0
   file="$(_host_status_file)"
-  if _host_read_capped "$file" "$HOST_STATUS_CAP"; then
+  # A worker's tree is the agent's: read as root, never prompting (R23).
+  _HOST_READ_NOROOT=false
+  if [ "$(worker_role)" = worker ]; then
+    _host_worker_read quiet || got=1
+  else
+    _host_read_capped "$file" "$HOST_STATUS_CAP" || got=1
+  fi
+  if [ "$got" = 0 ]; then
     doc="$(printf '%s' "$_HOST_READ" | jq -ce -s "$HOST_STATUS_JQ_DEFS"' if length == 1 and (.[0] | valid) then .[0] else empty end' 2>/dev/null)" \
       && _HS_DOC="$doc" || why="it isn't a valid status document"
   else
     why="$_HOST_READ_WHY"
   fi
-  if [ -n "$why" ]; then
+  if [ "$_HOST_READ_NOROOT" = true ]; then
+    # Nothing read: neither "missing" nor any fact of an older read.
+    _HS_STALE=true
+    _HS_EXTRA+=("host care's status can't be read without root on a worker (worker-data/hostcare is the agent's): run it where sudo -n works, or as root")
+  elif [ -n "$why" ]; then
     _HS_STALE=true
     _HS_EXTRA+=("host care's status.json is unreadable: $why")
   else

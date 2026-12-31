@@ -1536,7 +1536,8 @@ async fn agent_metrics_relabelled() {
         # TYPE wg_link_peer_rx_bytes_total counter\nwg_link_peer_rx_bytes_total{server=\"x\"} 9\n\
         # TYPE portcullis_status_ok gauge\nportcullis_status_ok 0\n\
         # TYPE portcullis_backup_last_success_timestamp_seconds gauge\nportcullis_backup_last_success_timestamp_seconds 1\n\
-        # TYPE go_goroutines gauge\ngo_goroutines 3\n";
+        # TYPE go_goroutines gauge\ngo_goroutines 3\n\
+        # TYPE portcullis_host_info gauge\nportcullis_host_info{carrier=\"worker\"} 1\nportcullis_host_info{carrier=\"hostforged\",server=\"a\"} 1\n";
     let (test_link, _dir, cert, key, ca) = two_agents(&v, body).await;
     let doc = test_link.cur.lock().unwrap().clone();
     let d2 = doc.clone();
@@ -1583,6 +1584,8 @@ async fn agent_metrics_relabelled() {
         "wg_link_peer_handshake_age_seconds{server=a}",
         "wg_link_peer_ready{server=a} 1",
         "wg_link_peer_rx_bytes_total{server=a} 5",
+        // R19: host care's families on a worker, relabelled.
+        "portcullis_host_info{carrier=worker,server=a} 1",
     ] {
         assert!(all.contains(want), "missing {want:?} in\n{all}");
     }
@@ -1598,6 +1601,7 @@ async fn agent_metrics_relabelled() {
         "portcullis_status_ok",
         "portcullis_backup_last_success",
         "go_goroutines",
+        "hostforged",
     ] {
         assert!(!all.contains(bad), "{bad:?} in\n{all}");
     }
@@ -1607,6 +1611,74 @@ async fn agent_metrics_relabelled() {
         .await
         .unwrap();
     assert!(got.families.is_empty() && got.errors.is_empty());
+}
+
+/// Ruling R19 (host-care plan 04): host care's `portcullis_host_*` families
+/// on a worker pass the merge like the agent's, relabelled `server=<id>`;
+/// the agent renders them without a `server` label, so any one it sends
+/// (another server's, its own id, an empty one) drops the series: it can
+/// never pick its server. Other prefixes are still dropped, and the caps
+/// count host families like any other.
+#[test]
+fn agent_host_families_relabelled() {
+    let parse = |s: &str| agent::gather::parse_agent(s.as_bytes()).unwrap();
+    let a = parse(
+        "# TYPE portcullis_host_info gauge\nportcullis_host_info{carrier=\"worker\",os=\"ubuntu\"} 1\n\
+         portcullis_host_info{carrier=\"worker\",server=\"primary\"} 1\n\
+         # TYPE portcullis_host_reboot_required gauge\nportcullis_host_reboot_required 1\n\
+         portcullis_host_reboot_required{server=\"a\"} 0\n\
+         # TYPE portcullis_host_updates_pending gauge\nportcullis_host_updates_pending{kind=\"security\",server=\"\"} 9\n\
+         # TYPE portcullis_hostx gauge\nportcullis_hostx 1\n\
+         # TYPE portcullis_host gauge\nportcullis_host 1\n\
+         # TYPE portcullis_status_ok gauge\nportcullis_status_ok 0\n\
+         # TYPE wg_link_peer_ready gauge\nwg_link_peer_ready{server=\"x\"} 1\n\
+         # TYPE portcullis_agent_up gauge\nportcullis_agent_up 1\nportcullis_agent_up{server=\"a\",x=\"1\"} 1\n",
+    );
+    let b =
+        parse("# TYPE portcullis_host_info gauge\nportcullis_host_info{carrier=\"worker\"} 1\n");
+    let out = agent::gather::merge(vec![("a".into(), Some(a)), ("b".into(), Some(b))]);
+    let got: Vec<String> = out
+        .iter()
+        .flat_map(|f| {
+            f.metric.iter().map(move |m| {
+                let ls: Vec<String> = m
+                    .label
+                    .iter()
+                    .map(|l| format!("{}={}", l.name, l.value))
+                    .collect();
+                format!("{}{{{}}}", f.name, ls.join(","))
+            })
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "wg_link_agent_scrape_ok{server=a}",
+            "wg_link_agent_scrape_ok{server=b}",
+            // The agent's own families keep Go's rule: its own id passes.
+            "portcullis_agent_up{server=a}",
+            "portcullis_agent_up{server=a,x=1}",
+            "portcullis_host_info{carrier=worker,os=ubuntu,server=a}",
+            "portcullis_host_info{carrier=worker,server=b}",
+            "portcullis_host_reboot_required{server=a}",
+        ],
+        "{got:#?}"
+    );
+    // A family left with no series is not exposed at all.
+    assert!(!out
+        .iter()
+        .any(|f| f.name == "portcullis_host_updates_pending"));
+    // The same caps: 2001 host families are refused like 2001 agent ones.
+    let fams = |n: usize| {
+        (0..n)
+            .map(|i| format!("portcullis_host_f{i} 1\n"))
+            .collect::<String>()
+    };
+    assert!(agent::gather::parse_agent(fams(2000).as_bytes()).is_ok());
+    assert_eq!(
+        agent::gather::parse_agent(fams(2001).as_bytes()).unwrap_err(),
+        expfmt::TOO_MANY_METRICS
+    );
 }
 
 async fn scrape_ok_lines(g: Arc<AgentGatherer>) -> Vec<String> {

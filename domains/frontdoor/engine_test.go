@@ -186,6 +186,8 @@ func TestFrontdoorVectorsPinTheRules(t *testing.T) {
 		"probe rounds counted again": {noFresh: true},
 		"gaps restarting the count":  {gapResets: true},
 		"gaps counted as passing":    {gapCountsAsPassing: true},
+		"streaks never expiring":     {noExpiry: true},
+		"stale rounds as observed":   {staleAdvances: true},
 		"orphans kept":               {keepOrphans: true},
 		"one owner per address":      {oneOwner: true},
 		"fail static on verdicts":    {verdictFailStatic: true},
@@ -342,6 +344,196 @@ func TestNoObservationKeepsCounts(t *testing.T) {
 	}
 }
 
+// TestStaleRoundsDontAdvance (user ruling 2026-12-31, "expire old
+// streaks"): a round in which a node's judging probers sent only stale
+// rounds is no information, the same as a missed round: the 2 min of
+// passing pause over it, and a run of them longer than ExpireAfter starts
+// a removal streak over. Switched off (stale rounds kept as observed
+// time), both fail.
+func TestStaleRoundsDontAdvance(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+		"e1": {Site: "edge", Ingress: true, Public: []string{"203.0.113.1"}},
+		"e2": {Site: "edge", Ingress: true, Public: []string{"203.0.113.2"}},
+	}
+	ready := map[string]bool{"n1": true, "n2": true, "e1": true, "e2": true}
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	round := func(prober, site string, s int, n2ok bool) ProbeRound {
+		res := map[string]ProbeResult{}
+		for id := range nodes {
+			res[id] = ProbeResult{OK: true, Class: "ok"}
+		}
+		if !n2ok {
+			res["n2"] = ProbeResult{OK: false, Class: "timeout"}
+		}
+		return ProbeRound{T: at(s), Prober: prober, Site: site, ReachedAny: true, EgressOK: true, Results: res}
+	}
+	// run: rounds at secs; the edge probers resend their round of
+	// stalledAt from stallFrom to stallTo.
+	run := func(r rules, pub []string, secs []int, stallFrom, stallTo, stalledAt int, n2ok bool) []int {
+		e := newEngine([]string{"example.org"}, r)
+		set := map[string][]string{"example.org": append([]string(nil), pub...)}
+		var got []int
+		for _, s := range secs {
+			edge := s
+			if s >= stallFrom && s <= stallTo {
+				edge = stalledAt
+			}
+			probes := []ProbeRound{round("n1", "main", s, true), round("n2", "main", s, true),
+				round("e1", "edge", edge, n2ok), round("e2", "edge", edge, n2ok)}
+			for _, c := range e.Step(at(s), Inputs{Lease: true, Nodes: nodes, Ready: ready, Probes: probes, Published: clone(set)}) {
+				set[c.Name] = applyChange(set[c.Name], c)
+				e.Applied(c.Name, at(s))
+				got = append(got, s)
+			}
+		}
+		return got
+	}
+	for _, off := range []bool{false, true} {
+		r := rules{staleAdvances: off}
+		// Addition: n2 passing; the edge probers stall on their 30 s round
+		// from 40 to 90: the add moves 60 s later (180, not 120).
+		want := []int{180}
+		if off {
+			want = []int{120}
+		}
+		if got := run(r, []string{"198.51.100.1", "203.0.113.1", "203.0.113.2"}, every(0, 300), 40, 90, 30, true); !slices.Equal(got, want) {
+			t.Errorf("stale advances=%v: added at %v, want %v", off, got, want)
+		}
+		// Removal: n2 failing at 0 and 10, the edge probers stall on their
+		// 10 s round from 20 to 150 (140 s), failing again from 160: the
+		// streak expired, so 3 new rounds (180, not 160).
+		want = []int{180}
+		if off {
+			want = []int{160}
+		}
+		if got := run(r, []string{"198.51.100.1", "198.51.100.2", "203.0.113.1", "203.0.113.2"}, every(0, 200), 20, 150, 10, false); !slices.Equal(got, want) {
+			t.Errorf("stale advances=%v: removed at %v, want %v", off, got, want)
+		}
+	}
+}
+
+// staleCase runs an engine over the 10 s rounds 0..to of a two-site
+// cluster; probes(s) gives each prober's result for each node at second s
+// (a prober's round time, ok per target), lease(s) the Lease. It returns
+// the second of each change and the engine.
+func staleCase(t *testing.T, nodes map[string]Node, pub []string, to int,
+	probes func(s int) map[string]probeAt, lease func(int) bool, look func(s int, e *Engine)) ([]Change, *Engine) {
+	t.Helper()
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	ready := map[string]bool{}
+	for id := range nodes {
+		ready[id] = true
+	}
+	e := NewEngine([]string{"example.org"})
+	set := map[string][]string{"example.org": append([]string(nil), pub...)}
+	var got []Change
+	for s := 0; s <= to; s += 10 {
+		var rounds []ProbeRound
+		for prober, p := range probes(s) {
+			res := map[string]ProbeResult{}
+			for id := range nodes {
+				res[id] = ProbeResult{OK: true, Class: "ok"}
+				if ok, set := p.ok[id]; set && !ok {
+					res[id] = ProbeResult{OK: false, Class: "timeout"}
+				}
+			}
+			rounds = append(rounds, ProbeRound{T: at(p.at), Prober: prober, Site: nodes[prober].Site, ReachedAny: true, EgressOK: true, Results: res})
+		}
+		for _, c := range e.Step(at(s), Inputs{Lease: lease(s), Nodes: nodes, Ready: ready, Probes: rounds, Published: clone(set)}) {
+			set[c.Name] = applyChange(set[c.Name], c)
+			e.Applied(c.Name, at(s))
+			c.T = at(s)
+			got = append(got, c)
+		}
+		if look != nil {
+			look(s, e)
+		}
+	}
+	return got, e
+}
+
+type probeAt struct {
+	at int
+	ok map[string]bool
+}
+
+// TestStaleStreakExpiresWithoutAnObservation (review of the expiry): a
+// removal streak held back (here: no Lease) whose node then gets only
+// stale rounds for more than ExpireAfter is gone when the hold lifts: no
+// removal on failures minutes old, and the gauge's start moves over the
+// pause and then drops; 3 new failed rounds remove.
+func TestStaleStreakExpiresWithoutAnObservation(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+		"e1": {Site: "edge", Ingress: true, Public: []string{"203.0.113.1"}},
+		"e2": {Site: "edge", Ingress: true, Public: []string{"203.0.113.2"}},
+	}
+	probes := func(s int) map[string]probeAt {
+		edge := s
+		if s >= 30 && s <= 200 {
+			edge = 20 // the edge nodeagents stall on their 20 s round
+		}
+		bad := map[string]bool{"n2": false}
+		return map[string]probeAt{"n1": {s, nil}, "n2": {s, nil}, "e1": {edge, bad}, "e2": {edge, bad}}
+	}
+	look := func(s int, e *Engine) {
+		since, ok := e.View().UnhealthySince["n2"]
+		switch s {
+		case 100:
+			if want := t0.Add(70 * time.Second); !ok || !since.Equal(want) {
+				t.Errorf("at 100 s: unhealthy since %v (%v), want %v (moved over the stale rounds)", since, ok, want)
+			}
+		case 150:
+			if ok {
+				t.Errorf("at 150 s: unhealthy since %v, want none (expired: last observed at 20 s)", since)
+			}
+		}
+	}
+	got, _ := staleCase(t, nodes, []string{"198.51.100.1", "198.51.100.2", "203.0.113.1", "203.0.113.2"}, 300,
+		probes, func(s int) bool { return s >= 160 }, look)
+	if len(got) != 1 || got[0].Value != "198.51.100.2" || !got[0].T.Equal(t0.Add(230*time.Second)) {
+		t.Errorf("changes %v, want 198.51.100.2 removed at 230 s (3 new rounds after the stall), not at 160 s", got)
+	}
+}
+
+// TestStaleOwnerDoesntCarryTheAdd (review of the expiry): of two owners of
+// one address, one with only stale rounds doesn't lend its pre-stall
+// passing time to the other: the add waits for an owner's 2 min of
+// observed passing.
+func TestStaleOwnerDoesntCarryTheAdd(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1", "192.0.2.9"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+		"e1": {Site: "edge", Ingress: true, Public: []string{"203.0.113.1", "192.0.2.9"}},
+		"e2": {Site: "edge", Ingress: true, Public: []string{"203.0.113.2"}},
+	}
+	probes := func(s int) map[string]probeAt {
+		main := s
+		if s >= 30 {
+			main = 20 // the main nodeagents (e1's judges) stall
+		}
+		var edgeBad map[string]bool
+		if s < 100 {
+			edgeBad = map[string]bool{"n1": false} // n1 unhealthy until 100 s
+		}
+		return map[string]probeAt{"n1": {main, nil}, "n2": {main, nil}, "e1": {s, edgeBad}, "e2": {s, edgeBad}}
+	}
+	got, _ := staleCase(t, nodes, []string{"198.51.100.1", "198.51.100.2", "203.0.113.1", "203.0.113.2"}, 300,
+		probes, func(int) bool { return true }, nil)
+	var adds []Change
+	for _, c := range got {
+		if c.Value == "192.0.2.9" {
+			adds = append(adds, c)
+		}
+	}
+	if len(adds) != 1 || adds[0].Op != "add" || !adds[0].T.Equal(t0.Add(220*time.Second)) {
+		t.Errorf("192.0.2.9: %v, want one add at 220 s (n1's 2 min from 100 s; e1 stale since 20 s)", adds)
+	}
+}
+
 // TestSeededLastChangeInEveryStatus: a front door that starts and can't
 // finish a round yet (no snapshot, or the provider unread) still writes a
 // status, from the engine's view before any Step. That status carries the
@@ -448,27 +640,62 @@ func TestGapPausesTheAdd(t *testing.T) {
 	}
 }
 
-// TestGapNeverCountsAsPassing: a run of missed rounds is no information,
-// however long: after a 10 min gap the add still needs its 2 min of
-// observed passing (the 10 s up to the first missed round count, as
-// between any two rounds).
+// TestGapNeverCountsAsPassing: a run of missed rounds is no information:
+// after a 100 s gap the add still needs its 2 min of observed passing (the
+// 10 s up to the first missed round count, as between any two rounds).
 func TestGapNeverCountsAsPassing(t *testing.T) {
 	pub := []string{"198.51.100.1", "198.51.100.3"}
-	at, _ := gapCase(t, pub, append([]int{0}, every(600, 800)...), always)
-	if !slices.Equal(at, []int{710}) {
-		t.Errorf("added at %v, want [710] (10 s before the gap + 110 s after it)", at)
+	at, _ := gapCase(t, pub, append([]int{0}, every(100, 300)...), always)
+	if !slices.Equal(at, []int{210}) {
+		t.Errorf("added at %v, want [210] (10 s before the gap + 110 s after it)", at)
 	}
-	// Only missed rounds after the first passing one: nothing is due
-	// before 2 min of rounds.
-	at, _ = gapCase(t, pub, append([]int{0}, every(1000, 1100)...), always)
-	if len(at) != 0 {
-		t.Errorf("added at %v after a 1000 s gap and 100 s of rounds", at)
+}
+
+// TestGapExpiresTheStreaks (user ruling 2026-12-31, "expire old
+// streaks"): a gap of more than ExpireAfter (2 min) between a node's
+// observations starts its counts over: an addition needs 2 min of passing
+// after it, a removal 3 new unhealthy rounds.
+func TestGapExpiresTheStreaks(t *testing.T) {
+	pub := []string{"198.51.100.1", "198.51.100.3"}
+	if at, _ := gapCase(t, pub, append(every(0, 50), every(600, 800)...), always); !slices.Equal(at, []int{720}) {
+		t.Errorf("add: at %v, want [720] (the 60 s before a 550 s gap expired)", at)
+	}
+	if at, _ := gapCase(t, pub, append([]int{0}, every(1000, 1100)...), always); len(at) != 0 {
+		t.Errorf("add: at %v after a 1000 s gap and 100 s of rounds", at)
+	}
+	pub = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	down := func(int) bool { return false }
+	for _, c := range []struct {
+		name string
+		secs []int
+		want []int
+	}{
+		{"2 rounds, a 5 min gap, 1 more: not removed", []int{0, 10, 310}, nil},
+		{"2 rounds, a 5 min gap, 3 new ones", append([]int{0, 10}, every(310, 400)...), []int{330}},
+		{"1 round, a 5 min gap, 3 new ones", append([]int{0}, every(300, 400)...), []int{320}},
+	} {
+		if at, _ := gapCase(t, pub, c.secs, down); !slices.Equal(at, c.want) {
+			t.Errorf("%s: removed at %v, want %v", c.name, at, c.want)
+		}
+	}
+}
+
+// TestExpiryBoundary: a gap of exactly ExpireAfter still pauses; one
+// second more starts the streak over.
+func TestExpiryBoundary(t *testing.T) {
+	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	down := func(int) bool { return false }
+	if at, _ := gapCase(t, pub, []int{0, 10, 130}, down); !slices.Equal(at, []int{130}) {
+		t.Errorf("a 120 s gap: removed at %v, want [130] (paused: the third round removes)", at)
+	}
+	if at, _ := gapCase(t, pub, []int{0, 10, 131, 141, 151}, down); !slices.Equal(at, []int{151}) {
+		t.Errorf("a 121 s gap: removed at %v, want [151] (expired: 3 new rounds)", at)
 	}
 }
 
 // TestGapPausesTheRemoval: the removal path follows the same rule: only
-// observed unhealthy rounds count towards the 3, and a gap neither
-// restarts nor completes the streak.
+// observed unhealthy rounds count towards the 3, and a gap of up to
+// ExpireAfter neither restarts nor completes the streak.
 func TestGapPausesTheRemoval(t *testing.T) {
 	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
 	down := func(int) bool { return false }
@@ -478,8 +705,8 @@ func TestGapPausesTheRemoval(t *testing.T) {
 		want []int
 	}{
 		{"no gap", every(0, 100), []int{20}},
-		{"2 rounds, a 5 min gap, the third", append([]int{0, 10}, every(300, 400)...), []int{300}},
-		{"1 round, a 5 min gap: two more needed", append([]int{0}, every(300, 400)...), []int{310}},
+		{"2 rounds, a 100 s gap, the third", append([]int{0, 10}, every(110, 200)...), []int{110}},
+		{"1 round, a 100 s gap: two more needed", append([]int{0}, every(100, 200)...), []int{110}},
 		{"gaps between each", []int{0, 100, 200, 300}, []int{200}},
 	} {
 		if at, _ := gapCase(t, pub, c.secs, down); !slices.Equal(at, c.want) {
@@ -498,12 +725,12 @@ func TestGapThenConflictingObservationResets(t *testing.T) {
 	if !slices.Equal(at, []int{210}) {
 		t.Errorf("add: at %v, want [210] (the NotReady round at 80 restarts the 2 min)", at)
 	}
-	// Removal: NotReady at 0 and 10, a gap, Ready at 300, NotReady from
-	// 310: 3 new rounds (330).
+	// Removal: NotReady at 0 and 10, a gap, Ready at 100, NotReady from
+	// 110: 3 new rounds (130).
 	pub = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
-	at, _ = gapCase(t, pub, append([]int{0, 10}, every(300, 400)...), func(s int) bool { return s == 300 })
-	if !slices.Equal(at, []int{330}) {
-		t.Errorf("removal: at %v, want [330] (the Ready round at 300 restarts the streak)", at)
+	at, _ = gapCase(t, pub, append([]int{0, 10}, every(100, 200)...), func(s int) bool { return s == 100 })
+	if !slices.Equal(at, []int{130}) {
+		t.Errorf("removal: at %v, want [130] (the Ready round at 100 restarts the streak)", at)
 	}
 }
 
@@ -512,9 +739,14 @@ func TestGapThenConflictingObservationResets(t *testing.T) {
 // counts observed time only, not nodeadm's outage.
 func TestGapPausesTheUnhealthySince(t *testing.T) {
 	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
-	_, e := gapCase(t, pub, []int{0, 600}, func(int) bool { return false })
-	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 9, 50, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("unhealthy since %v, want %v (10 s observed + the 590 s missed moved)", got, want)
+	_, e := gapCase(t, pub, []int{0, 100}, func(int) bool { return false })
+	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 1, 30, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("unhealthy since %v, want %v (10 s observed + the 90 s missed moved)", got, want)
+	}
+	// Past ExpireAfter the streak starts again at the new round.
+	_, e = gapCase(t, pub, []int{0, 600}, func(int) bool { return false })
+	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 10, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("after a 600 s gap: unhealthy since %v, want %v", got, want)
 	}
 }
 
