@@ -7148,7 +7148,13 @@ jobs:
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          /tmp/e2e-venv/bin/playwright install chromium
+      - name: Playwright browsers (cached, network faults retried)
+        if: env.E2E_HA_VM_BASE != 'refresh'
+        timeout-minutes: 20
+        uses: ./.github/actions/playwright-browsers
+        with:
+          deps: "false"
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: The HA VM drills (tests/e2e/e2e_ha_vm.py)
         id: drills
         if: env.E2E_HA_VM_BASE != 'refresh'
@@ -7288,7 +7294,12 @@ jobs:
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          /tmp/e2e-venv/bin/playwright install chromium
+      - name: Playwright browsers (cached, network faults retried)
+        timeout-minutes: 20
+        uses: ./.github/actions/playwright-browsers
+        with:
+          deps: "false"
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: The host-care scenarios (tests/e2e/e2e_hostcare.py)
         timeout-minutes: 120
         env:
