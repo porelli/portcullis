@@ -272,13 +272,13 @@ def is_on() -> bool:
 
 
 def enable(args: str = "") -> None:
-    pc(f"host enable {args}".strip(), timeout=2700)
+    host_pc(f"enable {args}".strip(), timeout=2700)
     swap_test_binary()
     hub_healthy()
 
 
 def disable() -> None:
-    pc("host disable", timeout=900)
+    host_pc("disable", timeout=900)
 
 
 def fresh_on(args: str = "") -> None:
@@ -355,16 +355,53 @@ def backdate_state(secs: int, *fields: str) -> None:
        + " ".join(shlex.quote(f) for f in fields), inp=STATE_BACKDATE, timeout=960)
 
 
+HOST_SERVICES = ("portcullis-host.service", "portcullis-host-boot.service")
+HOST_BUSY = ("activating", "active", "deactivating", "reloading", "refreshing")
+LOCK_BUSY = "another hostcare holds"
+
+
+def host_idle(timeout: float = 3600) -> None:
+    """No hostcare of systemd's running (flaky-tests row 42): host enable turns
+    on portcullis-host.timer (OnCalendar=hourly, no randomized delay: it fires
+    at :00 sharp) and the request path unit, so a run of their own can hold
+    the run lock when a case's CLI call starts, which hostcare refuses (exit 6,
+    or 1 where the CLI maps it). On the VM a `systemctl start` while one runs
+    would only join that run, not start a new one. ActiveState itself:
+    `systemctl is-active` misses activating, which is a oneshot's running state.
+    A unit that isn't installed reads inactive, so this holds with host care off."""
+    def idle() -> bool:
+        st = out(f"systemctl show -p ActiveState --value {' '.join(HOST_SERVICES)}", timeout=30).split()
+        return len(st) == len(HOST_SERVICES) and not any(s in HOST_BUSY for s in st)
+    wait(idle, timeout, "portcullis-host(-boot).service idle", every=2)
+
+
+def host_pc(args: str, timeout: float = 1800, check: bool = True, tries: int = 3) -> tuple[int, str]:
+    """./portcullis host <args> once systemd's hostcare is idle. The timer or
+    path unit can still start a run between that check and the CLI's lock, so
+    a lock refusal (nothing changed) waits for idle again and retries, at most
+    `tries` times; any other result is returned as it is."""
+    for n in range(tries):
+        host_idle()
+        rc, o = pc(f"host {args}", timeout=timeout, check=False)
+        if rc == 0 or LOCK_BUSY not in o or n == tries - 1:
+            break
+        print(f"  host {args}: the run lock was held by systemd's run; waiting and retrying ({n + 2}/{tries})", flush=True)
+    if check and rc != 0:
+        raise AssertionError(redact(f"./portcullis host {args}: exit {rc}: {o.strip()[-1500:]}"))
+    return rc, o
+
+
 def run_once() -> None:
     """One host-care run to its end (the VM: the service, so the clock hook applies)."""
     if TARGET == "vm":
+        host_idle()
         on("sudo systemctl start portcullis-host.service", timeout=3600)
     else:
-        rc, o = pc("host run", timeout=3600, check=False)
-        assert rc == 0, f"./portcullis host run: exit {rc}: {o.strip()[-800:]}"
+        host_pc("run", timeout=3600)
 
 
 def run_no_block() -> None:
+    host_idle()
     on("sudo systemctl start --no-block portcullis-host.service")
 
 
@@ -476,7 +513,7 @@ def no_reboot(b0: str) -> None:
 def cli_reboot() -> str:
     """./portcullis host reboot --at now: the boot id before."""
     b0 = boot_id()
-    pc("host reboot --at now", timeout=300)
+    host_pc("reboot --at now", timeout=300)
     return b0
 
 
@@ -612,7 +649,7 @@ def hc_enable_restore() -> None:
     assert not [m for m in hub_mounts() if m.get("Destination", "").startswith("/project/hostcare-data")], \
         "the Hub has a host-care mount before host enable"
     t_enable = host_now()
-    pc("host enable", timeout=2700)
+    host_pc("enable", timeout=2700)
     for u in UNITS:
         assert exists(f"/etc/systemd/system/{u}"), f"{u} missing after enable"
     assert out(f"sudo stat -c '%a %u:%g' {BIN}").strip() == "755 0:0", "the hostcare binary isn't 0755 0:0"
@@ -727,7 +764,7 @@ def hc_ops_running_postponed() -> None:
         t = host_now()
         write_hub_file("running-ops.json", {"v": 1, "written_at": iso(t), "ops": [
             {"op_id": "a1b2c3d4e5f60718", "op": "backup", "key": "e2e-hostcare", "started_at": iso(t - 30)}]})
-        pc("host reboot --at now", timeout=300)
+        host_pc("reboot --at now", timeout=300)
         postponed("operation_running")
         no_reboot(b0)
         write_hub_file("running-ops.json", {"v": 1, "written_at": iso(host_now() - 660), "ops": []})
@@ -751,7 +788,7 @@ def hc_backup_failed_postponed() -> None:
     assert re.fullmatch(r"[0-7]{3,4}", mode), f"backups/ mode {mode}"
     on(f"chmod 000 {CK}/backups")
     try:
-        pc("host reboot --at now", timeout=300)
+        host_pc("reboot --at now", timeout=300)
         postponed("backup_failed", timeout=1200)
         no_reboot(b0)
         prom = out(f"cat {PROM}")
@@ -888,7 +925,7 @@ def hc_post_boot_container_restart() -> None:
         assert hold, "no hold after an unhealthy post-boot check"
     finally:
         on(f"docker rm -f {APP} >/dev/null", check=False)
-        pc("host clear-hold", timeout=300, check=False)
+        host_pc("clear-hold", timeout=300, check=False)
     run_once()
     assert reboot_of(status()).get("hold") is None, "clear-hold left the hold"
     status_ok()
@@ -915,10 +952,10 @@ def hc_boot_hold() -> None:
         assert reboot_of(status()).get("hold"), "no hold"
         # The next reboot waits on the hold.
         b1 = boot_id()
-        pc("host reboot --at now", timeout=300)
+        host_pc("reboot --at now", timeout=300)
         postponed("hold", timeout=300)
         no_reboot(b1)
-        pc("host clear-hold", timeout=300)
+        host_pc("clear-hold", timeout=300)
     finally:
         on(f"cp ~/e2e-hostcare/override.base.yml {CK}/docker-compose.override.yml")
         pc("up", timeout=1800, check=False)
