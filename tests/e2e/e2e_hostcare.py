@@ -357,7 +357,7 @@ def backdate_state(secs: int, *fields: str) -> None:
 
 HOST_SERVICES = ("portcullis-host.service", "portcullis-host-boot.service")
 HOST_BUSY = ("activating", "active", "deactivating", "reloading", "refreshing")
-LOCK_BUSY = "another hostcare holds"
+LOCK_BUSY = "another hostcare holds /run/portcullis-hostcare.lock: nothing was changed"  # lock.rs LockError::Busy
 
 
 def host_idle(timeout: float = 3600) -> None:
@@ -392,7 +392,10 @@ def host_pc(args: str, timeout: float = 1800, check: bool = True, tries: int = 3
 
 
 def run_once() -> None:
-    """One host-care run to its end (the VM: the service, so the clock hook applies)."""
+    """One host-care run to its end (the VM: the service, so the clock hook applies).
+    On the VM the timer or path unit can still start a run between host_idle
+    and systemctl start, which then joins that run: the same binary and
+    configuration, so it counts as this run."""
     if TARGET == "vm":
         host_idle()
         on("sudo systemctl start portcullis-host.service", timeout=3600)
