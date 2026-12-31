@@ -7381,6 +7381,9 @@ jobs:
       - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/keycloak-image
+      - name: Pre-pull core's ghcr.io images (registry faults retried)
+        timeout-minutes: 12
+        run: bash .github/ci/pull-retry.sh --ghcr-core
       - name: Prepare this runner as a server image is (unattended-upgrades, needrestart, the apt timers off)
         timeout-minutes: 15
         run: bash .github/ci/e2e-hostcare-vm.sh local prep
