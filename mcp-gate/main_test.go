@@ -33,6 +33,13 @@ func vectorSnapshot(t *testing.T) *config.Snapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The vector's expiring times are fixed dates (bob: 2027-03-31) and these
+	// tests run on the real clock: a year from now, so bob stays in.
+	for i := range f.Resources {
+		for u := range f.Resources[i].Expiring {
+			f.Resources[i].Expiring[u] = config.Time{Time: time.Now().AddDate(1, 0, 0).UTC().Truncate(time.Second)}
+		}
+	}
 	return &config.Snapshot{File: f}
 }
 
