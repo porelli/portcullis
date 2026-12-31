@@ -706,7 +706,7 @@ def hostcare_worker_carrier():
     assert code == 200 and isinstance(v, dict) and v.get("state") == "off", f"w1's host care before: {code} {str(v)[:300]}"
     hu, hg = worker_ids("w1")
     started: list[dict] = []
-    slow: list[str] = []  # echo_stop_grace set to 150s, reset in the finally
+    slow: list[str] = []  # echo_stop_grace raised (GRACE), reset in the finally
     reset_err = None
     try:
         # 1. The tree as ./portcullis host enable makes it (root, mkdir 0750,
@@ -758,11 +758,21 @@ def hostcare_worker_carrier():
         # Two echo instances with a slow stop (echo_stop_grace: the backup
         # stops the app and compose waits for the SIGTERM-ignoring hold), one
         # on w1, one on the primary; both backed up at once.
-        for iid, srv in (("hcw1", "w1"), ("hcw0", "")):
+        # GRACE: hcw1's backup stops its app first, so it runs ≥ 60 s from
+        # its start: every 30 s push in that span lists it (two of them),
+        # and the first comes ≤ 30 s after t_b, inside the 60 s wait below.
+        # No more on w1: the Hub's down to the agent is one synchronous call
+        # through the link, silent while compose waits, and a link
+        # connection silent for 120 s is cut (wg's netstack TCP_TIMEOUT):
+        # the 150 s down of the queued restart in the finally lost its
+        # connection (EOF) in CI run 52878665250. hcw0 (the primary, no
+        # link) keeps 150 s: it is started first and must still be running
+        # once hcw1's backup is listed, ≤ 60 s after t_b.
+        for iid, srv, grace in (("hcw1", "w1", "60s"), ("hcw0", "", "150s")):
             run_op("POST", "/api/instances", {"template": "echo", "id": iid, "label": iid.upper(),
                                               "hosts": {"echo": f"{iid}.{DOMAIN}"}, "server": srv})
             slow.insert(0, iid)
-            hub_ok("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": "150s"}}, want=(200,))
+            hub_ok("PUT", f"/api/instances/{iid}/settings", {"values": {"echo_stop_grace": grace}}, want=(200,))
             run_op("POST", "/api/templates/enable", {"id": iid}, timeout=900)
         # The primary's backup first, running before w1's starts: a push
         # that lists hcw1's backup is then one the Hub computed while
@@ -826,7 +836,8 @@ def hostcare_worker_carrier():
                 print(f"    (the {acc.get('instance')} backup: {redact(str(e))[:200]})", flush=True)
         # The slow stop back to the template's default (1s). An env delivery
         # on an enabled instance queues a background restart whose down
-        # still waits out the old 150 s grace: waited for here, so it never
+        # still waits out the old grace (hcw1 60 s, hcw0 150 s; hcw1's down
+        # under the link's 120 s silence cut): waited for here, so it never
         # overlaps rogue_worker and the later cases.
         for iid in slow:
             try:
@@ -866,7 +877,8 @@ def wait_restart(iid: str, before: str, timeout: float = 600) -> dict:
     it ended, ok. No such record within the timeout fails. The Hub omits
     `running` once a record ended (`json:"running,omitempty"`), so absent
     or false is ended, as e2e_ops.wait reads it. 600 s: the restart waits
-    out the old 150 s grace; two waits stay inside the Servers step."""
+    out the old grace (at most 150 s, hcw0's); two waits stay inside the
+    Servers step."""
     def done():
         code, r = hub("GET", f"/api/instances/{iid}/op")
         if code != 200 or not isinstance(r, dict) or r.get("op") != "restart" \

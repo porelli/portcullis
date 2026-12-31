@@ -7627,7 +7627,8 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman ')
     runs-on: ubuntu-26.04
     # 70: hostcare_worker_carrier adds two echo enables and two backups
-    # held 150 s by their stop grace (the Servers step's 45).
+    # held by their stop grace, 60 s on w1 and 150 s on the primary (the
+    # Servers step's 45).
     timeout-minutes: 70
     env:
       E2E_DOMAIN: portcullis.local
