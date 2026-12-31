@@ -25,18 +25,20 @@ read -ra browsers <<<"$BROWSERS"
 read -ra extra <<<"${EXTRA_PACKAGES:-}"
 NET_RE='ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|timed out|timeout|server returned code 5[0-9][0-9]|Download failed|Download failure|Failed to fetch|Temporary failure resolving|Could not resolve|Could not connect|Connection failed|Connection reset|Unable to connect|Hash Sum mismatch|50[234] (Bad Gateway|Service Unavailable|Gateway Time)'
 
-# try <what> <seconds per try, 0 = no limit> <command…>
+# try <what> <seconds per try, 0 = no limit> <sudo|user> <command…>
+# The limit runs as the command's user: under sudo, `sudo timeout …`
+# (a user-side timeout can't signal root's children, and sudo doesn't
+# relay a signal from its own process group).
 try() {
-  local what="$1" limit="$2" i rc why log
-  shift 2
+  local what="$1" limit="$2" as="$3" i rc why log
+  shift 3
+  local pre=()
+  [ "$as" = sudo ] && pre=(sudo)
+  [ "$limit" -gt 0 ] && pre+=(timeout -k 15 "$limit")
   log="$(mktemp)"
   for i in 1 2 3; do
     set +e
-    if [ "$limit" -gt 0 ]; then
-      timeout -k 15 "$limit" "$@" 2>&1 | tee "$log"
-    else
-      "$@" 2>&1 | tee "$log"
-    fi
+    "${pre[@]}" "$@" 2>&1 | tee "$log"
     rc="${PIPESTATUS[0]}"
     set -e
     [ "$rc" -ne 0 ] || { rm -f "$log"; return 0; }
@@ -88,4 +90,4 @@ if [ "$DEPS" = true ]; then
   echo "OS packages: $(find "$DEBS_DIR" -maxdepth 1 -name '*.deb' | wc -l) .deb file(s) kept ($(du -sh "$DEBS_DIR" | cut -f1))"
 fi
 
-try "playwright install ${browsers[*]}" 300 "$PW" install "${browsers[@]}"
+try "playwright install ${browsers[*]}" 300 user "$PW" install "${browsers[@]}"

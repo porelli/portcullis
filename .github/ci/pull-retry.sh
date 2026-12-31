@@ -24,7 +24,7 @@ engine="${PULL_ENGINE:-docker}"
 tries="${PULL_TRIES:-8}"
 case "$engine" in docker|podman) ;; *) echo "pull-retry: PULL_ENGINE must be docker or podman" >&2; exit 2 ;; esac
 
-RETRY_RE='toomanyrequests|too many requests|retry-after|(^|[^0-9a-f])(429|50[0234])([^0-9a-f]|$)|bad gateway|service unavailable|gateway time-?out|internal server error|timeout|timed out|connection reset|connection refused|broken pipe|unexpected EOF|no such host|temporary failure|TLS handshake|failed to fetch oauth token|failed to do request|dial tcp|context deadline exceeded|net/http'
+RETRY_RE='toomanyrequests|too many requests|retry-after|(status|code|HTTP)[^0-9]{0,8}(429|50[0234])([^0-9]|$)|(429|50[0234]) (Too Many|Internal Server|Bad Gateway|Service Unavailable|Gateway Time)|bad gateway|service unavailable|gateway time-?out|internal server error|unexpected HTTP status|timeout|timed out|connection reset|connection refused|broken pipe|unexpected EOF|: EOF( |$)|http2:|GOAWAY|stream error|download failed|short read|no such host|temporary failure|TLS handshake|failed to fetch oauth token|failed to do request|dial tcp|context deadline exceeded'
 
 images=()
 if [ "${1:-}" = --ghcr-core ]; then

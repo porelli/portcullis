@@ -46,9 +46,10 @@ runs:
         [[ "$ver" =~ ^[0-9][0-9A-Za-z.-]*$ ]] || { echo "::error::cannot read the Playwright version ($ver)"; exit 1; }
         b="$(tr ' ' '\n' <<<"$BROWSERS" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd- -)"
         x="$(tr ' ' '\n' <<<"$EXTRA" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd- -)"
-        # ImageOS (ubuntu24, ubuntu26, …; unset on the builder): browser
-        # builds and packages are per distro. ImageVersion changes weekly.
-        os="${ImageOS:-self-hosted}-$RUNNER_ARCH"
+        # ImageOS (ubuntu24, ubuntu26, …): browser builds and packages are
+        # per distro; self-hosted (the builder, EC2) has none, so the distro
+        # from os-release. ImageVersion changes weekly.
+        os="${ImageOS:-$(. /etc/os-release && echo "${ID}${VERSION_ID}")}-$RUNNER_ARCH"
         echo "Playwright $ver, browsers $b, image $os ${ImageVersion:-}"
         {
           echo "browsers-key=playwright-browsers-$os-$ver-$b"
