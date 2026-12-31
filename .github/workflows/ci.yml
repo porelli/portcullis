@@ -2669,6 +2669,7 @@ jobs:
         run: bash .github/ci/e2e-gate-pages.sh
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
@@ -3032,6 +3033,7 @@ jobs:
         run: bash .github/ci/e2e-instances-stop-enable-mid-download.sh
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
@@ -3387,6 +3389,7 @@ jobs:
           retention-days: 14
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
@@ -3775,6 +3778,7 @@ jobs:
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_settings.py
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
@@ -4086,6 +4090,7 @@ jobs:
           python3 tests/e2e/e2e_folders.py
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
@@ -4418,6 +4423,7 @@ jobs:
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_filesharing.py
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
@@ -4732,6 +4738,7 @@ jobs:
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_mail.py restore
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
@@ -5023,6 +5030,7 @@ jobs:
           REQUESTS_CA_BUNDLE="$PWD/certs/ca-chain.crt" NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_fxa.py
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-fxa-logs.sh e2e-artifacts
 
@@ -5373,6 +5381,7 @@ jobs:
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_ai.py
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
@@ -5486,14 +5495,22 @@ jobs:
         timeout-minutes: 30
         run: bash .github/ci/e2e-dbupgrade.sh
       - name: Collect logs
+        timeout-minutes: 5
         if: failure()
         run: |
+          # Every command bounded (flaky-tests #34: a hung docker compose
+          # here ate the job's 45 min, and the job's log with it).
           mkdir -p e2e-artifacts
-          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
-          docker compose ps -a > e2e-artifacts/ps.txt 2>&1 || true
-          for s in postgres keycloak hub lldap; do docker compose logs --no-color --tail=300 "$s" > "e2e-artifacts/$s.log" 2>&1 || true; done
+          timeout -k 5 30 sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
+          timeout -k 5 30 docker compose ps -a > e2e-artifacts/ps.txt 2>&1 || echo "docker compose ps: exit $?" >> e2e-artifacts/ps.txt
+          timeout -k 5 30 docker ps -a --no-trunc > e2e-artifacts/docker-ps.txt 2>&1 || echo "docker ps: exit $?" >> e2e-artifacts/docker-ps.txt
+          for s in postgres keycloak hub lldap; do
+            timeout -k 5 30 docker compose logs --no-color --tail=300 "$s" > "e2e-artifacts/$s.log" 2>&1 || echo "docker compose logs $s: exit $?" >> "e2e-artifacts/$s.log"
+          done
+          cp /tmp/db-*.txt e2e-artifacts/ 2>/dev/null || true
       - name: Upload logs
         if: failure()
+        timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-dbupgrade-artifacts
@@ -5942,6 +5959,7 @@ jobs:
         run: bash .github/ci/e2e-podman-mail.sh
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
@@ -6160,6 +6178,7 @@ jobs:
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_ssh.py
 
       - name: Collect logs (secret-scanned)
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-ssh-artifacts.sh
 
@@ -6465,6 +6484,7 @@ jobs:
           exit "$rc"
 
       - name: Collect logs
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
@@ -6582,6 +6602,7 @@ jobs:
         timeout-minutes: 30
         run: bash .github/ci/e2e-k3s-phases.sh dest
       - name: Collect logs and events
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-k3s-collect.sh
       - name: Upload logs
@@ -6725,6 +6746,7 @@ jobs:
         timeout-minutes: 15
         run: bash .github/ci/e2e-ha-admission.sh ha
       - name: Collect logs and events
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-ha-k3d-phases.sh collect
       - name: Upload logs
@@ -6803,6 +6825,7 @@ jobs:
         timeout-minutes: 90
         run: bash .github/ci/e2e-ha-k3d-phases.sh sites
       - name: Collect logs and events
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-ha-k3d-phases.sh collect
       - name: Upload logs
@@ -7077,6 +7100,7 @@ jobs:
           TYPE: ${{ inputs.ec2_type }}
         run: bash .github/ci/ec2-runner/usage.sh report "leg $LEG ($TYPE)"
       - name: Collect logs and events
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-ha-k3d-phases.sh collect
       - name: Upload logs
@@ -7340,6 +7364,7 @@ jobs:
           HUB_SRC: ${{ runner.temp }}/portcullis-hub
         run: bash .github/ci/e2e-ha-vm-setup.sh keep-save
       - name: Collect logs and events
+        timeout-minutes: 10
         if: failure()
         run: bash .github/ci/e2e-ha-vm-chaos.sh collect
       - name: Remove the VM credentials (always)
@@ -7617,6 +7642,7 @@ jobs:
         timeout-minutes: 35
         run: NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_servers.py
       - name: Collect logs (never .env, secrets/, a join code)
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
@@ -7697,6 +7723,7 @@ jobs:
         timeout-minutes: 35
         run: NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_servers.py
       - name: Collect logs (never .env, secrets/, a join code)
+        timeout-minutes: 10
         if: failure()
         run: |
           mkdir -p e2e-artifacts
