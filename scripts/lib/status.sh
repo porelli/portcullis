@@ -813,7 +813,7 @@ cmd_status() {
     [ "$textfile" != true ] || fail "status --textfile is a primary's (the worker's agent exports its metrics to the primary)"
     export _PORTCULLIS_WORKER_CMD=1
     need_env
-    worker_status "$json"
+    worker_status "$json" host
     return
   fi
   need_env

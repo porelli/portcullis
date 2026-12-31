@@ -7261,7 +7261,9 @@ jobs:
     concurrency:
       group: e2e-ha-vm-test-vms
       cancel-in-progress: false
-    timeout-minutes: 150
+    # 210: plan 04's worker (vm2's Docker, the join, its host care built
+    # twice, a 7 min backup, a reboot) on top of plan 02 / 03's 150.
+    timeout-minutes: 210
     # id-token: the golden fallback only (the HA VM role, OIDC).
     permissions:
       contents: read
@@ -7318,8 +7320,14 @@ jobs:
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           /tmp/e2e-venv/bin/playwright install chromium
-      - name: The host-care scenarios (tests/e2e/e2e_hostcare.py)
-        timeout-minutes: 120
+      - name: Join vm2 to vm1 as a Docker worker (link init, server vm2 added with a fresh sign-in, the join code on worker join's stdin)
+        timeout-minutes: 20
+        env:
+          E2E_PY: /tmp/e2e-venv/bin/python
+          E2E_FIXTURE: tests/e2e/fixtures/virtual-authenticators.json
+        run: bash .github/ci/e2e-hostcare-vm.sh vm join
+      - name: The host-care scenarios (tests/e2e/e2e_hostcare.py; vm2's hc_worker_* last)
+        timeout-minutes: 160
         env:
           E2E_PY: /tmp/e2e-venv/bin/python
           E2E_FIXTURE: tests/e2e/fixtures/virtual-authenticators.json
@@ -7525,7 +7533,10 @@ jobs:
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman ')
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # 70: hostcare_worker_carrier adds two echo enables and two backups
+    # held by their stop grace, 60 s on w1 and 150 s on the primary (the
+    # Servers step's 45).
+    timeout-minutes: 70
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -7573,8 +7584,8 @@ jobs:
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
           certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n portcullis-root -i certs/root-ca.crt
-      - name: Servers (join, routing, cookies, move, fail closed, rogue worker, revoke)
-        timeout-minutes: 35
+      - name: Servers (join, routing, cookies, move, fail closed, host care's worker carrier, rogue worker, revoke)
+        timeout-minutes: 45
         run: NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_servers.py
       - name: Collect logs (never .env, secrets/, a join code)
         timeout-minutes: 10

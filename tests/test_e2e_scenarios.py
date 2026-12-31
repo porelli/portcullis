@@ -16,7 +16,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "e2e"))
+# The job's (a dispatch's) selection never reaches these tests: each case
+# that needs one sets it itself.
 os.environ.pop("E2E_SCENARIOS", None)
+os.environ.pop("E2E_FAIL_FAST", None)
 import scenarios  # noqa: E402
 
 
@@ -169,7 +172,20 @@ class Cli(unittest.TestCase):
         self.assertEqual(names, {"hc_enable_restore", "hc_hub_settings", "hc_ops_running_postponed",
                                  "hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window",
                                  "hc_cli_reboot_unlimited", "hc_post_boot_container_restart", "hc_boot_hold",
-                                 "hc_hub_reboot_request"})
+                                 "hc_hub_reboot_request", "hc_worker_enable_settings", "hc_worker_ops_block",
+                                 "hc_worker_metrics", "hc_worker_reboot_window"})
+        # Plan 04: the worker's scenarios stand alone (the harness's join
+        # phase makes their state), so each runs by its name only.
+        for n in ("hc_worker_enable_settings", "hc_worker_ops_block", "hc_worker_metrics", "hc_worker_reboot_window"):
+            self.assertEqual(scenarios.closure({n}, [runner]), {n}, n)
+        ok = cli("check", "--jobs", "e2e-hostcare-vm", "--scenarios", "hc_worker_metrics")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        # The agent-carrier case is e2e_servers.py's, run by e2e-servers-podman.
+        servers = HERE / "e2e" / "e2e_servers.py"
+        self.assertIn(servers, per_job.get("e2e-servers-podman", []))
+        self.assertIn("hostcare_worker_carrier", scenarios.known([servers])["e2e_servers.py"])
+        ok = cli("check", "--jobs", "e2e-servers-podman", "--scenarios", "hostcare_worker_carrier")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
         for job in ("e2e-hostcare-vm", "e2e-hostcare-local"):
             ok = cli("check", "--jobs", job, "--scenarios", "hc_hub_settings")
             self.assertEqual(ok.returncode, 0, ok.stderr)
@@ -183,7 +199,8 @@ class Cli(unittest.TestCase):
         # reboot-free three run on both (ruling R18, R31).
         src = runner.read_text()
         for n in ("hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window", "hc_cli_reboot_unlimited",
-                  "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request"):
+                  "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request",
+                  "hc_worker_enable_settings", "hc_worker_ops_block", "hc_worker_metrics", "hc_worker_reboot_window"):
             self.assertIn(f'"{n}"', src.split("VM_ONLY = {", 1)[1].split("}", 1)[0], n)
         for n in ("hc_enable_restore", "hc_hub_settings", "hc_ops_running_postponed"):
             self.assertNotIn(f'"{n}"', src.split("VM_ONLY = {", 1)[1].split("}", 1)[0], n)
