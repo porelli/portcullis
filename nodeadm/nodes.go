@@ -661,8 +661,11 @@ func (s *Server) forget(ctx context.Context, id string, addrs *NodeAddresses, re
 	// pending serial revoked; a failed one stays queued and is retried by
 	// reconcile, the record kept until none is left (review N6).
 	listed := false
-	if err := s.mutate(ctx, func(st *nodeadmState) error {
+	// Its host-care state goes in the same mutation (Ruling R4): the name
+	// is off until a node enrolled under it again reports.
+	if err := s.mutateDropping(ctx, func(st *nodeadmState, drop func(string)) error {
 		listed = false
+		drop(id)
 		if c := st.Codes[id]; c != nil {
 			c.KeySHA256, c.Used = "", true
 		}

@@ -318,7 +318,12 @@ func (a agentClient) UpgradeAgent(ctx context.Context, id, meshIP string, sums m
 	var out struct {
 		State string `json:"state"`
 	}
-	if err := a.do(ctx, id, meshIP, http.MethodPost, "/v1/agent/upgrade", map[string]string{"amd64": sums["amd64"], "arm64": sums["arm64"]}, &out); err != nil {
+	// A map marshals its keys sorted, which is §20.4's order.
+	body := map[string]string{}
+	for _, k := range upgradeSumKeys {
+		body[k] = sums[k]
+	}
+	if err := a.do(ctx, id, meshIP, http.MethodPost, "/v1/agent/upgrade", body, &out); err != nil {
 		return "", err
 	}
 	if out.State != "current" && out.State != "upgraded" {

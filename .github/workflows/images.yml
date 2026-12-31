@@ -9,6 +9,9 @@ name: Core images
 # keyless; on another branch a dispatch only builds. Release tags X.Y.Z are
 # pushed by release.yml; there is never a `latest`. The CLI resolves every
 # tag to a digest at up / upgrade (kube_image_pins' tag refs).
+# portcullis-hostcare (the host-care binaries, hostcare/Dockerfile) is built
+# first, in its own job: nodeadm's image carries them (its `hostcare` build
+# context, by the digest just pushed).
 on:
   push:
     branches: [main]
@@ -20,6 +23,7 @@ on:
       - 'wg/**'
       - 'pyhelper/**'
       - 'nodeadm/**'
+      - 'hostcare/**'
       - '.github/workflows/images.yml'
   workflow_dispatch:
 
@@ -30,7 +34,107 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Built when its own directory or nodeadm's changed (nodeadm needs the
+  # digest), pushed only from main.
+  hostcare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write   # push to GHCR
+      id-token: write   # keyless cosign signing (GitHub OIDC)
+    outputs:
+      # <repo>@sha256:<digest> of the pushed image; empty when not pushed.
+      ref: ${{ steps.pushed.outputs.image }}
+    env:
+      IMG_REPO: ghcr.io/${{ github.repository_owner }}/portcullis-hostcare
+      ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+      EVENT: ${{ github.event_name }}
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Changed?
+        id: changed
+        run: |
+          go=true
+          if [ "$EVENT" = push ] && [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+             && git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+             && git diff --quiet "$BEFORE" "$GITHUB_SHA" -- hostcare nodeadm .github/workflows/images.yml; then
+            go=false
+          fi
+          push=false
+          if [ "$go" = true ] && [ "$ON_MAIN" = true ]; then push=true; fi
+          echo "build=$go" >> "$GITHUB_OUTPUT"
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          echo "hostcare: build=$go push=$push"
+
+      - name: Set up Docker Buildx
+        if: steps.changed.outputs.build == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: steps.changed.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        if: steps.changed.outputs.build == 'true'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMG_REPO }}
+          flavor: |
+            latest=false
+          tags: |
+            type=edge,branch=main
+
+      # The Dockerfile cross-compiles both binaries (never QEMU); no
+      # HOSTCARE_TEST_BUILD: a published binary has no test hooks.
+      - name: Build and push
+        if: steps.changed.outputs.build == 'true'
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: hostcare
+          push: ${{ steps.changed.outputs.push == 'true' }}
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Install cosign
+        if: steps.changed.outputs.push == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image (keyless)
+        if: steps.changed.outputs.push == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMG_REPO}@${DIGEST}"
+
+      - name: Digest
+        if: steps.changed.outputs.push == 'true'
+        id: pushed
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest from the hostcare push"; exit 1; }
+          echo "image=${IMG_REPO}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "pushed ${IMG_REPO}:edge@${DIGEST}" | tee -a "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: hostcare
+    # A failed hostcare build stops nodeadm only (its Changed? step).
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -53,6 +157,8 @@ jobs:
       # Hub merge (plan Task 36, ruling P20). Empty until then: the nodeadm
       # image isn't built (no unpinned build context, ever).
       NODEAGENT_IMAGE: ""
+      HOSTCARE_IMAGE: ${{ needs.hostcare.outputs.ref }}
+      HOSTCARE_RESULT: ${{ needs.hostcare.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,10 +174,16 @@ jobs:
           if [ "$EVENT" = push ] && [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
              && git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
              && git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "$SVC" .github/workflows/images.yml; then
-            go=false
+            # nodeadm's image also carries the hostcare binaries.
+            if [ "$SVC" != nodeadm ] || git diff --quiet "$BEFORE" "$GITHUB_SHA" -- hostcare; then go=false; fi
           fi
           if [ "$SVC" = nodeadm ] && [ "$go" = true ]; then
-            if [ -z "$NODEAGENT_IMAGE" ]; then
+            if [ "$HOSTCARE_RESULT" != success ]; then
+              echo "::error::nodeadm needs the hostcare image, and its job ended $HOSTCARE_RESULT"; exit 1
+            elif [ -z "$HOSTCARE_IMAGE" ]; then
+              echo "::notice::nodeadm isn't built: the hostcare image is pushed only from main"
+              go=false
+            elif [ -z "$NODEAGENT_IMAGE" ]; then
               echo "::notice::nodeadm isn't built: NODEAGENT_IMAGE is empty until the nodeagent image is pinned (plan Task 36)"
               go=false
             elif ! [[ "$NODEAGENT_IMAGE" =~ ^ghcr\.io/porelli/portcullis-nodeagent:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
@@ -118,7 +230,9 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.svc }}
-          build-contexts: ${{ matrix.svc == 'nodeadm' && format('nodeagent=docker-image://{0}', env.NODEAGENT_IMAGE) || '' }}
+          build-contexts: |
+            ${{ matrix.svc == 'nodeadm' && format('nodeagent=docker-image://{0}', env.NODEAGENT_IMAGE) || '' }}
+            ${{ matrix.svc == 'nodeadm' && format('hostcare=docker-image://{0}', env.HOSTCARE_IMAGE) || '' }}
           push: ${{ steps.changed.outputs.push == 'true' }}
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}

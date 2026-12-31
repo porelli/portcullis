@@ -144,13 +144,22 @@ class ScenarioSelection(unittest.TestCase):
            "ha_vm_maintenance_nodeadm_node", "ha_vm_maintenance_reboot", "ha_vm_pg_primary_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
            "ha_vm_relay_silent_pair", "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_wan_no_flap", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
-           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start"]
-    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"}}
+           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start",
+           "ha_vm_hostcare_enable", "ha_vm_hostcare_node_off", "ha_vm_hostcare_reboot_one_at_a_time",
+           "ha_vm_hostcare_install_host", "ha_vm_hostcare_disable"]
+    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"},
+              "ha_vm_hostcare_node_off": {"ha_vm_hostcare_enable"}, "ha_vm_hostcare_reboot_one_at_a_time": {"ha_vm_hostcare_enable"},
+              "ha_vm_hostcare_install_host": {"ha_vm_hostcare_enable"}, "ha_vm_hostcare_disable": {"ha_vm_hostcare_enable"}}
 
-    def run_main(self, subset):
+    def run_main(self, subset, part=None):
         import contextlib
         import types
         ran = []
+        old_part = os.environ.get(m.PART_ENV)
+        if part is None:
+            os.environ.pop(m.PART_ENV, None)
+        else:
+            os.environ[m.PART_ENV] = part
         saved = {k: getattr(m, k) for k in ("check", "_hub_secret", "retarget_api", "fixtures_ok", "helper_image")}
         saved_report = m.e2e_ha.report
         pw = types.ModuleType("playwright.sync_api")
@@ -171,7 +180,7 @@ class ScenarioSelection(unittest.TestCase):
                 key = name.split(":")[0]
                 if key.startswith("ha_vm_"):
                     self.assertEqual(fn.__name__, key, f"check {key!r} runs {fn.__name__}")
-                if not m.scenarios.skip(name):
+                if not m.scenarios.skip(name) and not m.part_skip(name):  # check()'s own two gates
                     ran.append(key)
             m.check = check
             m._hub_secret = lambda: "x"
@@ -194,6 +203,10 @@ class ScenarioSelection(unittest.TestCase):
                 os.environ.pop(m.scenarios.ENV, None)
             else:
                 os.environ[m.scenarios.ENV] = old_env
+            if old_part is None:
+                os.environ.pop(m.PART_ENV, None)
+            else:
+                os.environ[m.PART_ENV] = old_part
             m.scenarios._WANT = None
         return ran
 
@@ -210,6 +223,40 @@ class ScenarioSelection(unittest.TestCase):
         for n in self.ALL:
             with self.subTest(n):
                 self.assertEqual(self.run_main([n]), self.expect([n]))
+
+    SETUP = "admin signs in (a setup link, a virtual passkey) through a main ingress node"
+
+    def test_parts(self):
+        # Ruling R39: two ci.yml steps, E2E_HA_VM_PART drills | hostcare.
+        hc = [n for n in self.ALL if n.startswith("ha_vm_hostcare_")]
+        drills = [n for n in self.ALL if not n.startswith("ha_vm_hostcare_")]
+        self.assertEqual(len(hc), 5)
+        self.assertEqual(self.run_main([], part="drills"), [self.SETUP] + drills)
+        self.assertEqual(self.run_main([], part="hostcare"), [self.SETUP] + hc)
+        self.assertEqual(self.run_main(["ha_vm_partition", "ha_vm_hostcare_disable"], part="drills"), [self.SETUP, "ha_vm_partition"])
+        self.assertEqual(self.run_main(["ha_vm_partition", "ha_vm_hostcare_disable"], part="hostcare"),
+                         [self.SETUP, "ha_vm_hostcare_enable", "ha_vm_hostcare_disable"])
+        # The host-care step with none of them selected: nothing at all, not
+        # even the setup sign-in (exit 0).
+        self.assertEqual(self.run_main(["ha_vm_partition"], part="hostcare"), [])
+        # The drills step with only host care selected: the setup alone.
+        self.assertEqual(self.run_main(["ha_vm_hostcare_node_off"], part="drills"), [self.SETUP])
+
+    def test_check_gates_the_part(self):
+        # The stub above mirrors check()'s gates: the real one must have both.
+        import inspect
+        src = inspect.getsource(m.check)
+        self.assertIn("if scenarios.skip(name) or scenarios.stopped(name):", src)
+        self.assertIn("if part_skip(name):", src)
+
+    def test_bad_part_refused(self):
+        os.environ[m.PART_ENV] = "all"
+        try:
+            with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as cm:
+                m.run_part()
+            self.assertEqual(cm.exception.code, 2)
+        finally:
+            os.environ.pop(m.PART_ENV, None)
 
     def test_run_8_subset_and_prefixes(self):
         six = ["ha_vm_power_off", "ha_vm_disk_kill", "ha_vm_front_door_nodeadm_one_node",
@@ -824,6 +871,164 @@ class RelayDrillHelpers(unittest.TestCase):
                 self.assertEqual(len(rules[h]), 2 * len(ips))
             m.silence_pair("vm2", "vm4", False)
             self.assertEqual(rules, {"vm2": [], "vm4": []})
+
+
+class HostCareHelpers(unittest.TestCase):
+    """plan 05 Task 7: the host-care scenarios' pure helpers."""
+
+    def whole(self):
+        return {"ha": True, "enable": {"done": [{"step": "install"}, {"step": "status"}]},
+                "hub": {"checklist": [{"id": "a", "ok": True}],
+                        "quorum": {"etcd": {"voters": 3, "healthy": 3}, "vault": {"voters": 3, "healthy": 3}},
+                        "nodes": [{"name": f"n{i}", "ready": True} for i in range(4)]}}
+
+    def test_ha_status_whole(self):
+        self.assertEqual(m.ha_status_whole(self.whole()), [])
+        d = self.whole()
+        d["ha"] = False
+        self.assertEqual(m.ha_status_whole(d), ["HA isn't on"])
+        d = self.whole()
+        d["enable"]["done"] = [{"step": "install"}]
+        self.assertEqual(m.ha_status_whole(d), ["ha enable isn't done"])
+        d = self.whole()
+        d["hub"]["checklist"].append({"id": "b", "ok": False})
+        d["hub"]["checklist"].append({"id": "c"})
+        self.assertEqual(m.ha_status_whole(d), ["checklist b not ok", "checklist c not ok"])
+        d = self.whole()
+        d["hub"]["quorum"]["etcd"] = {"voters": 3, "healthy": 2}
+        d["hub"]["quorum"]["vault"] = {"voters": 2, "healthy": 2}
+        why = m.ha_status_whole(d)
+        self.assertEqual(len(why), 2)
+        self.assertTrue(why[0].startswith("quorum etcd") and why[1].startswith("quorum vault"), why)
+        d = self.whole()
+        d["hub"]["quorum"]["x"] = None
+        self.assertEqual(len(m.ha_status_whole(d)), 1)
+        d = self.whole()
+        d["hub"]["nodes"][2]["ready"] = "true"
+        self.assertEqual(m.ha_status_whole(d), ["node n2 not ready"])
+        d = self.whole()
+        d["hub"]["nodes"].pop()
+        self.assertEqual(m.ha_status_whole(d), ["3 nodes, want 4"])
+        self.assertEqual(m.ha_status_whole(d, nodes=3), [])
+        self.assertEqual(len(m.ha_status_whole({})), 3)
+
+    WIN = {"windows": [{"node": "a", "on_at": "2026-12-30T10:00:00Z", "off_at": "2026-12-30T10:20:00Z", "why": "window"},
+                       {"node": "b", "on_at": "2026-12-30T10:21:00Z", "off_at": None, "why": "window"},
+                       {"node": "a", "on_at": "2026-12-29T10:00:00Z", "off_at": "2026-12-29T10:20:00Z", "why": "window"},
+                       {"node": "c", "on_at": "2026-12-30T10:22:00Z"}]}
+
+    def test_open_windows(self):
+        self.assertEqual(m.open_windows(self.WIN), ["b", "c"])
+        self.assertEqual(m.open_windows({}), [])
+        self.assertEqual(m.open_windows({"windows": None}), [])
+
+    def test_window_entries(self):
+        since = m.e2e_ha.hc_time("2026-12-30T00:00:00Z")
+        self.assertEqual([w["on_at"] for w in m.window_entries(self.WIN, "a", since)], ["2026-12-30T10:00:00Z"])
+        self.assertEqual(len(m.window_entries(self.WIN, "a", 0)), 2)
+        self.assertEqual(m.window_entries(self.WIN, "z", 0), [])
+        with self.assertRaises(AssertionError):  # a malformed time fails, never counts as old
+            m.window_entries({"windows": [{"node": "a", "on_at": "yesterday"}]}, "a", 0)
+
+    def test_refused_by(self):
+        text = "node vm2-x is in maintenance: one node at a time"
+        self.assertEqual(m.ANOTHER_WINDOW.format("vm2-x"), text)
+        self.assertTrue(m.refused_by({"maintenance": {"state": "refused", "why": text}}, "vm2-x"))
+        self.assertTrue(m.refused_by({"reboot": {"postponed": {"reason": "maintenance_refused", "text": f"nodeadm: {text}"}}}, "vm2-x"))
+        self.assertFalse(m.refused_by({"maintenance": {"state": "refused", "why": text}}, "vm3-x"))
+        self.assertFalse(m.refused_by({"maintenance": {"state": "wanted", "why": text}}, "vm2-x"))
+        self.assertFalse(m.refused_by({"reboot": {"postponed": {"reason": "nodeadm_busy", "text": text}}}, "vm2-x"))
+        self.assertFalse(m.refused_by({"maintenance": {"state": "refused", "why": "drain failed"}}, "vm2-x"))
+        self.assertFalse(m.refused_by(None, "vm2-x"))
+        self.assertFalse(m.refused_by({"maintenance": None, "reboot": {"postponed": None}}, "vm2-x"))
+
+    def test_non_daemonset_pods(self):
+        def pod(name, node="vm2", owner=None, phase="Running", mirror=False, ns="portcullis"):
+            md = {"name": name, "namespace": ns}
+            if owner:
+                md["ownerReferences"] = [{"kind": owner, "name": "x"}]
+            if mirror:
+                md["annotations"] = {"kubernetes.io/config.mirror": "abc"}
+            return {"metadata": md, "spec": {"nodeName": node}, "status": {"phase": phase}}
+        items = [pod("ds", owner="DaemonSet"), pod("mirror", mirror=True), pod("done", owner="Job", phase="Succeeded"),
+                 pod("failed", phase="Failed"), pod("elsewhere", node="vm3", owner="ReplicaSet"),
+                 pod("hub-1", owner="ReplicaSet"), pod("pg-2", owner="StatefulSet", ns="cnpg-system"), pod("bare")]
+        self.assertEqual(m.non_daemonset_pods(items, "vm2"), ["cnpg-system/pg-2", "portcullis/bare", "portcullis/hub-1"])
+        self.assertEqual(m.non_daemonset_pods(items[:5], "vm2"), [])
+        self.assertEqual(m.non_daemonset_pods([], "vm2"), [])
+        term = pod("leaving", owner="ReplicaSet")
+        term["metadata"]["deletionTimestamp"] = "2026-12-30T10:00:00Z"
+        self.assertEqual(m.non_daemonset_pods([term], "vm2"), ["portcullis/leaving"])  # terminating still counts
+        # nodeadm's own pod (drainPods' keepSelf): left out by its namespace
+        # and label; the label elsewhere, or another pod there, still counts.
+        na = pod("nodeadm-abc", owner="ReplicaSet", ns="portcullis-nodeadm")
+        na["metadata"]["labels"] = {"portcullis.io/component": "nodeadm"}
+        self.assertEqual(m.non_daemonset_pods([na], "vm2"), [])
+        other_ns = pod("nodeadm-x", owner="ReplicaSet", ns="portcullis")
+        other_ns["metadata"]["labels"] = {"portcullis.io/component": "nodeadm"}
+        unlabelled = pod("helper", owner="ReplicaSet", ns="portcullis-nodeadm")
+        self.assertEqual(m.non_daemonset_pods([na, other_ns, unlabelled], "vm2"), ["portcullis-nodeadm/helper", "portcullis/nodeadm-x"])
+
+    def test_hostcare_blocked_without_setup(self):
+        # R41 N1: the host-care part's setup (sign-in + settle) failed: each
+        # ha_vm_hostcare_* check fails named and its scenario never runs
+        # (nothing frozen); the drills are untouched by this gate.
+        saved = m.state.get("setup_ok", "absent")
+        n0 = len(m.results)
+        ran = []
+        try:
+            for ok in (False, None):
+                m.state["setup_ok"] = ok
+                self.assertIn("nothing frozen", m.hostcare_blocked("ha_vm_hostcare_enable: x"))
+                self.assertIsNone(m.hostcare_blocked("ha_vm_partition: x"))
+                self.assertIsNone(m.hostcare_blocked(m.SETUP_CHECK))
+            m.state.pop("setup_ok")
+            self.assertIsNotNone(m.hostcare_blocked("ha_vm_hostcare_disable: x"))
+            m.state["setup_ok"] = True
+            self.assertIsNone(m.hostcare_blocked("ha_vm_hostcare_enable: x"))
+            m.state["setup_ok"] = False
+            with mock.patch.dict(os.environ, {m.PART_ENV: "hostcare"}), mock.patch("builtins.print"):
+                os.environ.pop(m.scenarios.ENV, None)
+                m.scenarios._WANT = None
+                m.check("ha_vm_hostcare_enable: the freeze", lambda: ran.append(1))
+            self.assertEqual(ran, [])
+            self.assertEqual(len(m.results), n0 + 1)
+            name, ok, why = m.results[-1]
+            self.assertEqual((name, ok), ("ha_vm_hostcare_enable: the freeze", False))
+            self.assertIn("didn't pass", why)
+        finally:
+            del m.results[n0:]
+            if saved == "absent":
+                m.state.pop("setup_ok", None)
+            else:
+                m.state["setup_ok"] = saved
+
+    def test_part_skip(self):
+        cases = {"": (False, False, False), "drills": (False, False, True), "hostcare": (False, True, False)}
+        for p, (setup, drill, hc) in cases.items():
+            with self.subTest(part=p), mock.patch.dict(os.environ, {m.PART_ENV: p}), mock.patch("builtins.print"):
+                self.assertIs(m.part_skip("admin signs in (a setup link, a virtual passkey) through a main ingress node"), setup)
+                self.assertIs(m.part_skip("ha_vm_partition: x"), drill)
+                self.assertIs(m.part_skip("ha_vm_hostcare_enable: x"), hc)
+
+    def test_hc_off_clean(self):
+        clean = {"state": "off", "paths": {"binary": False, "dir": False}, "markers": {"disabling": False}}
+        self.assertEqual(m.hc_off_clean(clean), [])
+        self.assertEqual(m.hc_off_clean({**clean, "state": "on"}), ["state on"])
+        self.assertEqual(m.hc_off_clean({**clean, "paths": {"binary": True, "dir": False}}), ["binary"])
+        self.assertEqual(m.hc_off_clean({**clean, "paths": {"dir": None}}), ["dir"])  # unknown is not absent
+        self.assertEqual(m.hc_off_clean({**clean, "markers": {"off_pending": True}}), ["off_pending"])
+        self.assertEqual(m.hc_off_clean({}), ["state None"])
+
+    def test_hc_unit_ended(self):
+        # mid_run_restart: exit 0, or 1 / 101 after a broken pipe (R48 m3).
+        unit = "portcullis-nodeagent-hostcare.service"
+        self.assertTrue(m.hc_unit_ended(f"{unit}: Deactivated successfully."))
+        self.assertTrue(m.hc_unit_ended(f"{unit}: Main process exited, code=exited, status=1/FAILURE"))
+        self.assertTrue(m.hc_unit_ended(f"{unit}: Main process exited, code=exited, status=101/n/a"))
+        for other in ("status=2/INVALIDARGUMENT", "status=10/n/a", "status=11/SEGV", "status=6/ABRT", ""):
+            self.assertFalse(m.hc_unit_ended(f"{unit}: Main process exited, code=exited, {other}"), other)
+        self.assertFalse(m.hc_unit_ended(f"{unit}: Main process exited, code=killed, status=1/HUP"))
 
 
 if __name__ == "__main__":
