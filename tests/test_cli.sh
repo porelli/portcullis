@@ -874,6 +874,8 @@ a="$*"; echo "sudo ${a%%$'\n'*}" >> "$HE_LOG"   # a script's first line only
 shift
 [ "$1" != test ] || [ "${HE_TEST_FAIL:-0}" = 0 ] || exit 1
 [ "${HE_SUDO:-ok}" = ok ] || { echo "sudo: a password is required" >&2; exit 1; }
+# HE_SUDO_MIDRUN=fail: the probe (sudo -n true) passes, every later call fails.
+[ "${HE_SUDO_MIDRUN:-ok}" = ok ] || [ "$1" = true ] || { echo "sudo: a password is required" >&2; exit 1; }
 export HE_AS_ROOT=1
 exec "$@"
 STUB
@@ -1356,6 +1358,18 @@ expect_eq "host_status_worker_reads_as_root: more than 64 KiB is refused" \
 HE_HC_STATUS_ERR="$HW_TREE/status.json: not a regular file" he "$HW_AGENT"'cmd_host status --json'
 expect_eq "host_status_worker_reads_as_root: hostcare's refusal is named" \
   "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: hostcare status refused it: $HW_TREE/status.json: not a regular file"
+# Final review Minor 3: no binary, or sudo failing after its probe, is "can't
+# be read" with the reason, never "hostcare status refused it".
+mv "$HE_INSTALLED" "$HE_INSTALLED.off"
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_no_binary_cant_be_read: the reason named, not a refusal by hostcare" \
+  "$(printf '%s' "$OUT" | jq -c --arg p "host care's status.json is unreadable: it can't be read (the hostcare binary $HE_INSTALLED is missing or can't be run)" \
+     '[.status, (.problems | index($p) != null), any(.problems[]; test("refused it"))]')" '[null,true,false]'
+mv "$HE_INSTALLED.off" "$HE_INSTALLED"
+HE_SUDO_MIDRUN=fail he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_sudo_fails_midrun_cant_be_read: sudo's reason named, not a refusal by hostcare" \
+  "$(printf '%s' "$OUT" | jq -c --arg p "host care's status.json is unreadable: it can't be read (sudo failed: a password is required)" \
+     '[.status, (.problems | index($p) != null), any(.problems[]; test("refused it"))]')" '[null,true,false]'
 # A second enable: the seq from the worker's status.json, read as root.
 printf '%s\n' "$HW_DOC" | hw_put; : > "$HE/log"
 HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
@@ -1809,6 +1823,13 @@ ln -s "$HE/elsewhere" "$HW_TREE"
 he 'cmd_host disable'
 expect_eq "host_disable_worker_symlinked_top_unlinks_link_only: the link gone, its target kept, the message, worker-data/ kept" \
   "$RC:$(hd_left):$(cat "$HE/elsewhere/settings.json"):$(printf '%s' "$OUT" | grep -c "$HW_TREE was a symlink to $HE/elsewhere: removed the link only, $HE/elsewhere was left as it is"):$(HW_KEPT)" "0::keep:1:kept"
+# Final review Minor 1: the link's target is the agent's to choose; its
+# control characters never reach the terminal.
+hw_reset; mkdir -p "$HE_ETC"; echo '{}' > "$HE_ETC/config.json"
+ln -s "$HE/x$(printf '\033')]0;pwn$(printf '\a')y" "$HW_TREE"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_symlink_target_sanitised: the link gone, the target printed with ? for each control character, no ESC / BEL" \
+  "$RC:$(hd_left):$(printf '%s' "$OUT" | grep -cF "$HW_TREE was a symlink to $HE/x?]0;pwn?y: removed the link only"):$(printf '%s%s' "$OUT" "$ERR" | LC_ALL=C grep -c "$(printf '[\033\a]')" || true)" "0::1:0"
 
 # T-round: hostcare disable exits 0 but leaves the tree.
 hw_on
@@ -1825,6 +1846,31 @@ expect_eq "host_disable_worker_rerun_after_failure: the re-run finishes" "$RC:$(
 mkdir "$HW_TREE"; echo '{}' > "$HW_TREE/request.json"
 he 'cmd_host disable'
 expect_eq "host_disable_worker_rerun_after_failure: no config, only the tree left → removed, exit 0" "$RC:$(hd_left):$(HW_KEPT)" "0::kept"
+
+# Final review I1: worker leave wipes worker-data (worker-data/hostcare with
+# it), but host care's units, config.json, binary and state dir are the
+# host's. Leave says so (a warning and its last line) and still exits 0:
+# the e2e putback's step 0 is leave, then host disable. No engine call and
+# no root to judge it (files on disk only, as the caller).
+HW_LEAVE='_worker_projects() { :; }; dc() { echo "dc $*" >> "$HE_LOG"; }; '
+HW_LEAVE_WARN="host care is still on on this host (its units, config and state remain): run ./portcullis host disable"
+hw_on
+HE_UID=0 he "$HW_AGENT$HW_LEAVE"'cmd_worker leave --yes'
+expect_eq "worker_leave_warns_host_care_still_on: exit 0, worker-data gone, the warning, the last line names host disable" \
+  "$RC:$([ -e "$HE/root/worker-data" ] && echo kept || echo gone):$(printf '%s\n' "$ERR" | grep -cxF "==> $HW_LEAVE_WARN"):$(printf '%s\n' "$OUT" | grep 'This host left' | grep -c 'host care is still on: run ./portcullis host disable')" "0:gone:1:1"
+expect_eq "worker_leave_warns_host_care_still_on: host care's own files untouched, no root step, no hostcare call" \
+  "$(hd_left):$(grep -cE '^(sudo|hostcare)' "$HE/log" || true)" "units config etc bin lib state prior:0"
+# Then host disable (the putback's order): the tree already gone with
+# worker-data, prior.json present → hostcare disable, everything removed.
+he 'cmd_host disable'
+expect_eq "host_disable_after_worker_leave: tree gone, prior.json present → hostcare disable, then units / config / binary, exit 0" \
+  "$RC:$(hd_left):$(hd_steps):$(printf '%s' "$OUT" | grep -c 'Host care is off; the package-manager configuration is as it was before enable')" \
+  "0::stop runtime hostcare-disable rm-unit daemon-reload rm-config rm-bin:1"
+# Host care off: leave says nothing about it.
+hw_reset
+HE_UID=0 he "$HW_AGENT$HW_LEAVE"'cmd_worker leave --yes'
+expect_eq "worker_leave_host_care_off_no_warning: exit 0, worker-data gone, no host-care text" \
+  "$RC:$([ -e "$HE/root/worker-data" ] && echo kept || echo gone):$(printf '%s\n' "$OUT" "$ERR" | grep -c 'host care' || true):$(printf '%s\n' "$OUT" | grep -c 'This host left as se1. Remove the server in the Hub')" "0:gone:0:1"
 
 # S-round print mode on a worker: nothing changed, never a test of the
 # root-only state dir, step 1 then steps 3–6 (no step 2: no Hub).

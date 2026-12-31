@@ -396,7 +396,18 @@ worker_leave() {
   dc down -v || fail "could not take the worker down (docker compose logs agent)"
   _worker_none_left "worker-data is kept"
   _worker_wipe "$(_worker_data)"
-  ok "This host left${sid:+ as $sid}. Remove the server in the Hub; ./portcullis worker join to join again."
+  # Host care's tree went with worker-data, but its units, config.json,
+  # binary and state dir (prior.json) are the host's: they stay until
+  # ./portcullis host disable (§21.15), which still completes after a leave.
+  # Judged from files on disk as the caller (no engine, no root); when it
+  # can't be judged, it is reported as still on. Leave itself succeeded, so
+  # it still exits 0 (the e2e putback runs host disable right after it).
+  if _host_root_phys >/dev/null 2>&1 && ! _host_leftover plain; then
+    ok "This host left${sid:+ as $sid}. Remove the server in the Hub; ./portcullis worker join to join again."
+    return 0
+  fi
+  warn "host care is still on on this host (its units, config and state remain): run ./portcullis host disable"
+  ok "This host left${sid:+ as $sid}; host care is still on: run ./portcullis host disable. Remove the server in the Hub; ./portcullis worker join to join again."
 }
 
 worker_stop_start() {

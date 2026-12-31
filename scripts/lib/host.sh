@@ -535,6 +535,10 @@ _host_worker_read() {
     0:*) ;;
     *:"no status yet ("*) _HOST_READ_WHY="it is missing"; return 1 ;;
     124:*|137:*) _HOST_READ_WHY="it can't be read (hostcare status timed out)"; return 1 ;;
+    # Neither is hostcare's answer: timeout couldn't run the binary (126 /
+    # 127), or sudo failed after its probe (a password needed meanwhile).
+    126:*|127:*|*:"timeout: "*) _HOST_READ_WHY="it can't be read (the hostcare binary $HOST_BIN is missing or can't be run)"; return 1 ;;
+    *:"sudo: "*) _HOST_READ_WHY="it can't be read (sudo failed: ${err#sudo: })"; _HOST_READ_WHY="${_HOST_READ_WHY//[[:cntrl:]]/?}"; return 1 ;;
     *:?*) _HOST_READ_WHY="hostcare status refused it: ${err//[[:cntrl:]]/?}"; return 1 ;;
     *) _HOST_READ_WHY="it can't be read (hostcare status failed, exit $rc)"; return 1 ;;
   esac
@@ -1024,7 +1028,10 @@ _host_disable_script() {
     fi
     for top in "$T" "$S"; do
       if [ -L "$top" ]; then
+        # The target is whoever made the link's (a worker's agent): its
+        # control characters are replaced before it is printed.
         tg=$(readlink -- "$top" || true)
+        tg=$(printf '%s' "$tg" | LC_ALL=C tr '[:cntrl:]' '?')
         rm -f -- "$top"
         echo "$top was a symlink to $tg: removed the link only, $tg was left as it is"
       elif [ -e "$top" ]; then
@@ -1239,7 +1246,9 @@ host_clear_hold() {
 
 # ── host status (§21.6, §21.15) ───────────────────────────
 # Files only: status.json (0644), config.json and the installed binary's
-# `version`. Never root, the engine or need_env (ruling R14), and never
+# `version`. Never the engine or need_env (ruling R14), and on a primary
+# never root; on a worker status.json is read as root (directly or by
+# `sudo -n`, never a prompt: _host_worker_read quiet, ruling R23). Never
 # anything but a report: host care doesn't change ./portcullis status's exit
 # code. Whatever can't be read is a problem, never healthy.
 HOST_STATUS_STALE=7200   # seconds
