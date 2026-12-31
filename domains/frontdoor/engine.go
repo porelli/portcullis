@@ -185,10 +185,11 @@ const ExpireAfter = AddAfter
 
 // nodeState is a node's hysteresis.
 type nodeState struct {
-	streak         int       // unhealthy rounds in a row
-	unhealthySince time.Time // first round of the streak (zero: none), moved later by the rounds without information since
-	healthySince   time.Time // first Healthy round in a row (zero: none), moved later by the rounds without information since
-	lastObs        time.Time // the last round that observed it (zero: none yet)
+	streak         int           // unhealthy rounds in a row
+	unhealthySince time.Time     // first round of the streak (zero: none), moved later by the rounds without information since
+	healthySince   time.Time     // first Healthy round in a row (zero: none), moved later by the rounds without information since
+	lastObs        time.Time     // the last round that observed it (zero: none yet)
+	paused         time.Duration // how far healthySince / unhealthySince already moved since lastObs
 }
 
 // Engine decides the changes, round by round. Not safe for concurrent
@@ -332,42 +333,48 @@ func (e *Engine) Step(now time.Time, in Inputs) []Change {
 			s = &nodeState{}
 			e.nodes[id] = s
 		}
+		if gap := now.Sub(s.lastObs); !s.lastObs.IsZero() && gap > maxGap {
+			// Rounds without information since its last observation
+			// (missed, or stale only): the counts pause over them — an
+			// unhealthy streak keeps its observed rounds (only those count
+			// towards the 3), and healthySince / unhealthySince move later
+			// by the time without information (the interval up to the
+			// first such round still counts, as between any two
+			// consecutive rounds), so the 2 min of passing and the
+			// unhealthy-published gauge count observed time only. They
+			// move on every round, a stale-only one included, so the views
+			// (pending since, the gauge) and an owner's due addition never
+			// count the pause. Once the last observation is more than
+			// ExpireAfter old (on any round) the counts start over. A slow
+			// nodeadm delays a change, never blocks it; only an
+			// observation, fail static or an expiry resets a count.
+			switch {
+			case e.rules.gapResets, gap > ExpireAfter && !e.rules.noExpiry:
+				*s = nodeState{}
+			case e.rules.gapCountsAsPassing:
+			default:
+				d := gap - Round - s.paused
+				if !s.healthySince.IsZero() {
+					s.healthySince = s.healthySince.Add(d)
+				}
+				if !s.unhealthySince.IsZero() {
+					s.unhealthySince = s.unhealthySince.Add(d)
+				}
+				s.paused += d
+			}
+		}
 		if v.FailStatic || j.NoObservation {
-			// No information (a stale-only round): the counts stay, and
-			// the time until its next observation is paused over below.
+			// No information (a stale-only round): the counts stay, paused
+			// above until its next observation.
 			if j.NoObservation && e.rules.staleAdvances {
-				s.lastObs = now
+				s.lastObs, s.paused = now, 0
 			}
 			if s.streak > 0 {
 				v.UnhealthySince[id] = s.unhealthySince
 			}
 			continue
 		}
-		if gap := now.Sub(s.lastObs); !s.lastObs.IsZero() && gap > maxGap {
-			// Rounds without information since its last observation
-			// (missed or stale): the counts pause over them — an unhealthy
-			// streak keeps its observed rounds (only those count towards
-			// the 3), and healthySince / unhealthySince move later by the
-			// time without information (the interval up to the first such
-			// round still counts, as between any two consecutive rounds),
-			// so the 2 min of passing and the unhealthy-published gauge
-			// count observed time only. Past ExpireAfter the counts start
-			// over. A slow nodeadm delays a change, never blocks it; only
-			// an observation, fail static or an expiry resets a count.
-			switch {
-			case e.rules.gapResets, gap > ExpireAfter && !e.rules.noExpiry:
-				*s = nodeState{}
-			case e.rules.gapCountsAsPassing:
-			default:
-				missed := gap - Round
-				if !s.healthySince.IsZero() {
-					s.healthySince = s.healthySince.Add(missed)
-				}
-				if !s.unhealthySince.IsZero() {
-					s.unhealthySince = s.unhealthySince.Add(missed)
-				}
-			}
-		}
+		s.paused = 0
 		s.lastObs = now
 		if j.Verdict == Unhealthy {
 			if s.streak == 0 {

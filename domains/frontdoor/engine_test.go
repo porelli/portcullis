@@ -414,6 +414,126 @@ func TestStaleRoundsDontAdvance(t *testing.T) {
 	}
 }
 
+// staleCase runs an engine over the 10 s rounds 0..to of a two-site
+// cluster; probes(s) gives each prober's result for each node at second s
+// (a prober's round time, ok per target), lease(s) the Lease. It returns
+// the second of each change and the engine.
+func staleCase(t *testing.T, nodes map[string]Node, pub []string, to int,
+	probes func(s int) map[string]probeAt, lease func(int) bool, look func(s int, e *Engine)) ([]Change, *Engine) {
+	t.Helper()
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	ready := map[string]bool{}
+	for id := range nodes {
+		ready[id] = true
+	}
+	e := NewEngine([]string{"example.org"})
+	set := map[string][]string{"example.org": append([]string(nil), pub...)}
+	var got []Change
+	for s := 0; s <= to; s += 10 {
+		var rounds []ProbeRound
+		for prober, p := range probes(s) {
+			res := map[string]ProbeResult{}
+			for id := range nodes {
+				res[id] = ProbeResult{OK: true, Class: "ok"}
+				if ok, set := p.ok[id]; set && !ok {
+					res[id] = ProbeResult{OK: false, Class: "timeout"}
+				}
+			}
+			rounds = append(rounds, ProbeRound{T: at(p.at), Prober: prober, Site: nodes[prober].Site, ReachedAny: true, EgressOK: true, Results: res})
+		}
+		for _, c := range e.Step(at(s), Inputs{Lease: lease(s), Nodes: nodes, Ready: ready, Probes: rounds, Published: clone(set)}) {
+			set[c.Name] = applyChange(set[c.Name], c)
+			e.Applied(c.Name, at(s))
+			c.T = at(s)
+			got = append(got, c)
+		}
+		if look != nil {
+			look(s, e)
+		}
+	}
+	return got, e
+}
+
+type probeAt struct {
+	at int
+	ok map[string]bool
+}
+
+// TestStaleStreakExpiresWithoutAnObservation (review of the expiry): a
+// removal streak held back (here: no Lease) whose node then gets only
+// stale rounds for more than ExpireAfter is gone when the hold lifts: no
+// removal on failures minutes old, and the gauge's start moves over the
+// pause and then drops; 3 new failed rounds remove.
+func TestStaleStreakExpiresWithoutAnObservation(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+		"e1": {Site: "edge", Ingress: true, Public: []string{"203.0.113.1"}},
+		"e2": {Site: "edge", Ingress: true, Public: []string{"203.0.113.2"}},
+	}
+	probes := func(s int) map[string]probeAt {
+		edge := s
+		if s >= 30 && s <= 200 {
+			edge = 20 // the edge nodeagents stall on their 20 s round
+		}
+		bad := map[string]bool{"n2": false}
+		return map[string]probeAt{"n1": {s, nil}, "n2": {s, nil}, "e1": {edge, bad}, "e2": {edge, bad}}
+	}
+	look := func(s int, e *Engine) {
+		since, ok := e.View().UnhealthySince["n2"]
+		switch s {
+		case 100:
+			if want := t0.Add(70 * time.Second); !ok || !since.Equal(want) {
+				t.Errorf("at 100 s: unhealthy since %v (%v), want %v (moved over the stale rounds)", since, ok, want)
+			}
+		case 150:
+			if ok {
+				t.Errorf("at 150 s: unhealthy since %v, want none (expired: last observed at 20 s)", since)
+			}
+		}
+	}
+	got, _ := staleCase(t, nodes, []string{"198.51.100.1", "198.51.100.2", "203.0.113.1", "203.0.113.2"}, 300,
+		probes, func(s int) bool { return s >= 160 }, look)
+	if len(got) != 1 || got[0].Value != "198.51.100.2" || !got[0].T.Equal(t0.Add(230*time.Second)) {
+		t.Errorf("changes %v, want 198.51.100.2 removed at 230 s (3 new rounds after the stall), not at 160 s", got)
+	}
+}
+
+// TestStaleOwnerDoesntCarryTheAdd (review of the expiry): of two owners of
+// one address, one with only stale rounds doesn't lend its pre-stall
+// passing time to the other: the add waits for an owner's 2 min of
+// observed passing.
+func TestStaleOwnerDoesntCarryTheAdd(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1", "192.0.2.9"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+		"e1": {Site: "edge", Ingress: true, Public: []string{"203.0.113.1", "192.0.2.9"}},
+		"e2": {Site: "edge", Ingress: true, Public: []string{"203.0.113.2"}},
+	}
+	probes := func(s int) map[string]probeAt {
+		main := s
+		if s >= 30 {
+			main = 20 // the main nodeagents (e1's judges) stall
+		}
+		var edgeBad map[string]bool
+		if s < 100 {
+			edgeBad = map[string]bool{"n1": false} // n1 unhealthy until 100 s
+		}
+		return map[string]probeAt{"n1": {main, nil}, "n2": {main, nil}, "e1": {s, edgeBad}, "e2": {s, edgeBad}}
+	}
+	got, _ := staleCase(t, nodes, []string{"198.51.100.1", "198.51.100.2", "203.0.113.1", "203.0.113.2"}, 300,
+		probes, func(int) bool { return true }, nil)
+	var adds []Change
+	for _, c := range got {
+		if c.Value == "192.0.2.9" {
+			adds = append(adds, c)
+		}
+	}
+	if len(adds) != 1 || adds[0].Op != "add" || !adds[0].T.Equal(t0.Add(220*time.Second)) {
+		t.Errorf("192.0.2.9: %v, want one add at 220 s (n1's 2 min from 100 s; e1 stale since 20 s)", adds)
+	}
+}
+
 // TestSeededLastChangeInEveryStatus: a front door that starts and can't
 // finish a round yet (no snapshot, or the provider unread) still writes a
 // status, from the engine's view before any Step. That status carries the
