@@ -176,13 +176,14 @@ func TestFrontdoorVectorsShape(t *testing.T) {
 				t.Errorf("%s: %s left with no address", v.Name, c.Name)
 			}
 		}
-		// Every removal of an ingress node's address follows 3 consecutive
-		// unhealthy rounds of every node behind it (§20.8: S6 eligibility,
+		// Every removal of an ingress node's address follows 3 observed
+		// unhealthy rounds in a row of every node behind it (§20.8: S6 eligibility,
 		// R10 blind probers and span, a STRICT failing majority: a tie keeps
-		// the address); an address of no ingress node goes at once. A gap
-		// (rounds more than 10 s apart) and a fail-static round (every node
-		// unhealthy, or every counted prober reaching nothing) restart the
-		// count; a probe round seen before, or over 15 s old, isn't counted.
+		// the address); an address of no ingress node goes at once. A
+		// fail-static round (every node unhealthy, or every counted prober
+		// reaching nothing) restarts the count; a gap (rounds more than 10 s
+		// apart: rounds missed) pauses it, only the observed rounds count; a
+		// probe round seen before, or over 15 s old, isn't counted.
 		streak, owners := map[string]int{}, map[string][]string{}
 		for id, n := range v.Nodes {
 			for _, a := range n.Public {
@@ -198,10 +199,7 @@ func TestFrontdoorVectorsShape(t *testing.T) {
 			}
 		}
 		seen := map[string]time.Time{}
-		for i, r := range v.Rounds {
-			if i > 0 && r.T.Sub(v.Rounds[i-1].T) > 10*time.Second {
-				streak = map[string]int{}
-			}
+		for _, r := range v.Rounds {
 			var probes []fdProbeRound
 			for _, p := range r.Probes {
 				if l, ok := seen[p.Prober]; (ok && !p.T.After(l)) || r.T.Sub(p.T) > 15*time.Second {
