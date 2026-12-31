@@ -2699,7 +2699,22 @@ listed here. Each delivers or answers no more than Go.
   unanswered is given up after 120 s (gVisor: 15 retries, snd.go:51; 6
   SYN retries, protocol.go:69), silently as gVisor's `ErrTimeout`
   (connect.go:1076-1077: the RST smoltcp would send then is dropped,
-  `tcp_timeout_sends_no_rst`); a closed socket the peer never finishes is
+  `tcp_timeout_sends_no_rst`). Idle connections (fix
+  wg-idle-tcp-keepalive): smoltcp 0.14 aborts a socket at its timeout
+  without a packet from the peer even with nothing to send, which cut
+  synchronous Hub-to-agent calls silent for over 120 s; gVisor's endpoints
+  have keep-alive off (`SocketOptions().GetKeepAlive()`, connect.go:1351 /
+  :1398) and no user timeout, so in Go an idle connection lives until it
+  is closed. Every socket (`pool::new_socket`) now has keep-alive
+  `TCP_KEEP_ALIVE` 15 s with the 120 s timeout: a live idle peer answers
+  each probe and the connection lives on, as Go's; a peer that answers
+  nothing is aborted 120 s after its last packet (silently, as above),
+  where Go would keep it forever. Liveness only, no access decision: Rust
+  accepts nothing Go refuses, and the probes (one ACK per 15 s idle) go
+  only to a peer of an open connection.
+  `netstack_idle::{idle_connection_outlives_the_tcp_timeout,
+  dead_peer_is_given_up_at_the_tcp_timeout}`,
+  `pool::tests::sockets_keep_alive_within_the_timeout`. A closed socket the peer never finishes is
   forgotten after 60 s (gVisor's linger, protocol.go:57); TIME-WAIT is
   smoltcp's 10 s. Fewer delivered only. A stream's `close` is a FIN, or,
   with received data unread, a reset (RST+ACK, unsent data discarded) as
