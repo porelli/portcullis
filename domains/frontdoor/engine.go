@@ -189,7 +189,7 @@ type nodeState struct {
 	unhealthySince time.Time     // first round of the streak (zero: none), moved later by the rounds without information since
 	healthySince   time.Time     // first Healthy round in a row (zero: none), moved later by the rounds without information since
 	lastObs        time.Time     // the last round that observed it (zero: none yet)
-	paused         time.Duration // how far healthySince / unhealthySince already moved since lastObs
+	paused         time.Duration // how far healthySince / unhealthySince already moved since lastObs (reset on each observation)
 }
 
 // Engine decides the changes, round by round. Not safe for concurrent
