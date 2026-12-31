@@ -257,6 +257,16 @@ init)
   echo "PASS: init --runtime kubernetes; status clean"
   ;;
 seed)
+  # The Hub stopped first (flaky-tests row 36, core #260 run 52857761874:
+  # the seed passed, yet every Hub after it had no template source —
+  # "template not found: echo"). state.yaml is the running Hub's file: a
+  # save of its in-memory state between this write and its SIGTERM
+  # (rollout restart) puts back a state without the source, as `signin
+  # reset-core` refuses to edit state.yaml under a running Hub. Stopped,
+  # nothing can write it; the source is checked again once the new Hub runs.
+  K -n portcullis scale deploy/hub --replicas=0 >/dev/null
+  K -n portcullis wait --for=delete pod -l portcullis.io/component=hub --timeout=180s >/dev/null \
+    || fail "the Hub's pod didn't stop before the seed"
   pod="seed-$RANDOM"
   N="$pod" IMG="$ALPINE" jq -n '{apiVersion: "v1", kind: "Pod", metadata: {name: env.N, namespace: "portcullis", labels: {"portcullis.io/component": "volume-helper"}},
     spec: {restartPolicy: "Never", automountServiceAccountToken: false,
@@ -268,9 +278,13 @@ seed)
   # The CI templates (mcp-echo: an AI companion with numeric users).
   tar -cf - -C tests/e2e/apps echo folder-writer alias-echo mcp-echo | K -n portcullis exec -i "$pod" -- sh -c 'mkdir -p /data/repos/ci && tar -C /data/repos/ci -xf - &&
     printf "sources:\n  - name: ci\n    url: \"\"\n    path: /data/repos/ci\n" > /data/state.yaml && chmod 600 /data/state.yaml'
-  K -n portcullis delete pod "$pod" --wait=false >/dev/null
-  K -n portcullis rollout restart deploy/hub >/dev/null
+  K -n portcullis scale deploy/hub --replicas=1 >/dev/null
   K -n portcullis rollout status deploy/hub --timeout=300s
+  K -n portcullis wait --for=condition=Available deploy/hub --timeout=300s >/dev/null || fail "the Hub isn't available after the seed"
+  # The new Hub's state still names the source (a save of its own keeps it).
+  K -n portcullis exec "$pod" -- grep -q '/data/repos/ci' /data/state.yaml \
+    || fail "the Hub's state.yaml lost the CI template source after the seed"
+  K -n portcullis delete pod "$pod" --wait=false >/dev/null
   sudo rm -rf "$E2E_FOLDER"; sudo install -d -o 1000 -g 1000 -m 0750 "$E2E_FOLDER"
   for f in 1 2 3; do echo "k3s $f" | sudo tee "$E2E_FOLDER/file-$f.txt" >/dev/null; done
   # A YubiKey-CA certificate to revoke (the root token on the vault pod's

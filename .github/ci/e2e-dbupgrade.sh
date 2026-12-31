@@ -9,7 +9,7 @@
 # the same data, Keycloak healthy; then the real upgrade → docker-compose
 # .yml's major (19; versioned layout, the old cluster gone), no pin, the
 # same data, Keycloak healthy and configured, status clean.
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")/../.."
 
 OLD_IMG="docker.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
@@ -17,7 +17,18 @@ OLD=18
 NEW="$(sed -n 's#^    image: docker\.io/library/postgres:\([0-9]*\)\..*#\1#p' docker-compose.yml)"
 [[ "$NEW" =~ ^[0-9]+$ ]] && [ "$NEW" -gt "$OLD" ] || { echo "FAIL: docker-compose.yml's postgres major is '$NEW', not newer than $OLD"; exit 1; }
 redact() { sed -E 's#(/invite/)[A-Za-z0-9_-]+#\1<redacted>#g'; }
-fail() { echo "FAIL: $*"; exit 1; }
+# What failed, in this step's own log (flaky-tests #35: a failure here left
+# no trace when the job's log was lost): the phase, the line and command
+# of a set -e exit, the CLI's last output and the containers' states, each
+# read bounded (a wedged engine can't hang the step).
+PHASE="setup"
+diag() {
+  echo "── e2e-dbupgrade diagnostics (phase: $PHASE) ──"
+  for f in /tmp/db-*.txt; do [ -f "$f" ] && { echo "── tail $f"; tail -n 15 "$f" | redact; }; done
+  echo "── docker compose ps -a"; timeout -k 5 30 docker compose ps -a 2>&1 || echo "(exit $?)"
+}
+trap 'echo "FAIL: line $LINENO: $BASH_COMMAND (exit $?) in phase $PHASE"; diag' ERR
+fail() { echo "FAIL: $* (phase $PHASE)"; trap - ERR; diag; exit 1; }
 
 # The Keycloak database's content that an upgrade must keep: the realms,
 # clients, users (with their federation link), credentials, groups and
@@ -56,6 +67,7 @@ kc_ready() {
   return 1
 }
 
+PHASE="init on $OLD"
 # ── core on PostgreSQL $OLD (from 18 on the pin has no PGDATA: the
 # image's default is <major>/docker) ──
 printf 'services:\n  postgres:\n    image: %s\n' "$OLD_IMG" > .portcullis-db-pin.yml
@@ -75,6 +87,7 @@ want="$(digest)"
 [ -n "$want_lines" ] || fail "no digest"
 echo "PASS: core on PostgreSQL $OLD (pinned), digest $want"
 
+PHASE="refusals"
 # ── refused without a terminal and --yes ──
 if ./portcullis db upgrade </dev/null >/tmp/db-refused.txt 2>&1; then fail "db upgrade without --yes and a terminal ran"; fi
 [ "$(pg_major)" = "$OLD" ] || fail "a refused db upgrade changed the server"
@@ -86,6 +99,7 @@ if ./portcullis upgrade --skip-backup </dev/null >/tmp/db-upg.txt 2>&1; then fai
 grep -q "PostgreSQL $OLD → $NEW needs its backup" /tmp/db-upg.txt || fail "upgrade --skip-backup: $(tail -3 /tmp/db-upg.txt)"
 [ "$(pg_major)" = "$OLD" ] || fail "a refused upgrade changed the server"
 
+PHASE="forced failure + rollback"
 # ── a forced failure after the new server started: rolled back ──
 if PORTCULLIS_DB_TEST_FAIL=after-start ./portcullis db upgrade --yes 2>&1 | tee /tmp/db-fail.txt; then
   fail "the forced failure didn't fail"
@@ -97,6 +111,7 @@ kc_ready || fail "Keycloak isn't ready after the rollback"
 check_digest "the rollback"
 echo "PASS: forced failure rolled back: PostgreSQL $OLD, pinned, the same data"
 
+PHASE="upgrade $OLD → $NEW"
 # ── the upgrade ──
 ./portcullis db upgrade --yes 2>&1 | tee /tmp/db-ok.txt
 [ "$(pg_major)" = "$NEW" ] || fail "not PostgreSQL $NEW after the upgrade"

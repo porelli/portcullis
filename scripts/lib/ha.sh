@@ -3818,8 +3818,95 @@ _ha_pg_crashloop_annotate() {
   done
   rm -f "$log"
   printf '%s' "$out" | jq -c '([.[] | select('"$_HA_PG_PRIMARY_ONLY_JQ"') | .pod]) as $cl
-    | map(if (.reason // "") != "crashloop" then .starved = (((.starved // []) + $cl) | unique) else . end)'
+    | map(if ('"$_HA_PG_LIVE_JQ"' | not) then .starved = (((.starved // []) + $cl) | unique) else . end)'
 }
+
+# A former primary whose pg_rewind can never succeed (core #255 run
+# 52798072733, e2e-ha-k3d): portcullis-pg-2, cut off as the primary, came
+# back and started pg_rewind against the new primary; its node's container
+# restarted 2 s later, at 1% of the copy, and every pg_rewind since failed
+# "could not find common ancestor of the source and target cluster's
+# timelines" (PostgreSQL: a pg_rewind interrupted while copying leaves the
+# target unrecoverable). CNPG retries it forever inside the running
+# container: no restart, no CrashLoopBackOff, the pod Running and never
+# Ready, Postgres a member short for good. Repaired by the same re-clone
+# from the primary as a crash loop (reason "rewind_failed", node_state
+# "live"), under the normal rules (the primary and one more ready): a
+# re-clone discards exactly what a pg_rewind would have — the old
+# primary's own WAL after the fork.
+# _HA_REWIND_PG_JQ: the candidates (judged by _ha_pg_rewind_failed on the
+# running container's log): an instance Running on a listed node, its
+# postgres container running and not ready, its claim's volume there.
+_HA_REWIND_PG_JQ='
+  ($nodes | map(.metadata.name)) as $live
+  | ($pvs | map({key: .metadata.name, value: .}) | from_entries) as $v
+  | ($cluster.status // {}) as $st
+  | [ $pods[] | select(.status.phase == "Running" and .metadata.deletionTimestamp == null)
+      | select((.metadata.ownerReferences // []) | any(.kind == "Cluster"))
+      | select((.spec.nodeName // "") as $n | $n != "" and ($live | index($n)) != null)
+      | select(any(.status.containerStatuses[]?; .name == "postgres" and .state.running != null and (.ready // false) == false))
+      | .metadata.name as $inst | .spec.nodeName as $node
+      | $pvcs[] | select(.metadata.labels["cnpg.io/instanceName"] == $inst and (.spec.volumeName // "") != "")
+      | .metadata.name as $cn
+      | ($v[.spec.volumeName] // null) as $pv
+      | select($pv != null)
+      | {set: "postgres", kind: "cnpg", reason: "rewind_failed", pod: $inst, claim: $cn, volume: $pv.metadata.name, node: $node,
+         node_state: "live",
+         local: (($pv.metadata.annotations["pv.kubernetes.io/provisioned-by"] // "") == "portcullis.io/local-path"
+                 and $pv.spec.hostPath != null and ($pv.spec.storageClassName // "") == "portcullis-core"),
+         set_ready: ($st.readyInstances // 0), instances: ($cluster.spec.instances // 0),
+         primary: ($st.currentPrimary // ""), target_primary: ($st.targetPrimary // "")} ]'
+
+# _ha_pg_rewind_failed reads an instance's running postgres container log
+# (stdin; kubectl's --timestamps prefix tolerated) and prints true only when
+# CNPG's instance manager logged "Failed to execute pg_rewind" at least
+# HA_PG_REWIND_FAILS times over HA_PG_REWIND_STUCK_S seconds or more, the
+# last of them within HA_PG_REWIND_STUCK_S of the log's newest record, the
+# pg_rewind error right before it the unrecoverable "could not find common
+# ancestor" (never a connection error: a re-clone would meet the same
+# network), and no pg_rewind finished ("Done!") after it: a rewind that
+# is still failing minutes later, not one that failed once while the
+# primary moved. Anything else, unreadable included, false.
+HA_PG_REWIND_FAILS="${HA_PG_REWIND_FAILS:-8}"
+HA_PG_REWIND_STUCK_S="${HA_PG_REWIND_STUCK_S:-300}"
+_ha_pg_rewind_failed() {
+  jq -R -s -r --argjson n "$HA_PG_REWIND_FAILS" --argjson s "$HA_PG_REWIND_STUCK_S" '
+    def t: try ((.ts // "") | sub("\\.[0-9]+"; "") | fromdateiso8601) catch null;
+    [split("\n")[] | (index("{")) as $i | select($i != null) | .[$i:] | (try fromjson catch null) | select(type == "object")] as $r
+    | [range($r | length) as $k | select(($r[$k].logger // "") == "instance-manager" and ($r[$k].msg // "") == "Failed to execute pg_rewind") | $k] as $f
+    | if ($f | length) < $n then false else
+        ($r[$f[0]] | t) as $first | ($r[$f[-1]] | t) as $last | ([$r[] | t | select(. != null)] | max) as $newest
+        | ($first != null and $last != null and $newest != null
+           and ($last - $first) >= $s and ($newest - $last) <= $s
+           and ([$r[:$f[-1]][] | select((.logger // "") == "pg_rewind" and ((.msg // "") | test("error:")))] | last // {} | (.msg // "")
+                | test("could not find common ancestor"))
+           and ([$r[$f[-1]:][] | select((.logger // "") == "pg_rewind" and ((.msg // "") | test("Done!")))] | length) == 0)
+      end' 2>/dev/null \
+    || echo false
+}
+
+# _ha_pg_rewind_filter <json> — the rewind_failed candidates kept only when
+# their running container's log, read now, says _ha_pg_rewind_failed; an
+# unreadable log drops the candidate (fail closed: nothing to repair).
+_ha_pg_rewind_filter() {
+  local out="$1" p rf log
+  log="$(mktemp)" || { printf '%s' "$out" | jq -c 'map(select((.reason // "") != "rewind_failed"))'; return 0; }
+  for p in $(printf '%s' "$out" | jq -r '.[] | select(.reason == "rewind_failed") | .pod'); do
+    rf=false
+    if kube_ctl -n "$KUBE_CNPG_NS" logs "$p" -c postgres --tail="$HA_PG_RECOVERY_LOG_LINES" </dev/null > "$log" 2>/dev/null; then
+      rf="$(_ha_pg_rewind_failed < "$log")"
+      [ "$rf" = true ] || rf=false
+    fi
+    [ "$rf" = true ] || out="$(printf '%s' "$out" | jq -c --arg p "$p" 'map(select(.pod != $p or .reason != "rewind_failed"))')"
+  done
+  rm -f "$log"
+  printf '%s' "$out"
+}
+
+# _HA_PG_LIVE_JQ: an instance re-cloned on its own live node (a crash loop
+# or a failed rewind): never "gone", no free-server rule (its own server is
+# freed by its own repair).
+_HA_PG_LIVE_JQ='((.reason // "") == "crashloop" or (.reason // "") == "rewind_failed")'
 
 # kube_stuck_pg_json — the stuck Postgres instances; null when the
 # instances, their claims, the volumes, the nodes or the Cluster can't be
@@ -3836,11 +3923,12 @@ kube_stuck_pg_json() {
       --argjson min "$HA_PG_CRASHLOOP_RESTARTS" \
       '($P[0].items) as $pods | ($C[0].items) as $pvcs | ($V[0].items) as $pvs | ($N[0].items) as $nodes | $K[0] as $cluster
         | if ([$pods, $pvcs, $pvs, $nodes] | all(type == "array")) and ($cluster | type) == "object"
-          then ('"$_HA_STUCK_PG_JQ"') + ('"$_HA_CRASHLOOP_PG_JQ"') else null end' 2>/dev/null)" || out=null
+          then ('"$_HA_STUCK_PG_JQ"') + ('"$_HA_CRASHLOOP_PG_JQ"') + ('"$_HA_REWIND_PG_JQ"') else null end' 2>/dev/null)" || out=null
   else
     out=null
   fi
   rm -rf "$d"
+  if [ "${out:-null}" != null ]; then out="$(_ha_pg_rewind_filter "$out")" || out=null; fi
   if [ "${out:-null}" != null ]; then out="$(_ha_pg_crashloop_annotate "$out")" || out=null; fi
   printf '%s\n' "${out:-null}"
 }
@@ -3857,6 +3945,8 @@ kube_stuck_replicas_lines() {
     [ -n "$pod" ] || continue
     if [ "$reason" = crashloop ]; then
       _st_line warn "kubernetes: $set's $pod is crash-looping on $node (a replica whose data can't start: ./portcullis ha repair-replicas re-clones it from the primary)"
+    elif [ "$reason" = rewind_failed ]; then
+      _st_line warn "kubernetes: $set's $pod on $node can't rejoin: its pg_rewind keeps failing (./portcullis ha repair-replicas re-clones it from the primary)"
     else
       _st_line warn "kubernetes: $set's $pod is stuck: its volume $claim is on $node, a server that's gone (./portcullis ha repair-replicas)"
     fi
@@ -3980,7 +4070,7 @@ kube_ha_servers_line() {
 # already holding one (its required anti-affinity), with the primary and
 # one more ready; never the primary itself, never a crash-looping one
 # (it is re-made on its own, live server).
-_HA_NOFREE_JQ='(.waits != null) or .local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then (.reason // "") != "crashloop" and .pod != .primary and .pod != .target_primary and (.set_ready >= 2 or (.set_ready >= 1 and ((.starved // []) | length) > 0)) else .set_ready >= 1 end)'
+_HA_NOFREE_JQ='(.waits != null) or .local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then ('"$_HA_PG_LIVE_JQ"' | not) and .pod != .primary and .pod != .target_primary and (.set_ready >= 2 or (.set_ready >= 1 and ((.starved // []) | length) > 0)) else .set_ready >= 1 end)'
 
 # HA_REPAIR_REFUSED_RC: `ha repair-replicas`' exit when nothing failed
 # but a member was refused for want of a free server (every live,
@@ -4012,14 +4102,16 @@ ha_repair_replicas() {
   # target), and only with the primary and one more instance ready.
   refused="$(printf '%s' "$j" | jq -c '[.[] | select((.local | not) or .set_ready < 1
     or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0 and ('"$_HA_PG_PRIMARY_ONLY_JQ"' | not))))
-    or ((.kind != "cnpg" or (.reason // "") != "crashloop") and ((.free // []) | length) == 0))]')"
+    or ((.kind != "cnpg" or ('"$_HA_PG_LIVE_JQ"' | not)) and ((.free // []) | length) == 0))]')"
   # HA follow-ups 6 (VM run 47818025633): a re-clone with only the primary
   # ready while another instance is refused (on a gone server with no free
   # one) waits too: CNPG makes no instance while that one can't answer, so
   # deleting it now would leave Postgres a member short with nothing to
-  # come back; once a server is added, one run repairs both.
+  # come back; once a server is added, one run repairs both. A refused
+  # rewind_failed instance doesn't hold it: its instance manager runs and
+  # answers CNPG, so the re-clone comes back, and then it has its two ready.
   refused="$(printf '%s' "$j" | jq -c --argjson r "$refused" '
-    ([$r[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary) | .pod]) as $b
+    ([$r[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary and (.reason // "") != "rewind_failed") | .pod]) as $b
     | $r + (if ($b | length) > 0 then [.[] | select(.kind == "cnpg" and .set_ready < 2 and ('"$_HA_PG_PRIMARY_ONLY_JQ"')
         and (.pod as $p | $r | map(.pod) | index($p) | not)) | .waits = ($b | join(", "))] else [] end)')"
   plan="$(printf '%s' "$j" | jq -c --argjson r "$refused" '[.[] | select(.local and .set_ready >= 1)] | map(select(.pod as $p | $r | map(.pod) | index($p) | not))')"
@@ -4049,7 +4141,7 @@ ha_repair_replicas() {
     return 0
   fi
   echo "These replicas are stuck on a server that's gone; this deletes their claims and volumes, then the pods (the StatefulSet makes them again on a live node; that member's own copy of its data is lost, the set re-syncs):"
-  printf '%s' "$plan" | jq -r '.[] | "  \(.set)/\(.pod): claim \(.claim), volume \(.volume) on \(.node) (\(.node_state))" + (if .set == "vault" then "; Vault raft peer \(.pod) removed first" elif .kind == "cnpg" and .reason == "crashloop" and .recovery_failed == true then "; crash-looping on its own live node after a failed recovery as a standby: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" and .reason == "crashloop" then "; crash-looping on a live node: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" then "; CNPG makes a new instance, which re-syncs from the primary; one at a time" else "" end)'
+  printf '%s' "$plan" | jq -r '.[] | "  \(.set)/\(.pod): claim \(.claim), volume \(.volume) on \(.node) (\(.node_state))" + (if .set == "vault" then "; Vault raft peer \(.pod) removed first" elif .kind == "cnpg" and .reason == "crashloop" and .recovery_failed == true then "; crash-looping on its own live node after a failed recovery as a standby: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" and .reason == "crashloop" then "; crash-looping on a live node: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" and .reason == "rewind_failed" then "; its pg_rewind keeps failing on its live node (it can never rejoin as it is): CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" then "; CNPG makes a new instance, which re-syncs from the primary; one at a time" else "" end)'
   if [ "$yes" != true ]; then
     read -rp 'Type "repair" to continue: ' reply || reply=""
     [ "$reply" = repair ] || { echo "Cancelled: nothing deleted."; return 1; }
@@ -4201,7 +4293,7 @@ _ha_repair_pg_one() {
   why="$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].reason // "stuck"')"
   # A gone server's instance: its node must be absent from the API; a
   # crash-looping one (R36-19) runs on a listed, live node by definition.
-  if [ "$why" != crashloop ]; then
+  if [ "$why" != crashloop ] && [ "$why" != rewind_failed ]; then
     # Right before acting (as a StatefulSet member): a free server for it, still.
     [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].free // [] | length')" -gt 0 ] \
       || { warn "postgres/$inst: no free server for it any more (re-checked): add a server first, then repair: nothing of it deleted"; return 2; }
@@ -4212,7 +4304,7 @@ _ha_repair_pg_one() {
   # Only the primary ready is enough when CNPG starves another instance
   # for this one (it can't come back until this one is repaired).
   local minready=2
-  [ "$why" = crashloop ] || [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].starved // [] | length')" = 0 ] || minready=1
+  [ "$why" = crashloop ] || [ "$why" = rewind_failed ] || [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].starved // [] | length')" = 0 ] || minready=1
   # HA follow-ups 6: a standby crash-looping after a failed recovery on its
   # own Ready node, re-checked now.
   [ "$why" != crashloop ] || [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0] | '"$_HA_PG_PRIMARY_ONLY_JQ")" != true ] || minready=1

@@ -362,7 +362,12 @@ def _mcp_login(page: Page, resource: str, label: str, scope: str | None = None) 
         url = p.stdout.readline().strip()
         if not url:
             p.wait(30)
-            raise AssertionError(f"mcpclient login printed no URL: rc {p.returncode}: {p.stderr.read()[:600]}")
+            err = p.stderr.read()[:600]
+            if "address already in use" in err:
+                # Who holds the callback port (CI reserves it: reserve-loopback-ports.sh).
+                ss = subprocess.run(["ss", "-tanH", "( sport = :33418 )"], capture_output=True, text=True)
+                err += f"; sockets on :33418: {ss.stdout.strip()[:600] or ss.stderr.strip()[:200] or 'none'}"
+            raise AssertionError(f"mcpclient login printed no URL: rc {p.returncode}: {err}")
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
         assert url.startswith(AUTH + "/realms/portcullis/protocol/openid-connect/auth?"), url[:120]
         assert q.get("client_id") == [CLIENT] and q.get("code_challenge_method") == ["S256"] \
