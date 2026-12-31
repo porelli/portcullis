@@ -178,8 +178,54 @@ def hub_ok(method: str, path: str, body=None):
     return out
 
 
+def last_op_id(inst: str) -> str | None:
+    """The op_id of instance inst's current op record (None: no op yet)."""
+    code, rec = hub("GET", f"/api/instances/{inst}/op")
+    return rec.get("op_id") if code == 200 and isinstance(rec, dict) else None
+
+
+def interfaces() -> str:
+    """The runner's interfaces and their addresses (what Chromium's
+    network-change notifier watches through netlink)."""
+    out = sh("ip", "-o", "addr", "show", timeout=10)[1]
+    return "\n".join(sorted(" ".join(ln.split()[1:4]) for ln in out.splitlines()))
+
+
+def network_settled(quiet: float = 5, limit: float = 60) -> None:
+    """Wait until no interface or address appeared or went for `quiet`
+    seconds: a compose network made (a Linux bridge with an address) or
+    a container attached (a veth) makes Chromium abort every request in
+    flight with net::ERR_NETWORK_CHANGED."""
+    deadline, last, since = time.time() + limit, interfaces(), time.time()
+    while time.time() < deadline:
+        time.sleep(1)
+        now = interfaces()
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= quiet:
+            return
+    raise AssertionError(f"the runner's network still changed after {limit:.0f} s")
+
+
 def set_reach(via: list) -> None:
+    """PUT …/reach, then wait for what it owes. The Hub answers 204 at
+    once and queues a restart that recreates echo-vpn (its compose
+    network destroyed and made again, the containers attached anew):
+    the restart's op record ended ok, then the runner's network quiet,
+    so no later step (a browser navigation above all) runs while the
+    app's network is being rebuilt."""
+    before = last_op_id("echo-vpn")
     hub_ok("PUT", "/api/instances/echo-vpn/reach", {"mode": "vpn", "via": via, "public_links": False})
+
+    def restarted():
+        code, rec = hub("GET", "/api/instances/echo-vpn/op")
+        if code == 200 and isinstance(rec, dict) and rec.get("op_id") not in (None, before) and not rec.get("running"):
+            return rec
+        return None
+    rec = until(f"echo-vpn's restart after reach via {via}", restarted, 300, every=1)
+    assert rec.get("op") == "restart" and rec.get("ok") is True, \
+        f"echo-vpn after reach via {via}: op {rec.get('op')} ok={rec.get('ok')} {str(rec.get('error'))[:300]}"
+    network_settled()
 
 
 def provider(pid: str) -> dict:

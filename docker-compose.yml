@@ -548,9 +548,13 @@ services:
       # /health answers 200, and an anonymous LDAP search of the root DSE
       # (one raw BER SearchRequest + UnbindRequest, octal escapes for
       # busybox's printf) answers objectClass `top`. Neither reaches the
-      # database; no bind, no secret. The reply is binary, so it is split
-      # into words first (busybox grep doesn't match in non-UTF-8 lines).
-      test: ["CMD-SHELL", 'wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890 | tr -c "a-zA-Z" "\n" | grep -qx top']
+      # database; no bind, no secret. Two programs per check (wget, nc;
+      # printf and case are the shell's own): the reply is matched by the
+      # shell, not a tr | grep pipeline (2026-12-30: two execs fewer, ~30 %
+      # less CPU per check). Command substitution drops the reply's NUL
+      # bytes; the match is the attribute objectClass (SET tag '1', 3
+      # length bytes) holding exactly "top". $$ is compose's literal $.
+      test: ["CMD-SHELL", 'wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && r=$$(printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890) && case "$$r" in *objectClass1???top*) ;; *) exit 1 ;; esac']
       interval: 30s
       # 5 s: wget -T 2 plus nc -w 2, with room for a busy host.
       timeout: 5s
