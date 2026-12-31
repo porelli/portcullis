@@ -3096,6 +3096,11 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # mcpclient login binds 127.0.0.1:33418, the port Keycloak registers
+      # exactly; out of the ephemeral range so no loopback connection takes it.
+      - name: Reserve the MCP login callback port 33418 (flaky-tests 2026-12-30)
+        timeout-minutes: 1
+        run: bash .github/ci/reserve-loopback-ports.sh 33418
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -5073,6 +5078,11 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # mcpclient login binds 127.0.0.1:33418, the port Keycloak registers
+      # exactly; out of the ephemeral range so no loopback connection takes it.
+      - name: Reserve the MCP login callback port 33418 (flaky-tests 2026-12-30)
+        timeout-minutes: 1
+        run: bash .github/ci/reserve-loopback-ports.sh 33418
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
