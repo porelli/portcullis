@@ -1497,6 +1497,12 @@ hw_reset; ln -s "$HE/elsewhere" "$HW_TREE"
 he "$HW_AGENT"'cmd_host enable'
 expect_eq "host enable on a worker: a symlinked worker-data/hostcare refuses, nothing installed" \
   "$RC:$(printf '%s' "$ERR" | grep -c "$HW_TREE exists and isn't a directory"):$(grep -c '^sudo -n install' "$HE/log" || true)" "1:1:0"
+# A shell CONTAINER_RUNTIME=kubernetes wins over .env: refused on a worker.
+HW_NOKUBE="a worker runs Docker or rootless Podman, not CONTAINER_RUNTIME=kubernetes: nothing was changed"
+hw_reset
+CONTAINER_RUNTIME=kubernetes he "$HW_AGENT"'cmd_host enable'
+expect_eq "host_enable_worker_refuses_kubernetes_env: exit 1, the message, no sudo / hostcare / engine call, no tree" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HW_NOKUBE"):$(wc -l < "$HE/log" | tr -d ' '):$([ -e "$HW_TREE" ] && echo made || echo none)" "1:1:0:none"
 
 # ── host care: host disable / run / reboot / clear-hold (plan 02 Task 4) ──
 HE_STATE="$HE/sys/var/lib/portcullis-hostcare"
@@ -1855,6 +1861,15 @@ expect_eq "host_disable_worker_removes_dir: step 1 disables all four units, as r
 sudo -n systemctl disable --runtime portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service"
 he 'cmd_host disable'
 expect_eq "host disable on a worker again: already off" "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off')" "0:1"
+
+# A shell CONTAINER_RUNTIME=kubernetes: never the Kubernetes branch's
+# "already off here" while this worker's host care is on.
+hw_on; HD_BEFORE="$(hd_snap)"
+CONTAINER_RUNTIME=kubernetes he 'cmd_host disable'
+expect_eq "host_disable_worker_refuses_kubernetes_env: exit 1, the message, not judged off" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HW_NOKUBE"):$(printf '%s' "$OUT" | grep -c 'already off' || true)" "1:1:0"
+expect_eq "host_disable_worker_refuses_kubernetes_env: no sudo / hostcare / engine call, nothing removed" \
+  "$(wc -l < "$HE/log" | tr -d ' '):$(hd_left):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same)" "0:$HW_ALL:same"
 
 # I1(c): no prior.json → the CLI removes the tree (a link inside unlinked,
 # its target untouched), the state dir, then config / binary / units.

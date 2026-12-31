@@ -701,7 +701,10 @@ join() {
   done
   # 2. vm2's checkout (the flag first: putback leaves even a half join).
   on vm2 'mkdir -p ~/e2e-hostcare && : > ~/e2e-hostcare/worker-joining' </dev/null
-  git archive --format=tar HEAD | on vm2 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'
+  # The rm a stdin body (never in the ssh string).
+  # shellcheck disable=SC2088  # ~ is expanded by the host's sh
+  printf '%s\n' 'rm -rf ~/portcullis' 'mkdir ~/portcullis' | on vm2 "sh -s"
+  git archive --format=tar HEAD | on vm2 'tar -C ~/portcullis -xf -'
   local agent_env=""
   if [ -n "${AGENT_IMAGE:-}" ]; then
     [[ "$AGENT_IMAGE" =~ ^[A-Za-z0-9./:@_-]+$ ]] || fail "AGENT_IMAGE isn't of the expected shape"
@@ -710,8 +713,10 @@ join() {
       local sum
       docker save "$AGENT_IMAGE" | gzip -1 > "$D/hc-agent.tgz"
       sum="$(sha256sum "$D/hc-agent.tgz" | cut -d' ' -f1)"
-      on vm2 "cat > /tmp/e2e-hc-agent.tgz && [ \"\$(sha256sum /tmp/e2e-hc-agent.tgz | cut -d' ' -f1)\" = $sum ] && gunzip -c /tmp/e2e-hc-agent.tgz | docker load -q && rm /tmp/e2e-hc-agent.tgz" < "$D/hc-agent.tgz" \
+      on vm2 "cat > /tmp/e2e-hc-agent.tgz && [ \"\$(sha256sum /tmp/e2e-hc-agent.tgz | cut -d' ' -f1)\" = $sum ] && gunzip -c /tmp/e2e-hc-agent.tgz | docker load -q" < "$D/hc-agent.tgz" \
         || fail "the agent image into vm2's Docker"
+      printf '%s\n' 'rm -f /tmp/e2e-hc-agent.tgz' | on vm2 "sh -s" \
+        || fail "the agent image's archive removed on vm2"
       rm -f -- "$D/hc-agent.tgz"
       echo "PASS: $AGENT_IMAGE in vm2's Docker"
     fi

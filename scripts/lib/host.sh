@@ -103,6 +103,15 @@ _host_kube() {
 # (.env's PORTCULLIS_ROLE), else primary.
 _host_carrier() { if [ "$(worker_role)" = worker ]; then echo worker; else echo primary; fi; }
 
+# _host_worker_not_kube — enable / disable on a worker refuse a
+# CONTAINER_RUNTIME=kubernetes (the shell's wins over .env): the Kubernetes
+# branch would judge the wrong host care (disable: "already off").
+_host_worker_not_kube() {
+  if [ "$(worker_role)" = worker ] && _host_kube; then
+    fail "a worker runs Docker or rootless Podman, not CONTAINER_RUNTIME=kubernetes: nothing was changed"
+  fi
+}
+
 # _host_tree_top <root> — the tree enable makes and disable removes whole
 # (§21.1): a primary's <root>/hostcare-data (<in> and <out> under it), a
 # worker's <root>/worker-data/hostcare (<in> = <out>; worker-data stays).
@@ -727,6 +736,7 @@ _host_uninstall() {
 # agent's files, §17.4), and there is no overlay and no Hub to recreate.
 host_enable() {
   local checkout user first=true seq hu hg lib_made=false etc_made=false rc=0 msg err prev carrier out status
+  _host_worker_not_kube
   # A Kubernetes install host: nodeagent carries host care (plan 05).
   if _host_kube; then _host_kube_enable; return 0; fi
   carrier="$(_host_carrier)"
@@ -1139,6 +1149,7 @@ _host_disable_print() {
 host_disable() {
   local u script rc=0 what="" carrier
   local -a units=()
+  _host_worker_not_kube
   [ "$HOST_HUB_ONLY" != true ] || { host_disable_hub_only; return 0; }
   if _host_kube; then _host_kube_disable; return 0; fi
   carrier="$(_host_carrier)"

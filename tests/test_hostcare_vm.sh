@@ -61,6 +61,8 @@ esac
 case "$h" in vm1|vm2|vm3|vm4) ;; *) echo "FAIL: $h isn't in the inventory" >&2; exit 2 ;; esac
 first="$(printf '%s' "$cmd" | head -1)"
 printf '%s: %s\n' "$h" "$first" >> "$L"
+# Every line of every ssh command string, when a case asks for it.
+[ -z "${FAKE_CMDS:-}" ] || printf '%s\n' "$cmd" >> "$FAKE_CMDS"
 case "$cmd" in
   *"> /var/lib/e2e-hostcare-dirty"*) echo "MARK $h $(grep -o '[0-9A-Za-z-]* host-care e2e[^"]*' <<<"$cmd" | head -1)" >> "$L"; exit 0 ;;
   # freeze's scratch reset: a stdin body for the operator's sh.
@@ -193,6 +195,7 @@ for v in vm1 vm2; do
   expect_in "freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
   expect_not_in "freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
 done
+expect_in "freeze: vm2's worker record and join flag reset" "$log" "SCRATCH vm2 rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare;rm -rf ~/e2e-hostcare/worker-docker ~/e2e-hostcare/worker-joining"
 expect_in "freeze: vm1 downloads the kernels" "$log" "DEBS vm1"
 expect_not_in "freeze: vm2 downloads none" "$log" "DEBS vm2"
 expect_in "freeze: the frozen snapshot of vm2" "$log" "PRIOR snapshot vm2 frozen"
@@ -639,21 +642,37 @@ echo "server vm2 added"
 EOF
 chmod 755 "$W/py"
 export E2E_PY="$W/py" FAKE_JOINCODE="$W/joincode"
-: > "$LOG"; rm -f "$W/joincode"
-out="$(bash "$H" vm join 2>&1)"; rc=$?
+: > "$LOG"; rm -f "$W/joincode"; : > "$W/cmds"
+out="$(FAKE_CMDS="$W/cmds" bash "$H" vm join 2>&1)"; rc=$?
 log="$(cat "$LOG")"
 expect_rc "join: exit 0" "$rc" 0
+expect_in "join: the old checkout removed by a stdin body" "$log" "SCRATCH vm2 rm -rf ~/portcullis;mkdir ~/portcullis"
+expect_rc "join: no rm in any ssh command string" "$(grep -cE '(^|[^A-Za-z0-9_-])rm( |$)' "$W/cmds" || true)" 0
 expect_in "join: says so" "$out" "PASS: vm2 joined vm1 as a Docker worker"
 expect_rc "join: link init on vm1, then the flag, the checkout, add-worker, worker join" \
   "$(( $(line_of "$log" "LINKINIT vm1") < $(line_of "$log" "vm2: mkdir -p ~/e2e-hostcare && : > ~/e2e-hostcare/worker-joining") \
-      && $(line_of "$log" "worker-joining") < $(line_of "$log" "vm2: rm -rf ~/portcullis && mkdir ~/portcullis") \
-      && $(line_of "$log" "vm2: rm -rf ~/portcullis") < $(line_of "$log" "ADDWORKER") \
+      && $(line_of "$log" "worker-joining") < $(line_of "$log" "SCRATCH vm2 rm -rf ~/portcullis;mkdir ~/portcullis") \
+      && $(line_of "$log" "SCRATCH vm2 rm -rf ~/portcullis") < $(line_of "$log" "vm2: tar -C ~/portcullis -xf -") \
+      && $(line_of "$log" "vm2: tar -C ~/portcullis -xf -") < $(line_of "$log" "ADDWORKER") \
       && $(line_of "$log" "ADDWORKER") < $(line_of "$log" "JOIN vm2") ))" 1
 expect_rc "join: the code reached worker join's stdin" "$(cat "$W/joincode" 2>/dev/null)" "pcj1.c2VjcmV0LWpvaW4tY29kZQ"
 expect_not_in "join: the code on no command line" "$log" "pcj1.c2Vj"
 expect_not_in "join: the code in no output" "$out" "pcj1.c2Vj"
 expect_in "join: the agent's extra_hosts to vm1's private address" "$log" "vm2: cat > ~/portcullis/docker-compose.worker.override.yml"
 expect_rc "join: the code's dir removed" "$(find "$W/d" -maxdepth 1 -name 'join.*' | grep -c . || true)" 0
+# With a local agent image: loaded on vm2, its archive removed after.
+mkdir -p "$W/dk"
+printf '#!/usr/bin/env bash\ncase "$1" in image) exit 0 ;; save) echo image ;; *) exit 2 ;; esac\n' > "$W/dk/docker"
+chmod 755 "$W/dk/docker"
+: > "$LOG"; : > "$W/cmds"
+out="$(PATH="$W/dk:$PATH" AGENT_IMAGE=localhost/pc-agent:ci FAKE_CMDS="$W/cmds" bash "$H" vm join 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "join (agent image): exit 0" "$rc" 0
+expect_in "join (agent image): loaded" "$out" "PASS: localhost/pc-agent:ci in vm2's Docker"
+expect_rc "join (agent image): the archive sent and loaded, then removed by a stdin body" \
+  "$(( $(line_of "$log" "vm2: cat > /tmp/e2e-hc-agent.tgz") > 0 \
+      && $(line_of "$log" "vm2: cat > /tmp/e2e-hc-agent.tgz") < $(line_of "$log" "SCRATCH vm2 rm -f /tmp/e2e-hc-agent.tgz") ))" 1
+expect_rc "join (agent image): no rm in any ssh command string" "$(grep -cE '(^|[^A-Za-z0-9_-])rm( |$)' "$W/cmds" || true)" 0
 : > "$LOG"
 out="$(FAKE_JOIN_ECHO=1 bash "$H" vm join 2>&1)"; rc=$?
 expect_rc "join (the code in worker join's output): exit 1" "$rc" 1
