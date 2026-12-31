@@ -337,6 +337,21 @@ func (ca *testCA) sign(cn string, pub any, dns []string) ([]byte, *x509.Certific
 	return der, c
 }
 
+// signLive: sign for a real TLS handshake, which checks validity on the real
+// clock (crypto/tls): valid as long as the test CA, never the harness's
+// 2026 window, so the handshake doesn't expire with the calendar.
+func (ca *testCA) signLive(cn string, pub any, dns []string) ([]byte, *x509.Certificate) {
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1000 + serialN.Add(1)), Subject: pkix.Name{CommonName: cn}, DNSNames: dns,
+		NotBefore: ca.cert.NotBefore, NotAfter: ca.cert.NotAfter,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, ca.cert, pub, ca.key)
+	if err != nil {
+		panic(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return der, c
+}
+
 func (ca *testCA) signAt(cn string, pub any, nb, na time.Time) ([]byte, *x509.Certificate) {
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1000 + serialN.Add(1)), Subject: pkix.Name{CommonName: cn},
 		NotBefore: nb, NotAfter: na, KeyUsage: x509.KeyUsageDigitalSignature,
