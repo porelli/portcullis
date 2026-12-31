@@ -181,7 +181,7 @@ func TestFrontdoorVectorsShape(t *testing.T) {
 		// R10 blind probers and span, a STRICT failing majority: a tie keeps
 		// the address); an address of no ingress node goes at once. A
 		// fail-static round (every node unhealthy, or every counted prober
-		// reaching nothing) restarts the count; a gap (rounds more than 10 s
+		// reaching nothing) restarts the count; a gap (rounds more than 15 s
 		// apart: rounds missed) pauses it, only the observed rounds count; a
 		// probe round seen before, or over 15 s old, isn't counted.
 		streak, owners := map[string]int{}, map[string][]string{}

@@ -174,7 +174,7 @@ const maxGap = Round * 3 / 2
 // nodeState is a node's hysteresis.
 type nodeState struct {
 	streak         int       // unhealthy rounds in a row
-	unhealthySince time.Time // first round of the streak (zero: none)
+	unhealthySince time.Time // first round of the streak (zero: none), moved later by the rounds missed since
 	healthySince   time.Time // first Healthy round in a row (zero: none), moved later by the rounds missed since
 }
 
@@ -272,8 +272,11 @@ func (e *Engine) Step(now time.Time, in Inputs) []Change {
 		// towards the 3), and the 2 min of passing don't advance over the
 		// missed time (healthySince moves later by it; the interval up to
 		// the first missed round still counts, as between any two
-		// consecutive rounds). A slow nodeadm delays a change by the time
-		// it missed, never blocks it; only an observation resets a count.
+		// consecutive rounds). unhealthySince moves the same way, so the
+		// unhealthy-published gauge (and PortcullisDNSFailoverStuck) counts
+		// observed time only, not an outage of nodeadm. A slow nodeadm
+		// delays a change by the time it missed, never blocks it; only an
+		// observation resets a count.
 		switch {
 		case e.rules.gapResets:
 			e.nodes = map[string]*nodeState{}
@@ -283,6 +286,9 @@ func (e *Engine) Step(now time.Time, in Inputs) []Change {
 			for _, s := range e.nodes {
 				if !s.healthySince.IsZero() {
 					s.healthySince = s.healthySince.Add(missed)
+				}
+				if !s.unhealthySince.IsZero() {
+					s.unhealthySince = s.unhealthySince.Add(missed)
 				}
 			}
 		}

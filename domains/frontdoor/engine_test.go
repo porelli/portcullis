@@ -506,3 +506,37 @@ func TestGapThenConflictingObservationResets(t *testing.T) {
 		t.Errorf("removal: at %v, want [330] (the Ready round at 300 restarts the streak)", at)
 	}
 }
+
+// TestGapPausesTheUnhealthySince: the streak's start moves by the missed
+// time too, so the unhealthy-published gauge (PortcullisDNSFailoverStuck)
+// counts observed time only, not nodeadm's outage.
+func TestGapPausesTheUnhealthySince(t *testing.T) {
+	pub := []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	_, e := gapCase(t, pub, []int{0, 600}, func(int) bool { return false })
+	if got, want := e.View().UnhealthySince["n2"], time.Date(2026, 12, 31, 10, 9, 50, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("unhealthy since %v, want %v (10 s observed + the 590 s missed moved)", got, want)
+	}
+}
+
+// TestGapBoundary: rounds at most 15 s apart are consecutive (no pause);
+// past 15 s, everything over one round is paused.
+func TestGapBoundary(t *testing.T) {
+	nodes := map[string]Node{
+		"n1": {Site: "main", Ingress: true, Public: []string{"198.51.100.1"}},
+		"n2": {Site: "main", Ingress: true, Public: []string{"198.51.100.2"}},
+	}
+	t0 := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		gap, wantPause time.Duration
+	}{{15 * time.Second, 0}, {16 * time.Second, 6 * time.Second}} {
+		e := NewEngine([]string{"example.org"})
+		in := Inputs{Lease: true, Nodes: nodes, Ready: map[string]bool{"n1": true, "n2": true},
+			Published: map[string][]string{"example.org": {"198.51.100.1"}}}
+		e.Step(t0, in)
+		e.Step(t0.Add(c.gap), in)
+		p := e.View().Pending["example.org"]
+		if p == nil || p.Op != "add" || !p.Since.Equal(t0.Add(c.wantPause)) {
+			t.Errorf("gap %v: pending %+v, want the add since t0+%v", c.gap, p, c.wantPause)
+		}
+	}
+}
