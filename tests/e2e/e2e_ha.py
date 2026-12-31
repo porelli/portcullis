@@ -2528,6 +2528,79 @@ def fd_status(ctx: str | None = None) -> dict:
 FD_WHY = re.compile(r"no cluster snapshot|reading the address set|standing by|probes: |frontdoor: (add|remove) |leader|lease", re.I)
 
 
+def nodeadm_sample(fd_node_name: str) -> str:
+    """One line of the nodeadm Service's view (flaky-tests row 6): its
+    EndpointSlices' endpoints (address, node, pod, ready / serving /
+    terminating), the nodeadm pods (node, IP, phase, Ready, deleting), the
+    DNAT targets kube-proxy programmed for its :8443 on the front door's
+    node, and how often each pod IP is in that node's ipsets (kube-router's
+    NetworkPolicy sets). Diagnostics only: a part that can't be read says
+    so."""
+    parts = []
+    try:
+        eps = []
+        for sl in Kj("-n", "portcullis-nodeadm", "get", "endpointslices", "-l", "kubernetes.io/service-name=nodeadm")["items"]:
+            for e in sl.get("endpoints") or []:
+                c = e.get("conditions") or {}
+                flags = "".join(k[0] if c.get(k) else "-" for k in ("ready", "serving", "terminating"))
+                eps.append(f"{','.join(e.get('addresses') or [])}@{e.get('nodeName', '?')}/{(e.get('targetRef') or {}).get('name', '?')}:{flags}")
+        parts.append("slices " + (" ".join(sorted(eps)) or "(none)"))
+    except Exception as e:  # noqa: BLE001
+        parts.append(f"slices ? ({str(e)[:80]})")
+    ips = []
+    try:
+        ps = []
+        for p in Kj("-n", "portcullis-nodeadm", "get", "pods", "-l", "portcullis.io/component=nodeadm")["items"]:
+            st = p.get("status") or {}
+            rd = next((c.get("status") for c in st.get("conditions") or [] if c.get("type") == "Ready"), "?")
+            ip = st.get("podIP") or "-"
+            if ip != "-":
+                ips.append(ip)
+            ps.append(f"{p['metadata']['name']}@{p['spec'].get('nodeName', '?')}/{ip}:{st.get('phase', '?')},ready={rd}"
+                      f"{',deleting' if p['metadata'].get('deletionTimestamp') else ''}")
+        parts.append("pods " + " ".join(sorted(ps)))
+    except Exception as e:  # noqa: BLE001
+        parts.append(f"pods ? ({str(e)[:80]})")
+    if fd_node_name:
+        r = subprocess.run(["docker", "exec", fd_node_name, "sh", "-c",
+                            "iptables-save -t nat 2>/dev/null | grep -F 'portcullis-nodeadm/nodeadm:internal' | grep -o 'to-destination [0-9.:]*' | sort | tr '\\n' ' ';"
+                            " echo '|'; for ip in " + " ".join(ips) + "; do printf '%s=%s ' \"$ip\" \"$(ipset list 2>/dev/null | awk -v ip=\"$ip\" '$1 == ip' | wc -l)\"; done"],
+                           capture_output=True, text=True, timeout=20)
+        dnat, _, sets = r.stdout.strip().partition("|")
+        parts.append(f"{fd_node_name}: dnat [{dnat.strip() or 'none'}] ipsets [{sets.strip() or '-'}]")
+    return "; ".join(parts)
+
+
+class NodeadmSampler:
+    """Samples nodeadm_sample about every second in a thread, keeping each
+    change with its time (row 6's missing evidence: which endpoints the
+    Service had when a front door round's dial timed out)."""
+
+    def __init__(self, fd_node_name: str):
+        self.fd_node_name, self.lines, self.stop = fd_node_name, [], threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def run(self) -> None:
+        last = None
+        while not self.stop.is_set():
+            try:
+                cur = nodeadm_sample(self.fd_node_name)
+            except Exception as e:  # noqa: BLE001
+                cur = f"(sample failed: {str(e)[:120]})"
+            if cur != last:
+                self.lines.append(f"{time.strftime('%H:%M:%S', time.gmtime())}Z {cur}")
+                last = cur
+            self.stop.wait(1)
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop.set()
+        self.t.join(30)
+
+
 def fd_why(scenario: str, since: float) -> None:
     """Print the front door's round lines since `since` (a slow removal's
     cause: a round without nodeadm's snapshot or the address set — with
@@ -2715,6 +2788,21 @@ def dns_failover_nodeadm_node() -> None:
     last = max(lease_time(v["last_change"]) for v in fd_status()["names"].values() if v.get("last_change"))
     time.sleep(max(0.0, last + 61 - time.time()))
     rest = sorted(a for n, a in ing.items() if n != victim)
+    with NodeadmSampler(fd_node()) as samp:
+        # Printed on a failure or a near miss (over 35 s of the 45 s), saved
+        # always: row 6's Service view when a round's dial failed.
+        near = True
+        try:
+            near = _nodeadm_node_cut(victim, ing, names, want, rest, old_uid, nodeadm_pods, leader, fd_restarts, restarts0) > 35
+        finally:
+            save("ha_dns_failover_nodeadm_node-endpoints.txt", "\n".join(samp.lines) + "\n")
+            if near:
+                print("::group::ha_dns_failover_nodeadm_node: the nodeadm Service over the scenario (EndpointSlices, pods, the front door node's DNAT and ipsets)\n" + "\n".join(samp.lines[-150:]) + "\n::endgroup::", flush=True)
+
+
+def _nodeadm_node_cut(victim, ing, names, want, rest, old_uid, nodeadm_pods, leader, fd_restarts, restarts0) -> float:
+    """ha_dns_failover_nodeadm_node from the cut on (sampled by its caller);
+    returns how long after nodeadm was Ready again the address went."""
     t = kill_node(victim)
     t_nr = not_ready_at(victim, t)
     pub = published()
@@ -2764,10 +2852,11 @@ def dns_failover_nodeadm_node() -> None:
     if st.get("leader") != leader or restarts1 != restarts0:
         note(f"ha_dns_failover_nodeadm_node: the front door restarted or changed leader during the cut ({leader} → {st.get('leader')}, "
              f"restarts {restarts0} → {restarts1}): its records were kept in the zone")
-    if t_rm - t_na > 45 or t_rm - t_nr > 150:
+    if t_rm - t_na > 35 or t_rm - t_nr > 150:  # a failure or a near miss (row 6)
         fd_why("ha_dns_failover_nodeadm_node", t)
     assert t_rm - t_na <= 45, f"removed {t_rm - t_na:.0f} s after nodeadm was Ready again (want ≤ 45 s)"
     assert t_rm - t_nr <= 150, f"removed {t_rm - t_nr:.0f} s after NotReady (want ≤ 150 s)"
+    return t_rm - t_na
 
 
 def helper_image() -> str:

@@ -267,6 +267,37 @@ class VaultSigningPod(unittest.TestCase):
             self.assertEqual(self.run_with({"vault-0": self.S, "vault-1": self.A, "vault-2": self.S}, "vault-2"), "")
 
 
+class NodeadmSample(unittest.TestCase):
+    """Row 6's sampler line: the EndpointSlice flags (ready / serving /
+    terminating), the pods with their deleting mark, and the front door
+    node's DNAT targets and ipset counts."""
+
+    def test_line(self):
+        slices = {"items": [{"endpoints": [
+            {"addresses": ["10.42.3.69"], "nodeName": "s2", "targetRef": {"name": "old"},
+             "conditions": {"ready": False, "serving": False, "terminating": True}},
+            {"addresses": ["10.42.1.110"], "nodeName": "s1", "targetRef": {"name": "new"},
+             "conditions": {"ready": True, "serving": True, "terminating": False}}]}]}
+        pods = {"items": [
+            {"metadata": {"name": "old", "deletionTimestamp": "x"}, "spec": {"nodeName": "s2"},
+             "status": {"phase": "Running", "podIP": "10.42.3.69", "conditions": [{"type": "Ready", "status": "False"}]}},
+            {"metadata": {"name": "new"}, "spec": {"nodeName": "s1"},
+             "status": {"phase": "Running", "podIP": "10.42.1.110", "conditions": [{"type": "Ready", "status": "True"}]}}]}
+        out = mock.Mock(stdout="to-destination 10.42.1.110:8443 |10.42.1.110=2 10.42.3.69=0 ")
+        with mock.patch.object(m, "Kj", side_effect=[slices, pods]), mock.patch.object(m.subprocess, "run", return_value=out) as run:
+            line = m.nodeadm_sample("k3d-s0")
+        self.assertIn("10.42.1.110@s1/new:rs- 10.42.3.69@s2/old:--t", line)
+        self.assertIn("old@s2/10.42.3.69:Running,ready=False,deleting", line)
+        self.assertIn("k3d-s0: dnat [to-destination 10.42.1.110:8443] ipsets [10.42.1.110=2 10.42.3.69=0]", line)
+        self.assertIn("for ip in 10.42.3.69 10.42.1.110;", run.call_args[0][0][-1])
+
+    def test_unreadable_parts_say_so(self):
+        with mock.patch.object(m, "Kj", side_effect=AssertionError("kubectl get: exit 1")):
+            line = m.nodeadm_sample("")
+        self.assertIn("slices ? (kubectl get: exit 1)", line)
+        self.assertIn("pods ? (kubectl get: exit 1)", line)
+
+
 class CheckFailFast(unittest.TestCase):
     """check() with E2E_FAIL_FAST (ci.yml's fail_fast, the keep iteration
     mode): the first failed scenario still gets its settle, then every

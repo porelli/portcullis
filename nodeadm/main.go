@@ -16,11 +16,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -185,6 +187,12 @@ func run(log *slog.Logger) error {
 	mm.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"leading": fence.Leading(), "serving": s.pki.ownCert() != nil})
 	})
+	// The readiness probe (flaky-tests row 6): Ready only once the internal
+	// listener accepts, so the Service never routes the Hub's and the front
+	// door's :8443 calls to a nodeadm still waiting for its certificate
+	// (connection refused). /healthz stays the liveness probe.
+	var internalUp atomic.Bool
+	mm.Handle("GET /readyz", readyz(&internalUp))
 	met := &http.Server{Addr: ":9105", Handler: mm, ReadHeaderTimeout: 10 * time.Second}
 	go serve("public", pub, false)
 	go serve("metrics", met, false)
@@ -200,7 +208,13 @@ func run(log *slog.Logger) error {
 			ReadTimeout: 30 * time.Second, WriteTimeout: 15 * time.Minute,
 			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequestClientCert,
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.pki.ownCert(), nil }}}
-		serve("internal", in, true)
+		ln, err := net.Listen("tcp", in.Addr)
+		if err != nil {
+			errc <- fmt.Errorf("internal listener: %w", err)
+			return
+		}
+		internalUp.Store(true)
+		errc <- fmt.Errorf("internal listener: %w", in.ServeTLS(ln, "", ""))
 	}()
 	go func() {
 		for {
@@ -244,4 +258,16 @@ func run(log *slog.Logger) error {
 	case err := <-errc:
 		return err
 	}
+}
+
+// readyz answers 200 once up holds (the internal listener accepts), else
+// 503.
+func readyz(up *atomic.Bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"serving": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"serving": true})
+	})
 }
