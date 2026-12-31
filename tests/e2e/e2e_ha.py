@@ -2528,14 +2528,45 @@ def fd_status(ctx: str | None = None) -> dict:
 FD_WHY = re.compile(r"no cluster snapshot|reading the address set|standing by|probes: |frontdoor: (add|remove) |leader|lease", re.I)
 
 
+# One node's network view for nodeadm_sample: the DNAT targets kube-proxy
+# programmed for nodeadm's :8443, how often each pod IP is in the ipsets
+# (kube-router's NetworkPolicy sets) and how many kube-router policy and
+# pod-firewall chains the filter table holds. A tool that fails prints
+# "unreadable", never an empty (= "nothing programmed") answer.
+_NODE_NET_SH = (
+    "if n=$(iptables-save -t nat 2>/dev/null); then"
+    " printf '%s\\n' \"$n\" | grep -F 'portcullis-nodeadm/nodeadm:internal' | grep -o 'to-destination [0-9.:]*' | sort | tr '\\n' ' ';"
+    " else printf unreadable; fi; echo '|';"
+    " if l=$(ipset list 2>/dev/null); then for ip in $IPS; do"
+    " printf '%s=%s ' \"$ip\" \"$(printf '%s\\n' \"$l\" | awk -v ip=\"$ip\" '$1 == ip {c++} END {print c+0}')\"; done;"
+    " else printf unreadable; fi; echo '|';"
+    " if f=$(iptables-save -t filter 2>/dev/null); then"
+    " printf 'nwplcy=%s podfw=%s' \"$(printf '%s\\n' \"$f\" | grep -c '^:KUBE-NWPLCY-')\" \"$(printf '%s\\n' \"$f\" | grep -c '^:KUBE-POD-FW-')\";"
+    " else printf unreadable; fi")
+
+
+def node_net(node: str, ips: list) -> str:
+    """docker exec `node` (a k3d node is its container) for _NODE_NET_SH."""
+    try:
+        r = subprocess.run(["docker", "exec", "-e", "IPS=" + " ".join(ips), node, "sh", "-c", _NODE_NET_SH],
+                           capture_output=True, text=True, timeout=20)
+    except Exception as e:  # noqa: BLE001
+        return f"{node}: ? ({str(e)[:80]})"
+    if r.returncode != 0 and not r.stdout.strip():
+        return f"{node}: ? (docker exec: exit {r.returncode})"
+    dnat, _, rest = r.stdout.strip().partition("|")
+    sets, _, chains = rest.partition("|")
+    return f"{node}: dnat [{dnat.strip() or 'none'}] ipsets [{sets.strip() or '-'}] chains [{chains.strip() or '-'}]"
+
+
 def nodeadm_sample(fd_node_name: str) -> str:
     """One line of the nodeadm Service's view (flaky-tests row 6): its
     EndpointSlices' endpoints (address, node, pod, ready / serving /
-    terminating), the nodeadm pods (node, IP, phase, Ready, deleting), the
-    DNAT targets kube-proxy programmed for its :8443 on the front door's
-    node, and how often each pod IP is in that node's ipsets (kube-router's
-    NetworkPolicy sets). Diagnostics only: a part that can't be read says
-    so."""
+    terminating), the nodeadm pods (node, IP, phase, Ready, deleting), and
+    node_net for the front door's node (the dial's DNAT and egress policy)
+    and each nodeadm pod's node (where kube-router enforces nodeadm's
+    ingress NetworkPolicy). Diagnostics only: a part that can't be read
+    says so."""
     parts = []
     try:
         eps = []
@@ -2547,7 +2578,7 @@ def nodeadm_sample(fd_node_name: str) -> str:
         parts.append("slices " + (" ".join(sorted(eps)) or "(none)"))
     except Exception as e:  # noqa: BLE001
         parts.append(f"slices ? ({str(e)[:80]})")
-    ips = []
+    ips, nodes = [], [fd_node_name] if fd_node_name else []
     try:
         ps = []
         for p in Kj("-n", "portcullis-nodeadm", "get", "pods", "-l", "portcullis.io/component=nodeadm")["items"]:
@@ -2556,18 +2587,15 @@ def nodeadm_sample(fd_node_name: str) -> str:
             ip = st.get("podIP") or "-"
             if ip != "-":
                 ips.append(ip)
-            ps.append(f"{p['metadata']['name']}@{p['spec'].get('nodeName', '?')}/{ip}:{st.get('phase', '?')},ready={rd}"
+            node = p["spec"].get("nodeName")
+            if fd_node_name and node and node not in nodes:
+                nodes.append(node)
+            ps.append(f"{p['metadata']['name']}@{node or '?'}/{ip}:{st.get('phase', '?')},ready={rd}"
                       f"{',deleting' if p['metadata'].get('deletionTimestamp') else ''}")
         parts.append("pods " + " ".join(sorted(ps)))
     except Exception as e:  # noqa: BLE001
         parts.append(f"pods ? ({str(e)[:80]})")
-    if fd_node_name:
-        r = subprocess.run(["docker", "exec", fd_node_name, "sh", "-c",
-                            "iptables-save -t nat 2>/dev/null | grep -F 'portcullis-nodeadm/nodeadm:internal' | grep -o 'to-destination [0-9.:]*' | sort | tr '\\n' ' ';"
-                            " echo '|'; for ip in " + " ".join(ips) + "; do printf '%s=%s ' \"$ip\" \"$(ipset list 2>/dev/null | awk -v ip=\"$ip\" '$1 == ip' | wc -l)\"; done"],
-                           capture_output=True, text=True, timeout=20)
-        dnat, _, sets = r.stdout.strip().partition("|")
-        parts.append(f"{fd_node_name}: dnat [{dnat.strip() or 'none'}] ipsets [{sets.strip() or '-'}]")
+    parts += [node_net(n, ips) for n in nodes]
     return "; ".join(parts)
 
 
@@ -2583,12 +2611,16 @@ class NodeadmSampler:
     def run(self) -> None:
         last = None
         while not self.stop.is_set():
+            # The time the sample starts (its kubectl reads), in ms, to line
+            # up with the front door's --timestamps lines.
+            t = time.time()
+            at = time.strftime('%H:%M:%S', time.gmtime(t)) + f".{int(t * 1000) % 1000:03d}Z"
             try:
                 cur = nodeadm_sample(self.fd_node_name)
             except Exception as e:  # noqa: BLE001
                 cur = f"(sample failed: {str(e)[:120]})"
             if cur != last:
-                self.lines.append(f"{time.strftime('%H:%M:%S', time.gmtime())}Z {cur}")
+                self.lines.append(f"{at} {cur}")
                 last = cur
             self.stop.wait(1)
 
@@ -2604,7 +2636,7 @@ class NodeadmSampler:
 def fd_why(scenario: str, since: float) -> None:
     """Print the front door's round lines since `since` (a slow removal's
     cause: a round without nodeadm's snapshot or the address set — with
-    its error — resets every count (Engine.Step's maxGap), a front door
+    its error — pauses the counts (Engine.Step's maxGap), a front door
     without the Lease writes nothing, a restart starts the counts again).
     Diagnostics only: printed, never asserted; the previous container's
     lines too (a front door that lost its Lease restarts in its pod)."""

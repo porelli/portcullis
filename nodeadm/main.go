@@ -198,8 +198,14 @@ func run(log *slog.Logger) error {
 	go serve("metrics", met, false)
 	go func() {
 		// The internal listener needs nodeadm's own certificate first.
-		for s.ensureOwnCert(ctx) != nil {
-			log.Warn("waiting for enroll to sign the node-nodeadm certificate")
+		for {
+			err := s.ensureOwnCert(ctx)
+			if err == nil {
+				break
+			}
+			// The reason (enroll's errors are redacted) is what `up`'s
+			// health report shows when helm times out on nodeadm.
+			log.Warn("waiting for enroll to sign the node-nodeadm certificate", "err", err)
 			if sleepCtx(ctx, 5*time.Second) != nil {
 				return
 			}
