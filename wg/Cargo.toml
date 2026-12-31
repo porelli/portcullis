@@ -18,7 +18,7 @@ path = "src/main.rs"
 # Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
 # gocompat-copies.sh keeps it byte-identical).
 gocompat = { path = "rust-vendor/gocompat" }
-tokio = { version = "=1.55.0", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "signal", "fs"] }
+tokio = { version = "=1.55.1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "signal", "fs"] }
 socket2 = { version = "=0.6.7", features = ["all"] }
 # The WireGuard noise layer (ruling D1 / W4): Mullvad's GotaTun, only its
 # `noise::Tunn` state machine; no device / tun / UAPI module (feature
@@ -44,7 +44,7 @@ hex = "=0.4.3"
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 # promhttp's gzip (pure Rust miniz_oxide backend). The agent scrape asks
 # for no compression and decodes none.
-flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }
 # `wg qr` (D17), no image rendering.
 qrcode = { version = "=0.15.0", default-features = false }
 # Key buffers zeroed on drop.
@@ -61,7 +61,7 @@ diffharness = ["test-hooks"]
 # The integration tests get the test-only hooks; `cargo build` never does.
 wg = { path = ".", features = ["test-hooks"] }
 # Paused time for the edge's buffer wait (a feature, no other crate).
-tokio = { version = "=1.55.0", features = ["test-util"] }
+tokio = { version = "=1.55.1", features = ["test-util"] }
 # The vector files (tests/vectors/*.json).
 serde_json = "=1.0.157"
 # Every emitted DNS message parses (W8), a cross-check only.
