@@ -96,10 +96,12 @@ def env_keys(svc):
 
 
 def health_cmd(test):
+    """The command compose runs: its interpolation turns `$$` into `$`
+    (the chart's probe has no interpolation, so it carries the `$`)."""
     if test[0] == "CMD-SHELL":
-        return ["sh", "-c", test[1]]
+        return ["sh", "-c", test[1].replace("$$", "$")]
     if test[0] == "CMD":
-        return list(test[1:])
+        return [a.replace("$$", "$") for a in test[1:]]
     return None
 
 
