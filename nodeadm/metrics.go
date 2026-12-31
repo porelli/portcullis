@@ -47,8 +47,12 @@ type Metrics struct {
 
 	// mu: observe / failed hold it for writing, a scrape for reading, so a
 	// scrape never sees a half-updated set.
-	mu     sync.RWMutex
-	now    func() time.Time
+	mu  sync.RWMutex
+	now func() time.Time
+	// host renders the portcullis_host_* families of every stored
+	// host-care report (§21.10, Server.hostMetricsText), appended to the
+	// registry's text.
+	host   func() []byte
 	lastOK atomic.Int64 // UnixNano of the last successful snapshot (the process start before one)
 }
 
@@ -147,12 +151,60 @@ func (m *Metrics) reset() {
 	}
 }
 
-// Handler serves /metrics under m.mu's read lock: one consistent set.
+// Handler serves /metrics under m.mu's read lock: one consistent set. With
+// a host-care renderer set (m.host, the Server's), every answer is the
+// plain text format uncompressed, the request's Accept and Accept-Encoding
+// replaced (an OpenMetrics "# EOF" or a gzip stream can't be appended to),
+// and the host families (Ruling R6) are appended only to a 200 answer and
+// only when there is host text: never to promhttp's error answer (a failed
+// gather is a 500 with an error text, not an exposition).
 func (m *Metrics) Handler() http.Handler {
 	h := promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		h.ServeHTTP(w, r)
+		if m.host == nil {
+			h.ServeHTTP(w, r)
+			return
+		}
+		r = r.Clone(r.Context())
+		r.Header.Set("Accept", "text/plain; version=0.0.4")
+		r.Header.Del("Accept-Encoding")
+		sw := &statusWriter{ResponseWriter: w}
+		h.ServeHTTP(sw, r)
+		if sw.status() != http.StatusOK {
+			return
+		}
+		if host := m.host(); len(host) > 0 {
+			w.Write(host)
+		}
 	})
+}
+
+// statusWriter records the status a handler wrote; none written is
+// net/http's implicit 200 (an empty registry's exposition is empty).
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.code == 0 {
+		s.code = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.code == 0 {
+		s.code = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusWriter) status() int {
+	if s.code == 0 {
+		return http.StatusOK
+	}
+	return s.code
 }
