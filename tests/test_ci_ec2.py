@@ -230,6 +230,8 @@ class Launch(unittest.TestCase):
         self.assertEqual(st["if"], "steps.ondemand.outcome == 'success'")
         self.assertEqual(st["env"]["ID"], "${{ steps.ondemand.outputs.ec2-instance-id }}")
         self.assertIn("--instance-initiated-shutdown-behavior Value=terminate", st["run"])
+        self.assertIn('--region "$EC2_REGION"', st["run"])
+        self.assertEqual(sum("modify-instance-attribute" in str(s.get("run", "")) for s in steps), 1)
         self.assertNotIn("continue-on-error", st)
         m = {s["Sid"]: s for s in json.loads((EC2 / "aws" / "policy-ec2.json").read_text())["Statement"]}["TerminateOnShutdownOnlyRunners"]
         self.assertEqual(m["Action"], "ec2:ModifyInstanceAttribute")
