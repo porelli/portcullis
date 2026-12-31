@@ -1410,7 +1410,8 @@ func TestSurvivorStepUpgradeUntilBack(t *testing.T) {
 		}
 	}
 	h.agents.mu.Unlock()
-	h.agents.onUpgrade = func() { upgraded.Store(true) }
+	h.agents.versions = map[string]string{"n3": "1"}
+	h.agents.onUpgrade = func() { upgraded.Store(true); h.agents.versions["n3"] = "2" } // with mu held
 	if _, err := h.s.upgradeAgent(context.Background(), clusterNode{Name: "n3", Mesh: "10.215.0.3"}, map[string]string{"amd64": strings.Repeat("b", 64), "arm64": strings.Repeat("c", 64)}); err != nil {
 		t.Fatal(err)
 	}

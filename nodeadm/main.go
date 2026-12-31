@@ -55,6 +55,28 @@ func main() {
 	}
 }
 
+// loadBinaries finds the binaries nodeadm serves in dir (the image's
+// /usr/local/lib/portcullis): nodeagent-<arch> and hostcare-<arch>, each
+// summed once here. A file that can't be read fails the start (fail
+// closed: no sum is ever advertised for a file nodeadm couldn't read).
+func loadBinaries(cfg *Config, dir string) error {
+	cfg.HostcareFiles, cfg.HostcareSHA256 = map[string]string{}, map[string]string{}
+	for _, b := range []struct {
+		name        string
+		files, sums map[string]string
+	}{{"nodeagent", cfg.AgentFiles, cfg.AgentSHA256}, {"hostcare", cfg.HostcareFiles, cfg.HostcareSHA256}} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			p := filepath.Join(dir, b.name+"-"+arch)
+			h, err := sha256File(p)
+			if err != nil {
+				return fmt.Errorf("the %s binary for %s: %w", b.name, arch, err)
+			}
+			b.files[arch], b.sums[arch] = p, h
+		}
+	}
+	return nil
+}
+
 func sha256File(p string) (string, error) {
 	f, err := os.Open(p)
 	if err != nil {
@@ -108,14 +130,8 @@ func run(log *slog.Logger) error {
 	}
 	sum := sha256.Sum256(joinScript)
 	cfg.ScriptSHA256 = hex.EncodeToString(sum[:])
-	agentDir := env("NODEADM_AGENT_DIR", "/usr/local/lib/portcullis")
-	for _, arch := range []string{"amd64", "arm64"} {
-		p := filepath.Join(agentDir, "nodeagent-"+arch)
-		h, err := sha256File(p)
-		if err != nil {
-			return fmt.Errorf("the nodeagent binary for %s: %w", arch, err)
-		}
-		cfg.AgentFiles[arch], cfg.AgentSHA256[arch] = p, h
+	if err := loadBinaries(&cfg, env("NODEADM_AGENT_DIR", "/usr/local/lib/portcullis")); err != nil {
+		return err
 	}
 
 	rc, err := rest.InClusterConfig()

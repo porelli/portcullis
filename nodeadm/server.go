@@ -50,8 +50,9 @@ type Agents interface {
 	// etcd client key; nodeadm holds none) to remove the member of node,
 	// which portcullis-cluster-addresses must list removed.
 	EtcdRemoveMember(ctx context.Context, viaID, viaMesh, node, nodeMesh string) error
-	// UpgradeAgent has node id take the nodeagent nodeadm serves (the
-	// binaries' sums by architecture); "current" or "upgraded".
+	// UpgradeAgent has node id take the nodeagent (and, where it has one,
+	// the hostcare binary) nodeadm serves (the sums under upgradeSumKeys);
+	// "current" or "upgraded".
 	UpgradeAgent(ctx context.Context, id, meshIP string, sums map[string]string) (string, error)
 	// MeshRevoke has node id drop a revoked node's pcmesh and flannel-wg
 	// peers (and keep its pcmesh key refused).
@@ -97,6 +98,12 @@ type Config struct {
 	ScriptSHA256   string            // sha256 of Script (the code's script_sha256)
 	AgentFiles     map[string]string // arch → path of nodeagent-<arch>
 	AgentSHA256    map[string]string // arch → sha256
+	// HostcareFiles / HostcareSHA256: the hostcare binaries in the image
+	// (hostcare-<arch>) and their sums, computed once at start (R3): the
+	// one source of GET /node/v1/hostcare's hostcare_sha256 and of what
+	// GET /node/hostcare-<arch> serves.
+	HostcareFiles  map[string]string
+	HostcareSHA256 map[string]string
 	// AllowDocAddrs admits the documentation ranges as public addresses
 	// (tests only, like the front door's testprovider build).
 	AllowDocAddrs bool
@@ -209,6 +216,9 @@ type Server struct {
 	quorum        QuorumProbe
 	removedMu     sync.Mutex
 	removedProven string
+	// hcMemory: host care's memory (hostcare.go): the nodes' reports, the
+	// Hub's running ops, the relayed requests; never persisted.
+	hcMemory
 }
 
 // pkiState holds the pki_node CA and nodeadm's own node-nodeadm
@@ -278,6 +288,8 @@ func newServer(cfg Config) *Server {
 		kickCh: make(chan struct{}, 1), running: map[string]chan struct{}{}, nonces: map[string]nonceRec{}, joinNonces: map[string]time.Time{}, degraded: map[string]time.Time{},
 		log: slog.New(slog.NewJSONHandler(io.Discard, nil)), metrics: newMetrics(),
 		limit: newLimiter(perSourceRate, perSourceBurst, globalRate, globalBurst)}
+	s.hcStatus, s.hcRequests = map[string]nodeStatus{}, map[string]Request{}
 	s.metrics.now = func() time.Time { return s.now() }
+	s.metrics.host = s.hostMetricsText
 	return s
 }

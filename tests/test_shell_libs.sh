@@ -8997,8 +8997,8 @@ n=$(( $(cat "$ND/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ND/n"
 printf '%s\n' "$*" >> "$ND/calls"
 case "$*" in *" exec -i "*) cat > "$ND/stdin.$n" ;; esac
 case "$*" in
-  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
-  "--context ci -n portcullis get pod hub-abc -o name") echo pod/hub-abc ;;
+  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity} --request-timeout=10s") printf 'hub-abc' ;;
+  "--context ci -n portcullis get pod hub-abc -o name --request-timeout=10s") echo pod/hub-abc ;;
   "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers add-cluster-node")
     [ -f "$ND/refuse" ] && { echo "server n4 already exists" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
     echo '{"op_id":"op1","role":"agent","class":"cloud","site":"edge","expires_at":"2026-11-22T10:15:00Z","warnings":["w1"],"command":"curl -fsSL https://ex.org/node/join.sh | sudo sh"}' >&2
@@ -9049,6 +9049,8 @@ expect_eq "node add: no argument of the Hub call names the id, a flag or the cod
 expect_eq "node add: the join code alone on stdout" "$OUT" "pcj2.SECRETCODE"
 case "$ERR" in *"Node n4: join code made (role agent, class cloud, site edge"*"Warning: w1"*"curl -fsSL https://ex.org/node/join.sh | sudo sh"*"paste the join code"*)
   t_pass "node add: the one-liner, the role and the warnings on stderr" ;; *) t_fail "node add stderr: $ERR" ;; esac
+expect_eq "node_add_prints_hostcare_option: under the join command" \
+  "$(printf '%s\n' "$ERR" | grep -A1 'node/join.sh | sudo sh$' | tail -n1 | grep -c 'add --hostcare to turn host care on for that node.*| sudo sh -s -- --hostcare')" 1
 expect_eq "node add: the code never on stderr" "$(printf '%s' "$ERR" | grep -c SECRETCODE)" 0
 nodecli "" add n4
 expect_eq "node add: no flags → only the id in the request" "$(cat "$ND"/stdin.* | jq -c .)" '{"id":"n4"}'
@@ -9378,6 +9380,33 @@ OUT="$(fnode)"
 expect_eq "first node: not init's k3s server host → nothing (no cluster call)" "$OUT:$(cat "$FN/calls" 2>/dev/null)" "rc=0:"
 OUT="$(fnode PORTCULLIS_NODEADM_IMAGE=)"
 expect_eq "first node: no nodeadm → nothing" "$OUT" "rc=0"
+# Host care (P5, contract §20.3): `up` / `kube check` never install hostcare
+# on the install host; a binary that is there (host care on) is upgraded
+# with the nodeagent's.
+mkdir -p "$FP/var/lib/rancher/k3s/server"
+printf 'hostcare-v2\n' > "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
+FN_HC="$FP/usr/local/lib/portcullis/hostcare"
+rm -f "$FP/var/lib/portcullis/nodeagent/state.json" "$FN/calls"
+OUT="$(fnode)"
+expect_eq "kube_first_nodeagent_no_hostcare: adopted, no hostcare binary on the install host, the image mounted once" \
+  "$(printf '%s' "$OUT" | tail -n1):$([ -e "$FN_HC" ] && echo present || echo absent):$(grep -c 'images mount ' "$FN/calls"):$(grep -c '^agent hostcare' "$FN/calls")" "rc=0:absent:1:0"
+printf 'hostcare-v1\n' > "$FN_HC"; chmod 755 "$FN_HC"; rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: a hostcare binary there is replaced with the image's (0755), the nodeagent not adopted again" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(file_mode "$FN_HC"):$(grep -c '^agent ' "$FN/calls"):$([ -e "$FN_HC.new" ] && echo staged || echo clean)" "rc=0:hostcare-v2:755:0:clean"
+rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: the hostcare binary current → unchanged" "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'First node' <<<"$OUT")" "rc=0:hostcare-v2:0"
+printf 'hostcare-v1\n' > "$FN_HC"; touch "$FP/var/lib/portcullis/nodeagent/hostcare-disabling"
+OUT="$(fnode)"
+expect_eq "first node: host care being turned off (hostcare-disabling) → the binary left alone, and said" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'host care is being turned off here' <<<"$OUT"):$([ -e "$FN_HC.new" ] && echo staged || echo clean)" "rc=0:hostcare-v1:1:clean"
+rm -f "$FP/var/lib/portcullis/nodeagent/hostcare-disabling"
+printf 'hostcare-v1\n' > "$FN_HC"; rm -f "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
+OUT="$(fnode)"
+expect_eq "first node: the image's hostcare unreadable → warned, the old binary kept" \
+  "$(grep -c "hostcare-amd64 couldn't be read" <<<"$OUT"):$(cat "$FN_HC")" "1:hostcare-v1"
+rm -f "$FN_HC"; rm -rf "$FP/var/lib/rancher/k3s/server"
 expect_eq "up adopts the first node after a waited release; kube check too" \
   "$(grep -c '^  kube_cluster_check; \[ "\${#wait\[@\]}" -eq 0 \] || kube_first_nodeagent || true  #\|; ( kube_first_nodeagent ) || true$' "$HERE/../scripts/lib/kube.sh")" 2
 # Found live (Task 30): a background port-forward inherited the CLI lock
@@ -9437,8 +9466,8 @@ printf '%s\n' "$*" >> "$HE/calls"
 a="$*"; a="${a#--context ci }"; a="${a#-n portcullis }"
 set -f; set -- $a
 case "$a" in
-  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
-  "get pod hub-abc -o name") echo pod/hub-abc ;;
+  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity} --request-timeout=10s") printf 'hub-abc' ;;
+  "get pod hub-abc -o name --request-timeout=10s") echo pod/hub-abc ;;
   "exec pod/hub-abc -c hub -- hub ha checklist")
     [ -s "$HE/view.json" ] || { echo "the Hub isn't running" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
     cat "$HE/view.json" ;;
@@ -10274,6 +10303,8 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
         if [ "$m" = primaryonly-vanish ] && [ -f "'"$RP"'/logread" ]; then echo "no previous container" >&2; return 1; fi
         touch "'"$RP"'/logread"
         if [ -f "'"$RP"'/log-$4" ]; then cat "'"$RP"'/log-$4"; else echo "previous terminated container \"postgres\" in pod \"$4\" not found" >&2; return 1; fi ;;
+      "-n cnpg-system logs "*" -c postgres --tail="*)
+        if [ -f "'"$RP"'/runlog-$4" ]; then cat "'"$RP"'/runlog-$4"; else echo "no log for $4" >&2; return 1; fi ;;
       "-n cnpg-system delete pvc "*) echo "delete pvc $5" >> "$o" ;;
       "-n cnpg-system delete pod "*) echo "delete pod $5" >> "$o" ;;
       "delete pv "*) echo "delete pv $3" >> "$o" ;;
@@ -10506,6 +10537,111 @@ rm -f "$RP/log-portcullis-pg-6"
 rpc_run primaryonly
 case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-3: Postgres has 1 ready instance(s)"*"refused: postgres/portcullis-pg-6: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas: without a failed recovery both still refused" ;; *) t_fail "both refused: $RC $OUT $ERR" ;; esac
 expect_eq "ha repair-replicas both refused: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# ── A former primary whose pg_rewind can never succeed (core #255 run
+# 52798072733, e2e-ha-k3d: portcullis-pg-2's node restarted at 1% of its
+# pg_rewind; every later one failed "could not find common ancestor", the
+# pod Running and never Ready, CNPG 2/3 for good, no restart counted). The
+# fixture's pg-1 / pg-2 plus pg-8 Running on the live vm2, its postgres
+# container running and not ready, its local-path claim there.
+RPW="$RP/rewind.json"
+jq '.pg_pods |= ([.[] | select(.metadata.name == "portcullis-pg-1" or .metadata.name == "portcullis-pg-2")]
+      + [ {metadata: {name: "portcullis-pg-8", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceRole": "replica"}, ownerReferences: [{kind: "Cluster", name: "portcullis-pg"}]},
+           spec: {nodeName: "vm2"}, status: {phase: "Running", conditions: [{type: "Ready", status: "False"}],
+             containerStatuses: [{name: "postgres", restartCount: 1, ready: false, state: {running: {startedAt: "2026-12-30T18:46:29Z"}}}]}} ])
+    | .pg_pvcs += [ {metadata: {name: "portcullis-pg-8", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceName": "portcullis-pg-8"}}, spec: {volumeName: "pv-pg8"}} ]
+    | .pvs += [ {metadata: {name: "pv-pg8", annotations: {"pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"}},
+                 spec: {storageClassName: "portcullis-core", hostPath: {path: "/var/lib/w"}, nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: "kubernetes.io/hostname", operator: "In", values: ["vm2"]}]}]}}}} ]' \
+  "$RPFX" > "$RPW"
+rpw_setup="${rp_setup//$RPFX/$RPW}"
+# rwl <first minute> <failures> [<minutes between>] [done] — a CNPG
+# instance log: "Failed to execute pg_rewind" lines from 18:<first> on,
+# one every <between> minutes (default 1), then a last record a minute
+# after the last failure (or a pg_rewind "Done!" when $4 = done).
+rwl() { local m="$1" k i gap="${3:-1}"
+  printf '%s\n' '{"level":"info","ts":"2026-12-30T18:46:14.43Z","logger":"instance-manager","msg":"Starting up pg_rewind"}'
+  for i in $(seq 1 "$2"); do
+    k=$(( m + (i - 1) * gap ))
+    printf '%s\n' '{"level":"info","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':20.17Z","logger":"pg_rewind","msg":"pg_rewind: error: could not find common ancestor of the source and target cluster'"'"'s timelines"}' \
+      '{"level":"error","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':20.17456Z","logger":"instance-manager","msg":"Failed to execute pg_rewind","attempt":1}'
+  done
+  k=$(( m + ($2 - 1) * gap + 1 ))
+  if [ "${4:-}" = "done" ]; then
+    printf '%s\n' '{"level":"info","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':00.00Z","logger":"pg_rewind","msg":"pg_rewind: Done!"}'
+  else
+    printf '%s\n' '{"level":"info","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':00.00Z","logger":"instance-manager","msg":"Cluster status"}'
+  fi; }
+for c in "48|12|1||true|12 failures over 11 min, still failing" "48|8|1||true|8 failures over 7 min" \
+         "48|4|2||false|4 failures over 6 min (below 8)" "48|7|1||false|7 failures (below 8)" "48|12|0||false|12 failures within one minute (no span)" \
+         "48|12|1|done|false|a pg_rewind finished after the last failure"; do
+  IFS="|" read -r m n gap fin want why <<< "$c"
+  rwl "$m" "$n" "$gap" "$fin" > "$RP/rw.log"
+  OUT="$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log")"
+  expect_eq "rewind failed? $why" "$(printf '%s' "$OUT" | sed '$d')" "$want"
+done
+{ rwl 48 12; printf '%s\n' '{"level":"info","ts":"2026-12-30T19:30:00.00Z","logger":"instance-manager","msg":"Cluster status"}'; } > "$RP/rw.log"
+expect_eq "rewind failed? the last failure older than HA_PG_REWIND_STUCK_S before the newest record: false" \
+  "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" false
+rwl 48 12 | sed 's/could not find common ancestor of the source and target cluster.s timelines/could not connect to server: Connection refused/' > "$RP/rw.log"
+expect_eq "rewind failed? a connection error before the failures (a re-clone would meet the same network): false" \
+  "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" false
+rwl 48 12 | sed 's/"ts":"2026-12-30T18:46:14.43Z"/"ts":12/' > "$RP/rw.log"
+expect_eq "rewind failed? one record with a numeric ts is skipped, not fatal" "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" true
+rwl 48 12 | sed 's/^/2026-12-30T18:46:13.724583687Z /' > "$RP/rw.log"
+expect_eq "rewind failed: kubectl's --timestamps prefix tolerated" "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" true
+expect_eq "rewind failed: no log (or not JSON) is false" "$(kt "$rr_libs"'
+printf "garbage\n" | _ha_pg_rewind_failed; _ha_pg_rewind_failed < /dev/null' | sed '$d' | tr '\n' ' ')" "false false "
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'printf "" > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: a Running, never-Ready instance whose pg_rewind keeps failing, on its live node" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .claim, .volume, .node, .node_state, .reason, .local, (.starved // null)]]')" \
+  '[["portcullis-pg-8","portcullis-pg-8","pv-pg8","vm2","live","rewind_failed",true,null]]'
+rwl 48 5 > "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'printf "" > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: a not-Ready instance whose rewind failed only a few times isn't listed" "$(printf '%s' "$OUT" | sed '$d')" "[]"
+rm -f "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'printf "" > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: an unreadable log lists nothing (fail closed)" "$(printf '%s' "$OUT" | sed '$d')" "[]"
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'kube_stuck_replicas_lines "$(kube_stuck_replicas_json)"')")"
+case "$OUT" in *"postgres's portcullis-pg-8 on vm2 can't rejoin: its pg_rewind keeps failing"*"./portcullis ha repair-replicas"*) t_pass "status: a failed rewind warned, naming the repair" ;; *) t_fail "rewind status: $OUT" ;; esac
+rpw_run() { rm -f "$RP/order" "$RP/reads" "$RP/logread" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rpw_setup" repair-replicas --yes; }
+rpw_run ""
+expect_eq "ha repair-replicas failed rewind: re-cloned through CNPG's path (claim, pod, volume), its live node never 'gone'" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-8 delete pod portcullis-pg-8 delete pv pv-pg8 "
+case "$OUT" in *"postgres/portcullis-pg-8"*"pg_rewind keeps failing"*) t_pass "ha repair-replicas failed rewind: the plan says why" ;; *) t_fail "rewind plan: $OUT" ;; esac
+expect_eq "ha repair-replicas failed rewind: audited (result ok)" \
+  "$(jq -c '[.action, .set, .pod, .node, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" '["repair-replicas","postgres","portcullis-pg-8","vm2","ok"] '
+rpw_run lowready
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-8: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas failed rewind: only the primary ready → refused (no primary-only re-clone)" ;; *) t_fail "rewind lowready: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas failed rewind lowready: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rpw_run degrade
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-8: fewer than two ready instances: nothing of it deleted"*) t_pass "ha repair-replicas failed rewind: re-checked right before acting" ;; *) t_fail "rewind degrade: $RC $OUT $ERR" ;; esac
+jq '.pg_cluster.status.currentPrimary = "portcullis-pg-8" | .pg_cluster.status.targetPrimary = "portcullis-pg-8"' "$RPW" > "$RP/x.json" && mv "$RP/x.json" "$RPW"
+rpw_run ""
+case "$RC:$OUT$ERR" in *"refused: postgres/portcullis-pg-8: it is Postgres's primary"*) t_pass "ha repair-replicas failed rewind: the primary never re-cloned" ;; *) t_fail "rewind primary: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas failed rewind primary: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# Review finding (PR #260): only the primary ready, pg-8's rewind failing
+# and pg-6 crash-looping after a failed recovery (primary-only). pg-8 is
+# refused (it needs two ready) but doesn't hold pg-6's re-clone ("waits"):
+# its instance manager runs and answers CNPG. pg-6 is re-cloned; pg-8 once
+# two are ready again.
+jq --slurpfile W "$RPW" '.pg_cluster.status.currentPrimary = "portcullis-pg-1" | .pg_cluster.status.targetPrimary = "portcullis-pg-1"
+    | .pg_pods += [$W[0].pg_pods[] | select(.metadata.name == "portcullis-pg-8")]
+    | .pg_pvcs += [$W[0].pg_pvcs[] | select(.metadata.name == "portcullis-pg-8")]
+    | .pvs += [$W[0].pvs[] | select(.metadata.name == "pv-pg8")]' "$RP/crashloop.keep.json" > "$RPC"
+rfl "shut down in recovery" PANIC > "$RP/log-portcullis-pg-6"
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+rpc_run primaryonly
+expect_eq "ha repair-replicas: a refused failed rewind doesn't hold a primary-only re-clone (no 'waits')" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+case "$OUT$ERR" in *"refused: postgres/portcullis-pg-8: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas double fault: the failed rewind refused, named" ;; *) t_fail "double fault: $OUT $ERR" ;; esac
+case "$OUT$ERR" in *"re-cloned once portcullis-pg-8"*) t_fail "double fault: pg-6 waits for pg-8: $OUT $ERR" ;; *) t_pass "double fault: pg-6 doesn't wait for pg-8" ;; esac
+rm -f "$RP/runlog-portcullis-pg-8"
 cp "$RP/crashloop.keep.json" "$RPC"
 expect_eq "ha repair-replicas runs under cli_lock (Task 33b ruling: the existing op lock)" \
   "$(sed -n '/^cli_lock() {/,/^}/p' "$HERE/../scripts/lib/common.sh" | grep -c 'ha) case "$sub" in enable|repair-replicas) ;; \*) return 0 ;; esac ;;')" 1

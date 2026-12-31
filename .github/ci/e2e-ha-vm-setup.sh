@@ -25,7 +25,8 @@
 #            peers (the local images)
 #   images   the nodeagent, nodeadm and Self Node Remediation images built
 #            here (the Hub's from the hub-image action), loaded into vm1's
-#            Docker (a checked tarball)
+#            Docker (a checked tarball); nodeadm's carries the release
+#            hostcare binaries (no test hooks: every clock stays real, R42)
 #   install  this checkout on vm1 (git archive, three harness-only patches,
 #            below), init on vm1 (it becomes the first node), the backup
 #            destination, vm2 and vm3 joined as servers and vm4 as an agent
@@ -36,6 +37,11 @@
 #            keep-save, keep-invalidate); keep-check also takes vm_base=golden
 #            (e2e-ha-vm-golden.sh restore's marker → up)
 #   healthy  exit 0 when the install is a healthy HA install (keep_healthy)
+#   hostcare-begin / hostcare-end  plan 05 Task 7's host-care scenarios:
+#            before (every VM's `before` snapshot, then e2e-hostcare-vm.sh
+#            ha freeze) and after (ha putback + compare before final; also
+#            the job's always() step, a no-op when nothing froze); keep-save
+#            refuses after a run that selected or ran one
 #
 # Harness-only patches of the copy on vm1 (never of this checkout, never
 # shipped): config.sh takes E2E_HA_VM_ACME_CA as the ACME CA (Pebble; the
@@ -55,6 +61,8 @@ D="${E2E_HA_VM_DIR:-${RUNNER_TEMP:-/tmp}/ha-vm}"
 # starting point for ha_vm_db_upgrade (the same pin as e2e-ha-k3d-phases.sh).
 E2E_HA_VM_PG_OLD="ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453"
 ART="${E2E_ARTIFACTS:-e2e-artifacts}"
+# E2E_HA_VM_HC: tests/test_ha_vm_keep.sh's fake only.
+HC_VM="${E2E_HA_VM_HC:-.github/ci/e2e-hostcare-vm.sh}"
 PEBBLE_IMG="${PEBBLE_IMG:-ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef}"
 RCLONE_IMG="docker.io/rclone/rclone:1.71.2@sha256:3103526c506266a9ecdf064efe99bf3677d92ef6407af124d8c56b4f49cbaa51"
 # Pebble's certificates: 30 days (the front door's RenewBefore) + 12 min,
@@ -548,7 +556,12 @@ images() {
     docker buildx build --load --provenance=false -f "$hub/Dockerfile.nodeagent" -t portcullis-nodeagent:ci "$hub" && break
     [ "$i" = 3 ] && fail "the nodeagent image didn't build"; sleep 20
   done
-  docker buildx build --load --provenance=false --build-context nodeagent=docker-image://portcullis-nodeagent:ci -t portcullis-nodeadm:ci nodeadm
+  for i in 1 2 3; do
+    docker buildx build --load --provenance=false -t portcullis-hostcare:ci hostcare && break
+    [ "$i" = 3 ] && fail "the hostcare image didn't build"; sleep 20
+  done
+  docker buildx build --load --provenance=false --build-context nodeagent=docker-image://portcullis-nodeagent:ci \
+    --build-context hostcare=docker-image://portcullis-hostcare:ci -t portcullis-nodeadm:ci nodeadm
   docker buildx build --load --provenance=false -t portcullis-snr:ci kube/ha/fencing/snr-patch
   local imgs=(portcullis-nodeagent:ci portcullis-nodeadm:ci portcullis-snr:ci)
   [ -z "${HUB_LOCAL:-}" ] || imgs+=("${HUB_IMAGE:?}")
@@ -928,6 +941,14 @@ keep_up() {
 # from scratch).
 keep_save() {
   [ "${E2E_HA_VM_KEEP:-}" = true ] || return 0
+  # Plan 05 Task 7: a kept install never carries host-care state (nodeadm's
+  # settings, off orders and window log outlive the put-back): never after
+  # a run that selected an ha_vm_hostcare_* scenario (no list = all) or
+  # froze the VMs for one.
+  if [ -e "$D/hostcare-ran" ] || hostcare_selected; then
+    echo "keep: not kept (a host-care scenario was selected: the next keep run does the full install; keep with a scenarios list without ha_vm_hostcare_*)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    return 0
+  fi
   # R36-13: only when the drills' final settle passed (e2e_ha_vm.py writes
   # settled.json for this commit then, never otherwise).
   if [ "$(jq -r '.commit // ""' "$D/settled.json" 2>/dev/null)" != "$(git rev-parse HEAD)" ]; then
@@ -941,6 +962,49 @@ keep_save() {
   git ls-files | vm vm1 'cat > ~/e2e-ha/files.txt'
   keep_stamp | vm vm1 'umask 077; cat > ~/e2e-ha/keep.json'
   echo "keep: the install is kept for the next keep run ($(git rev-parse --short HEAD))" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
+# ── Host care on the HA VMs (plan 05 Task 7) ─────────────
+# hostcare_selected — E2E_SCENARIOS empty (every scenario) or naming an
+# ha_vm_hostcare_* one (commas and / or spaces, as scenarios.py splits).
+hostcare_selected() {
+  local s="${E2E_SCENARIOS:-}" w
+  s="${s//,/ }"
+  [ -n "${s// /}" ] || return 0
+  for w in $s; do case "$w" in ha_vm_hostcare_*) return 0 ;; esac; done
+  return 1
+}
+
+# hostcare_begin — before ha_vm_hostcare_enable (e2e_ha_vm.py calls it):
+# the run marked as a host-care run first (keep-save refuses it), the kept
+# stamp gone, `before` on every VM, then plan 02's freeze (each VM's dirty
+# marker first, every real archive pinned at -1, the pc-hc-e2e fixture).
+# `hostcare-begun` (hostcare-end's cue) is written only once `before` is
+# there on every VM, right before the freeze changes anything: a snapshot
+# that failed left nothing to put back.
+hostcare_begin() {
+  mkdir -p "$D"
+  : > "$D/hostcare-ran"
+  keep_invalidate
+  bash "$HC_VM" ha snapshot || fail "host care: the before snapshot (nothing was changed)"
+  : > "$D/hostcare-begun"
+  bash "$HC_VM" ha freeze || fail "host care: the freeze (hostcare-end puts back what it did)"
+  echo "PASS: host care: every VM's before snapshot taken, then frozen"
+}
+
+# hostcare_end — after ha_vm_hostcare_disable and in the job's always()
+# step: nothing when no freeze began; else plan 02's putback on the four
+# VMs (nodeagent's disable, the fixture and pin gone, compare before
+# final). A difference or a failed step fails, is in the summary and keeps
+# the VM's marker (access refuses it next time). Done once: the cue goes
+# whatever the outcome (a second putback would compare a marked VM again).
+hostcare_end() {
+  [ -e "$D/hostcare-begun" ] || { echo "host care: no host-care scenario froze the VMs: nothing to put back"; return 0; }
+  local rc=0
+  bash "$HC_VM" ha putback || rc=$?
+  rm -f -- "$D/hostcare-begun"
+  [ "$rc" = 0 ] || fail "host care: the VMs aren't all put back (the summary names them; they stay marked)"
+  echo "PASS: host care: every VM put back (compare before final identical)"
 }
 
 # cleanup — the credentials from the job's secrets and everything derived
@@ -974,11 +1038,13 @@ case "${1:-}" in
   keep-up) keep_up ;;
   keep-save) keep_save ;;
   keep-invalidate) keep_invalidate ;;
+  hostcare-begin) hostcare_begin ;;
+  hostcare-end) hostcare_end ;;
   keep-stamp) keep_stamp ;;
   keep-decide) keep_decide "${2:?kept stamp}" "${3:?this stamp}" ;;
   healthy) keep_healthy ;;
   # ssh <vm> <command…>: a command on a VM of the inventory, stdin passed
   # through (hostcare-prior-check.sh).
   ssh) shift; grep -qxF -- "${1:?vm}" < <(vms) ||{ echo "FAIL: $1 isn't in the inventory" >&2; exit 2; }; vm "$@" ;;
-  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|keep-stamp|keep-decide|healthy|ssh" >&2; exit 2 ;;
+  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|hostcare-begin|hostcare-end|keep-stamp|keep-decide|healthy|ssh" >&2; exit 2 ;;
 esac

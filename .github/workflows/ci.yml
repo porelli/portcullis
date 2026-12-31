@@ -4515,91 +4515,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate .env and the CI override (Pebble, the shared fake zone, pinned egress networks)
-        run: |
-          ./portcullis init --env-only --runtime docker --non-interactive --domain "$E2E_DOMAIN" \
-            --email "ci@$E2E_DOMAIN" --dns-provider none
-          for v in KEYCLOAK_ADMIN KEYCLOAK_ADMIN_PASSWORD LLDAP_ADMIN_PASSWORD; do
-            val="$(grep "^$v=" .env | cut -d= -f2-)"
-            [ "$v" = KEYCLOAK_ADMIN ] || echo "::add-mask::$val"
-            echo "$v=$val" >> "$GITHUB_ENV"
-          done
-          # The CI-only fake provider for the main domain (records into the
-          # shared zone), mail-cert against Pebble, the public address =
-          # stalwart's pinned address on the template's egress network
-          # (the CI checkout pins it: SPF / the remote's MX target).
-          # (init wrote DNS_PROVIDER=none: the first line of a key wins.)
-          sed -i '/^DNS_PROVIDER=/d' .env
-          cat >> .env <<'ENV'
-          DNS_PROVIDER=fake
-          FAKE_API_TOKEN=ci-fake-token-0123456789
-          PORTCULLIS_TESTPROVIDER=1
-          MAIL_ACME_CA_SERVER=https://pebble:14000/dir
-          MAIL_CAA_ISSUER=pebble.test
-          PORTCULLIS_PUBLIC_IPV4=172.30.88.2
-          ENV
-          cat > docker-compose.ci.yml <<'YML'
-          services:
-            hub:
-              environment:
-                HUB_DEV: "1"
-                HUB_SIGNIN_EXTRA_AUTHENTICATORS: /run/portcullis/signin/extra-authenticators.json
-              volumes:
-                - ./tests/e2e/fixtures/virtual-authenticators.json:/run/portcullis/signin/extra-authenticators.json:ro
-            keycloak:
-              ports:
-                - "127.0.0.1:9000:9000"
-            lldap:
-              ports:
-                - "127.0.0.1:17170:17170"
-            domains:
-              build:
-                args:
-                  GO_TAGS: testprovider
-              environment:
-                ACME_CA_SERVER: https://pebble:14000/dir
-                LEGO_CA_CERTIFICATES: /run/ci/pebble.minica.pem
-                DOMAINS_RESOLVERS: 127.0.0.1:8053
-                DNS_CAA_ISSUER: pebble.test
-                # The fake zone's provider API for the one-shots below.
-                DOMAINS_FAKEDNS_API_ADDR: ":8054"
-              volumes:
-                - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
-              # The fake zone for the mail template's resolver (its egress
-              # network reaches the runner, never domains-egress).
-              ports:
-                - "8053:8053/udp"
-                - "8053:8053/tcp"
-              networks:
-                domains-egress:
-                  ipv4_address: 172.30.87.53
-            pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
-              command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "172.30.87.53:8053"]
-              environment:
-                PEBBLE_VA_NOSLEEP: "1"
-                PEBBLE_WFE_NONCEREJECT: "0"
-              networks: [domains-egress]
-            dns-tool:
-              environment:
-                DOMAINS_RESOLVERS: 172.30.87.53:8053
-                DOMAINS_FAKEDNS_REMOTE: http://172.30.87.53:8054
-            mail-cert:
-              environment:
-                LEGO_CA_CERTIFICATES: /run/ci/pebble.minica.pem
-                DOMAINS_RESOLVERS: 172.30.87.53:8053
-                DOMAINS_FAKEDNS_REMOTE: http://172.30.87.53:8054
-              volumes:
-                - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
-          networks:
-            domains-egress:
-              ipam:
-                config:
-                  - subnet: 172.30.87.0/24
-          YML
-          docker compose config -q
-          docker compose config --format json | jq -e '.services.domains.networks["domains-egress"].ipv4_address == "172.30.87.53"' >/dev/null \
-            || { echo "FAIL: the egress pin isn't applied"; exit 1; }
-
+        run: bash .github/ci/e2e-env-override.sh
       - name: List the images this job runs
         run: |
           {
@@ -4824,91 +4740,7 @@ jobs:
         run: bash .github/ci/e2e-fxa-dns.sh
 
       - name: Generate .env and the CI override (Pebble, the shared fake zone, pinned egress networks)
-        run: |
-          ./portcullis init --env-only --runtime docker --non-interactive --domain "$E2E_DOMAIN" \
-            --email "ci@$E2E_DOMAIN" --dns-provider none
-          for v in KEYCLOAK_ADMIN KEYCLOAK_ADMIN_PASSWORD LLDAP_ADMIN_PASSWORD; do
-            val="$(grep "^$v=" .env | cut -d= -f2-)"
-            [ "$v" = KEYCLOAK_ADMIN ] || echo "::add-mask::$val"
-            echo "$v=$val" >> "$GITHUB_ENV"
-          done
-          # The CI-only fake provider for the main domain (records into the
-          # shared zone), mail-cert against Pebble, the public address =
-          # stalwart's pinned address on the template's egress network
-          # (the CI checkout pins it: SPF / the remote's MX target).
-          # (init wrote DNS_PROVIDER=none: the first line of a key wins.)
-          sed -i '/^DNS_PROVIDER=/d' .env
-          cat >> .env <<'ENV'
-          DNS_PROVIDER=fake
-          FAKE_API_TOKEN=ci-fake-token-0123456789
-          PORTCULLIS_TESTPROVIDER=1
-          MAIL_ACME_CA_SERVER=https://pebble:14000/dir
-          MAIL_CAA_ISSUER=pebble.test
-          PORTCULLIS_PUBLIC_IPV4=172.30.88.2
-          ENV
-          cat > docker-compose.ci.yml <<'YML'
-          services:
-            hub:
-              environment:
-                HUB_DEV: "1"
-                HUB_SIGNIN_EXTRA_AUTHENTICATORS: /run/portcullis/signin/extra-authenticators.json
-              volumes:
-                - ./tests/e2e/fixtures/virtual-authenticators.json:/run/portcullis/signin/extra-authenticators.json:ro
-            keycloak:
-              ports:
-                - "127.0.0.1:9000:9000"
-            lldap:
-              ports:
-                - "127.0.0.1:17170:17170"
-            domains:
-              build:
-                args:
-                  GO_TAGS: testprovider
-              environment:
-                ACME_CA_SERVER: https://pebble:14000/dir
-                LEGO_CA_CERTIFICATES: /run/ci/pebble.minica.pem
-                DOMAINS_RESOLVERS: 127.0.0.1:8053
-                DNS_CAA_ISSUER: pebble.test
-                # The fake zone's provider API for the one-shots below.
-                DOMAINS_FAKEDNS_API_ADDR: ":8054"
-              volumes:
-                - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
-              # The fake zone for the mail template's resolver (its egress
-              # network reaches the runner, never domains-egress).
-              ports:
-                - "8053:8053/udp"
-                - "8053:8053/tcp"
-              networks:
-                domains-egress:
-                  ipv4_address: 172.30.87.53
-            pebble:
-              image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
-              command: ["-config", "/test/config/pebble-config.json", "-dnsserver", "172.30.87.53:8053"]
-              environment:
-                PEBBLE_VA_NOSLEEP: "1"
-                PEBBLE_WFE_NONCEREJECT: "0"
-              networks: [domains-egress]
-            dns-tool:
-              environment:
-                DOMAINS_RESOLVERS: 172.30.87.53:8053
-                DOMAINS_FAKEDNS_REMOTE: http://172.30.87.53:8054
-            mail-cert:
-              environment:
-                LEGO_CA_CERTIFICATES: /run/ci/pebble.minica.pem
-                DOMAINS_RESOLVERS: 172.30.87.53:8053
-                DOMAINS_FAKEDNS_REMOTE: http://172.30.87.53:8054
-              volumes:
-                - /tmp/pebble.minica.pem:/run/ci/pebble.minica.pem:ro
-          networks:
-            domains-egress:
-              ipam:
-                config:
-                  - subnet: 172.30.87.0/24
-          YML
-          docker compose config -q
-          docker compose config --format json | jq -e '.services.domains.networks["domains-egress"].ipv4_address == "172.30.87.53"' >/dev/null \
-            || { echo "FAIL: the egress pin isn't applied"; exit 1; }
-
+        run: bash .github/ci/e2e-env-override.sh
       - name: List the images this job runs (e2e-mail's and firefox-sync-fxa's; the templates checkout)
         env:
           REF: ${{ github.head_ref || github.ref_name }}
@@ -7210,7 +7042,8 @@ jobs:
     concurrency:
       group: e2e-ha-vm-test-vms
       cancel-in-progress: false
-    timeout-minutes: 390
+    # 390 + the host-care step's 180 (ruling R39; self-hosted: no 6 h cap).
+    timeout-minutes: 570
     # id-token: vm_base golden / refresh only (the HA VM role, OIDC).
     permissions:
       contents: read
@@ -7346,13 +7179,34 @@ jobs:
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           /tmp/e2e-venv/bin/playwright install chromium
       - name: The HA VM drills (tests/e2e/e2e_ha_vm.py)
+        id: drills
         if: env.E2E_HA_VM_BASE != 'refresh'
         timeout-minutes: 270
         run: |
           # keep=true: the drills change the install, so the kept marker
           # goes first (keep-save writes it again only after a healthy end).
           [ "$E2E_HA_VM_KEEP" != true ] || bash .github/ci/e2e-ha-vm-setup.sh keep-invalidate
-          bash .github/ci/e2e-ha-vm-chaos.sh scenarios
+          bash .github/ci/e2e-ha-vm-chaos.sh scenarios drills
+      - name: Host care on the HA VMs (tests/e2e/e2e_ha_vm.py, the ha_vm_hostcare_* scenarios)
+        # Ruling R39: their own step and timeout (≈ 2–2.5 h of real windows
+        # and reboots), after the drills (they reboot nodes), the same
+        # scenarios input (none of them selected: a no-op). Only where the
+        # drills step ran (never after a failed install, never on refresh);
+        # after a failed drill only without fail fast (E2E_FAIL_FAST stops
+        # the run at the first failure).
+        id: hostcare
+        if: >-
+          !cancelled() && (steps.drills.outcome == 'success'
+          || (steps.drills.outcome == 'failure' && env.E2E_FAIL_FAST != 'true'))
+        timeout-minutes: 180
+        run: bash .github/ci/e2e-ha-vm-chaos.sh scenarios hostcare
+      - name: Host care put back on every VM (when a host-care scenario froze them)
+        # Plan 05 Task 7: ha_vm_hostcare_disable puts them back itself; this
+        # catches a run that failed or stopped before it (a no-op otherwise).
+        # A VM not put back fails the job and stays marked.
+        if: always() && env.E2E_HA_VM_BASE != 'refresh'
+        timeout-minutes: 60
+        run: bash .github/ci/e2e-ha-vm-setup.sh hostcare-end
       - name: ha status
         if: always()
         timeout-minutes: 5

@@ -4,7 +4,9 @@
 # on the CI runner (a container on the builder); kubectl reaches the cluster
 # over an SSH tunnel the runner opens.
 #
-#   scenarios   tests/e2e/e2e_ha_vm.py (E2E_SCENARIOS picks a subset)
+#   scenarios drills|hostcare  tests/e2e/e2e_ha_vm.py (E2E_SCENARIOS picks
+#               a subset; E2E_HA_VM_PART: the drills, or the ha_vm_hostcare_*
+#               scenarios alone — two ci.yml steps, ruling R39)
 #   collect     failure artifacts (over SSH to vm1): nodes, pods, events,
 #               the front-door status, the e2e results; never .env or secrets
 #   snapshot <dir>  the evidence of one moment (e2e_ha_vm.py runs it the
@@ -118,9 +120,13 @@ snapshot)
   snapshot "$2"
   ;;
 scenarios)
+  # The part (ruling R39: each its own ci.yml step and timeout): drills =
+  # every scenario but ha_vm_hostcare_*, hostcare = those only (they go
+  # last: they reboot nodes). No default: a step names its part.
+  case "${2:-}" in drills|hostcare) ;; *) echo "usage: $0 scenarios drills|hostcare" >&2; exit 2 ;; esac
   # Unbuffered and line-by-line through the redaction: the log's own times
   # are the drills' (run 3's lines all carried the step's end time).
-  NODE_EXTRA_CA_CERTS="$D/core-root.crt" PYTHONUNBUFFERED=1 "${E2E_PY:-/tmp/e2e-venv/bin/python}" -u tests/e2e/e2e_ha_vm.py 2>&1 | redact
+  E2E_HA_VM_PART="$2" NODE_EXTRA_CA_CERTS="$D/core-root.crt" PYTHONUNBUFFERED=1 "${E2E_PY:-/tmp/e2e-venv/bin/python}" -u tests/e2e/e2e_ha_vm.py 2>&1 | redact
   ;;
 collect)
   mkdir -p "$ART"
@@ -155,5 +161,5 @@ collect)
   # Last: every file redacted, then the upload's marker.
   redact_files --mark "$ART"
   ;;
-*) echo "usage: $0 scenarios|collect" >&2; exit 2 ;;
+*) echo "usage: $0 scenarios drills|hostcare | collect | snapshot <dir>" >&2; exit 2 ;;
 esac

@@ -109,6 +109,23 @@ class CnpgSettled(unittest.TestCase):
             why = m.cnpg_unsettled(c)
             self.assertTrue(why and word in why, (c, why))
 
+
+class PgRecloneWanted(unittest.TestCase):
+    """settle()'s runbook step: only the Postgres instances status names for
+    a re-clone on their own live node (core #255 run 52798072733)."""
+
+    def test_names_crashloop_and_rewind_failed(self):
+        st = {"stuck_replicas": [{"kind": "cnpg", "reason": "rewind_failed", "pod": "pg-2"},
+                                 {"kind": "cnpg", "reason": "crashloop", "pod": "pg-3"},
+                                 {"kind": "cnpg", "pod": "pg-4"},
+                                 {"kind": "set", "reason": "crashloop", "pod": "vault-1"}]}
+        self.assertEqual(m.pg_reclone_wanted(st), ["pg-2", "pg-3"])
+
+    def test_nothing_or_unreadable(self):
+        for st in ({}, {"stuck_replicas": None}, {"stuck_replicas": []}, {"stuck_replicas": ["x"]}):
+            self.assertEqual(m.pg_reclone_wanted(st), [], st)
+
+
 class SentinelSettled(unittest.TestCase):
     """Task 36 ruling R36-6 (k3d 46890274408 ha_sentinel_promotion): the
     next scenario starts only once the Sentinels report a master with a
@@ -484,6 +501,46 @@ class MtlsProbeVerdict(unittest.TestCase):
     def test_closed_port_isnt_a_refusal(self):
         self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException: Connection refused\n", "nocert"))
         self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException\n", "plain"))
+
+
+class HostCareHelpers(unittest.TestCase):
+    """ha_hostcare_settings_roundtrip's readers of nodeadm's GET /v1/hostcare
+    (plan 05 Task 7A)."""
+
+    ANS = {"v": 1, "settings": None, "windows": [], "nodes": [
+        {"node": "k3d-ha-agent-0", "enabled": False, "reported_at": None, "status": None, "zone": None, "last_off": None},
+        {"node": "k3d-ha-server-0", "enabled": False, "reported_at": None, "status": None, "zone": None,
+         "last_off": {"actor": "admin", "at": "2026-12-30T10:00:00Z"}}]}
+
+    def test_time(self):
+        self.assertEqual(m.hc_time("1970-01-01T00:01:00Z"), 60)
+        for bad in ("2026-12-30T10:00:00.5Z", "2026-12-30T10:00:00+00:00", "", None):
+            with self.assertRaises(AssertionError):
+                m.hc_time(bad)
+
+    def test_node(self):
+        self.assertEqual(m.hc_node(self.ANS, "k3d-ha-server-0")["last_off"]["actor"], "admin")
+        with self.assertRaises(AssertionError):
+            m.hc_node(self.ANS, "k3d-ha-server-9")
+
+    def test_all_off(self):
+        m.hc_all_off(self.ANS, "t")
+        import copy
+        on = copy.deepcopy(self.ANS)
+        on["nodes"][0]["enabled"] = True
+        with self.assertRaises(AssertionError):
+            m.hc_all_off(on, "t")
+        rep = copy.deepcopy(self.ANS)
+        rep["nodes"][1]["status"] = {"v": 1}
+        with self.assertRaises(AssertionError):
+            m.hc_all_off(rep, "t")
+
+    def test_registered_and_sharded(self):
+        import scenarios
+        self.assertIn("ha_hostcare_settings_roundtrip", scenarios.known([HERE / "e2e" / "e2e_ha.py"])["e2e_ha.py"])
+        import json
+        shards = json.loads((HERE.parent / ".github/ci/e2e-ha-k3d-shards.json").read_text())["shards"]
+        self.assertEqual(sum(s.count("ha_hostcare_settings_roundtrip") for s in shards), 1)
 
 
 if __name__ == "__main__":

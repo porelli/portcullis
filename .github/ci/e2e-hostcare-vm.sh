@@ -2,10 +2,20 @@
 # The host-care e2e (contract §21; plan 02 Task 8): host care turned on, run
 # and turned off on real hosts, which are then put back exactly.
 #
-#   e2e-hostcare-vm.sh <vm|local> <phase>
+#   e2e-hostcare-vm.sh <vm|local|ha> <phase>
 #   e2e-hostcare-vm.sh exec <vm1|vm2|local> <command>
 #
 # Targets:
+#   ha     plan 05 Task 7: e2e-ha-vm's four VMs as the HA cluster they run
+#          (tests/e2e/e2e_ha_vm.py's ha_vm_hostcare_* scenarios, through
+#          e2e-ha-vm-setup.sh hostcare-begin / hostcare-end): phases
+#          snapshot, freeze and putback only. No primary (nothing is
+#          installed or brought down here: the cluster is the HA job's);
+#          no kernel .debs; putback's step 1 is nodeagent's own
+#          `hostcare disable` (carrier kubernetes); the check is compare
+#          before final right after steps 1–4 (no reset or prep: the HA
+#          install stays), the identical VMs unmarked, the others marked
+#          again and named in the summary (no golden phase in that job).
 #   vm     ci.yml job e2e-hostcare-vm (workflow_dispatch, runner=builder):
 #          vm1 and vm2 of e2e-ha-vm's inventory, over e2e-ha-vm-setup.sh's
 #          ssh; vm3 and vm4 are never touched. vm1 runs a single Docker
@@ -46,7 +56,8 @@
 #             1. ./portcullis host disable (hostcare disable and the
 #                carrier's step 6 when the CLI is gone, only after that
 #                hostcare disable succeeded: a failed one keeps every file
-#                and fails the host);
+#                and fails the host; ha: sudo nodeagent hostcare disable
+#                unless nodeagent reads off, and it must read off after);
 #             2. pc-hc-e2e purged, the fixture source, its key and the pin
 #                removed;
 #             3. every kernel package not in `before` purged;
@@ -124,14 +135,22 @@ on() {
   local h="$1"; shift
   if [ "$h" = local ]; then bash -c "$*"; else bash "$SETUP" ssh "$h" "$*"; fi
 }
+# unmark <host> — the dirty marker removed: the rm is a stdin body for
+# root's sh, never part of an ssh string.
+unmark() { printf 'rm -f %s\n' "$MARKER" | on "$1" "sudo sh -s"; }
 # on_root_script <host> <script> <args…> — the script as root on the host
 # (args: plain words).
 on_root_script() {
   local h="$1" s="$2"; shift 2
   on "$h" "sudo bash -s -- $*" < "$s"
 }
-hosts() { case "$TARGET" in vm) echo vm1 vm2 ;; local) echo local ;; esac; }
-primary() { case "$TARGET" in vm) echo vm1 ;; local) echo local ;; esac; }
+hosts() { case "$TARGET" in vm) echo vm1 vm2 ;; local) echo local ;; ha) echo vm1 vm2 vm3 vm4 ;; esac; }
+# primary — the host of the single Docker server (none on ha: the HA
+# install is the HA job's, never brought down here).
+primary() { case "$TARGET" in vm) echo vm1 ;; local) echo local ;; ha) ;; esac; }
+# carrier — what put-back step 1 turns host care off with.
+carrier() { if [ "$TARGET" = ha ]; then echo kubernetes; else echo docker; fi; }
+marks() { [ "$TARGET" = vm ] || [ "$TARGET" = ha ]; }
 # ck — the primary's checkout as its shell writes it.
 # shellcheck disable=SC2016  # the VM's shell expands $HOME
 ck() { if [ "$TARGET" = local ]; then printf '%q' "$PWD"; else printf '%s' '$HOME/portcullis'; fi; }
@@ -351,13 +370,16 @@ old_kernels_wanted() {
 freeze_one() {
   local h="$1" code
   rm -f -- "$D/frozen-$h"
-  if [ "$TARGET" = vm ]; then
+  if marks; then
     # shellcheck disable=SC2016  # expanded on the host
     on "$h" "sudo sh -c 'umask 022; printf \"%s\\n\" \"$RUN host-care e2e in progress\" > $MARKER'" </dev/null \
       || fail "$h: the dirty marker couldn't be written: nothing was changed"
     echo "$h: marked $MARKER ($RUN) before any change"
   fi
-  on "$h" 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence ~/e2e-hostcare/runtime-fake; mkdir -p ~/e2e-hostcare' </dev/null
+  # The harness's own scratch on the host, as the operator: a stdin body
+  # (never an rm in the ssh string, like unmark).
+  # shellcheck disable=SC2088  # ~ is expanded by the host's sh
+  printf '%s\n' 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence ~/e2e-hostcare/runtime-fake' 'mkdir -p ~/e2e-hostcare' | on "$h" "sh -s"
   # Ruling R50, the local target only (the hosted runner is thrown away; a
   # VM keeps R49's installed-set checks): the runtime package the fixture
   # repo offers again at <installed>+pc99, empty. fake / fake_v stay empty
@@ -371,10 +393,11 @@ freeze_one() {
     echo "$h: the runtime fake (R50): $fake $fake_v installed, the fixture offers $fake_v+pc99"
   fi
   # Only when hc_old_kernels runs (no other scenario needs its state):
-  # without the .debs it fails closed (its dpkg -i finds none).
-  if [ "$h" = vm1 ] && old_kernels_wanted; then
+  # without the .debs it fails closed (its dpkg -i finds none). The vm
+  # target's only (e2e_hostcare.py); ha has no such scenario.
+  if [ "$TARGET" = vm ] && [ "$h" = vm1 ] && old_kernels_wanted; then
     on "$h" "bash -s" <<<"$APT_UPDATE_FN$DEBS_BODY" || fail "$h: the kernel .debs"
-  elif [ "$h" = vm1 ]; then
+  elif [ "$TARGET" = vm ] && [ "$h" = vm1 ]; then
     echo "$h: hc_old_kernels not selected (E2E_SCENARIOS): no kernel .debs, no installed-kernel refusal"
   fi
   # A failed pin stops the freeze (vm2 isn't frozen then: fail closed; the
@@ -657,6 +680,10 @@ ck="$1"; rc=0
 # The apt root the pin was written under (freeze: the same E2E_HC_APT).
 apt="${2:-/etc/apt}"
 [[ "$apt" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "putback: a bad apt root $apt"; exit 0; }
+# What turns host care off in step 1: docker (the CLI, or hostcare itself)
+# or kubernetes (nodeagent, the ha target).
+carrier="${3:-docker}"
+case "$carrier" in docker|kubernetes) ;; *) echo "putback: a bad carrier $carrier"; exit 0 ;; esac
 say() { echo "putback: $*"; }
 step() { local what="$1"; shift; if "$@"; then say "$what"; else say "FAILED: $what"; rc=1; fi; }
 ev="$HOME/e2e-hostcare/evidence"; mkdir -p "$ev"
@@ -678,10 +705,43 @@ if [ -e /etc/systemd/system/portcullis-host.service.d ]; then
 fi
 [ "$gone" = 0 ] || sudo systemctl daemon-reload
 sudo rm -f /var/lib/e2e-hostcare/clock-offset
+# The HA scenarios'"'"' (tests/e2e/ha/hostcare-node.sh): the reboot-required
+# file only when the harness made it (its flag under /run/e2e-hostcare),
+# the probe unit, and the unit name held by a sleep of its own (never
+# nodeagent'"'"'s hostcare unit: only one whose command is that sleep).
+[ ! -e /run/e2e-hostcare/reboot-required ] || { sudo rm -f /run/reboot-required; say "removed the harness'"'"'s /run/reboot-required"; }
+if command -v systemctl >/dev/null 2>&1; then
+  sudo systemctl stop e2e-hc-probe.service >/dev/null 2>&1 || true
+  case "$(sudo systemctl show -p ExecStart --value portcullis-nodeagent-hostcare.service 2>/dev/null)" in
+    *"argv[]=/bin/sleep 1171 "*) sudo systemctl stop portcullis-nodeagent-hostcare.service; say "stopped the harness'"'"'s held unit" ;;
+  esac
+fi
 sudo rm -rf /run/e2e-hostcare
 [ ! -f "$HOME/e2e-hostcare/override.base.yml" ] || [ ! -d "$ck" ] || cp -- "$HOME/e2e-hostcare/override.base.yml" "$ck/docker-compose.override.yml"
 # 1. host care off.
-if [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
+na=/usr/local/lib/portcullis/nodeagent
+if [ "$carrier" = kubernetes ]; then
+  # nodeagent'"'"'s own disable (hostcare disable with prior.json, then its
+  # directory, config and binary; a failure keeps what it says). Busy (6:
+  # a run holds the unit) is waited out, 10 min at most.
+  if ! sudo test -x "$na"; then
+    say "FAILED: 1. no nodeagent at $na"; rc=1
+  else
+    s="$(sudo "$na" hostcare state 2>/dev/null)" || s=unreadable
+    if [ "$s" = off ]; then
+      say "1. host care was off (nodeagent hostcare state)"
+    else
+      drc=6 n=0
+      while [ "$drc" = 6 ] && [ "$n" -lt 20 ]; do
+        drc=0; sudo "$na" hostcare disable || drc=$?
+        n=$((n + 1)); [ "$drc" != 6 ] || sleep 30
+      done
+      s2="$(sudo "$na" hostcare state 2>/dev/null)" || s2=unreadable
+      if [ "$drc" = 0 ] && [ "$s2" = off ]; then say "1. nodeagent hostcare disable (it read $s)"
+      else say "FAILED: 1. nodeagent hostcare disable: exit $drc, it reads $s2 (nothing more removed)"; rc=1; fi
+    fi
+  fi
+elif [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
   step "1. ./portcullis host disable" "$HOME/e2e-hostcare/pc" host disable
 elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcullis-hostcare/prior.json; then
   # Its units, config and binary go only after hostcare disable put the
@@ -729,14 +789,14 @@ rm -rf "$HOME/e2e-hostcare/debs"
 putback_one() { # putback_one <host> — steps 1–4; 0 when all succeeded
   local h="$1" out k b
   on "$h" 'mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/fixture-repo.sh' < "$FIXTURE" || return 1
-  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)" || true
+  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT $(carrier)" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)" || true
   printf '%s\n' "$out" | sed "s/^/$h: /" | redact
   [ "${out##*$'\n'}" = putback-ok ] || return 1
   # 4. the kernel before's (a reboot on a VM; never on the runner).
   k="$(on "$h" 'uname -r' </dev/null)"; b="$(on "$h" 'cat ~/e2e-hostcare/before/kernel' </dev/null)"
   [ -n "$b" ] || { echo "$h: putback: FAILED: 4. no before kernel"; return 1; }
   [ "$k" != "$b" ] || { echo "$h: putback: 4. running $k = before"; return 0; }
-  [ "$TARGET" = vm ] || { echo "$h: putback: FAILED: 4. running $k, before $b, and the runner can't reboot"; return 1; }
+  marks || { echo "$h: putback: FAILED: 4. running $k, before $b, and the runner can't reboot"; return 1; }
   echo "$h: putback: 4. running $k, before $b: a reboot"
   reboot_host "$h" || return 1
   k="$(on "$h" 'uname -r' </dev/null)"
@@ -788,9 +848,9 @@ putback() {
     ok=(${k[@]+"${k[@]}"})
     case " ${bad[*]} " in *" $1 "*) ;; *) bad+=("$1") ;; esac
   }
-  # 5. down (a failed one: the primary isn't put back).
+  # 5. down (a failed one: the primary isn't put back). None on ha.
   # shellcheck disable=SC2088
-  if on "$(primary)" "[ -x $(ck)/portcullis ] && [ -f $(ck)/.env ]" </dev/null; then
+  if [ -n "$(primary)" ] && on "$(primary)" "[ -x $(ck)/portcullis ] && [ -f $(ck)/.env ]" </dev/null; then
     # `./portcullis down` keeps volumes (no -v): compose itself removes the
     # core stack's containers, networks and volumes, every profile.
     local drc=0 dout
@@ -806,17 +866,25 @@ putback() {
   # difference keeps the marker. The reset and prep below would hide drift
   # (prep turns the apt timers off again, rewrites its apt drop-in,
   # reinstalls its packages: what host care changes), so they come after.
-  local clean=()
+  # On ha this is the final check itself (no reset or prep follows: the HA
+  # install stays as it is), so its snapshot is `final`.
+  local clean=() check=putback
+  [ "$TARGET" != ha ] || check=final
   for h in ${ok[@]+"${ok[@]}"}; do
-    if compare_to "$h" putback; then clean+=("$h"); else rc=1; differ+=("$h"); fi
+    if compare_to "$h" "$check"; then clean+=("$h"); else rc=1; differ+=("$h"); fi
   done
+  if [ "$TARGET" = ha ]; then
+    for h in ${clean[@]+"${clean[@]}"}; do
+      unmark "$h" && echo "$h: the marker removed (host care put back exactly)"
+    done
+  fi
   # 7. (vm) the marker removed from the clean hosts only, then the reset of
   # exactly those and their prep again (the reset removes prep's own files
   # too: its e2e-ha-* units under /etc/systemd/system), then the harness's
   # own check `before` / `final`. A failed reset or prep: every host of it
   # is marked again (the golden fallback).
   if [ "$TARGET" = vm ] && [ "${#clean[@]}" -gt 0 ]; then
-    for h in "${clean[@]}"; do on "$h" "sudo rm -f $MARKER" </dev/null && echo "$h: the marker removed (host care put back exactly)"; done
+    for h in "${clean[@]}"; do unmark "$h" && echo "$h: the marker removed (host care put back exactly)"; done
     if ! bash "$SETUP" reset "${clean[@]}"; then
       echo "FAIL: the reset of ${clean[*]} failed" | tee -a "$SUMMARY"; rc=1; differ+=("${clean[@]}")
     elif ! bash "$SETUP" prep "${clean[@]}"; then
@@ -829,7 +897,7 @@ putback() {
     case " ${differ[*]} " in *" $h "*) ;; *) differ+=("$h") ;; esac
     echo "FAIL: $h: putback steps 1–5 didn't all succeed (above): not put back" | tee -a "$SUMMARY"
   done
-  if [ "$TARGET" = vm ] && [ "${#differ[@]}" -gt 0 ]; then
+  if marks && [ "${#differ[@]}" -gt 0 ]; then
     for h in "${differ[@]}"; do
       # shellcheck disable=SC2016
       if on "$h" "sudo sh -c 'umask 022; printf \"%s\\n\" \"$RUN host-care e2e: not put back\" > $MARKER'" </dev/null; then
@@ -839,7 +907,11 @@ putback() {
       fi
       echo "$h" >> "$D/hostcare-differ"
     done
-    echo "golden=needed" >> "${GITHUB_OUTPUT:-/dev/null}"
+    if [ "$TARGET" = vm ]; then
+      echo "golden=needed" >> "${GITHUB_OUTPUT:-/dev/null}"
+    else
+      echo "FAIL: not put back, marked $MARKER (e2e-ha-vm-setup.sh access refuses them until vm_base=golden or a hand reset): ${differ[*]}" | tee -a "$SUMMARY"
+    fi
   fi
   return "$rc"
 }
@@ -914,5 +986,11 @@ case "${1:-}" in
       prep|snapshot|freeze|install|run|putback|golden|collect) "$2" ;;
       *) echo "usage: $0 <vm|local> prep|snapshot|freeze|install|run|putback|golden|collect" >&2; exit 2 ;;
     esac ;;
-  *) echo "usage: $0 <vm|local> <phase> | exec <vm1|vm2|local> <command>" >&2; exit 2 ;;
+  ha)
+    TARGET=ha
+    case "${2:-}" in
+      snapshot|freeze|putback) "$2" ;;
+      *) echo "usage: $0 ha snapshot|freeze|putback" >&2; exit 2 ;;
+    esac ;;
+  *) echo "usage: $0 <vm|local|ha> <phase> | exec <vm1|vm2|local> <command>" >&2; exit 2 ;;
 esac
