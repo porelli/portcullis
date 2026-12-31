@@ -108,7 +108,7 @@ func Eligible(proberSite, targetSite string) bool { return proberSite != targetS
 // rules switches a rule off, only in the tests that prove the vectors
 // pin each rule (the zero value is the contract's).
 type rules struct {
-	noBlind, noSpan, tieReadds, noFresh, noGapReset, keepOrphans, oneOwner, verdictFailStatic, noObservationHealthy bool
+	noBlind, noSpan, tieReadds, noFresh, gapResets, gapCountsAsPassing, keepOrphans, oneOwner, verdictFailStatic, noObservationHealthy bool
 }
 
 // Judgement is a node's verdict in a round and how it was reached.
@@ -165,15 +165,17 @@ func judge(r rules, id string, n Node, ready bool, probes []ProbeRound) Judgemen
 // nodeagents probe every 10 s).
 const ProbeFresh = 15 * time.Second
 
-// maxGap: rounds further apart than this aren't consecutive; every count
-// starts again.
+// maxGap: rounds further apart than this aren't consecutive: the rounds
+// missed in between are no information (user ruling 2026-12-31, "pause,
+// don't reset"): every count pauses over them, neither advancing nor
+// starting again.
 const maxGap = Round * 3 / 2
 
 // nodeState is a node's hysteresis.
 type nodeState struct {
 	streak         int       // unhealthy rounds in a row
-	unhealthySince time.Time // first round of the streak (zero: none)
-	healthySince   time.Time // first Healthy round in a row (zero: none)
+	unhealthySince time.Time // first round of the streak (zero: none), moved later by the rounds missed since
+	healthySince   time.Time // first Healthy round in a row (zero: none), moved later by the rounds missed since
 }
 
 // Engine decides the changes, round by round. Not safe for concurrent
@@ -231,6 +233,8 @@ func (e *Engine) Applied(name string, t time.Time) {
 type Pending struct {
 	Op    string
 	Value string
+	// Since: an addition's is when its 2 min of passing began, moved later
+	// by the rounds missed since (it is due at Since + 2 min).
 	Since time.Time
 }
 
@@ -255,15 +259,39 @@ func (e *Engine) View() View { return e.view }
 // at most one per name per 60 s, never the last address of a type of a
 // name, none when every ingress node is unhealthy or every counted probe
 // failed (fail static), and none without the Lease (the hysteresis still
-// runs). Only consecutive rounds (at most 15 s apart) and each prober's
-// fresh rounds, each counted once, are observations.
+// runs). Each Step and each prober's fresh rounds, each counted once, are
+// observations; a gap of more than 15 s since the last Step (rounds
+// missed) pauses every count over the missed time.
 func (e *Engine) Step(now time.Time, in Inputs) []Change {
 	v := View{At: now, Judgements: map[string]Judgement{}, BlindProbers: map[string]bool{},
 		UnhealthySince: map[string]time.Time{}, Pending: map[string]*Pending{}, LastChange: map[string]time.Time{}}
-	if !e.rules.noGapReset && !e.lastStep.IsZero() && now.Sub(e.lastStep) > maxGap {
-		// A gap (a round that couldn't read the cluster or the provider):
-		// the rounds before it aren't consecutive with this one.
-		e.nodes = map[string]*nodeState{}
+	if gap := now.Sub(e.lastStep); !e.lastStep.IsZero() && gap > maxGap {
+		// A gap: the rounds in between couldn't read nodeadm's snapshot or
+		// the provider, so they observed nothing. The counts pause: an
+		// unhealthy streak keeps its rounds (only observed rounds count
+		// towards the 3), and the 2 min of passing don't advance over the
+		// missed time (healthySince moves later by it; the interval up to
+		// the first missed round still counts, as between any two
+		// consecutive rounds). unhealthySince moves the same way, so the
+		// unhealthy-published gauge (and PortcullisDNSFailoverStuck) counts
+		// observed time only, not an outage of nodeadm. A slow nodeadm
+		// delays a change by the time it missed, never blocks it; only an
+		// observation resets a count.
+		switch {
+		case e.rules.gapResets:
+			e.nodes = map[string]*nodeState{}
+		case e.rules.gapCountsAsPassing:
+		default:
+			missed := gap - Round
+			for _, s := range e.nodes {
+				if !s.healthySince.IsZero() {
+					s.healthySince = s.healthySince.Add(missed)
+				}
+				if !s.unhealthySince.IsZero() {
+					s.unhealthySince = s.unhealthySince.Add(missed)
+				}
+			}
+		}
 	}
 	e.lastStep = now
 	var probes, dropped []ProbeRound

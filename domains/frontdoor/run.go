@@ -72,8 +72,8 @@ func (r *Runner) Step(ctx context.Context, now time.Time) []Change {
 	defer cancel()
 	c, err := r.Source.Cluster(cctx)
 	if err != nil {
-		// Fail closed: no snapshot, no decision (and the next round isn't
-		// consecutive with the last one: Engine.Step sees the gap).
+		// Fail closed: no snapshot, no decision (a missed round: the next
+		// Step sees the gap and pauses every count over it).
 		r.logf("frontdoor: no cluster snapshot, nothing changes this round: %v%s", err, deadline(cctx))
 		r.writeStatus(ctx, now, r.lastPub, r.lastCluster, r.Engine.View(), false)
 		if r.Metrics != nil {
