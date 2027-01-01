@@ -126,9 +126,124 @@ pub fn apply(b: &[u8], pairs: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// A fake's answer the export holds only as {"sha256", "len"} (run.py's
+/// one-run generator doesn't fit it), rebuilt from the harness's own
+/// generator: a companion's (or the Hub people route's) tools/list answer
+/// of scenarios/aggregate.py `_big_tools(n, prefix)` — n tools named
+/// `<prefix><k>`, each with a 512 KiB "x" description and
+/// `{"type":"object"}` as its input schema —, as fake_companion.py
+/// `dispatch` → `page` (one page: page_size 0) → `rpc_result` → `enc`
+/// sends it (`json.dumps(separators=(",", ":"), sort_keys=True)`,
+/// `Content-Type: application/json`, no SSE) to the request with JSON-RPC
+/// id `id`. Accepted only when the rebuilt bytes' sha256 and length are
+/// the export's.
+pub struct Rebuilt {
+    pub sha256: &'static str,
+    pub len: usize,
+    /// Which scenario, fake and tool set it rebuilds.
+    pub what: &'static str,
+    pub prefix: &'static str,
+    pub n: usize,
+    pub id: u64,
+    /// The fake's `list_delay` before it answered (ms): the export keeps
+    /// no timing, and the total cap drops whichever upstream answers last.
+    pub delay_ms: u64,
+}
+
+/// Every rebuilt value, keyed by its sha256 (CI run 53096209121's export).
+pub const REBUILT: [Rebuilt; 4] = [
+    Rebuilt {
+        sha256: "3b4aef72ab855e7bd00c9d78244e4ceceeab8cbec4b281bf0d187e4ab8a8800f",
+        len: 4_719_222,
+        what: "aggregate_cap_upstream_bytes: gitea/gitea's tools/list, _big_tools(9)",
+        prefix: "big",
+        n: 9,
+        id: 2,
+        delay_ms: 0,
+    },
+    Rebuilt {
+        sha256: "7e8956a596480884a4b600ed071e7345aec219ba70f47b65cda5b1eafcfe315b",
+        len: 3_146_169,
+        what: "aggregate_cap_total_bytes: gitea/gitea's tools/list, _big_tools(6, \"gbig\")",
+        prefix: "gbig",
+        n: 6,
+        id: 2,
+        delay_ms: 0,
+    },
+    Rebuilt {
+        sha256: "cebe9a36caec3ed7e2af2d0606213187485beb7f41b02d7363a323fc2c4a0c59",
+        len: 3_146_169,
+        what: "aggregate_cap_total_bytes: grafana/grafana's tools/list, _big_tools(6, \"fbig\")",
+        prefix: "fbig",
+        n: 6,
+        id: 2,
+        delay_ms: 0,
+    },
+    Rebuilt {
+        sha256: "db028fa9b96c62671502199c490d39e06a56ef3493e0462d419f0294a842b013",
+        len: 3_146_169,
+        what:
+            "aggregate_cap_total_bytes: the Hub's /mcp/people tools/list, _big_tools(6, \"pbig\")",
+        prefix: "pbig",
+        n: 6,
+        id: 2,
+        // scenarios/aggregate.py `people_big`: list_delay=1.5.
+        delay_ms: 1500,
+    },
+];
+
+/// placeholder → literal pairs of the committed fixtures (diff_fixed's
+/// `fixtures_dir`), made once.
+fn fixture_unredaction() -> &'static [(Vec<u8>, Vec<u8>)] {
+    static PAIRS: std::sync::OnceLock<Vec<(Vec<u8>, Vec<u8>)>> = std::sync::OnceLock::new();
+    PAIRS.get_or_init(|| {
+        let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/diff_harness_fixtures");
+        unredaction(&placeholders(&fix))
+    })
+}
+
+/// [`Rebuilt`]'s bytes: `enc(rpc_result(id, {"tools": _big_tools(n,
+/// prefix)}))`, the keys in sort order.
+pub fn rebuild(r: &Rebuilt) -> Vec<u8> {
+    let desc = "x".repeat(512 << 10);
+    let tools: Vec<String> = (0..r.n)
+        .map(|k| {
+            format!(
+                r#"{{"description":"{desc}","inputSchema":{{"type":"object"}},"name":"{}{k}"}}"#,
+                r.prefix
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"id":{},"jsonrpc":"2.0","result":{{"tools":[{}]}}}}"#,
+        r.id,
+        tools.join(",")
+    )
+    .into_bytes()
+}
+
+/// The [`REBUILT`] entry of a {"sha256", "len"} value without a generator.
+fn rebuilt_entry(o: &Map<String, Value>) -> Option<&'static Rebuilt> {
+    let sha = o.get("sha256").and_then(Value::as_str)?;
+    REBUILT.iter().find(|r| r.sha256 == sha)
+}
+
+/// A recorded output the export holds only as its sha256 and length
+/// (neither a generator nor a [`REBUILT`] entry): compared by the live
+/// bytes' sha256 and length. None for every other value.
+pub fn hashed(v: &Value) -> Option<(String, usize)> {
+    let o = v.as_object()?;
+    if o.contains_key("gen") || rebuilt_entry(o).is_some() {
+        return None;
+    }
+    let sha = o.get("sha256").and_then(Value::as_str)?.to_owned();
+    let len = usize::try_from(o.get("len").and_then(Value::as_u64)?).ok()?;
+    Some((sha, len))
+}
+
 /// An export value (run.py `blob`): text, {"hex"}, or {"sha256", "len"}
-/// with its generator {"prefix", "fill", "count", "suffix"} (rebuilt and
-/// checked against the sha256).
+/// with its generator {"prefix", "fill", "count", "suffix"} or a
+/// [`REBUILT`] entry (rebuilt and checked against the sha256 and length).
 pub fn blob(v: &Value) -> Vec<u8> {
     match v {
         Value::Null => Vec::new(),
@@ -136,10 +251,24 @@ pub fn blob(v: &Value) -> Vec<u8> {
         Value::Object(o) if o.contains_key("hex") => {
             hex::decode(o["hex"].as_str().expect("hex")).expect("hex blob")
         }
+        Value::Object(o) if o.contains_key("sha256") && !o.contains_key("gen") => {
+            let r = rebuilt_entry(o).unwrap_or_else(|| {
+                panic!("a large value without its generator or a REBUILT entry: not replayable")
+            });
+            let b = rebuild(r);
+            assert_eq!(
+                (hex::encode(Sha256::digest(&b)), b.len()),
+                (
+                    o["sha256"].as_str().expect("sha256").to_owned(),
+                    usize::try_from(o["len"].as_u64().expect("len")).expect("len")
+                ),
+                "the rebuilt {}",
+                r.what
+            );
+            b
+        }
         Value::Object(o) if o.contains_key("sha256") => {
-            let g = o
-                .get("gen")
-                .unwrap_or_else(|| panic!("a large value without its generator: not replayable"));
+            let g = &o["gen"];
             let mut b = blob(&g["prefix"]);
             let fill = hex::decode(g["fill"].as_str().expect("fill")).expect("fill hex");
             let n = usize::try_from(g["count"].as_u64().expect("count")).expect("count");
@@ -147,10 +276,19 @@ pub fn blob(v: &Value) -> Vec<u8> {
                 b.extend_from_slice(&fill);
             }
             b.extend_from_slice(&blob(&g["suffix"]));
+            // run.py hashes the value as the run sent it, before the
+            // export's redaction, while the generator's prefix and suffix
+            // are redacted: the sha256 and length are checked with the
+            // placeholders put back (the value itself stays redacted, as
+            // every other export value: the callers put them back).
+            let sent = apply(&b, fixture_unredaction());
             assert_eq!(
-                hex::encode(Sha256::digest(&b)),
-                o["sha256"].as_str().expect("sha256"),
-                "a rebuilt large value's sha256"
+                (hex::encode(Sha256::digest(&sent)), sent.len()),
+                (
+                    o["sha256"].as_str().expect("sha256").to_owned(),
+                    usize::try_from(o["len"].as_u64().expect("len")).expect("len")
+                ),
+                "a rebuilt large value's sha256 and length"
             );
             b
         }
@@ -394,6 +532,12 @@ impl Rec {
             .to_owned()
     }
 
+    /// A JSON-RPC request's `id`, as JSON text (an object body only).
+    fn rpc_id(&self) -> Option<String> {
+        let v: Value = serde_json::from_slice(&self.body).ok()?;
+        v.as_object()?.get("id").map(Value::to_string)
+    }
+
     fn wire(&self) -> Vec<u8> {
         let mut out = format!("{} {}\n", self.method, self.path).into_bytes();
         for (k, v) in &self.headers {
@@ -445,6 +589,39 @@ impl FakeAns {
                 .map(|a| a.iter().map(blob).collect())
                 .unwrap_or_default(),
             end: v["end"].as_str().unwrap_or("done").to_owned(),
+        }
+    }
+
+    /// The answer to a request paired under another JSON-RPC id
+    /// ([`as_recorded_id`]): its `"id":<from>` as `"id":<to>`.
+    fn with_rpc_id(self, from: &str, to: &str) -> FakeAns {
+        match self {
+            FakeAns::Http {
+                status,
+                reason,
+                headers,
+                body,
+                mut chunks,
+                end,
+            } => {
+                let body = body.map(|b| swap_rpc_id(&b, from, to).unwrap_or(b));
+                if let Some((i, c)) = chunks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, c)| swap_rpc_id(c, from, to).map(|c| (i, c)))
+                {
+                    chunks[i] = c;
+                }
+                FakeAns::Http {
+                    status,
+                    reason,
+                    headers,
+                    body,
+                    chunks,
+                    end,
+                }
+            }
+            other => other,
         }
     }
 
@@ -520,6 +697,9 @@ struct FState {
     /// live → recorded: the run's map, the fakes' URLs, the redaction.
     norm: Vec<(Vec<u8>, Vec<u8>)>,
     subs: Subs,
+    /// Bumped by every reset: the idle streams a scenario left open end
+    /// (fake_companion.py `reset`'s `closing.set()`).
+    generation: u64,
 }
 
 /// The three fakes (JWKS, Hub, every companion), for the whole replay.
@@ -559,7 +739,9 @@ impl Fakes {
     /// i + 1 = step i, last = the end), or a script that answers live.
     pub fn reset(&self, recorded: Vec<(Role, usize, Rec, FakeAns)>, script: Option<Script>) {
         let mut st = self.st.lock().unwrap();
+        let generation = st.generation + 1;
         *st = FState {
+            generation,
             recorded: recorded
                 .into_iter()
                 .map(|(role, phase, rec, ans)| Recorded {
@@ -606,7 +788,13 @@ impl Fakes {
             .seen
             .iter()
             .filter(|s| s.phase == phase)
-            .map(|s| (s.role, norm(&s.rec)))
+            .map(|s| {
+                let rec = match s.answered_from {
+                    Some(i) => as_recorded_id(&s.rec, &st.recorded[i].rec),
+                    None => s.rec.clone(),
+                };
+                (s.role, norm(&rec))
+            })
             .collect();
         let rec = st
             .recorded
@@ -640,6 +828,34 @@ fn all_norm(st: &FState) -> Vec<(Vec<u8>, Vec<u8>)> {
     v
 }
 
+/// `"id":<from>` (followed by `,` or `}`) → `"id":<to>`, the first one.
+fn swap_rpc_id(b: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+    let pat = format!("\"id\":{from}").into_bytes();
+    let at = (0..b.len().saturating_sub(pat.len() - 1))
+        .find(|&i| b[i..].starts_with(&pat) && matches!(b.get(i + pat.len()), Some(b',' | b'}')))?;
+    let mut out = b[..at].to_vec();
+    out.extend_from_slice(format!("\"id\":{to}").as_bytes());
+    out.extend_from_slice(&b[at + pat.len()..]);
+    Some(out)
+}
+
+/// A live request paired with a recorded one whose JSON-RPC id differs —
+/// two calls started together on one session take their ids in either
+/// order, in the Go run as here (the listen and the first tools/list:
+/// 48 to 1 in CI run 53096209121) — with the recorded id, so the
+/// comparison sees the same request; the answer takes the live id.
+fn as_recorded_id(live: &Rec, recorded: &Rec) -> Rec {
+    let mut out = live.clone();
+    if let (Some(l), Some(r)) = (live.rpc_id(), recorded.rpc_id()) {
+        if l != r {
+            if let Some(b) = swap_rpc_id(&live.body, &l, &r) {
+                out.body = b;
+            }
+        }
+    }
+    out
+}
+
 fn choose(st: &mut FState, role: Role, rec: &Rec) -> (Option<usize>, FakeAns) {
     if let Some(s) = st.script.clone() {
         return (None, s(role, rec));
@@ -667,10 +883,17 @@ fn choose(st: &mut FState, role: Role, rec: &Rec) -> (Option<usize>, FakeAns) {
         Some(i) => {
             st.recorded[i].used = true;
             let recorded = st.recorded[i].rec.wire();
+            let live = as_recorded_id(rec, &st.recorded[i].rec);
             let mut subs = st.subs.clone();
-            subs.learn(&recorded, &apply(&rec.wire(), &st.norm));
+            subs.learn(&recorded, &apply(&live.wire(), &st.norm));
             st.subs = subs;
-            (Some(i), st.recorded[i].ans.clone())
+            let mut ans = st.recorded[i].ans.clone();
+            if let (Some(l), Some(r)) = (rec.rpc_id(), st.recorded[i].rec.rpc_id()) {
+                if l != r {
+                    ans = ans.with_rpc_id(&r, &l);
+                }
+            }
+            (Some(i), ans)
         }
         None => (
             None,
@@ -740,13 +963,84 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Rec> {
     })
 }
 
+const KEEP_ALIVE: &[u8] = b": keep-alive\n\n";
+
+/// fake_companion.py's `_idle_stream` (a GET /mcp stream, a
+/// subscriptions/listen): an open stream, a keep-alive comment every
+/// 10 s, until the next scenario's reset. The recording holds only what
+/// went out before the export (no chunks, or keep-alives) and `done`
+/// (or `write_error`: the gate hung up): served as it closed at once,
+/// the gate would see its stream end, which it never did in the run.
+fn idle_stream(rec: &Rec, ans: &FakeAns) -> bool {
+    let FakeAns::Http {
+        status: 200,
+        headers,
+        body: None,
+        chunks,
+        end,
+        ..
+    } = ans
+    else {
+        return false;
+    };
+    let sse = headers
+        .iter()
+        .any(|(k, v)| fold_eq(k, "content-type") && fold_eq(v.trim(), "text/event-stream"));
+    let opener = (rec.method == "GET" && rec.body.is_empty())
+        || (rec.method == "POST" && rec.rpc_method() == "subscriptions/listen");
+    sse && opener
+        && (end == "done" || end == "write_error")
+        && chunks.iter().all(|c| c == KEEP_ALIVE)
+}
+
+fn hold_idle(w: &mut TcpStream, ans: &FakeAns, st: &Arc<Mutex<FState>>, generation: u64) {
+    let FakeAns::Http {
+        status,
+        reason,
+        headers,
+        ..
+    } = ans
+    else {
+        return;
+    };
+    let mut out = format!("HTTP/1.1 {status} {reason}\r\n").into_bytes();
+    for (k, v) in headers {
+        out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+    }
+    if !headers.iter().any(|(k, _)| fold_eq(k, "transfer-encoding")) {
+        out.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    if w.write_all(&out).is_err() {
+        return;
+    }
+    // fake_companion.py: 600 waits of 0.5 s, a keep-alive after every 20th.
+    for i in 0..600 {
+        thread::sleep(Duration::from_millis(500));
+        if st.lock().unwrap().generation != generation {
+            break;
+        }
+        if i % 20 == 19 {
+            let mut c = format!("{:x}\r\n", KEEP_ALIVE.len()).into_bytes();
+            c.extend_from_slice(KEEP_ALIVE);
+            c.extend_from_slice(b"\r\n");
+            if w.write_all(&c).is_err() {
+                return;
+            }
+        }
+    }
+    let _ = w.write_all(b"0\r\n\r\n");
+    let _ = w.shutdown(Shutdown::Both);
+}
+
 fn serve_conn(c: TcpStream, role: Role, st: &Arc<Mutex<FState>>) {
     let mut w = c.try_clone().expect("clone the fake's stream");
     let mut r = BufReader::new(c);
     while let Some(rec) = read_request(&mut r) {
-        let (from, ans) = {
+        let (from, ans, idle, generation) = {
             let mut s = st.lock().unwrap();
             let (from, ans) = choose(&mut s, role, &rec);
+            let idle = from.is_some() && idle_stream(&rec, &ans);
             let phase = s.phase;
             s.seen.push(Seen {
                 role,
@@ -755,9 +1049,20 @@ fn serve_conn(c: TcpStream, role: Role, st: &Arc<Mutex<FState>>) {
                 answered_from: from,
                 ans: ans.clone(),
             });
-            (from, ans)
+            (from, ans, idle, s.generation)
         };
         let _ = from;
+        if idle {
+            hold_idle(&mut w, &ans, st, generation);
+            return;
+        }
+        if let FakeAns::Http { body: Some(b), .. } = &ans {
+            if let Some(r) = REBUILT.iter().find(|r| {
+                r.delay_ms > 0 && r.len == b.len() && hex::encode(Sha256::digest(b)) == r.sha256
+            }) {
+                thread::sleep(Duration::from_millis(r.delay_ms));
+            }
+        }
         match ans {
             FakeAns::Reset => {
                 let _ = w.shutdown(Shutdown::Both);

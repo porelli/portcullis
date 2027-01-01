@@ -454,6 +454,15 @@ fn replay_exit(sc: &Map<String, Value>, base: &Path, ph: &BTreeMap<String, Strin
         for (a, b) in &env.view {
             s = s.replace(a, b);
         }
+        // gocompat's errno texts are Linux's (the image's): on a macOS dev
+        // host EADDRINUSE is errno 48, Linux's ECHRNG text (PORTING's E8
+        // note; tests/main.rs `in_use`). Linux, CI's host, reads the run's.
+        if !cfg!(target_os = "linux") {
+            s = s.replace(
+                ": bind: link number out of range",
+                ": bind: address already in use",
+            );
+        }
         redact(&s, ph)
     };
     let want = sc["startup"].as_object().expect("startup");
@@ -612,13 +621,26 @@ fn want_answer(a: &Map<String, Value>) -> (String, Vec<(String, String)>, Vec<u8
     (
         a["status_line"].as_str().unwrap_or_default().to_owned(),
         headers,
-        diff_replay::blob(a.get("body").unwrap_or(&Value::Null)),
+        match want_hashed(a) {
+            // Compared by its sha256 and length (`want_hashed`).
+            Some(_) => Vec::new(),
+            None => diff_replay::blob(a.get("body").unwrap_or(&Value::Null)),
+        },
         a["end"].as_str().unwrap_or_default().to_owned(),
     )
 }
 
+/// A recorded answer body held only as its sha256 and length (the
+/// aggregate caps' ~6 MiB lists): the live body is compared by those.
+fn want_hashed(a: &Map<String, Value>) -> Option<(String, usize)> {
+    diff_replay::hashed(a.get("body").unwrap_or(&Value::Null))
+}
+
 /// The serve replay of one scenario (`steps`: its export steps, in
 /// order). → every difference (empty = equal).
+/// scenarios/reloads.py `WAIT`.
+const RELOAD_WAIT: Duration = Duration::from_millis(2500);
+
 fn replay_serve(
     sc: &Map<String, Value>,
     steps: &[&Map<String, Value>],
@@ -726,6 +748,10 @@ fn replay_serve(
         *taken = (acc.len(), err.len());
         (a, e)
     };
+    // run.py's `t0` (just before the gate starts): each step's `t` is
+    // when it was sent, after its `before` (a reload's write and its
+    // 2.5 s, a throttle's 62 s), which the export keeps only as `t`.
+    let t0 = Instant::now();
     let live = match diff_replay::start_gate(&env.vars, fakes.companion) {
         Ok(l) => l,
         Err(e) => {
@@ -755,10 +781,19 @@ fn replay_serve(
     for (i, st) in steps.iter().enumerate() {
         let sname = st["name"].as_str().unwrap_or("?").to_owned();
         fakes.set_phase(i + 1);
+        let mut send_at = t0 + Duration::from_secs_f64(st["t"].as_f64().unwrap_or(0.0));
         if let Some(ch) = st.get("tree_changes").and_then(Value::as_object) {
             for (rel, f) in ch {
                 diff_replay::write_tree_entry(&root, rel, f.as_object(), &unred);
             }
+            // Every `before` that rewrites the tree waits 2.5 s after the
+            // write (scenarios/reloads.py `WAIT`, aggregate.py
+            // `_drop_grafana`'s step): past the gate's 1 s poll.
+            send_at = send_at.max(Instant::now() + RELOAD_WAIT);
+        }
+        let now = Instant::now();
+        if send_at > now {
+            thread::sleep(send_at - now);
         }
         let meta = st.get("meta").and_then(Value::as_object);
         let secs = |k: &str, d: f64| {
@@ -796,7 +831,13 @@ fn replay_serve(
         let answer = st.get("answer").and_then(Value::as_object);
         if let (Some(g), Some(a)) = (&got, answer) {
             let (ws, wh, wb, _) = want_answer(a);
-            let live_text = apply(&answer_text(&g.status_line, &g.headers, &g.body), &norm);
+            // A hashed body pairs nothing: only the status and headers.
+            let live_body: &[u8] = if want_hashed(a).is_some() {
+                &[]
+            } else {
+                &g.body
+            };
+            let live_text = apply(&answer_text(&g.status_line, &g.headers, live_body), &norm);
             subs.learn(&answer_text(&ws, &wh, &wb), &live_text);
         }
         fakes.set_norm(norm.clone(), &subs);
@@ -861,7 +902,17 @@ fn replay_serve(
                 diffs.push(format!("{label}: headers {gh:?}, recorded {rh:?}"));
             }
             let gb = apply(&g.body, &pairs);
-            if gb != wb {
+            if let Some((sha, len)) = want_hashed(a) {
+                let got = (hex::encode(Sha256::digest(&gb)), gb.len());
+                if got != (sha.clone(), len) {
+                    diffs.push(format!(
+                        "{label}: body differs (sha256 {}, {} bytes; recorded sha256 {sha}, {len} bytes):\n{}",
+                        got.0,
+                        got.1,
+                        clip(&gb)
+                    ));
+                }
+            } else if gb != wb {
                 diffs.push(format!(
                     "{label}: body differs ({} bytes, recorded {}):\n{}\nrecorded:\n{}",
                     gb.len(),
@@ -879,7 +930,7 @@ fn replay_serve(
             .iter()
             .map(|l| diff_replay::access_line(l))
             .collect();
-        if o.access != wa {
+        if !access_equal(&o.access, &wa) {
             diffs.push(format!(
                 "{label}: access lines {:?}, recorded {wa:?}",
                 o.access
@@ -896,6 +947,44 @@ fn replay_serve(
     drop(env);
     let _ = fs::remove_dir_all(&root);
     diffs
+}
+
+/// A step's access lines against the recorded ones: in order, except
+/// that the lines of one aggregate fan-out (a run of `"via":"aggregate"`
+/// lines) interleave across upstreams as their answers come — in the
+/// Go run as here —, so each upstream's lines keep their order and the
+/// run's lines are the same multiset.
+fn access_equal(live: &[String], rec: &[String]) -> bool {
+    fn runs(ls: &[String]) -> Vec<Vec<&String>> {
+        let mut out: Vec<Vec<&String>> = Vec::new();
+        let mut in_agg = false;
+        for l in ls {
+            let agg = l.contains("\"via\":\"aggregate\"");
+            if agg && in_agg {
+                out.last_mut().expect("a run").push(l);
+            } else {
+                out.push(vec![l]);
+            }
+            in_agg = agg;
+        }
+        out
+    }
+    fn by_resource<'a>(run: &[&'a String]) -> BTreeMap<String, Vec<&'a String>> {
+        let mut m: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+        for l in run {
+            let r = serde_json::from_str::<Value>(l)
+                .ok()
+                .and_then(|v| v["resource"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            m.entry(r).or_default().push(l);
+        }
+        m
+    }
+    let (a, b) = (runs(live), runs(rec));
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.len() == y.len() && by_resource(x) == by_resource(y))
 }
 
 fn clip(b: &[u8]) -> String {
@@ -988,6 +1077,33 @@ fn check_skips(skipped: &[String], pinned: &[&str]) {
     );
     let have: Vec<&str> = skipped.iter().map(String::as_str).collect();
     assert_eq!(have, want, "the skipped serve scenarios aren't PINNED's");
+}
+
+/// Every `REBUILT` entry rebuilds to its sha256 and length, and a value
+/// that differs in either is refused (no export needed).
+#[test]
+fn rebuilt_values_match_their_sha256() {
+    for r in &diff_replay::REBUILT {
+        let b = diff_replay::rebuild(r);
+        assert_eq!(
+            (hex::encode(Sha256::digest(&b)), b.len()),
+            (r.sha256.to_owned(), r.len),
+            "{}",
+            r.what
+        );
+        let v = serde_json::json!({"sha256": r.sha256, "len": r.len});
+        assert_eq!(diff_replay::blob(&v), b, "{}", r.what);
+        assert!(diff_replay::hashed(&v).is_none(), "{}: an input", r.what);
+        let short = serde_json::json!({"sha256": r.sha256, "len": r.len - 1});
+        assert!(
+            std::panic::catch_unwind(|| diff_replay::blob(&short)).is_err(),
+            "{}: a wrong length accepted",
+            r.what
+        );
+    }
+    let out = serde_json::json!({"sha256": "00", "len": 3});
+    assert_eq!(diff_replay::hashed(&out), Some(("00".to_owned(), 3)));
+    assert!(std::panic::catch_unwind(|| diff_replay::blob(&out)).is_err());
 }
 
 #[test]
