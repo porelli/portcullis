@@ -564,7 +564,7 @@ expect_eq "lint_ci_size.sh passes 450,000 bytes and fails 450,001" \
 expect_eq "CI's same-named branch lookups: no v* tag glob, no ls-remote pattern lookup" \
   "$(grep -rnE '"\$REF" *(==|!=) *v\*|ls-remote --exit-code' "$HERE/../.github" | wc -l | tr -d ' ')" 0
 expect_eq "CI's same-named branch lookups: every one lists the heads once and fails loudly" \
-  "$(grep -cF 'heads=$(git ls-remote --heads "$url") || { echo "::error::git ls-remote $url failed"; exit 1; }' "$HERE/../.github/workflows/ci.yml" "$HERE/../.github/actions/hub-image/action.yml" "$HERE/../.github/actions/keycloak-image/action.yml" | awk -F: '{ s += $2 } END { print s }')" 13
+  "$(grep -cF 'heads=$(git ls-remote --heads "$url") || { echo "::error::git ls-remote $url failed"; exit 1; }' "$HERE/../.github/workflows/ci.yml" "$HERE/../.github/ci/e2e-ai-steps.sh" "$HERE/../.github/actions/hub-image/action.yml" "$HERE/../.github/actions/keycloak-image/action.yml" | awk -F: '{ s += $2 } END { print s }')" 13
 # Client forwarded / address headers Traefik doesn't manage are deleted on
 # every websecure and vpnsecure router (entrypoint http.middlewares).
 expect_eq "strip-client-forwarded@file deletes Forwarded, X-Real-Ip's look-alikes and every unmanaged X-Forwarded-*" \
