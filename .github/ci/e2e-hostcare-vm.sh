@@ -915,8 +915,10 @@ if [ "$carrier" = kubernetes ]; then
   # waiting, the unit runs on). Still busy, unreadable or a failed
   # disable = FAILED, nothing more removed (the marker stays). A run that
   # may still be going (the unit busy or unreadable, the disable'"'"'s 6 or
-  # its timeout 124 / 137) also skips steps 2-3 (hc_busy: no apt or purge
-  # beside a running package step); the golden fallback takes the VM.
+  # its timeout 124 / 137), or any other failed disable after which the
+  # node does not read off, also skips steps 2-3 (hc_busy: no apt or purge
+  # beside a running package step or a half-off host care); the golden
+  # fallback takes the VM.
   if ! sudo test -x "$na"; then
     say "FAILED: 1. no nodeagent at $na"; rc=1
   else
@@ -943,6 +945,9 @@ if [ "$carrier" = kubernetes ]; then
         drc=0; sudo timeout -k 30 180 "$na" hostcare disable || drc=$?
         case "$drc" in 6|124|137) hc_busy=1 ;; esac
         s2="$(sudo timeout -k 5 30 "$na" hostcare state 2>/dev/null)" || s2=unreadable
+        # Any other failed disable that leaves the node not reading off
+        # (on, incomplete, unreadable) skips steps 2-3 too.
+        [ "$drc" = 0 ] || [ "$s2" = off ] || hc_busy=1
         if [ "$drc" = 0 ] && [ "$s2" = off ]; then say "1. nodeagent hostcare disable (it read $s)"
         else say "FAILED: 1. nodeagent hostcare disable: exit $drc, it reads $s2 (nothing more removed)"; rc=1; fi
       fi
@@ -973,7 +978,7 @@ fi
 # R65: a host-care run that may still be going (hc_busy, step 1) is never
 # raced by apt or a purge: steps 2-3 are skipped, the VM is FAILED.
 if [ "$hc_busy" = 1 ]; then
-  say "FAILED: 2-3. skipped: a host-care run may still be going (step 1): no apt, no purge; the marker stays"; rc=1
+  say "FAILED: 2-3. skipped: a host-care run may still be going or host care is not off (step 1): no apt, no purge; the marker stays"; rc=1
 else
 # 2. the fixture package, repo, key and pin. The R50 runtime fake (local)
 # is only offered, never installed: its .deb goes with the repo and its pin
