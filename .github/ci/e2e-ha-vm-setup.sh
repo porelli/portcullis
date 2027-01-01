@@ -244,6 +244,32 @@ hostcare_off() {
   case "$a" in
     present)
       echo "$1: host care: prior.json is there: hostcare disable"
+      # R58: a running host-care run is never stopped (its package step
+      # would get the SIGTERM): the timer and request path stopped, the
+      # services waited for (10 min at most); still busy = the timer and
+      # path started again as they were, nothing reset.
+      vmq "$1" "sudo sh -s $1" <<'EOF' || fail "$1: a host-care run is still going (or its state is unreadable): nothing was reset; wait for it and reset again"
+set -eu
+h="$1"
+st() { systemctl show --property=ActiveState --value "$1" </dev/null 2>/dev/null || true; }
+idle() {
+  for s in portcullis-host.service portcullis-host-boot.service; do
+    case "$(st "$s")" in inactive|failed) ;; *) return 1 ;; esac
+  done
+}
+was=""
+for u in portcullis-host.timer portcullis-host-request.path; do
+  case "$(st "$u")" in active|activating|reloading) was="$was $u" ;; esac
+done
+systemctl stop portcullis-host.timer portcullis-host-request.path </dev/null >/dev/null 2>&1 || true
+n=0
+while ! idle && [ "$n" -lt 60 ]; do n=$((n + 1)); sleep 10; done
+if ! idle; then
+  [ -z "$was" ] || systemctl start $was </dev/null || true
+  echo "$h: host care: a host-care run is still going after 10 min: never stopped mid-run" >&2
+  exit 1
+fi
+EOF
       vmq "$1" 'sudo /usr/local/lib/portcullis/hostcare disable' </dev/null \
         || fail "$1: hostcare disable failed: nothing was reset (fix what it says above, or restore the golden set)"
       vmq "$1" "sudo sh -s $1" <<'EOF' || fail "$1: the host-care units, config or binary couldn't be removed: nothing was reset"
@@ -254,7 +280,8 @@ gone=0
 for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
   f="/etc/systemd/system/$u"
   [ -e "$f" ] || [ -L "$f" ] || continue
-  systemctl disable --now "$u" </dev/null
+  # Nothing is stopped here (R58): the timer and path are, the services idle.
+  systemctl disable "$u" </dev/null
   systemctl disable --runtime "$u" </dev/null
   rm -f -- "$f"; say "$f"; gone=1
 done

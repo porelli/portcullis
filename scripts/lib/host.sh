@@ -166,6 +166,8 @@ Usage: portcullis host disable [--node ID | --all-nodes]
        portcullis host disable --hub-only
 
 Turn host care off and restore the package-manager configuration exactly.
+A host-care run that is going is never stopped: disable waits for it (at
+most an hour), and past that refuses with nothing changed.
 
   --node ID     Kubernetes install host: turn it off on that node
   --all-nodes   Kubernetes install host: turn it off on every node
@@ -1026,6 +1028,99 @@ host_enable() {
 # run while the services are stopped).
 HOST_UNITS_STOP="portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service"
 HOST_STILL_ON_MSG="host care is still on: run ./portcullis host disable (step 1 first)"
+# R58: step 1 never stops a running host-care run (its apt-get / dnf /
+# dpkg would get the unit's SIGTERM mid package step). It waits at most
+# HOST_DISABLE_WAIT seconds for both services to be idle, polling every
+# HOST_DISABLE_POLL seconds (plain globals: the tests set them).
+HOST_DISABLE_WAIT=3600
+HOST_DISABLE_POLL=5
+
+# _host_quiesce_script <unit…> — step 1 (§21.15, R58) as one POSIX sh
+# script for root; <unit…> are the host-care unit files still installed.
+# (a) the timer and the request path stopped (that ends no run), each one
+# that was active remembered; (b) a bounded wait until
+# portcullis-host.service and portcullis-host-boot.service are both idle
+# (ActiveState inactive or failed; an uninstalled unit reads inactive;
+# anything else, an unreadable answer included, is busy); (c) past the
+# bound the timer and path that were active are started again and the
+# script refuses, exit 1, nothing else changed; (d) only then every unit
+# is disabled (also a runtime enablement). (d) stops nothing: the timer and
+# path are stopped already, and the services are never stopped — a run
+# that started in between (an explicit `systemctl start`) runs on, and the
+# script says so and exits 1 with the units disabled, so a re-run waits
+# for it.
+_host_quiesce_script() {
+  [[ "$HOST_DISABLE_WAIT" =~ ^[0-9]{1,6}$ ]] && [[ "$HOST_DISABLE_POLL" =~ ^[0-9]{1,3}$ ]] || return 1
+  printf '%s\n' "W=$HOST_DISABLE_WAIT" "I=$HOST_DISABLE_POLL" "UNITS=$(_sq "$*")"
+  cat <<'SCRIPT'
+{
+  set -eu
+  # st <unit> — its ActiveState ("" when systemctl gives no answer).
+  st() { systemctl show --property=ActiveState --value "$1" </dev/null 2>/dev/null || true; }
+  # (a) nothing starts a new run.
+  tp="" was=""
+  for u in portcullis-host.timer portcullis-host-request.path; do
+    case " $UNITS " in *" $u "*) ;; *) continue ;; esac
+    tp="$tp $u"
+    case "$(st "$u")" in
+      active|activating|reloading) was="$was $u" ;;
+      inactive|failed|deactivating) ;;
+      *) echo "host care: the state of $u can't be read: nothing was changed; run ./portcullis host disable again" >&2; exit 1 ;;
+    esac
+  done
+  # back — the timer and path that were active started again.
+  back() {
+    [ -n "$was" ] || return 0
+    systemctl start $was </dev/null && return 0
+    echo "host care: couldn't start$was again: start it by hand (sudo systemctl start$was)" >&2
+    return 1
+  }
+  if [ -n "$tp" ]; then
+    if ! systemctl stop $tp </dev/null; then
+      back || true
+      echo "host care: couldn't stop$tp: nothing else was changed; fix it and run ./portcullis host disable again" >&2
+      exit 1
+    fi
+  fi
+  # (b) a running host-care run is waited for, never stopped.
+  busy() {
+    b=""
+    for u in portcullis-host.service portcullis-host-boot.service; do
+      case "$(st "$u")" in inactive|failed) ;; *) b="$b $u" ;; esac
+    done
+    [ -n "$b" ]
+  }
+  end=$(( $(date +%s) + W )) said=no
+  while busy; do
+    if [ "$(date +%s)" -ge "$end" ]; then
+      # (c) refused: the timer and path as they were.
+      if back; then
+        echo "host care: a host-care run is still going ($b ) after $W s: nothing was changed; wait for it to finish (journalctl -u portcullis-host*) and run ./portcullis host disable again" >&2
+      else
+        echo "host care: a host-care run is still going ($b ) after $W s: nothing else was changed; start the timer and path again as said above, or wait for the run to finish and run ./portcullis host disable again" >&2
+      fi
+      exit 1
+    fi
+    if [ "$said" = no ]; then
+      echo "host care: waiting for the running$b to finish (at most $W s; a run is never stopped mid-way)"
+      said=yes
+    fi
+    sleep "$I"
+  done
+  # (d) every unit disabled; nothing is stopped.
+  if [ -n "$UNITS" ]; then
+    if ! { systemctl disable $UNITS </dev/null && systemctl disable --runtime $UNITS </dev/null; }; then
+      echo "host care: could not disable the host care units ($UNITS): nothing else was changed; fix it and run ./portcullis host disable again" >&2
+      exit 1
+    fi
+  fi
+  if busy; then
+    echo "host care: a host-care run started meanwhile ($b ): the units are disabled, nothing else was changed; run ./portcullis host disable again (it waits for the run)" >&2
+    exit 1
+  fi
+}
+SCRIPT
+}
 
 _host_there() { [ -e "$1" ] || [ -L "$1" ]; }
 
@@ -1271,7 +1366,7 @@ SCRIPT
 # script's P branch (the operator can read both paths); the state dir is
 # root-only, so the script itself judges "already off" and the branch.
 _host_disable_print() {
-  local stage u script
+  local stage u script quiesce
   local -a units=()
   for u in $HOST_UNITS_STOP; do if _host_there "$HOST_UNIT_DIR/$u"; then units+=("$u"); fi; done
   stage="$(_host_stage)" || exit 1
@@ -1288,15 +1383,15 @@ _host_disable_print() {
       warn "config.json couldn't be written to stage it: the script stops if prior.json needs it"
     fi
   fi
+  quiesce="$(_host_quiesce_script "${units[@]}")" || exit 1
   script="$(_host_disable_script "$stage" print)" || exit 1
   warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Run these in this order:"
   echo "# step 1 (root)"
-  if [ "${#units[@]}" -gt 0 ]; then
-    echo "sudo systemctl disable --now ${units[*]}"
-    echo "sudo systemctl disable --runtime ${units[*]}"
-  else
-    echo "#   no unit file is left: nothing to stop"
-  fi
+  echo "#   no new run, a running one waited for (at most $HOST_DISABLE_WAIT s, never stopped), then the units disabled"
+  [ "${#units[@]}" -gt 0 ] || echo "#   no unit file is left: nothing to disable"
+  echo "sudo sh -eu <<'EOF'"
+  printf '%s\n' "$quiesce"
+  echo "EOF"
   # A worker has no Hub: no step 2.
   if [ "$(_host_carrier)" = primary ]; then
     echo "# step 2 (operator)"
@@ -1337,13 +1432,12 @@ host_disable() {
   fi
   need_env
 
-  # Step 1: every unit stopped and disabled (a runtime enablement too).
+  # Step 1 (R58): no new run, a running one waited for (never stopped: its
+  # package step would get the SIGTERM), then every unit disabled (a
+  # runtime enablement too). A refusal changed nothing; it says why.
   for u in $HOST_UNITS_STOP; do if _host_there "$HOST_UNIT_DIR/$u"; then units+=("$u"); fi; done
-  if [ "${#units[@]}" -gt 0 ]; then
-    { _host_root systemctl disable --now "${units[@]}" </dev/null \
-      && _host_root systemctl disable --runtime "${units[@]}" </dev/null; } \
-      || fail "could not stop and disable the host care units (${units[*]}): nothing else was changed; fix it and run ./portcullis host disable again"
-  fi
+  script="$(_host_quiesce_script "${units[@]}")" || fail "bad HOST_DISABLE_WAIT / HOST_DISABLE_POLL"
+  _host_root sh -eu -c "$script" sh </dev/null || exit 1
 
   # Step 2: the Hub stops writing hostcare-data/hub first. A worker has no
   # Hub; its agent keeps running (it runs the worker's apps) and writes into

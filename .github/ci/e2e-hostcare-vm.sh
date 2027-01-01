@@ -521,7 +521,10 @@ install() {
   if [ "$TARGET" = vm ]; then
     d="$(jq -er .domain "$D/inventory.json")"
     domain_ok "$d"
-    git archive --format=tar HEAD | on vm1 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'
+    # The rm a stdin body (never in the ssh string), then the tar stream.
+    # shellcheck disable=SC2088  # ~ is expanded by the host's sh
+    printf '%s\n' 'rm -rf ~/portcullis' 'mkdir ~/portcullis' | on vm1 "sh -s" || fail "vm1's checkout couldn't be reset"
+    git archive --format=tar HEAD | on vm1 'tar -C ~/portcullis -xf -'
     vm_images
     vm_test_binary
     vm_env "$d"
@@ -669,8 +672,13 @@ vm_images() {
   mkdir -p "$D"
   docker save "${imgs[@]}" | gzip -1 > "$D/hc-images.tgz"
   sum="$(sha256sum "$D/hc-images.tgz" | cut -d' ' -f1)"
-  on vm1 "cat > /tmp/e2e-hc-images.tgz && [ \"\$(sha256sum /tmp/e2e-hc-images.tgz | cut -d' ' -f1)\" = $sum ] && gunzip -c /tmp/e2e-hc-images.tgz | docker load -q && rm /tmp/e2e-hc-images.tgz" < "$D/hc-images.tgz"
+  # The load, then the archive removed as a stdin body (never an rm in the
+  # ssh string), also after a failed load (it is only our /tmp copy).
+  local lrc=0
+  on vm1 "cat > /tmp/e2e-hc-images.tgz && [ \"\$(sha256sum /tmp/e2e-hc-images.tgz | cut -d' ' -f1)\" = $sum ] && gunzip -c /tmp/e2e-hc-images.tgz | docker load -q" < "$D/hc-images.tgz" || lrc=$?
+  printf '%s\n' 'rm -f /tmp/e2e-hc-images.tgz' | on vm1 "sh -s" || fail "the image archive removed on vm1"
   rm -f -- "$D/hc-images.tgz"
+  [ "$lrc" = 0 ] || fail "the images into vm1's Docker (exit $lrc)"
   echo "PASS: ${imgs[*]} in vm1's Docker"
 }
 
@@ -932,17 +940,40 @@ elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcul
   # Its units, config and binary go only after hostcare disable put the
   # host back; a failed one keeps everything (prior.json included) for the
   # marker / golden fallback, never a half-removed host care.
-  if sudo /usr/local/lib/portcullis/hostcare disable; then
+  # R58: a running host-care run is never stopped (its package step would
+  # get the SIGTERM): the timer and the request path stopped first, the
+  # services waited for (20 x 30 s), then hostcare disable; still busy =
+  # the timer and path as they were, nothing else changed, FAILED.
+  hc_state() { sudo systemctl show --property=ActiveState --value "$1" 2>/dev/null || true; }
+  hc_idle() {
+    local u
+    for u in portcullis-host.service portcullis-host-boot.service; do
+      case "$(hc_state "$u")" in inactive|failed) ;; *) return 1 ;; esac
+    done
+  }
+  was=""
+  for u in portcullis-host.timer portcullis-host-request.path; do
+    case "$(hc_state "$u")" in active|activating|reloading) was="$was $u" ;; esac
+  done
+  sudo systemctl stop portcullis-host.timer portcullis-host-request.path >/dev/null 2>&1 || true
+  n=0
+  while ! hc_idle && [ "$n" -lt 20 ]; do n=$((n + 1)); sleep 30; done
+  if ! hc_idle; then
+    [ -z "$was" ] || sudo systemctl start $was >/dev/null 2>&1 || say "FAILED: 1. couldn'"'"'t start$was again"
+    say "FAILED: 1. a host-care run is still going after 10 min: nothing was changed (never stopped mid-run)"; rc=1
+  elif sudo /usr/local/lib/portcullis/hostcare disable; then
     say "1. hostcare disable (no CLI)"
+    # Nothing is stopped here: the timer and path are, the services idle.
     for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
       [ -e "/etc/systemd/system/$u" ] || continue
-      sudo systemctl disable --now "$u" >/dev/null 2>&1; sudo systemctl disable --runtime "$u" >/dev/null 2>&1
+      sudo systemctl disable "$u" >/dev/null 2>&1; sudo systemctl disable --runtime "$u" >/dev/null 2>&1
       sudo rm -f "/etc/systemd/system/$u"
     done
     sudo systemctl daemon-reload
     sudo rm -rf /etc/portcullis-hostcare; sudo rm -f /usr/local/lib/portcullis/hostcare
     sudo rmdir /usr/local/lib/portcullis 2>/dev/null || true
   else
+    [ -z "$was" ] || sudo systemctl start $was >/dev/null 2>&1 || say "FAILED: 1. couldn'"'"'t start$was again"
     say "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"; rc=1
   fi
 else
