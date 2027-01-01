@@ -197,11 +197,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
 from playwright.sync_api import Error as PWError
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_login as base  # noqa: E402  (passkey_flow, shot, on_login_pages)
 import pagecheck  # noqa: E402  (check_page: group-gate's needs-stronger page)
+import pwdriver  # noqa: E402  (the driver restarted after playwright#44866's crash)
 import scenarios  # noqa: E402  (E2E_SCENARIOS: single-scenario reruns)
 
 DOMAIN = os.environ["E2E_DOMAIN"]
@@ -271,7 +272,7 @@ def check(name: str, fn) -> None:
     if scenarios.skip(name):  # E2E_SCENARIOS (tests/e2e/scenarios.py)
         return
     try:
-        fn()
+        pwdriver.run(name, fn)
         results.append((name, True, ""))
         print(f"PASS: {name}", flush=True)
     except Exception as e:  # noqa: BLE001
@@ -934,12 +935,11 @@ def main() -> int:
     bob_cert = {"certPath": os.environ["E2E_BOB_CERT"], "keyPath": os.environ["E2E_BOB_KEY"]}
     original_fixture = open(FIXTURE, "rb").read()
 
-    with sync_playwright() as pw_:
-        browser = pw_.chromium.launch(args=["--disable-features=WebAuthenticationConditionalUI"])
+    with pwdriver.Driver(lambda pw: pw.chromium.launch(args=["--disable-features=WebAuthenticationConditionalUI"])) as drv:
 
         def new_context(client_cert=None, origins=(), storage_state=None, recorder: list | None = None):
             certs = [dict(client_cert, origin=o) for o in origins] if client_cert else []
-            ctx = browser.new_context(client_certificates=certs, storage_state=storage_state)
+            ctx = drv.browser.new_context(client_certificates=certs, storage_state=storage_state)
             ctx.set_default_timeout(TIMEOUT_MS)
             ctx.on("page", lambda p: p.on("dialog", lambda d: d.accept(d.default_value)))
             if recorder is not None:
@@ -3478,7 +3478,6 @@ def main() -> int:
         for k in ("sam_ctx",):
             if k in state:
                 state.pop(k).close()
-        browser.close()
 
     # The throwaway groups kick() made (best effort).
     for n in range(1, _kicks[0] + 1):
