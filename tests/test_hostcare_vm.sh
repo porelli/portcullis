@@ -133,11 +133,10 @@ case "$1" in
   # R65: nodeagent's state (FAKE_NA_STATE, then off once a disable ran),
   # its hostcare unit's ActiveState (FAKE_NA_UNIT: busy-N = active for N
   # reads then inactive, unreadable = no answer, else that word) and its
-  # disable (FAKE_NA_DISABLE_RC), only under timeout.
-  /usr/local/lib/portcullis/nodeagent)
-    [ "$*" = "/usr/local/lib/portcullis/nodeagent hostcare state" ] || exit 2
-    if [ -e "$FAKE_NA_DONE" ]; then echo off; else echo "${FAKE_NA_STATE:-on}"; fi; exit 0 ;;
+  # disable (FAKE_NA_DISABLE_RC), each only under timeout.
   timeout) case "$*" in
+      "timeout -k 5 30 /usr/local/lib/portcullis/nodeagent hostcare state")
+        if [ -e "$FAKE_NA_DONE" ]; then echo off; else echo "${FAKE_NA_STATE:-on}"; fi; exit 0 ;;
       "timeout 10 systemctl show -p ActiveState --value portcullis-nodeagent-hostcare.service")
         u="${FAKE_NA_UNIT:-inactive}"
         case "$u" in
@@ -992,6 +991,22 @@ kbody FAKE_NA_STATE=off
 expect_rc "putback body (k8s, already off): no unit wait, no disable" \
   "$(grep -c 'ActiveState\|hostcare disable' <<<"$log" || true):$(grep -c 'putback: 1. host care was off' <<<"$out")" "0:1"
 expect_rc "putback body (k8s): the old 6-retry loop is gone" "$(grep -c 'drc=6\|-lt 20 \]' "$H" || true)" 0
+# R65 fix 1: a run that may still be going skips steps 2-3 (no apt-get,
+# no purge, no fixture-repo body), FAILED; an ordinary failed disable
+# (exit 1) still puts the rest back.
+KSKIP="putback: FAILED: 2-3. skipped: a host-care run may still be going (step 1): no apt, no purge; the marker stays"
+for kc in FAKE_NA_UNIT=activating FAKE_NA_UNIT=unreadable FAKE_NA_DISABLE_RC=6 FAKE_NA_DISABLE_RC=124 FAKE_NA_DISABLE_RC=137; do
+  kbody "$kc"
+  expect_in "putback body (k8s, $kc): steps 2-3 skipped, said" "$out" "$KSKIP"
+  expect_rc "putback body (k8s, $kc): no apt-get, no purge, no fixture-repo body, not ok" \
+    "$(grep -c 'apt-get\|purge\|SUDO bash -c\|preferences.d' <<<"$log" || true):$(grep -cx putback-ok <<<"$out" || true)" "0:0"
+done
+kbody FAKE_NA_DISABLE_RC=1
+expect_rc "putback body (k8s, disable exit 1): steps 2-3 still run, not ok" \
+  "$(grep -c 'skipped: a host-care run' <<<"$out" || true):$(grep -c 'apt-get' <<<"$log"):$(grep -cx putback-ok <<<"$out" || true)" "0:1:0"
+expect_rc "putback body (k8s): every nodeagent call is bounded by timeout" \
+  "$(grep -F '/usr/local/lib/portcullis/nodeagent' <<<"$log" | grep -vc '^SUDO timeout ' || true)" 1
+expect_in "putback body (k8s): the one unbounded call is the test -x" "$(grep -F '/usr/local/lib/portcullis/nodeagent' <<<"$log" | grep -v '^SUDO timeout ')" "SUDO test -x /usr/local/lib/portcullis/nodeagent"
 
 echo "test_hostcare_vm: $pass passed, $failn failed"
 [ "$failn" = 0 ]

@@ -1716,13 +1716,28 @@ _host_kube_enable() {
   err="$_HOST_TMP/enable.err"
   out="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare enable --config-stdin < "$_HOST_TMP/config.json" 2>"$err")" || rc=$?
   if [ "$rc" != 0 ]; then
+    # nodeagent's own lines first (its stdout too: it says which 6 it is).
+    [ -z "$out" ] || printf '%s\n' "$out" | sed 's/[[:cntrl:]]/?/g' >&2
     [ ! -s "$err" ] || sed 's/[[:cntrl:]]/?/g' "$err" >&2
+    # R65: 6 is busy (another enable / disable holds the lock, a unit
+    # still runs) or the wait ended while `hostcare enable` / the first
+    # run goes on: nothing is removed, exit 6. The state says which: on =
+    # host care is on and its first run continues in the background.
+    if [ "$rc" = 6 ]; then
+      state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
+      if [ "$state" = on ]; then
+        _host_stage_clear || warn "the old staged install files are still in $(_host_stage)"
+        printf '%sERROR:%s %s\n' "$C_RED" "$C_NC" "host care is on; its first run continues in the background; check with sudo /usr/local/lib/portcullis/nodeagent hostcare state" >&2
+        exit 6
+      fi
+      _host_kube_busy "nodeagent hostcare enable is busy (exit 6)"
+    fi
+    # Any other failure: nothing is removed while nodeagent's hostcare
+    # unit may still run (busy or unreadable: exit 6).
+    _host_kube_unit_idle || _host_kube_busy "nodeagent hostcare enable failed (exit $rc) and $HOST_KUBE_UNIT $_HK_UNIT_WHY"
     # The node's own state first (R45 M4): one that reads on keeps its
     # config.json; else the byte-equal leftover goes and the state is read
     # again for what is left (M1).
-    # R65: busy (6: a run holds the lock, or its wait ended and the run
-    # continues in the background) keeps everything, exit 6.
-    [ "$rc" != 6 ] || _host_kube_busy "nodeagent hostcare enable is busy (exit 6)"
     state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
     [ "$state" != on ] || fail "host care reads on although enable exited $rc; check sudo $KUBE_NODEAGENT_BIN hostcare state"
     _host_kube_drop_config "$_HOST_TMP/config.json" \
@@ -1795,17 +1810,17 @@ _host_kube_unit_idle() {
   st="$(timeout 10 systemctl show -p ActiveState --value "$HOST_KUBE_UNIT" </dev/null 2>/dev/null)" || st=""
   case "$st" in
     inactive|failed) return 0 ;;
-    active|activating|deactivating|reloading|maintenance|refreshing) _HK_UNIT_WHY="is $st" ;;
-    *) _HK_UNIT_WHY="has a state that can't be read" ;;
+    active|activating|deactivating|reloading|maintenance|refreshing) _HK_UNIT_WHY="is $st (the host-care run continues in the background)" ;;
+    *) _HK_UNIT_WHY="has a state that can't be read (a host-care run may still be going)" ;;
   esac
   return 1
 }
 
 # _host_kube_busy <why> — a failed enable while a host-care run may be
-# going (R64 / R65): nothing is removed (config.json kept), exit 6.
-HOST_KUBE_BACKGROUND_MSG="the host-care run continues in the background; check with sudo /usr/local/lib/portcullis/nodeagent hostcare state"
+# going (R64 / R65): nothing is removed (config.json kept), exit 6. <why>
+# says what is known; nodeagent's own line above says the rest.
 _host_kube_busy() {
-  printf '%sERROR:%s %s\n' "$C_RED" "$C_NC" "$1: nothing was removed (config.json kept); $HOST_KUBE_BACKGROUND_MSG" >&2
+  printf '%sERROR:%s %s\n' "$C_RED" "$C_NC" "$1: nothing was removed (config.json kept); check with sudo /usr/local/lib/portcullis/nodeagent hostcare state" >&2
   exit 6
 }
 
@@ -1817,6 +1832,10 @@ _host_kube_busy() {
 _host_kube_drop_config() {
   local f="$HOST_ETC_DIR/config.json"
   [ -f "$f" ] && [ ! -L "$f" ] && cmp -s -- "$f" "$1" || return 0
+  # Checked again right before the rm. A unit that starts between this
+  # read and the rm is a small window: nodeagent only starts one under its
+  # host-care lock, and its own lock-held cleanup of a failed enable is
+  # the backstop (it removes or keeps config.json itself).
   _host_kube_unit_idle || return 1
   _host_root rm -f -- "$f" </dev/null || { warn "could not remove $f: remove it by hand (host care stays off)"; return 0; }
   _host_root rmdir -- "$HOST_ETC_DIR" </dev/null 2>/dev/null || true
@@ -1826,7 +1845,7 @@ _host_kube_drop_config() {
 # --node ID the Hub's off for that node only; else the Hub's off (this node,
 # or --all-nodes every node) FIRST, then `sudo nodeagent hostcare disable`
 # here, whatever the Hub answered. A failing local disable is exit 1
-# (nodeagent's 6, its wait for a running run expired: R65, R58's wording),
+# (nodeagent's 6: a run still going, its line says how — R65),
 # also over a failed Hub off; else a failed Hub off is exit 1. --all-nodes doesn't wait for the
 # nodes (R31): it says how to check. The CLI never writes or removes
 # config.json (nodeagent's step 6).
@@ -1866,9 +1885,11 @@ _host_kube_disable() {
   _host_root "$KUBE_NODEAGENT_BIN" hostcare disable </dev/null || rc=$?
   if [ "$rc" != 0 ]; then
     [ "$hub_ok" = true ] || warn "$hub_err"
-    # R65 (R58's wording): nodeagent's 6 = its bounded wait (1 h) for a
-    # running host-care run or round expired; nothing changed on the node.
-    [ "$rc" != 6 ] || fail "host care: a host-care run is still going on this node ($HOST_KUBE_UNIT or a host-care round) after nodeagent's wait (1 h): nothing was changed on this node; wait for it to finish (journalctl -u portcullis-nodeagent-hostcare) and run ./portcullis host disable again"
+    # R65: nodeagent's 6 = its wait for a running run ended (nothing
+    # changed), the run went to the background (Ctrl-C, its 2 h limit: the
+    # node reads incomplete) or a unit started after it took the lock. Its
+    # own line above says which (and what changed); this one claims neither.
+    [ "$rc" != 6 ] || fail "host care: a host-care run is still going on this node (nodeagent's wait ended, or the run continues in the background; its line above says which); wait for it to finish (journalctl -u portcullis-nodeagent-hostcare) and run ./portcullis host disable again"
     warn "sudo /usr/local/lib/portcullis/nodeagent hostcare disable failed (exit $rc): this node isn't off yet; run ./portcullis host disable again"
     exit 1
   fi

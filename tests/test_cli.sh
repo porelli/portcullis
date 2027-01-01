@@ -2788,7 +2788,7 @@ case "$*" in
     : > "$HE_SYS/usr/local/lib/portcullis/hostcare"
     echo "host care is on" ;;
   "hostcare disable")
-    [ "${HK_DISABLE_RC:-0}" = 0 ] || { echo "nodeagent: hostcare disable failed (exit $HK_DISABLE_RC)" >&2; exit "$HK_DISABLE_RC"; }
+    [ "${HK_DISABLE_RC:-0}" = 0 ] || { echo "${HK_DISABLE_ERR:-nodeagent: hostcare disable failed (exit $HK_DISABLE_RC)}" >&2; exit "$HK_DISABLE_RC"; }
     /bin/rm -f "$etc/config.json" "$HE_SYS/usr/local/lib/portcullis/hostcare"; /bin/rmdir "$etc" 2>/dev/null || true
     echo "host care is off" ;;
   *) exit 2 ;;
@@ -2877,19 +2877,41 @@ expect_eq "host_enable_kube_incomplete_refuses: exit 1 with nodeagent's text, no
   "1:1:na-state:none:none"
 
 HK_BG="the host-care run continues in the background; check with sudo /usr/local/lib/portcullis/nodeagent hostcare state"
+HK_CHECK="check with sudo /usr/local/lib/portcullis/nodeagent hostcare state"
+HK_ON_BG="host care is on; its first run continues in the background; $HK_CHECK"
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=6 he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_rc6_busy_keeps_config (R65): nodeagent's lock-busy 6 → exit 6, its own line passed through, the busy line without a background claim, config.json kept, nothing removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -cx 'hostcare is busy (another run holds its lock); try again'):$(printf '%s' "$ERR" | grep -c "ERROR:.*nodeagent hostcare enable is busy (exit 6): nothing was removed (config.json kept); $HK_CHECK"):$(printf '%s' "$ERR" | grep -c 'continues in the background' || true):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(hk_steps):$(grep -c '^sudo -n rm' "$HE/log" || true)" \
+  "6:1:1:0:kept:na-state hub-status hub-settings na-enable na-state:0"
 hk_reset
 HK_K3S=yes HK_ENABLE_RC=6 HK_ENABLE_ERR="$HK_BG" he "$HK_PRE"'cmd_host enable'
-expect_eq "host_enable_kube_rc6_keeps_config (R65): exit 6 from nodeagent → exit 6, its text and the background line, config.json kept, no state re-read, nothing removed" \
-  "$RC:$(printf '%s' "$ERR" | grep -c "ERROR:.*nodeagent hostcare enable is busy (exit 6): nothing was removed (config.json kept); $HK_BG"):$(printf '%s' "$ERR" | grep -cx -- "$HK_BG"):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(hk_steps):$(grep -c '^sudo -n rm' "$HE/log" || true)" \
-  "6:1:1:kept:na-state hub-status hub-settings na-enable:0"
+expect_eq "host_enable_kube_rc6_background_keeps_config (R65): nodeagent's background 6 (state not on) → exit 6, nodeagent's background line once, the busy line, config.json kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -cxF -- "$HK_BG"):$(printf '%s' "$ERR" | grep -c "nodeagent hostcare enable is busy (exit 6): nothing was removed (config.json kept); $HK_CHECK"):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(grep -c '^sudo -n rm' "$HE/log" || true)" \
+  "6:1:1:kept:0"
+hk_reset
+mkdir -m 0700 "$HE/root/tmp" "$HE/root/tmp/hostcare-install"
+echo '{}' > "$HE/root/tmp/hostcare-install/config.json"
+HK_K3S=yes HK_ENABLE_RC=6 HK_ENABLE_ERR="$HK_BG" HK_STATE_AFTER=on he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_rc6_on (R65): nodeagent's 6 with the node reading on → exit 6, 'host care is on; its first run continues in the background', config.json kept, the print-mode stage cleared, no busy line" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF -- "$HK_ON_BG"):$(printf '%s' "$ERR" | grep -c 'is busy (exit 6)' || true):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo cleared):$(hk_steps):$(grep -c '^sudo -n rm -f -- ' "$HE/log" || true)" \
+  "6:1:0:kept:cleared:na-state hub-status hub-settings na-enable na-state:0"
 for hk_u in active activating deactivating reloading maintenance refreshing unreadable; do
   hk_reset
   HK_K3S=yes HK_ENABLE_RC=1 HK_UNIT=$hk_u he "$HK_PRE"'cmd_host enable'
-  hk_why="is $hk_u"; [ "$hk_u" != unreadable ] || hk_why="has a state that can't be read"
-  expect_eq "host_enable_kube_unit_busy_keeps_config (R65, unit $hk_u): a failed enable while nodeagent's hostcare unit may run → exit 6, config.json kept, the background line" \
-    "$RC:$(printf '%s' "$ERR" | grep -cF "nodeagent hostcare enable failed (exit 1) and portcullis-nodeagent-hostcare.service $hk_why: nothing was removed (config.json kept); $HK_BG"):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(grep -c '^sudo -n rm' "$HE/log" || true):$(grep -c '^systemctl show -p ActiveState --value portcullis-nodeagent-hostcare.service$' "$HE/log")" \
-    "6:1:kept:0:1"
+  hk_why="is $hk_u (the host-care run continues in the background)"; [ "$hk_u" != unreadable ] || hk_why="has a state that can't be read (a host-care run may still be going)"
+  expect_eq "host_enable_kube_unit_busy_keeps_config (R65, unit $hk_u): a failed enable while nodeagent's hostcare unit may run → exit 6 before any state read, config.json kept" \
+    "$RC:$(printf '%s' "$ERR" | grep -cF "nodeagent hostcare enable failed (exit 1) and portcullis-nodeagent-hostcare.service $hk_why: nothing was removed (config.json kept); $HK_CHECK"):$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(grep -c '^sudo -n rm' "$HE/log" || true):$(grep -c '^systemctl show -p ActiveState --value portcullis-nodeagent-hostcare.service$' "$HE/log"):$(hk_steps)" \
+    "6:1:kept:0:1:na-state hub-status hub-settings na-enable"
 done
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=1 HK_WRITE=other HK_UNIT=active he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_unit_busy_keeps_config (R65): other bytes with a busy unit → exit 6, that config kept as it is" \
+  "$RC:$(jq -c . "$HE_ETC/config.json" 2>&1):$(grep -c '^sudo -n rm' "$HE/log" || true)" '6:{"v":1,"other":"enable"}:0'
+hk_reset
+HK_K3S=yes HK_ENABLE_RC=1 HK_STATE_AFTER=on HK_UNIT=active he "$HK_PRE"'cmd_host enable'
+expect_eq "host_enable_kube_unit_busy_keeps_config (R65): a busy unit wins over a state that would read on → exit 6, config kept, no reads-on line" \
+  "$RC:$([ -e "$HE_ETC/config.json" ] && echo kept || echo gone):$(printf '%s' "$ERR" | grep -c 'host care reads on although' || true)" "6:kept:0"
 hk_reset
 HK_K3S=yes HK_ENABLE_RC=1 HK_UNIT=failed he "$HK_PRE"'cmd_host enable'
 expect_eq "host_enable_kube_unit_failed_is_idle (R65): a failed unit is idle → the byte-equal config dropped, exit 1" \
@@ -3084,11 +3106,15 @@ for rc in 1 6; do
   expect_eq "host_disable_kube_this_host_only: a failing local disable (exit $rc) → exit 1 also over a failed Hub off, both named" \
     "$RC:$(hk_steps):$(printf '%s' "$ERR" | grep -c "nodeadm can't be reached (node off)")" "1:hub-node-off:n1 na-disable:1"
 done
-HK_STILL="host care: a host-care run is still going on this node (portcullis-nodeagent-hostcare.service or a host-care round) after nodeagent's wait (1 h): nothing was changed on this node; wait for it to finish (journalctl -u portcullis-nodeagent-hostcare) and run ./portcullis host disable again"
+HK_STILL="host care: a host-care run is still going on this node (nodeagent's wait ended, or the run continues in the background; its line above says which); wait for it to finish (journalctl -u portcullis-nodeagent-hostcare) and run ./portcullis host disable again"
 hk_on
 HK_K3S=yes HK_DISABLE_RC=6 he "$HK_PRE"'cmd_host disable'
-expect_eq "host_disable_kube_wait_expired (R65): nodeagent's 6 (its bounded wait expired) → exit 1 with R58's wording, config.json kept, no generic failure line" \
+expect_eq "host_disable_kube_wait_expired (R65): nodeagent's 6 (its wait ended) → exit 1 with the still-going line, config.json kept, no generic failure line" \
   "$RC:$(printf '%s' "$ERR" | grep -cF -- "$HK_STILL"):$(printf '%s' "$ERR" | grep -c "this node isn't off yet" || true):$([ -e "$HE_ETC/config.json" ] && echo cfg || echo nocfg)" "1:1:0:cfg"
+hk_on
+HK_K3S=yes HK_DISABLE_RC=6 HK_DISABLE_ERR="$HK_BG" he "$HK_PRE"'cmd_host disable'
+expect_eq "host_disable_kube_background (R65): nodeagent's 6 with its background line → exit 1, nodeagent's line then the still-going line, which claims neither nothing changed nor a wait length" \
+  "$RC:$(printf '%s' "$ERR" | grep -cxF -- "$HK_BG"):$(printf '%s' "$ERR" | grep -cF -- "$HK_STILL"):$(printf '%s' "$ERR" | grep -c 'nothing was changed\|(1 h)' || true):$(( $(printf '%s\n' "$ERR" | grep -nxF -- "$HK_BG" | cut -d: -f1) < $(printf '%s\n' "$ERR" | grep -nF -- "$HK_STILL" | cut -d: -f1) ))" "1:1:1:0:1"
 hk_on
 HK_K3S=yes HK_DISABLE_RC=1 he "$HK_PRE"'cmd_host disable'
 expect_eq "host_disable_kube_wait_expired (R65): another failure (exit 1) keeps the generic line, never the still-going one" \
