@@ -88,14 +88,13 @@ runs:
         else
           echo "no cached images; pulling"
         fi
-        # Registries rate-limit bursts (toomanyrequests): retry with backoff.
+        # Registry and network faults (toomanyrequests, 5xx, resets) are
+        # retried with backoff for ~9 min (.github/ci/pull-retry.sh).
+        PULL_RETRY="${GITHUB_ACTION_PATH:-.github/actions/cached-images}/../../ci/pull-retry.sh"
+        export PULL_RETRY
         pull() {
-          local img="$1" i pinned
-          for i in 1 2 3 4 5; do
-            docker pull -q "$img" > /dev/null && break
-            [ "$i" = 5 ] && { echo "::error::cannot pull $img"; return 1; }
-            echo "pull $img failed (attempt $i), retrying"; sleep $((i * 15))
-          done
+          local img="$1" pinned
+          bash "$PULL_RETRY" "$img" || return 1
           pinned="${img##*@}"
           docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$img" | grep -q "@${pinned}\$" \
             || { echo "::error::$img: no registry-verified digest after pull"; return 1; }

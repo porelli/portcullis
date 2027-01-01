@@ -5,7 +5,11 @@ description: >-
   egress address (ghcr's `error from registry: retry-after …, allowed:
   44000/minute`, flaky-tests section B). A token that can't read packages
   (a caller that didn't grant packages: read) skips the login: the pulls stay
-  anonymous, as before, and the job goes on.
+  anonymous, as before, and the job goes on. First, on GitHub-hosted
+  runners, docker.io pulls go through the mirror.gcr.io cache
+  (.github/ci/dockerhub-mirror.sh: no Docker Hub credential exists for a
+  login, and Docker Hub rate-limits the runners' address too). The step
+  restarts dockerd, so it must run before any container starts.
 
 # The token never reaches argv or the log: the probe hands it to curl on
 # stdin (-K -, from bash's printf builtin), docker/login-action passes it to
@@ -20,6 +24,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Docker Hub pulls through mirror.gcr.io (GitHub-hosted runners)
+      shell: bash
+      run: bash "${GITHUB_ACTION_PATH:-.github/actions/ghcr-login}/../../ci/dockerhub-mirror.sh"
+
     - name: Can the token read packages?
       id: probe
       shell: bash

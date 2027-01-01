@@ -210,7 +210,18 @@ options:
       - {arg: --kubelet-arg=pod-max-pids=1024, nodeFilters: [all]}
       - {arg: --kubelet-arg=sync-frequency=10s, nodeFilters: [all]}
       - {arg: --node-taint=nodeadm.portcullis/unlabelled=true:NoSchedule, nodeFilters: [all]}
+# CI only (flaky-tests B, Docker Hub's unauthenticated pull limit): the
+# nodes' containerd pulls docker.io through mirror.gcr.io first, Docker Hub
+# after it. No credential; images are pinned by digest.
+registries:
+  config: |
+    mirrors:
+      docker.io:
+        endpoint: ["https://mirror.gcr.io"]
 EOF
+# k3d pulls a missing node / tools / proxy image itself, anonymously and
+# without a retry (ghcr's rate limit, flaky-tests B): pull them first.
+bash .github/ci/pull-retry.sh "$K3S_IMAGE" "$K3D_IMAGE_TOOLS" "$K3D_IMAGE_LOADBALANCER"
 k3d cluster create --config "$tmp/k3d.yaml"
 kubeconfig_ctx "$name" "$ctx"
 K() { kubectl --context "$ctx" "$@"; }
