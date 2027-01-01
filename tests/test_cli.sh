@@ -1004,12 +1004,12 @@ fi
 # start change them. `show --property=ActiveState --value <unit>` (R58,
 # not logged) answers is-active's word; sc/<unit>.busy-left = n: the unit
 # reads active for n more reads, then inactive (a run that ends);
-# HE_SHOW_FAIL=1: no answer at all.
+# HE_SHOW_FAIL=1: no answer at all; HE_SHOW_FAIL=<unit>: none for that unit.
 sc="$HE_SYS/sc"
 if [ "${1:-}" = show ]; then
   [ "$2 $3" = "--property=ActiveState --value" ] || { echo "systemctl unexpected: $*" >> "$HE_LOG"; exit 99; }
-  [ -z "${HE_SHOW_FAIL:-}" ] || exit 1
   u="$4"
+  case "${HE_SHOW_FAIL:-}" in 1|"$u") exit 1 ;; esac
   if [ -f "$sc/$u.busy-left" ]; then
     n="$(cat "$sc/$u.busy-left")"
     if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$sc/$u.busy-left"; echo active; exit 0; fi
@@ -1823,6 +1823,11 @@ HE_RUN_STARTS=1 he 'cmd_host disable'
 expect_eq "host_disable_run_started_meanwhile: the units disabled, the run not stopped, exit 1 before the Hub" \
   "$RC:$(printf '%s' "$ERR" | grep -c 'host care: a host-care run started meanwhile ( portcullis-host.service ): the units are disabled, nothing else was changed'):$(hd_steps):$(cat "$HE/sys/sc/portcullis-host.service.is-active")" \
   "1:1:stop disable runtime:active"
+he_reset; hd_on
+HE_SHOW_FAIL=portcullis-host-boot.service he 'cmd_host disable'
+expect_eq "host_disable_unreadable_service_state_refuses: a service's state unreadable → exit 1 at once (no wait), the timer back, nothing disabled or removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "host care: can't read the state of portcullis-host-boot.service: nothing was changed"):$(grep -c '^sleep' "$HE/log" || true):$(grep -E '^systemctl (stop|start|disable)' "$HE/log" | paste -sd'|' -):$(cat "$HE/sys/sc/portcullis-host.timer.is-active"):$(hd_left)" \
+  "1:1:0:systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl start portcullis-host.timer:active:$HD_ALL"
 
 # A state dir without prior.json: the CLI removes the leftovers itself.
 he_reset; hd_on; rm -f "$HE_STATE/prior.json"
@@ -2006,8 +2011,8 @@ expect_eq "host_disable_print_mode_order: step 1's root script (the wait, R58), 
   "$(printf '%s\n' "$OUT" | grep -c "^sudo sh -eu <<'EOF'$"):$(printf '%s\n' "$OUT" | grep -c "&& ./portcullis host disable --hub-only$")" "2:1"
 hd_script1
 expect_eq "host_disable_print_mode_step1_waits: the printed step 1 holds the bound, the stop of the timer and path, the wait, the refusal and the disables, in order; never a stop of a service or disable --now" \
-  "$(for t in 'W=20' "UNITS='portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service'" 'systemctl stop $tp' 'while busy; do' 'a host-care run is still going' 'sleep "$I"' 'systemctl disable $UNITS' 'systemctl disable --runtime $UNITS'; do grep -nF -- "$t" "$HE/script1.sh" | head -n1 | cut -d: -f1; done | awk 'NR > 1 && $1 < p { bad = 1 } { p = $1; n++ } END { print (bad ? "unordered" : "ordered") ":" n }'):$(grep -cE -- '--now|stop (\$UNITS|portcullis-host\.service|portcullis-host-boot)' "$HE/script1.sh" || true):$(sh -n "$HE/script1.sh" 2>&1; echo $?)" \
-  "ordered:8:0:0"
+  "$(for t in 'W=20' "UNITS='portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service'" 'trap '"'"'trap - INT TERM HUP; back' 'systemctl stop $tp' 'busy || r=$?' 'a host-care run is still going' 'sleep "$I"' 'systemctl disable $UNITS' 'systemctl disable --runtime $UNITS'; do grep -nF -- "$t" "$HE/script1.sh" | head -n1 | cut -d: -f1; done | awk 'NR > 1 && $1 < p { bad = 1 } { p = $1; n++ } END { print (bad ? "unordered" : "ordered") ":" n }'):$(grep -cE -- '--now|stop (\$UNITS|portcullis-host\.service|portcullis-host-boot)' "$HE/script1.sh" || true):$(sh -n "$HE/script1.sh" 2>&1; echo $?)" \
+  "ordered:9:0:0"
 # The printed step 1 run with sh while a run is going: it waits, then
 # disables; W=0 instead refuses with the timer back.
 HD_S1="$(cat "$HE/script1.sh")"
@@ -2024,6 +2029,25 @@ hd_sh
 expect_eq "host_disable_printed_step1_timeout: exit 1, the refusal, the timer started again, nothing disabled" \
   "$RC:$(printf '%s' "$ERR" | grep -c 'a host-care run is still going ( portcullis-host.service ) after 0 s: nothing was changed'):$(grep -E '^systemctl (start|disable)' "$HE/log" | paste -sd'|' -):$(cat "$HE/sys/sc/portcullis-host.timer.is-enabled")" \
   "1:1:systemctl start portcullis-host.timer:enabled"
+# Interrupted during the wait (Ctrl-C, a dropped ssh, a CI timeout): the
+# timer back as before, exit non-zero, nothing disabled. The script runs
+# in the background with job control on (else sh would start with SIGINT
+# ignored, and an ignored signal can't be trapped).
+for sig in INT TERM HUP; do
+  he_reset; hd_on
+  printf '%s\n' "$HD_S1" | sed -e 's/^W=.*/W=3600/' -e 's/^I=.*/I=1/' > "$HE/script.sh"
+  echo active > "$HE/sys/sc/portcullis-host.service.is-active"; : > "$HE/log"
+  RC="$( set -m
+    ( cd / && exec env PATH="$HE/bin:$PATH" HE_LOG="$HE/log" HE_SYS="$HE/sys" PORTCULLIS_ROOT="$HE/root" sh -eu "$HE/script.sh" ) \
+      >"$WORK/out" 2>"$WORK/err" </dev/null &
+    p=$!
+    for _ in $(seq 100); do grep -q '^host care: waiting for the running' "$WORK/out" && break; sleep 0.1; done
+    kill -s "$sig" "$p"; rc=0; wait "$p" || rc=$?; echo "$rc" )"
+  ERR="$(cat "$WORK/err")"
+  expect_eq "host_disable_interrupted_wait_puts_back ($sig): exit non-zero, the message, the timer started again and active, nothing disabled, nothing else changed" \
+    "$([ "$RC" != 0 ] && echo failed):$(printf '%s' "$ERR" | grep -c 'host care: disable interrupted: the timer and path unit are back as before; nothing else was changed'):$(grep -E '^systemctl (start|disable)' "$HE/log" | paste -sd'|' -):$(cat "$HE/sys/sc/portcullis-host.timer.is-active"):$(cat "$HE/sys/sc/portcullis-host.timer.is-enabled"):$(hd_left)" \
+    "failed:1:systemctl start portcullis-host.timer:active:enabled:$HD_ALL"
+done
 he_reset; hd_on
 HE_SUDO=fail he 'cmd_host disable'
 hd_script

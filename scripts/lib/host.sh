@@ -1041,7 +1041,10 @@ HOST_DISABLE_POLL=5
 # that was active remembered; (b) a bounded wait until
 # portcullis-host.service and portcullis-host-boot.service are both idle
 # (ActiveState inactive or failed; an uninstalled unit reads inactive;
-# anything else, an unreadable answer included, is busy); (c) past the
+# active, activating, deactivating, reloading, refreshing, maintenance are
+# busy; anything else, an empty answer included, refuses at once with the
+# timer and path back); an interrupt (INT, TERM, HUP) before (d) puts
+# them back too and exits 1; (c) past the
 # bound the timer and path that were active are started again and the
 # script refuses, exit 1, nothing else changed; (d) only then every unit
 # is disabled (also a runtime enablement). (d) stops nothing: the timer and
@@ -1075,6 +1078,9 @@ _host_quiesce_script() {
     echo "host care: couldn't start$was again: start it by hand (sudo systemctl start$was)" >&2
     return 1
   }
+  # Interrupted (Ctrl-C, a dropped ssh, a CI timeout) before (d): the
+  # timer and path back as they were.
+  trap 'trap - INT TERM HUP; back || true; echo "host care: disable interrupted: the timer and path unit are back as before; nothing else was changed" >&2; exit 1' INT TERM HUP
   if [ -n "$tp" ]; then
     if ! systemctl stop $tp </dev/null; then
       back || true
@@ -1082,16 +1088,32 @@ _host_quiesce_script() {
       exit 1
     fi
   fi
-  # (b) a running host-care run is waited for, never stopped.
+  # (b) a running host-care run is waited for, never stopped. busy: 0 =
+  # a service runs (named in $b), 1 = both idle, 2 = a state can't be read
+  # (named in $x; never taken for idle or for a run).
   busy() {
-    b=""
+    b="" x=""
     for u in portcullis-host.service portcullis-host-boot.service; do
-      case "$(st "$u")" in inactive|failed) ;; *) b="$b $u" ;; esac
+      case "$(st "$u")" in
+        inactive|failed) ;;
+        active|activating|deactivating|reloading|refreshing|maintenance) b="$b $u" ;;
+        *) x="$x $u" ;;
+      esac
     done
+    if [ -n "$x" ]; then return 2; fi
     [ -n "$b" ]
   }
+  unreadable() {
+    echo "host care: can't read the state of$x: $1; run ./portcullis host disable again" >&2
+    exit 1
+  }
   end=$(( $(date +%s) + W )) said=no
-  while busy; do
+  while :; do
+    r=0; busy || r=$?
+    if [ "$r" = 2 ]; then
+      if back; then unreadable "nothing was changed"; else unreadable "nothing else was changed"; fi
+    fi
+    [ "$r" = 0 ] || break
     if [ "$(date +%s)" -ge "$end" ]; then
       # (c) refused: the timer and path as they were.
       if back; then
@@ -1107,14 +1129,18 @@ _host_quiesce_script() {
     fi
     sleep "$I"
   done
-  # (d) every unit disabled; nothing is stopped.
+  # (d) every unit disabled; nothing is stopped. From here the timer and
+  # path stay stopped: they are being turned off.
+  trap - INT TERM HUP
   if [ -n "$UNITS" ]; then
     if ! { systemctl disable $UNITS </dev/null && systemctl disable --runtime $UNITS </dev/null; }; then
       echo "host care: could not disable the host care units ($UNITS): nothing else was changed; fix it and run ./portcullis host disable again" >&2
       exit 1
     fi
   fi
-  if busy; then
+  r=0; busy || r=$?
+  [ "$r" != 2 ] || unreadable "the units are disabled, nothing else was changed"
+  if [ "$r" = 0 ]; then
     echo "host care: a host-care run started meanwhile ($b ): the units are disabled, nothing else was changed; run ./portcullis host disable again (it waits for the run)" >&2
     exit 1
   fi

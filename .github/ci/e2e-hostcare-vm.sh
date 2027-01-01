@@ -912,6 +912,38 @@ if [ -f "$ck/.env" ] && grep -qx "PORTCULLIS_ROLE=worker" "$ck/.env"; then
   step "0. ./portcullis worker leave --yes" "$HOME/e2e-hostcare/pc" worker leave --yes
 fi
 # 1. host care off.
+# R58: a running host-care run is never stopped (its package step would
+# get the SIGTERM). hc_quiet: the timer and the request path stopped, the
+# services waited for (20 x 30 s); still busy (or a state unreadable) =
+# the timer and path back as they were, FAILED, 1. hc_back: each one that
+# was active and is still enabled started again (after a failed disable).
+hc_state() { sudo systemctl show --property=ActiveState --value "$1" 2>/dev/null || true; }
+hc_idle() {
+  local u
+  for u in portcullis-host.service portcullis-host-boot.service; do
+    case "$(hc_state "$u")" in inactive|failed) ;; *) return 1 ;; esac
+  done
+}
+hc_back() {
+  local u
+  for u in $was; do
+    sudo systemctl is-enabled --quiet "$u" 2>/dev/null || continue
+    sudo systemctl start "$u" >/dev/null 2>&1 || say "FAILED: 1. couldn'"'"'t start $u again"
+  done
+}
+hc_quiet() {
+  local u n=0
+  was=""
+  for u in portcullis-host.timer portcullis-host-request.path; do
+    case "$(hc_state "$u")" in active|activating|reloading) was="$was $u" ;; esac
+  done
+  sudo systemctl stop portcullis-host.timer portcullis-host-request.path >/dev/null 2>&1 || true
+  while ! hc_idle && [ "$n" -lt 20 ]; do n=$((n + 1)); sleep 30; done
+  hc_idle && return 0
+  hc_back
+  say "FAILED: 1. a host-care run is still going after 10 min (or its state is unreadable): nothing was changed (never stopped mid-run)"
+  return 1
+}
 na=/usr/local/lib/portcullis/nodeagent
 if [ "$carrier" = kubernetes ]; then
   # nodeagent'"'"'s own disable (hostcare disable with prior.json, then its
@@ -935,32 +967,17 @@ if [ "$carrier" = kubernetes ]; then
     fi
   fi
 elif [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
-  step "1. ./portcullis host disable" "$HOME/e2e-hostcare/pc" host disable
+  # The CLI waits for a run itself (up to an hour, past this step'"'"'s
+  # limit): the bounded pre-wait first, so a run still going is a FAILED
+  # step (marker, golden fallback), never a killed one.
+  if ! hc_quiet; then rc=1
+  elif "$HOME/e2e-hostcare/pc" host disable; then say "1. ./portcullis host disable"
+  else hc_back; say "FAILED: 1. ./portcullis host disable"; rc=1; fi
 elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcullis-hostcare/prior.json; then
   # Its units, config and binary go only after hostcare disable put the
   # host back; a failed one keeps everything (prior.json included) for the
   # marker / golden fallback, never a half-removed host care.
-  # R58: a running host-care run is never stopped (its package step would
-  # get the SIGTERM): the timer and the request path stopped first, the
-  # services waited for (20 x 30 s), then hostcare disable; still busy =
-  # the timer and path as they were, nothing else changed, FAILED.
-  hc_state() { sudo systemctl show --property=ActiveState --value "$1" 2>/dev/null || true; }
-  hc_idle() {
-    local u
-    for u in portcullis-host.service portcullis-host-boot.service; do
-      case "$(hc_state "$u")" in inactive|failed) ;; *) return 1 ;; esac
-    done
-  }
-  was=""
-  for u in portcullis-host.timer portcullis-host-request.path; do
-    case "$(hc_state "$u")" in active|activating|reloading) was="$was $u" ;; esac
-  done
-  sudo systemctl stop portcullis-host.timer portcullis-host-request.path >/dev/null 2>&1 || true
-  n=0
-  while ! hc_idle && [ "$n" -lt 20 ]; do n=$((n + 1)); sleep 30; done
-  if ! hc_idle; then
-    [ -z "$was" ] || sudo systemctl start $was >/dev/null 2>&1 || say "FAILED: 1. couldn'"'"'t start$was again"
-    say "FAILED: 1. a host-care run is still going after 10 min: nothing was changed (never stopped mid-run)"; rc=1
+  if ! hc_quiet; then rc=1
   elif sudo /usr/local/lib/portcullis/hostcare disable; then
     say "1. hostcare disable (no CLI)"
     # Nothing is stopped here: the timer and path are, the services idle.
@@ -973,7 +990,7 @@ elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcul
     sudo rm -rf /etc/portcullis-hostcare; sudo rm -f /usr/local/lib/portcullis/hostcare
     sudo rmdir /usr/local/lib/portcullis 2>/dev/null || true
   else
-    [ -z "$was" ] || sudo systemctl start $was >/dev/null 2>&1 || say "FAILED: 1. couldn'"'"'t start$was again"
+    hc_back
     say "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"; rc=1
   fi
 else

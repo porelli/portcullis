@@ -246,9 +246,11 @@ hostcare_off() {
       echo "$1: host care: prior.json is there: hostcare disable"
       # R58: a running host-care run is never stopped (its package step
       # would get the SIGTERM): the timer and request path stopped, the
-      # services waited for (10 min at most); still busy = the timer and
-      # path started again as they were, nothing reset.
-      vmq "$1" "sudo sh -s $1" <<'EOF' || fail "$1: a host-care run is still going (or its state is unreadable): nothing was reset; wait for it and reset again"
+      # services waited for (10 min at most), then hostcare disable, in one
+      # root body. Still busy (exit 1) or a failed disable (exit 3): the
+      # timer and path started again as they were, nothing reset.
+      local drc=0
+      vmq "$1" "sudo sh -s $1" <<'EOF' || drc=$?
 set -eu
 h="$1"
 st() { systemctl show --property=ActiveState --value "$1" </dev/null 2>/dev/null || true; }
@@ -269,9 +271,16 @@ if ! idle; then
   echo "$h: host care: a host-care run is still going after 10 min: never stopped mid-run" >&2
   exit 1
 fi
+if ! /usr/local/lib/portcullis/hostcare disable </dev/null; then
+  [ -z "$was" ] || systemctl start $was </dev/null || echo "$h: host care: couldn't start$was again" >&2
+  exit 3
+fi
 EOF
-      vmq "$1" 'sudo /usr/local/lib/portcullis/hostcare disable' </dev/null \
-        || fail "$1: hostcare disable failed: nothing was reset (fix what it says above, or restore the golden set)"
+      case "$drc" in
+        0) ;;
+        3) fail "$1: hostcare disable failed: nothing was reset (fix what it says above, or restore the golden set)" ;;
+        *) fail "$1: a host-care run is still going (or its state is unreadable): nothing was reset; wait for it and reset again" ;;
+      esac
       vmq "$1" "sudo sh -s $1" <<'EOF' || fail "$1: the host-care units, config or binary couldn't be removed: nothing was reset"
 set -eu
 say() { echo "$h: host care: removed $1"; }

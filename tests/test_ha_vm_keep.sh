@@ -344,8 +344,10 @@ expect_eq "reset_hostcare_run_going_refuses: the timer started again, no hostcar
 care vm2 0; echo x > "$RT/vm2/usr/local/lib/portcullis/other"; do_reset
 expect_eq "reset: /usr/local/lib/portcullis with another file is kept" "$rc $([ -e "$r/usr/local/lib/portcullis/other" ] && echo kept)" "0 kept"
 
-care vm2 1; do_reset
+care vm2 1; echo active > "$r/active-portcullis-host.timer"; do_reset
 expect_eq "reset: a failed hostcare disable fails the reset" "$rc" "1"
+expect_eq "reset: a failed hostcare disable starts the timer again (it was active), not the path (it wasn't)" \
+  "$(grep -c 'vm2: systemctl start portcullis-host.timer$' <<<"$log"):$(grep -c 'vm2: systemctl start .*portcullis-host-request.path' <<<"$log" || true):$(cat "$r/active-portcullis-host.timer")" "1:0:active"
 expect_in "reset: a failed hostcare disable names the VM" "$out" "vm2: hostcare disable failed"
 expect_eq "reset: a failed disable removes nothing" "$([ -e "$r/usr/local/lib/portcullis/hostcare" ] && [ -e "$r/etc/systemd/system/portcullis-host.timer" ] && echo kept)" "kept"
 expect_not_in "reset: a failed disable stops the VM's reset" "$log" "vm2: sudo systemctl disable k3s.service"
