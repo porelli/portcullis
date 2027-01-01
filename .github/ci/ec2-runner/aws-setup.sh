@@ -13,7 +13,9 @@
 #     group and the default VPC of EC2_REGION, only with the tag
 #     portcullis-ci=runner, IMDSv2 required (hop limit 1), no instance
 #     profile, an instance type from the allowlist; terminate / console
-#     output only on portcullis-ci=runner instances; describe;
+#     output only on portcullis-ci=runner instances; on those, also the one
+#     attribute change "shutdown behaviour = terminate" (ModifyInstanceAttribute,
+#     nothing else: a power-off at the job's end terminates); describe;
 #   - role portcullis-ci-ha-vm (policy-ha-vm.json): the golden snapshots of
 #     the e2e-ha-vm test VMs (EC2 instances tagged portcullis-ci=ha-vm, made
 #     by ha-vms.sh with every tag set at creation): stop / start those

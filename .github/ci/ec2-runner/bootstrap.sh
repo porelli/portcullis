@@ -16,10 +16,18 @@
 #      masked with automatic reboots off, and a reboot already scheduled is
 #      cancelled; nothing of it can stop the script (`|| true`);
 #   1. then the hard deadline: `shutdown -h +240` — a runner nobody tears
-#      down powers off within 4 h (the ci.yml jobs' timeouts are below it;
-#      on-demand instances then sit stopped until ec2-reaper.yml terminates
-#      them past 5 h, spot ones terminate at once; an instance that rebooted
-#      anyway lost it, and ec2-stop or the reaper's tag scan still ends it);
+#      down powers off within 4 h (e2e-ha-k3d-ec2's 180 min timeout plus
+#      ec2-start's boot wait are below it; an instance that rebooted anyway
+#      lost it, and ec2-stop or the reaper's tag scan still ends it), and
+#      the end of the job: an EXIT trap on the action's setup script (this
+#      file is `source`d into it, and the single-job JIT `run.sh` is its last
+#      command) powers the instance off as soon as the runner exits, so
+#      teardown never waits for a GitHub-hosted slot for ec2-stop (run
+#      52989884767: ec2-stop queued over an hour behind the 20-job cap with
+#      the instance still running). ec2-start sets the instance's
+#      shutdown behaviour to terminate, so either power-off terminates it
+#      (spot ones always terminate); were that missing, the instance would
+#      sit stopped until ec2-stop or ec2-reaper.yml (past 5 h) ends it;
 #   2. the parts of GitHub's ubuntu-26.04 image ci.yml's HA k3d jobs use
 #      (Docker + buildx + compose from Ubuntu's archive, git, jq, yq at its
 #      pin, Python + venv, the NSS tools, curl, unzip, openssh-client);
@@ -37,6 +45,8 @@ systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-dai
 printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' > /etc/apt/apt.conf.d/99-portcullis-ci-no-reboot || true
 shutdown -c >/dev/null 2>&1 || true
 shutdown -h +240 "portcullis CI runner: 4 h hard deadline" || true
+# The job is over (or this script failed): power off now (terminate, see 1.).
+trap 'shutdown -h now "portcullis CI runner: the runner exited" || true' EXIT
 
 export DEBIAN_FRONTEND=noninteractive
 # an unattended-upgrades run stopped above may have left dpkg half-done

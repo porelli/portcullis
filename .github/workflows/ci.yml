@@ -6689,13 +6689,18 @@ jobs:
   #                   profile, the inbound-less security group, the pinned
   #                   AMI, tags portcullis-ci=runner + this run + the leg,
   #                   bootstrap.sh as the pre-runner script (`shutdown -h
-  #                   +240` first), a single-job JIT runner
+  #                   +240` first, and a power-off when the runner exits),
+  #                   a single-job JIT runner; then the instance's shutdown
+  #                   behaviour set to terminate, so it ends itself when its
+  #                   job is over without waiting for ec2-stop
   #   e2e-ha-k3d-ec2  per leg on its own runner: e2e-ha-k3d's steps with
   #                   E2E_SCENARIOS = the leg's shard (the admission vectors
   #                   on the first one), or e2e-ha-k3d-sites' steps; plus a
   #                   CPU / memory sampler (peaks in the step summary)
   #   ec2-stop        always(): every instance of this run terminated (by
-  #                   tag) and its runner registrations removed
+  #                   tag) and its runner registrations removed (the
+  #                   instances normally ended themselves already; this
+  #                   catches a leg whose job never ran)
   # ec2-reaper.yml (hourly) terminates any runner instance older than 5 h.
   ec2-plan:
     needs: jobs-input
@@ -6818,6 +6823,7 @@ jobs:
           AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh leg "$RUN" "$LEG"
           bash .github/ci/ec2-runner/runners.sh delete "ec2-$LABEL"
       - name: Start the runner (on-demand, or the spot try failed)
+        id: ondemand
         if: inputs.ec2_market != 'spot' || steps.spot.outcome == 'failure'
         uses: machulav/ec2-github-runner@343a1b2ae682e681c3cec9a235d882da17ff04ef # v2.6.1
         with:
@@ -6835,6 +6841,21 @@ jobs:
           startup-quiet-period-seconds: 30
           startup-retry-interval-seconds: 10
           startup-timeout-minutes: 15
+      # bootstrap.sh powers the instance off when its runner exits (the
+      # job is over) and at its 4 h deadline: with this, either power-off
+      # terminates it, so teardown doesn't wait for ec2-stop to get a
+      # GitHub-hosted slot. Before the job: the leg's job only queues once
+      # this job is done. On-demand only: a one-time spot instance always
+      # terminates when it powers off.
+      - name: The instance terminates when it powers off (on-demand)
+        if: steps.ondemand.outcome == 'success'
+        env:
+          ID: ${{ steps.ondemand.outputs.ec2-instance-id }}
+        run: |
+          [[ "$ID" =~ ^i-[0-9a-f]+$ ]] || { echo "::error::no instance id from the start step"; exit 1; }
+          aws ec2 modify-instance-attribute --region "$EC2_REGION" --instance-id "$ID" \
+            --instance-initiated-shutdown-behavior Value=terminate
+          echo "$ID: terminates when it powers off"
       - name: The market the runner got
         env:
           SPOT: ${{ steps.spot.outcome }}

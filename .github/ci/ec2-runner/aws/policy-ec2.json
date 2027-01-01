@@ -59,6 +59,13 @@
       "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "runner"}}
     },
     {
+      "Sid": "TerminateOnShutdownOnlyRunners",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyInstanceAttribute",
+      "Resource": "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "runner", "ec2:Attribute/InstanceInitiatedShutdownBehavior": "terminate"}}
+    },
+    {
       "Sid": "DescribeInTheRunnerRegion",
       "Effect": "Allow",
       "Action": ["ec2:DescribeInstances", "ec2:DescribeInstanceStatus"],
