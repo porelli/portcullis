@@ -16,8 +16,10 @@
 #                        <codename>) and signed by a throwaway key made here
 #                        (its private half deleted at once; the public one is
 #                        this source's Signed-By only), and the deb822 source
-#                        /etc/apt/sources.list.d/e2e-hostcare.sources
-#   remove               the source, the repo and its key
+#                        /etc/apt/sources.list.d/e2e-hostcare.sources; the
+#                        guard (below) written first
+#   remove               the source, the repo and its key, then the guard
+#   guard-conf           prints the guard's content (no root; unit-tests)
 #
 # So the production unattended-upgrades drop-in's security pattern
 # (origin=Ubuntu,archive=<codename>-security) matches it unchanged, and with
@@ -25,11 +27,35 @@
 # only package host care can upgrade is pc-hc-e2e (planner's call: a
 # test-only fixture shaped like the security pocket, never a test hook in
 # the binary). Fail closed: anything that doesn't work exits non-zero.
+#
+# The guard, $GUARD: the stock Ubuntu configuration (50unattended-upgrades'
+# ${distro_id}:${distro_codename}-security origin) matches this repo too,
+# and it blacklists no runtime package. An unattended-upgrade run under any
+# configuration but host care's — the distro's own apt-daily-upgrade.service
+# firing while `host disable` has already put 52portcullis-hostcare away and
+# not yet stopped the timers (CI run 53118040068: started 1 s after the
+# disable, it installed docker-ce …+pc99) — would install the runtime fake
+# (or pc-hc-e2e 1.1). The guard clears every allowed origin and turns
+# APT::Periodic::Unattended-Upgrade off; it sorts after 20auto-upgrades /
+# 50unattended-upgrades and before host care's 52portcullis-hostcare, which
+# #clears the origins itself and sets its own values over it. So only host
+# care's configuration can upgrade anything from this repo, and the test
+# proves host care's own origin pattern matches it (tests/test_hostcare_vm.sh
+# holds the order and the content).
 set -euo pipefail
 export LC_ALL=C
 DIR=/var/lib/e2e-hostcare
 SRC=/etc/apt/sources.list.d/e2e-hostcare.sources
-[ "$(id -u)" = 0 ] || { echo "fixture-repo.sh: run as root" >&2; exit 1; }
+GUARD=/etc/apt/apt.conf.d/51e2e-hostcare-fixture
+need_root() { [ "$(id -u)" = 0 ] || { echo "fixture-repo.sh: run as root" >&2; exit 1; }; }
+
+guard_conf() {
+  printf '%s\n' "// The host-care e2e's fixture guard (tests/e2e/hostcare/fixture-repo.sh; test hosts only)." \
+    "// Nothing but host care's 52portcullis-hostcare may upgrade from the fixture repo." \
+    'APT::Periodic::Unattended-Upgrade "0";' \
+    '#clear Unattended-Upgrade::Origins-Pattern;' \
+    '#clear Unattended-Upgrade::Allowed-Origins;'
+}
 
 install_repo() {
   # t is global on purpose: the EXIT trap runs after this function returned,
@@ -89,6 +115,8 @@ install_repo() {
   [ -s "$DIR/key.gpg" ] && [ -s "$repo/dists/$code-security/InRelease" ] || { echo "fixture-repo.sh: signing failed" >&2; exit 1; }
   chmod -R a+rX "$repo"; chmod 0644 "$DIR/key.gpg"
   printf '%s\n' "Types: deb" "URIs: file:$repo" "Suites: $code-security" "Components: main" "Signed-By: $DIR/key.gpg" > "$t/src"
+  guard_conf > "$t/guard"
+  install -m 0644 "$t/guard" "$GUARD"
   install -m 0644 "$t/src" "$SRC"
   echo "fixture repo: pc-hc-e2e 1.0 and 1.1${fake:+, $fake $fake_v+pc99 (empty)} at file:$repo ($code-security, signed)"
 }
@@ -97,12 +125,14 @@ remove_repo() {
   rm -f -- "$SRC"
   rm -rf -- "$DIR/repo" "$DIR/key.gpg"
   if [ -d "$DIR" ]; then rmdir -- "$DIR" 2>/dev/null || true; fi
+  rm -f -- "$GUARD"
   echo "fixture repo removed"
 }
 
 case "${1:-}" in
   install) [ $# -eq 2 ] || [ $# -eq 4 ] || { echo "usage: $0 install <codename> [<runtime package> <its version>]" >&2; exit 2; }
-    install_repo "${2:?codename}" "${3:-}" "${4:-}" ;;
-  remove) remove_repo ;;
-  *) echo "usage: $0 install <codename> [<runtime package> <its version>] | remove" >&2; exit 2 ;;
+    need_root; install_repo "${2:?codename}" "${3:-}" "${4:-}" ;;
+  remove) need_root; remove_repo ;;
+  guard-conf) guard_conf ;;
+  *) echo "usage: $0 install <codename> [<runtime package> <its version>] | remove | guard-conf" >&2; exit 2 ;;
 esac

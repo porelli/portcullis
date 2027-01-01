@@ -723,6 +723,40 @@ expect_rc "local putback (differs): exit 1" "$rc" 1
 expect_not_in "local putback (differs): no marker" "$(cat "$LOG")" "e2e-hostcare-dirty"
 expect_not_in "local putback (differs): no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
 
+# 6a2. The fixture's unattended-upgrades guard (flaky-tests 56, CI run
+# 53118040068: the runner's own apt-daily-upgrade.service ran 1 s after
+# `host disable`, with host care's drop-in gone, and installed the runtime
+# fake from the fixture repo, whose Release is shaped like noble-security).
+# The guard clears every allowed origin and the periodic switch under any
+# configuration but host care's: its name sorts after the stock files and
+# before host care's drop-in (hostcare/src/apt.rs APT_CONF), it is written
+# before the source and removed after it.
+FX=tests/e2e/hostcare/fixture-repo.sh
+guard_path="$(sed -n 's/^GUARD=//p' "$FX")"
+hc_conf="$(sed -n 's/^const APT_CONF: &str = "\(.*\)";$/\1/p' hostcare/src/apt.rs)"
+expect_rc "fixture guard: one GUARD= path in $FX" "$([ "$(grep -c '^GUARD=' "$FX")" = 1 ] && echo 1 || echo 0)" 1
+expect_rc "fixture guard: in /etc/apt/apt.conf.d, like host care's drop-in ($hc_conf)" \
+  "$([ "$(dirname "$guard_path")" = /etc/apt/apt.conf.d ] && [ "$(dirname "$hc_conf")" = /etc/apt/apt.conf.d ] && echo 1 || echo 0)" 1
+order="$(printf '%s\n' 20auto-upgrades 50unattended-upgrades "$(basename "$hc_conf")" "$(basename "$guard_path")" | LC_ALL=C sort | tr '\n' ' ')"
+expect_rc "fixture guard: apt reads it after the stock files and before host care's ($order)" \
+  "$([ "$order" = "20auto-upgrades 50unattended-upgrades $(basename "$guard_path") $(basename "$hc_conf") " ] && echo 1 || echo 0)" 1
+expect_rc "fixture guard: a name apt.conf.d reads ([A-Za-z0-9_.-], no extension)" \
+  "$([[ "$(basename "$guard_path")" =~ ^[A-Za-z0-9_-]+$ ]] && echo 1 || echo 0)" 1
+gc="$(bash "$FX" guard-conf 2>&1)"; rc=$?
+expect_rc "fixture guard: guard-conf exit 0 without root" "$rc" 0
+for l in 'APT::Periodic::Unattended-Upgrade "0";' '#clear Unattended-Upgrade::Origins-Pattern;' '#clear Unattended-Upgrade::Allowed-Origins;'; do
+  expect_rc "fixture guard: the line $l" "$(grep -cxF -- "$l" <<<"$gc")" 1
+done
+expect_not_in "fixture guard: adds no origin of its own" "$gc" "Origins-Pattern {"
+expect_not_in "fixture guard: adds no allowed origin" "$gc" "Allowed-Origins {"
+inst="$(sed -n '/^install_repo() {/,/^}/p' "$FX")"
+expect_rc "fixture guard: install writes it before the source" \
+  "$(( $(line_of "$inst" 'install -m 0644 "$t/guard" "$GUARD"') > 0 && $(line_of "$inst" 'install -m 0644 "$t/guard" "$GUARD"') < $(line_of "$inst" 'install -m 0644 "$t/src" "$SRC"') ))" 1
+rem="$(sed -n '/^remove_repo() {/,/^}/p' "$FX")"
+expect_rc "fixture guard: remove deletes it after the source" \
+  "$(( $(line_of "$rem" 'rm -f -- "$SRC"') > 0 && $(line_of "$rem" 'rm -f -- "$SRC"') < $(line_of "$rem" 'rm -f -- "$GUARD"') ))" 1
+expect_rc "fixture guard: install and remove still need root" "$(grep -cE '^ +need_root; install_repo |^  remove\) need_root; remove_repo ;;$' "$FX")" 2
+
 # 6b. install, both targets, from a throwaway checkout $W/ck (the harness
 # copied in; a fake ./portcullis and common.sh; the VM's git archive of it):
 # init --skip-dns, THEN dns setup --yes, then status; a failing dns setup
