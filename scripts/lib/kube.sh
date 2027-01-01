@@ -669,7 +669,8 @@ _kube_keygen() {
   kube_images_ready
   img="$(printf '%s' "$_K_IMAGES" | jq -r --arg s "$svc" '.[$s] // empty')"
   [ -n "$img" ] || fail "no image for $svc"
-  if [ "$svc" = mcp-gate ]; then rd="$(_kube_image_of pyhelper)" || return 1; cn=reader; fi
+  set -- sh -c 'i=0; while [ ! -s /k/key ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; cat /k/key' # Ready ≠ written yet: ≤ 30 s
+  if [ "$svc" = mcp-gate ]; then rd="$(_kube_image_of pyhelper)" || return 1; cn=reader; set -- cat /k/key; fi # init container done
   ns="$(kube_ns)"
   name="keygen-$svc-$(openssl rand -hex 3)"
   # Created, waited for, read, deleted (not `kubectl run -i`: a pod that never
@@ -692,8 +693,7 @@ _kube_keygen() {
     kube_ctl -n "$ns" delete pod "$name" --wait=false >/dev/null 2>&1 || true
     return 1
   fi
-  # Ready = keygen may still be writing (an init container has exited 0): wait (≤ 30 s) for the file.
-  out="$(kube_ctl -n "$ns" exec "$name" -c "$cn" -- sh -c 'i=0; while [ ! -s /k/key ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; cat /k/key' 2>/dev/null)" || rc=$?
+  out="$(kube_ctl -n "$ns" exec "$name" -c "$cn" -- "$@" 2>/dev/null)" || rc=$?
   kube_ctl -n "$ns" delete pod "$name" --wait=false >/dev/null 2>&1 || true
   [ "$rc" = 0 ] && [ -n "$out" ] || { warn "could not read the $svc keygen pod's key"; return 1; }
   printf '%s\n' "$out"
