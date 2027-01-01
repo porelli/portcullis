@@ -12,6 +12,8 @@
 #                                         checkout (as its operator)
 #   e2e-servers-worker.sh compose <name> <args…>  docker compose on that
 #                                         worker's own files (as the CLI runs it)
+#   e2e-servers-worker.sh images          the pinned images every worker
+#                                         gets from the runner (hand_over)
 #
 # The worker reaches the primary only over UDP to the runner's published
 # link port (portcullis.local → $RUNNER_IP in the agent's /etc/hosts, the
@@ -19,8 +21,9 @@
 set -euo pipefail
 : "${RUNNER_IP:?}" "${AGENT_IMAGE:=ghcr.io/porelli/portcullis-agent:edge}" "${E2E_DOMAIN:=portcullis.local}"
 DIND_IMG="docker.io/library/docker:29.9.3-dind@sha256:7bf70dcb85c822e3fa6f2d332143e474b99147b9d7b39102b0cfe8b04a7dd61b"
-kind="${1:?dind|podman|exec}" name="${2:?worker name}"
-[[ "$name" =~ ^[a-z][a-z0-9-]{0,20}$ ]] || { echo "bad worker name"; exit 2; }
+kind="${1:?dind|podman|exec|compose|images}" name="${2:-}"
+[ "$kind" = images ] || : "${name:?worker name}"
+[ "$kind" = images ] || [[ "$name" =~ ^[a-z][a-z0-9-]{0,20}$ ]] || { echo "bad worker name"; exit 2; }
 # The rootless Podman worker: a container of its own (systemd as PID 1, the
 # image's user `podman` with linger, its user socket and podman-restart),
 # never a user on the runner (the runner's environment leaks into a host
@@ -55,27 +58,84 @@ wexec() {
   fi
 }
 
-# hand_pinned <name> — the worker compose's pinned images (socket-proxy-agent:
-# the primary's socket-proxy pin, already on the runner) loaded into the dind
-# worker like the agent's, so its compose finds them by digest instead of
-# pulling: three e2e-servers runs (jobs 161408533900, 161579815551,
-# 162186970138) failed on ghcr's "error from registry: retry-after …,
-# allowed: 44000/minute" at that pull. docker save of a digest reference
-# carries no name: the load is tagged <repo>:<tag> on the loaded index
-# digest (containerd image store: the image id IS the index digest, so the
-# pin still decides). Anything missing or another store: a note, and
-# compose pulls as before.
-hand_pinned() {
-  local n="$1" ref repo dig
-  while read -r ref; do
-    repo="${ref%@*}" dig="${ref#*@}"
-    if docker image inspect "$ref" >/dev/null 2>&1 && docker save "$ref" | docker exec -i "e2e-$n" docker load -q >/dev/null \
-      && docker exec "e2e-$n" docker tag "$dig" "$repo" 2>/dev/null; then
-      echo "$n: $repo handed over by digest"
+# The Hub's CI templates (e2e-servers-setup.sh copies these): any of them
+# may be placed on a worker.
+CI_TEMPLATES=(echo servers-echo oidc-echo)
+
+# worker_images — every image a worker's own engine would pull in these
+# jobs, pinned tag@sha256, one per line (tests/test_ci_worker_images.py
+# keeps the list whole): the worker compose's pinned images
+# (socket-proxy-agent, ghcr), the CI templates' (se1 on w1: the Hub's
+# pre-pull there) and $ALPINE (the Hub's helper image, the same pin: se1's
+# move; e2e_servers.py's marker). The agent image is loaded by tag above
+# each worker's join.
+worker_images() {
+  local refs t
+  local -a files=(docker-compose.worker.yml)
+  for t in "${CI_TEMPLATES[@]}"; do files+=("tests/e2e/apps/$t/compose.yml"); done
+  refs="$({ sed -n 's/^ *image: *\([^$ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' "${files[@]}"
+    printf '%s\n' "${ALPINE:?}"; } | sort -u)"
+  grep -vxE '[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' <<<"$refs" >&2 \
+    && { echo "FAIL: a worker image above isn't pinned tag@sha256" >&2; return 1; }
+  printf '%s\n' "$refs"
+}
+
+# wengine <name> <args…> — the worker's own engine CLI: dind's docker (root)
+# or the Podman worker's rootless podman (its operator). stdin: the pipe.
+wengine() {
+  local n="$1"; shift
+  if is_podman_worker "$n"; then pexec "$n" podman "$@"; else docker exec -i "e2e-$n" docker "$@"; fi
+}
+
+# pinned <engine: runner|name> <ref> — the engine has <ref> and its record
+# of it names the pin (docker: the image id is the index digest on the
+# containerd store, else a repo digest; podman: .Digest, the loaded
+# index's, or a repo digest).
+pinned() {
+  local e="$1" ref="$2" out
+  if [ "$e" = runner ]; then out="$(docker image inspect -f '{{.Id}} {{range .RepoDigests}}{{.}} {{end}}' "$ref" 2>/dev/null)" || return 1
+  elif is_podman_worker "$e"; then out="$(wengine "$e" image inspect -f '{{.Digest}} {{range .RepoDigests}}{{.}} {{end}}' "$ref" 2>/dev/null)" || return 1
+  else out="$(wengine "$e" image inspect -f '{{.Id}} {{range .RepoDigests}}{{.}} {{end}}' "$ref" 2>/dev/null)" || return 1; fi
+  grep -qF "${ref#*@}" <<<"$out"
+}
+
+# hand_over <name> — worker_images into the worker from the runner's copy,
+# by digest, so its engine never pulls them: ghcr's "error from registry:
+# retry-after …, allowed: 44000/minute" failed worker joins at the
+# socket-proxy pull (jobs 161408533900, 161579815551, 162186970138,
+# 164480089736; flaky-tests rows 22/23, 55), and a worker's own engine has
+# neither the runner's ghcr login nor its Docker Hub mirror nor a retry.
+# The runner's copy: pre-pulled (pull-retry.sh --ghcr-core) or pulled here
+# through pull-retry.sh. docker save of a digest reference carries no
+# name: the load is tagged <repo>:<tag> on the loaded id (dind's
+# containerd store: the index digest; podman: the config id, its .Digest
+# the index's), so the pinned reference resolves locally. Then the pin is
+# checked on the worker. A load that doesn't give the pin: a ::warning::
+# and the worker pulls it through pull-retry.sh (anonymous, no credential
+# in any worker), checked the same way; still not the pin fails the join.
+# stdin: never the caller's (the dind join code); the pipes only.
+hand_over() {
+  local n="$1" ref repo id how list
+  local -a refs
+  list="$(worker_images)" || return 1
+  mapfile -t refs <<<"$list"
+  [ -n "$list" ] || { echo "FAIL: no worker images"; return 1; }
+  for ref in "${refs[@]}"; do
+    repo="${ref%@*}"
+    pinned runner "$ref" || bash .github/ci/pull-retry.sh "$ref" || return 1
+    pinned runner "$ref" || { echo "FAIL: the runner's $repo isn't ${ref#*@}"; return 1; }
+    id="$(docker save "$ref" | wengine "$n" load -q | sed -n 's/^Loaded image\( ID\)\{0,1\}: *\(sha256:[0-9a-f]\{64\}\)$/\2/p' | tail -n 1)" || id=""
+    if [ -n "$id" ] && wengine "$n" tag "$id" "$repo" && pinned "$n" "$ref"; then
+      how="handed over by digest"
     else
-      echo "$n: $repo not handed over (the worker's compose pulls it)"
+      echo "::warning::$n: $repo: the runner's copy didn't load by digest; the worker pulls it (registry faults retried)"
+      if is_podman_worker "$n"; then wexec "$n" env PULL_ENGINE=podman bash .github/ci/pull-retry.sh "$ref"
+      else wexec "$n" bash .github/ci/pull-retry.sh "$ref"; fi || true
+      how="pulled on the worker"
     fi
-  done < <(sed -n 's/^ *image: *\([^$ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' docker-compose.worker.yml)
+    pinned "$n" "$ref" || { echo "FAIL: $n: $repo isn't the pinned ${ref#*@}"; return 1; }
+    echo "$n: $repo $how (${ref#*@})"
+  done
 }
 
 override() {  # <extra_hosts value>
@@ -83,6 +143,8 @@ override() {  # <extra_hosts value>
 }
 
 case "$kind" in
+  # The images hand_over gives each worker (tests/test_ci_worker_images.py).
+  images) worker_images; exit ;;
   # The CI agent image (never the published :edge) for whatever compose
   # these run on the worker: worker join got it from the environment only.
   exec) shift 2; wexec "$name" env AGENT_IMAGE="$AGENT_IMAGE" "$@"; exit ;;
@@ -94,6 +156,8 @@ case "$kind" in
       exec docker compose --project-directory "$PWD" "$@"' bash "$@"
     exit ;;
   dind)
+    # The runner's own pulls, registry faults retried (pull-retry.sh).
+    pinned runner "$DIND_IMG" || bash .github/ci/pull-retry.sh "$DIND_IMG" </dev/null
     docker run -d "${priv[@]}" --name "e2e-$name" --hostname "$name" -e DOCKER_TLS_CERTDIR= \
       -v "$PWD:/src:ro" "$DIND_IMG" >/dev/null
     for i in $(seq 1 60); do
@@ -104,7 +168,7 @@ case "$kind" in
     docker exec "e2e-$name" apk add --no-cache -q bash jq curl openssl coreutils util-linux >/dev/null
     docker exec "e2e-$name" sh -c 'cp -a /src /opt/portcullis && cd /opt/portcullis && rm -rf .env secrets/* certs/* worker-data docker-compose.ci.yml'
     docker save "$AGENT_IMAGE" | docker exec -i "e2e-$name" docker load -q
-    hand_pinned "$name"
+    hand_over "$name" </dev/null
     override "$RUNNER_IP" | docker exec -i "e2e-$name" sh -c 'cat > /opt/portcullis/docker-compose.worker.override.yml'
     rt=docker ;;
   podman)
@@ -112,6 +176,7 @@ case "$kind" in
     # for worker join below (docker exec -i would swallow it).
     {
     echo "== podman worker $name: the image (systemd, passt, the CLI's tools)"
+    pinned runner "$PODMAN_IMG" || bash .github/ci/pull-retry.sh "$PODMAN_IMG"
     printf '%s\n' "FROM $PODMAN_IMG" \
       "RUN dnf -y -q install systemd passt jq openssl procps-ng util-linux sudo findutils diffutils && dnf -y -q clean all && rm -rf /etc/containers/containers.conf /home/podman/.config/containers && echo net.ipv4.ip_unprivileged_port_start=80 > /etc/sysctl.d/90-pcci.conf && echo podman:100000:65536 > /etc/subuid && cp /etc/subuid /etc/subgid" \
       "STOPSIGNAL SIGRTMIN+3" 'CMD ["/sbin/init"]' | docker build -q -t "$PODMAN_WORKER_IMG" - >/dev/null
@@ -142,10 +207,12 @@ case "$kind" in
     echo "== podman worker $name: the checkout, the agent image"
     docker exec "e2e-$name" sh -c 'cp -a /src /home/podman/portcullis && cd /home/podman/portcullis && rm -rf .env secrets/* certs/* worker-data docker-compose.ci.yml && chown -R podman:podman /home/podman/portcullis'
     docker save "$AGENT_IMAGE" | pexec "$name" podman load -q
+    echo "== podman worker $name: its images from the runner's copies (hand_over)"
+    hand_over "$name"
     override "$RUNNER_IP" | pexec "$name" sh -c 'cat > portcullis/docker-compose.worker.override.yml'
     } </dev/null
     rt=podman ;;
-  *) echo "usage: $0 dind|podman|exec <name>"; exit 2 ;;
+  *) echo "usage: $0 dind|podman|exec|compose <name> | images"; exit 2 ;;
 esac
 
 # The code: this script's stdin, straight into worker join's stdin.

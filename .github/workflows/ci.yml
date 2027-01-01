@@ -329,6 +329,8 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_ec2.py
       - name: The :80 / :443 pre-check on every job that publishes them (tests/test_ci_precheck.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_precheck.py
+      - name: e2e-servers workers get every image from the runner (tests/test_ci_worker_images.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_worker_images.py
       - name: CLI argument parsing tests
         run: PATH="/tmp/k8s-venv/bin:$PATH" bash tests/test_cli.sh
       # charts/portcullis (Task 13): helm lint, kubeconform -strict (pinned
