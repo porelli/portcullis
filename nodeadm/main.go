@@ -141,6 +141,8 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	rc = boundKubeLocal(rc, localAPIAddr(os.Getenv("HOST_IP"), os.Getenv("NODEADM_LOCAL_API_PORT")))
+	// client-go's own rate limiter waits, counted (snaptrace.go).
+	registerThrottleCount()
 	kube, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return err
