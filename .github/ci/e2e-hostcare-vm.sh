@@ -999,7 +999,7 @@ elif [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
   # step (marker, golden fallback), never a killed one.
   if ! hc_quiet; then rc=1; hc_busy=1
   elif "$HOME/e2e-hostcare/pc" host disable; then say "1. ./portcullis host disable"
-  else hc_back; say "FAILED: 1. ./portcullis host disable"; rc=1; fi
+  else hc_back; say "FAILED: 1. ./portcullis host disable"; rc=1; hc_busy=1; fi
 elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcullis-hostcare/prior.json; then
   # Its units, config and binary go only after hostcare disable put the
   # host back; a failed one keeps everything (prior.json included) for the
@@ -1018,15 +1018,16 @@ elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcul
     sudo rmdir /usr/local/lib/portcullis 2>/dev/null || true
   else
     hc_back
-    say "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"; rc=1
+    say "FAILED: 1. hostcare disable (no CLI): its units, config and binary kept"; rc=1; hc_busy=1
   fi
 else
   say "1. host care was off"
 fi
 # R65 / R67: a host-care run that may still be going (hc_busy, step 1:
 # on Kubernetes the unit or nodeagent'"'"'s disable, on Docker / Podman a
-# failed hc_quiet) is never raced by apt or a purge: steps 2-3 are
-# skipped, the VM is FAILED.
+# failed hc_quiet or a failed disable: hc_back may start the timer
+# again, and a Persistent timer fires a missed run at once) is never
+# raced by apt or a purge: steps 2-3 are skipped, the VM is FAILED.
 if [ "$hc_busy" = 1 ]; then
   say "FAILED: 2-3. skipped: a host-care run may still be going or host care is not off (step 1): no apt, no purge; the marker stays"; rc=1
 else
