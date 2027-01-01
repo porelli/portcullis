@@ -8,8 +8,7 @@ result. `make_seeds.py <dir>` writes into <dir> instead
 The seeds are small (at most MAX_FILES per target, each at most
 MAX_BYTES): libFuzzer grows its own corpus from them in CI's scratch
 directory, never here. tests/fuzz_regressions.rs replays every seed on
-each `cargo test`; .github/ci/mcp-gate-fuzz-diff.sh runs them (and CI's
-corpus) through the Go oracle and the Rust gate.
+each `cargo test`.
 
 Input formats: fuzz/src/harness.rs's header. No seed carries a fixture
 secret: anything with RDSECRET in it is left out (the age identities

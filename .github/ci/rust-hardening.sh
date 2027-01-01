@@ -211,8 +211,8 @@ fuzz() {
   art="${FUZZ_ARTIFACTS:-$crate/fuzz/artifacts}"
   # Global, not local: the EXIT trap runs after this function returned.
   FUZZ_SCRATCH="$(mktemp -d)"
-  # $FUZZ_CORPUS: keep the grown corpus there (mcp-gate's differential
-  # replays it); else it goes with the scratch directory.
+  # $FUZZ_CORPUS: keep the grown corpus there (to look at it after the
+  # run); else it goes with the scratch directory.
   corpus="${FUZZ_CORPUS:-$FUZZ_SCRATCH/corpus}"
   # The harness's fixture directories (one per process, never removed by
   # the process: its State is a static) land here and go with the run.

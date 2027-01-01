@@ -216,7 +216,7 @@ impl confirm::Limits for Lim {
 fn snap() -> SnapshotSource {
     let p = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/internal/config/testdata/mcp-gate.json"
+        "/tests/vectors/contract/mcp-gate.json"
     );
     let f = config::parse_gate(&std::fs::read(p).unwrap()).unwrap();
     let sn = Arc::new(Snapshot {

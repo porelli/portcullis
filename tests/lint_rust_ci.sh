@@ -6,8 +6,8 @@
 # image checks), enroll-rust (enroll's crate, lints, deny, image), wg-rust
 # (the same for wg, plus its buildah image), mcp-gate-rust (the same for
 # mcp-gate, its image on BuildKit and buildah), gate-fuzz and wg-fuzz (every
-# target), mcp-gate-fuzz (every target, then the Go differential on the
-# grown corpus), build-and-test (the running container). A step merged away
+# target), mcp-gate-fuzz (every target), build-and-test (the running
+# container). A step merged away
 # or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
@@ -117,7 +117,8 @@ need mcp-gate-rust "rust-hardening.sh install-deny"
 need mcp-gate-rust "rust-hardening.sh deny mcp-gate"
 need mcp-gate-rust "rust-hardening.sh locks mcp-gate"
 need mcp-gate-rust "rust-crate-check.sh mcp-gate"
-need mcp-gate-rust "porting-go-tests.sh mcp-gate"
+# The harness's last green export (tests/diff_fixed.rs) must be replayed.
+need mcp-gate-rust 'MCP_GATE_DIFF_REQUIRE: "1"'
 need mcp-gate-rust "rust-toolchains-match.sh"
 need mcp-gate-rust "gocompat-copies.sh"
 need mcp-gate-rust "docker build -f mcp-gate/Dockerfile -t portcullis-mcp-gate:test mcp-gate"
@@ -131,10 +132,6 @@ need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need mcp-gate-fuzz "rust-hardening.sh install-fuzz"
 need mcp-gate-fuzz "rust-hardening.sh fuzz mcp-gate 30"
-need mcp-gate-fuzz "FUZZ_CORPUS:"
-need mcp-gate-fuzz "mcp-gate-fuzz-diff.sh"
-need mcp-gate-fuzz "MCP_GATE_FUZZDIFF_ARTIFACT:"
-need mcp-gate-fuzz "name: mcp-gate-fuzz-diff"
 need wg-fuzz "rust-hardening.sh install-fuzz"
 need wg-fuzz "rust-hardening.sh fuzz wg 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"

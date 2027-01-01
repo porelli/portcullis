@@ -57,7 +57,7 @@ pub const CALLER_SECRET: &str = "RDSECRET3-caller";
 fn vector_json() -> serde_json::Value {
     let p = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/internal/config/testdata/mcp-gate.json"
+        "/tests/vectors/contract/mcp-gate.json"
     );
     let mut v = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
     expiring_from_now(&mut v);

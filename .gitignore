@@ -20,9 +20,9 @@ certs/
 # private key).
 !group-gate/tests/fixtures/pki/*.pem
 *.key
-# The mcp-gate diff harness's test age identity (oracle_fixtures_test.go,
-# generated once, never regenerated; it decrypts the committed test
-# credentials and nothing else).
+# The mcp-gate diff harness's test age identity (made once by the Go
+# oracle, deleted in plan Task 26; never regenerated; it decrypts the
+# committed test credentials and nothing else).
 !mcp-gate/tests/diff_harness_fixtures/age.key
 *.crt
 acme.json

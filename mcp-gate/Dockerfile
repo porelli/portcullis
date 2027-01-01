@@ -1,7 +1,6 @@
 # The Rust mcp-gate (design "Image and hardening checks"), the image compose
 # and the chart run since the cut-over (plan Task 23); its ignore file is
-# .dockerignore. Go.Dockerfile (with Go.Dockerfile.dockerignore) is the
-# frozen Go gate for the differential harness only, deleted in Task 26.
+# .dockerignore.
 #
 # Rust builder with pinned digest (a multi-arch index). It runs on the BUILD
 # platform and cross-compiles for the target: a linux/arm64 image is built

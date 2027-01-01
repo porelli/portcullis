@@ -13,11 +13,9 @@
 //! Shared by the cargo-fuzz targets (`fuzz/fuzz_targets/*.rs`, nightly),
 //! the stable regression test `tests/fuzz_regressions.rs` (every file of
 //! `fuzz/seeds/<target>/` and `fuzz/regressions/<target>/` on every
-//! `cargo test`) and the Rust side of the Go differential
-//! `tests/fuzz_diff.rs`, which reads its inputs with the same splitters.
+//! `cargo test`).
 //!
-//! Input formats (the Go differential, `oracle_fuzzdiff_test.go`, reads
-//! them the same way):
+//! Input formats:
 //! - `jws_compact`: the token; `jwt_claims`: the payload; `jwks_set`: the
 //!   JWKS answer's body (status 200); `gate_file` / `creds_file` /
 //!   `user_attributes` / `signin_rule` / `canon_arguments` /
@@ -83,27 +81,6 @@ pub const TARGETS: &[Target] = &[
     ("logport_query", logport_query),
     ("access_log_read", access_log_read),
     ("http_request", http_request),
-];
-
-/// The ⇄ targets: also run as a differential against the Go oracle while
-/// Go exists (.github/ci/mcp-gate-fuzz-diff.sh).
-pub const DIFF: &[&str] = &[
-    "jws_compact",
-    "jwt_claims",
-    "jwks_set",
-    "gate_file",
-    "creds_file",
-    "age_armor_decrypt",
-    "age_identity_file",
-    "user_attributes",
-    "signin_rule",
-    "canon_arguments",
-    "jsonrpc_decode",
-    "gob_cursor",
-    "policy_match",
-    "normalize_host_target",
-    "hubapi_answers",
-    "logport_query",
 ];
 
 /// The issuer the JOSE oracle uses (oracle_jose_test.go `joseIssuer`).

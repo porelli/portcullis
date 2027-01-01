@@ -3,12 +3,10 @@
 # gocompat-vector-owners.sh — every file in rust-shared/gocompat/tests/vectors
 # (OWNERS aside) has exactly one OWNERS line naming its oracle (forwarder,
 # enroll, wg or mcp-gate), and every OWNERS line names an existing file.
-# The forwarder's, enroll's and wg's files are fixed expectations (their
-# Go oracles are deleted); mcp-gate's oracle frame
-# (mcp-gate/oracle_frame_test.go) refuses to write a file it doesn't own,
-# so an unowned file would escape it. A new file still needs its owner
-# line. Called by gocompat-copies.sh (CI forwarder-rust, enroll-rust and
-# wg-rust). Fail closed.
+# Every file is a fixed expectation: all four Go oracles are deleted
+# (mcp-gate's last, plan 2026-12-25-mcp-gate-rust Task 26). A new file
+# still needs its owner line. Called by gocompat-copies.sh (CI
+# forwarder-rust, enroll-rust, mcp-gate-rust and wg-rust). Fail closed.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"

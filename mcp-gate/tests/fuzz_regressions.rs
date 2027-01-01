@@ -9,9 +9,8 @@
 //! Deep inputs (a 16 KiB fuzz input can nest about 8000 levels) are the
 //! release profile's (carry 1: a debug build overflows a 2 MiB stack at
 //! about 400 nested tool_result levels): every target runs on a thread of
-//! `cli::THREAD_STACK_SIZE`, and CI's mcp-gate-fuzz job replays the
-//! produced corpus with `--release` and debug assertions
-//! (.github/ci/mcp-gate-fuzz-diff.sh).
+//! `cli::THREAD_STACK_SIZE`, and CI's mcp-gate-fuzz job runs the grown
+//! corpus in cargo fuzz's release build with debug assertions (`-a`).
 
 #![allow(
     clippy::unwrap_used,
@@ -88,9 +87,6 @@ fn fuzz_bins_equal_targets() {
     let mut spec = SPEC_TARGETS.to_vec();
     spec.sort_unstable();
     assert_eq!(want, spec, "harness::TARGETS vs the spec's targets");
-    for d in harness::DIFF {
-        assert!(want.contains(d), "differential target {d} is no target");
-    }
     for (n, path) in &bins {
         assert_eq!(path, &format!("fuzz_targets/{n}.rs"), "{n}'s path");
         let src = std::fs::read_to_string(fuzz.join(path)).unwrap();
@@ -110,7 +106,7 @@ fn fuzz_bins_equal_targets() {
     }
 }
 
-/// The design's targets; the ⇄ ones are `harness::DIFF`.
+/// The design's targets.
 const SPEC_TARGETS: [&str; 20] = [
     "jws_compact",
     "jwt_claims",
@@ -133,33 +129,6 @@ const SPEC_TARGETS: [&str; 20] = [
     "access_log_read",
     "http_request",
 ];
-
-/// The spec's ⇄ targets (the Go differential, .github/ci/mcp-gate-fuzz-diff.sh).
-#[test]
-fn diff_targets_are_the_specs() {
-    let mut got = harness::DIFF.to_vec();
-    got.sort_unstable();
-    let mut want = vec![
-        "jws_compact",
-        "jwt_claims",
-        "jwks_set",
-        "gate_file",
-        "creds_file",
-        "age_armor_decrypt",
-        "age_identity_file",
-        "user_attributes",
-        "signin_rule",
-        "canon_arguments",
-        "jsonrpc_decode",
-        "gob_cursor",
-        "policy_match",
-        "normalize_host_target",
-        "hubapi_answers",
-        "logport_query",
-    ];
-    want.sort_unstable();
-    assert_eq!(got, want);
-}
 
 #[test]
 fn every_target_has_seeds() {

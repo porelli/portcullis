@@ -128,7 +128,7 @@ env:
   COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
   VAULT_ADDR: http://127.0.0.1:8200
   TRAEFIK_IP: 172.31.250.2
-  # Go toolchain for the domains and (the Go oracle until Task 26) mcp-gate unit tests (domains/Dockerfile's and mcp-gate/Go.Dockerfile's golang image).
+  # Go toolchain for the domains unit tests (domains/Dockerfile's golang image).
   GO_VERSION: 1.27.4
   # The domains service's records point here in CI: no public-IP detection
   # on the runners (./portcullis up uses these instead).
@@ -538,40 +538,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mcp-gate/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('domains/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
-      - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
-        working-directory: mcp-gate
-        env:
-          # The step's Go (GO_VERSION) for the tests, the oracle and
-          # callgraph alike: never a toolchain switch.
-          GOTOOLCHAIN: local
-        run: |
-          go mod verify
-          go vet ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          # The shared test vector (contract §15.4, preflight G47) is
-          # decoded strictly and re-encoded byte for byte by the tests.
-          test -s internal/config/testdata/mcp-gate.json && test -s internal/config/testdata/mcp-credentials.json
-          CGO_ENABLED=1 go test -race ./...
-          # The Rust port's Go oracle (ruling MG2): every generator
-          # regenerates its vectors into a temp dir, compared byte for
-          # byte with mcp-gate/tests/vectors/oracle/ (seed 1); the frame
-          # copies must stay equal. -v prints the seed line and one
-          # "oracle: checked <name>" per vector, which the stale check
-          # reads (a committed vector nobody checked, a skipped generator).
-          # -count=1: Go's test cache doesn't see the vectors under
-          # ../rust-shared/ (outside the module), so a cached pass could
-          # hide a changed committed vector.
-          set -o pipefail
-          MCP_GATE_ORACLE_CHECK=1 go test -count=1 -v -run 'TestOracle' ./... | tee "$RUNNER_TEMP/mcp-gate-oracle.log"
-          bash ../.github/ci/mcp-gate-oracle-stale.sh "$RUNNER_TEMP/mcp-gate-oracle.log"
-          bash ../.github/ci/mcp-gate-oracle-frame.sh
-          # Every go-sdk function reachable from the gate's main is in
-          # PORTING.md's table (MG5); strict: a missing, malformed or
-          # stale row fails.
-          MCP_GATE_SDK_REACH_STRICT=1 bash ../.github/ci/mcp-gate-sdk-reach.sh
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
         run: |
@@ -598,15 +567,14 @@ jobs:
       #   - the Hub's: the gate files (contract §15.4, the Hub writes them;
       #     internal/aigate/testdata/) and the sign-in rule vectors
       #     (internal/signin/testdata/vectors.json);
-      #   - core's: the canon vectors (MG8: mcp-gate's oracle output; the
-      #     Hub's internal/mcpsdk/canon.go must give the same bytes,
-      #     internal/mcpsdk/testdata/) and the access-log wire vectors
-      #     (MG8: mcp-gate's oracle output; the Hub's reader,
+      #   - core's: the canon vectors (MG8: the deleted Go oracle's output,
+      #     fixed; the Hub's internal/mcpsdk/canon.go must give the same
+      #     bytes, internal/mcpsdk/testdata/) and the access-log wire vectors
+      #     (MG8: the deleted Go oracle's output, fixed; the Hub's reader,
       #     internal/hub/testdata/).
-      # Both the Go tree's copies and the Rust port's under
-      # mcp-gate/tests/vectors/ are compared while the Go tree exists,
-      # against the same-named Hub branch when it exists, else main, like
-      # group-gate's vectors check above.
+      # The copies under mcp-gate/tests/vectors/ are compared against the
+      # same-named Hub branch when it exists, else main, like group-gate's
+      # vectors check above.
       - name: Shared mcp-gate vectors match the Hub
         env:
           REF: ${{ github.head_ref || github.ref_name }}
@@ -629,9 +597,6 @@ jobs:
           fail=0
           # <core file> <Hub file> <canonical side: hub | core>
           for pair in \
-            "mcp-gate/internal/config/testdata/mcp-gate.json internal/aigate/testdata/mcp-gate.json hub" \
-            "mcp-gate/internal/config/testdata/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json hub" \
-            "mcp-gate/internal/signin/testdata/signin_vectors.json internal/signin/testdata/vectors.json hub" \
             "mcp-gate/tests/vectors/contract/mcp-gate.json internal/aigate/testdata/mcp-gate.json hub" \
             "mcp-gate/tests/vectors/contract/mcp-credentials.json internal/aigate/testdata/mcp-credentials.json hub" \
             "mcp-gate/tests/vectors/signin_vectors.json internal/signin/testdata/vectors.json hub" \
@@ -854,9 +819,7 @@ jobs:
 
   # mcp-gate's cargo-fuzz targets (mcp-gate/fuzz, plan Task 20): every
   # target 30 s from its seeds (debug assertions on, the gate's worker
-  # stack), then the Go differential (while the Go gate exists) on the
-  # seeds and the corpus the run grew: Rust's outcome must be Go's, or a
-  # deny-side class pinned under mcp-gate/tests/vectors/accepted/.
+  # stack).
   mcp-gate-fuzz:
     needs: jobs-input
     if: >-
@@ -866,44 +829,19 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Rust toolchain (rust-toolchain.toml's channel; the differential's Rust side)
-        run: bash .github/ci/rust-toolchain.sh mcp-gate
       - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
         run: bash .github/ci/rust-hardening.sh install-fuzz
       - name: Fuzz every target 30 s
         timeout-minutes: 20
         env:
           FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
-          FUZZ_CORPUS: ${{ runner.temp }}/mcp-gate-corpus
         run: bash .github/ci/rust-hardening.sh fuzz mcp-gate 30
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          # Never writes the Actions cache (builder-switchable job).
-          cache: false
-      - name: Go differential on the seeds and the grown corpus (mcp-gate-fuzz-diff.sh)
-        timeout-minutes: 20
-        env:
-          GOTOOLCHAIN: local
-          MCP_GATE_FUZZDIFF_ARTIFACT: ${{ runner.temp }}/mcp-gate-fuzzdiff
-        run: bash .github/ci/mcp-gate-fuzz-diff.sh "${RUNNER_TEMP:?}/mcp-gate-corpus"
       - name: Upload crash inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-gate-fuzz-crashes
           path: ${{ runner.temp }}/fuzz-artifacts
-          if-no-files-found: ignore
-      # The grown corpus (no repo seed) and the differential's corpus-side
-      # outcomes + every NEW difference, to reproduce a failure locally.
-      - name: Upload the fuzz corpus and the differential's outcomes
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mcp-gate-fuzz-diff
-          path: |
-            ${{ runner.temp }}/mcp-gate-corpus
-            ${{ runner.temp }}/mcp-gate-fuzzdiff
           if-no-files-found: ignore
 
   forwarder-rust:
@@ -1083,15 +1021,16 @@ jobs:
   # the chart run since the cut-over, Task 23): enroll-rust's shape plus
   # gate-rust's hardening, and the image (mcp-gate/Dockerfile) built with
   # BuildKit and buildah (Podman builds it), each checked by
-  # mcp-gate-image.sh and rust-image-check.sh. The Go gate stays as the
-  # harness's oracle until Task 26.
+  # mcp-gate-image.sh and rust-image-check.sh. The Go gate is deleted
+  # (Task 26): its vectors and the harness's last export are fixed
+  # expectations under mcp-gate/tests/.
   mcp-gate-rust:
     needs: jobs-input
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-rust ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 80
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
@@ -1132,9 +1071,12 @@ jobs:
       # The output is kept for the next step: tests/secrets.rs's markers
       # in the gate's real output (its log lines reach stderr uncaptured).
       - name: Format check, Clippy, Tests (mcp-gate)
-        timeout-minutes: 15
+        timeout-minutes: 35
         env:
           RUST_CHECK_REQUIRE_TESTS: cli_usage_exit_2 no_secret_markers_anywhere worker_threads_capped startup_order_and_texts
+          # tests/diff_fixed.rs: a missing tests/vectors/diff_fixed.json
+          # fails instead of skipping (~8.5 min of replay in debug).
+          MCP_GATE_DIFF_REQUIRE: "1"
         run: |
           set -o pipefail
           bash .github/ci/rust-crate-check.sh mcp-gate 2>&1 | tee "${RUNNER_TEMP:?}/mcp-gate-test.log"
@@ -1166,14 +1108,11 @@ jobs:
         run: |
           MCP_GATE_RELEASE_STACK_TEST=1 cargo test --locked --release --test stack -- --ignored
           CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --locked --release --test stack -- --ignored
-      # Every Go test (and literal subtest) has a PORTING.md row, none
-      # TODO or PARTIAL (strict since Task 19).
-      - name: porting-go-tests.sh, rust-toolchains-match.sh, gocompat-copies.sh
+      - name: rust-toolchains-match.sh, gocompat-copies.sh
         run: |
-          PORTING_STRICT=1 bash .github/ci/porting-go-tests.sh mcp-gate
           bash .github/ci/rust-toolchains-match.sh
           bash .github/ci/gocompat-copies.sh
-      # mcp-gate/.dockerignore keeps the Go code out of the context.
+      # mcp-gate/.dockerignore keeps the tests and vectors out of the context.
       - name: Build Docker image (BuildKit)
         timeout-minutes: 20
         env:
@@ -1269,115 +1208,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 25
         run: bash .github/ci/wg-rust.sh saturation
-
-  # The Rust mcp-gate against the Go one (plan Task 22, proof bar B), while
-  # Go exists: .github/ci/mcp-gate-diff.sh. One images job (the harness's
-  # self-test, both images built, no cache), then one leg per scenario group
-  # and the perf job, then the merge's single verdict. No :80 / :443 published.
-  # GitHub-hosted only, also with runner=builder: the harness's container
-  # mode needs sudo (perf reads the gates' cgroup and /proc entries with it).
-  mcp-gate-diff-images:
-    needs: jobs-input
-    if: >-
-      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-diff ')
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # tests/e2e/mcpclient (its --dial unit tests, then the binary the
-      # SDK-flow scenarios drive).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Harness self-test, mcpclient, Go and Rust images
-        timeout-minutes: 35
-        run: bash .github/ci/mcp-gate-diff.sh images
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mcpgd-images
-          path: |
-            ${{ runner.temp }}/mcp-gate-diff-images.tar
-            ${{ runner.temp }}/mcpclient
-          retention-days: 1
-  mcp-gate-diff:
-    needs: [jobs-input, mcp-gate-diff-images]
-    runs-on: ubuntu-latest
-    # Constants: .github/ci/local/steps.py reads plain numbers.
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        group: [startup, pipeline, protocol, companions, confirmations, aggregate, portcullis, g28, reloads, logport]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mcpgd-images
-          path: ${{ runner.temp }}
-      - name: Differential run (${{ matrix.group }})
-        timeout-minutes: 15
-        env:
-          MCP_GATE_DIFF_SEED: ${{ github.run_id }}
-        run: bash .github/ci/mcp-gate-diff.sh run "${{ matrix.group }}"
-      # Reports and exports only (secret-scanned, placeholders), never a
-      # transcript.
-      - name: Upload the report and export
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mcp-gate-diff-${{ matrix.group }}
-          path: mcp-gate-diff-out/
-          if-no-files-found: ignore
-          retention-days: 30
-  # The perf group on its own: the 200 x 16 x 2 sessions row and the
-  # 20 x 1000 aggregate row need the longer limits.
-  mcp-gate-diff-perf:
-    needs: [jobs-input, mcp-gate-diff-images]
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mcpgd-images
-          path: ${{ runner.temp }}
-      - name: Performance rows
-        timeout-minutes: 45
-        env:
-          MCP_GATE_DIFF_SEED: ${{ github.run_id }}
-        run: bash .github/ci/mcp-gate-diff.sh run perf
-      - name: Upload the perf report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mcp-gate-diff-perf
-          path: mcp-gate-diff-out/
-          if-no-files-found: ignore
-          retention-days: 30
-  mcp-gate-diff-merge:
-    needs: [jobs-input, mcp-gate-diff, mcp-gate-diff-perf]
-    if: always() && (needs.mcp-gate-diff.result != 'skipped' || needs.mcp-gate-diff-perf.result != 'skipped')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: mcp-gate-diff-*
-          path: ${{ runner.temp }}/mcp-gate-diff-reports
-      - name: Merge the groups' reports
-        run: bash .github/ci/mcp-gate-diff.sh merge "$RUNNER_TEMP/mcp-gate-diff-reports"
-      - name: Upload the merged report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mcp-gate-diff-report
-          path: mcp-gate-diff-out/
-          if-no-files-found: ignore
-          retention-days: 30
 
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
@@ -1591,8 +1421,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -2711,8 +2540,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -3066,8 +2894,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -3442,8 +3269,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -3821,8 +3647,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -4202,8 +4027,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -4513,8 +4337,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -4845,8 +4668,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
@@ -5146,8 +4968,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
@@ -5387,11 +5208,6 @@ jobs:
           go mod verify
           go vet ./...
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          # The same go-sdk as mcp-gate (Dependabot moves both in one group).
-          gate="$(awk '$1 == "github.com/modelcontextprotocol/go-sdk" { print $2 }' ../../../mcp-gate/go.mod)"
-          if [ -z "$gate" ] || ! grep -qx "require github.com/modelcontextprotocol/go-sdk $gate" go.mod; then
-            echo "FAIL: mcpclient must pin mcp-gate's go-sdk (${gate:-none found in mcp-gate/go.mod})"; exit 1
-          fi
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/mcpclient" .
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -5434,8 +5250,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
@@ -6284,8 +6099,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true
@@ -6537,8 +6351,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
-          # The Rust gate (mcp-gate/Dockerfile + .dockerignore, since the
-          # cut-over); never the harness-only Go.Dockerfile.
+          # The Rust gate (mcp-gate/Dockerfile + .dockerignore).
           file: mcp-gate/Dockerfile
           tags: portcullis-mcp-gate
           load: true

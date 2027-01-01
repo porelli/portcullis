@@ -1,13 +1,7 @@
 # mcp-gate/Dockerfile's (the Rust mcp-gate) ignore file: compose, `podman
 # build`, buildah (CI mcp-gate-rust passes it by name, --ignorefile) and
 # BuildKit read it. The image builds from Cargo.*, rust-toolchain.toml,
-# src/ and rust-vendor/: the Go code (kept for the harness until Task 26,
-# never in this image), the tests and vectors stay out. Go.Dockerfile has
-# its own Go.Dockerfile.dockerignore, which BuildKit reads first.
+# src/ and rust-vendor/: the tests and vectors stay out.
 target/
 fuzz/target/
-*.go
-go.mod
-go.sum
-internal/
 tests/

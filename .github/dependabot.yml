@@ -87,16 +87,12 @@ updates:
       - dependency-name: "python"
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
 
-  # Every Go module. mcp-gate and the e2e-ai job's MCP client
-  # (tests/e2e/mcpclient) pin the same go-sdk; one group moves them together.
-  # The e2e jobs' WireGuard client (tests/e2e/vpn-client) pins wireguard-go /
-  # gVisor netstack pseudo-versions that can break on a new Go release: its
-  # unit tests, wg-rust's replay stage and e2e-vpn gate the merge.
-  # /mcp-gate is left out on purpose: the Go gate is frozen while it is ported
-  # to Rust (docs/superpowers/plans/2026-12-25-mcp-gate-rust.md, Task 0); since
-  # the cut-over (Task 23) it is only the differential harness's oracle and is
-  # deleted in Task 26, the plan's last commit; its Go dependencies get no
-  # updates until then.
+  # Every Go module. The e2e jobs' WireGuard client (tests/e2e/vpn-client)
+  # pins wireguard-go / gVisor netstack pseudo-versions that can break on a
+  # new Go release: its unit tests, wg-rust's replay stage and e2e-vpn gate
+  # the merge. mcp-gate is Rust (its Go code is deleted, plan
+  # 2026-12-25-mcp-gate-rust Task 26): the e2e-ai job's MCP client
+  # (tests/e2e/mcpclient) is the one go-sdk module left.
   - package-ecosystem: gomod
     directories:
       - /domains
