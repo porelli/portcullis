@@ -69,6 +69,27 @@ Scenarios (check names; E2E_SCENARIOS picks a subset, tests/e2e/scenarios.py):
                            reboots in that window, the request done, never
                            expired
 
+Worker servers (plan 04; vm only): vm2 joined vm1 as a Docker worker in the
+harness's join phase (`./portcullis link init` on vm1, `worker join` on vm2,
+the code on its stdin). Host care runs on vm2 as on any host; the agent is
+its carrier (worker-data/hostcare).
+
+  hc_worker_enable_settings (vm) nothing before (the Hub reads off, no tree);
+                           enable on vm2: the tree 0750 10008:10001,
+                           status.json 0644 0:0 with carrier worker and server
+                           vm2, config.json's holds_core false; the Hub reads
+                           on; its settings save is the agent's settings.json
+                           (0640 10008:10001, the next seq) and the next run's
+                           settings (source hub)
+  hc_worker_ops_block      (vm) a backup of an app on vm2 in the agent's
+                           running-ops.json; ./portcullis host reboot --at now
+                           on vm2 → operation_running, no reboot of either VM
+  hc_worker_metrics        (vm) vm1's Prometheus has portcullis_host_info
+                           {server="vm2", carrier="worker"} (job link)
+  hc_worker_reboot_window  (vm) mode C on vm2, the window, the clock at grace
+                           + 24 h → vm2 reboots, healthy, no hold, the agent
+                           ready again; vm1 neither rebooted nor backed up
+
 Environment: E2E_HOSTCARE_TARGET (vm|local), E2E_HA_VM_DIR (vm: the
 inventory, the SSH config), E2E_DOMAIN, E2E_ARTIFACTS, E2E_FIXTURE (the
 virtual authenticator, hc_hub_reboot_request). Stdlib only; Playwright is
@@ -79,6 +100,7 @@ from .env there).
 from __future__ import annotations
 
 import datetime
+import contextlib
 import json
 import os
 import re
@@ -115,6 +137,11 @@ UNITS = ("portcullis-host.service", "portcullis-host.timer", "portcullis-host-re
 BIN = "/usr/local/lib/portcullis/hostcare"
 GONE = ["/etc/portcullis-hostcare", "/var/lib/portcullis-hostcare", BIN] + [f"/etc/systemd/system/{u}" for u in UNITS]
 STATUS = f"{CK}/hostcare-data/host/status.json"
+# The worker (vm2, the harness's join phase): its checkout at the same
+# path, host care's tree in the agent's worker-data (contract §21.1).
+WORKER = "vm2"
+W_HC = f"{CK}/worker-data/hostcare"
+W_STATUS = f"{W_HC}/status.json"
 HUB_IN = f"{CK}/hostcare-data/hub"
 PROM = f"{CK}/monitoring/textfile/host.prom"
 OFFSET = "/var/lib/e2e-hostcare/clock-offset"
@@ -138,11 +165,26 @@ RUNTIME_ORDER = ("docker-ce", "docker-ce-cli", "containerd", "containerd.io", "p
 RUNTIME = set(RUNTIME_ORDER)
 # Scenarios that reboot or need the test-hooks build: the VMs only.
 VM_ONLY = {"hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window", "hc_cli_reboot_unlimited",
-           "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request"}
+           "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request",
+           "hc_worker_enable_settings", "hc_worker_ops_block", "hc_worker_metrics", "hc_worker_reboot_window"}
 
 state: dict = {}
 results: list[tuple[str, bool, str]] = []
-REDACT = [(re.compile(r"(/invite/)[A-Za-z0-9_-]+"), r"\1<redacted>")]
+REDACT = [(re.compile(r"(/invite/)[A-Za-z0-9_-]+"), r"\1<redacted>"),
+          (re.compile(r"pcj1\.[A-Za-z0-9_-]+"), "pcj1.<redacted>")]
+# The host the helpers below act on (at(): the worker's scenarios).
+CUR = {"host": HOST}
+
+
+@contextlib.contextmanager
+def at(host: str):
+    """The helpers (on, pc, status, enable, the clock, reboots) on `host`."""
+    prev = CUR["host"]
+    CUR["host"] = host
+    try:
+        yield
+    finally:
+        CUR["host"] = prev
 
 
 def redact(text: str) -> str:
@@ -153,17 +195,20 @@ def redact(text: str) -> str:
 
 # ── the host ──────────────────────────────────────────────
 
-def on(cmd: str, inp: str | None = None, timeout: float = 600, check: bool = True) -> tuple[int, str]:
-    """cmd on the target host as the operator (the harness's exec): (exit, stdout)."""
+def on(cmd: str, inp: str | None = None, timeout: float = 600, check: bool = True,
+       host: str | None = None) -> tuple[int, str]:
+    """cmd on the current host (at(); `host` overrides) as the operator (the
+    harness's exec): (exit, stdout)."""
+    h = host or CUR["host"]
     try:
-        r = subprocess.run(["bash", HARNESS, "exec", HOST, cmd], input=inp, capture_output=True, text=True,
+        r = subprocess.run(["bash", HARNESS, "exec", h, cmd], input=inp, capture_output=True, text=True,
                            timeout=timeout, cwd=ROOT)
     except subprocess.TimeoutExpired:
         if check:
-            raise AssertionError(f"{HOST}: `{cmd[:80]}` timed out after {timeout:.0f} s") from None
+            raise AssertionError(f"{h}: `{cmd[:80]}` timed out after {timeout:.0f} s") from None
         return 124, ""
     if check and r.returncode != 0:
-        raise AssertionError(redact(f"{HOST}: `{cmd[:120]}`: exit {r.returncode}: {(r.stderr or r.stdout).strip()[-600:]}"))
+        raise AssertionError(redact(f"{h}: `{cmd[:120]}`: exit {r.returncode}: {(r.stderr or r.stdout).strip()[-600:]}"))
     return r.returncode, r.stdout
 
 
@@ -171,9 +216,9 @@ def out(cmd: str, **kw) -> str:
     return on(cmd, **kw)[1]
 
 
-def pc(args: str, timeout: float = 1800, check: bool = True) -> tuple[int, str]:
+def pc(args: str, timeout: float = 1800, check: bool = True, host: str | None = None) -> tuple[int, str]:
     """./portcullis <args> in the checkout, with the CI environment."""
-    rc, o = on(f"~/e2e-hostcare/pc {args} 2>&1", timeout=timeout, check=False)
+    rc, o = on(f"~/e2e-hostcare/pc {args} 2>&1", timeout=timeout, check=False, host=host)
     if check and rc != 0:
         raise AssertionError(redact(f"./portcullis {args}: exit {rc}: {o.strip()[-1500:]}"))
     return rc, o
@@ -210,40 +255,51 @@ def wait(fn, timeout: float, what: str, every: float = 10):
         time.sleep(every)
 
 
+def is_worker() -> bool:
+    return CUR["host"] == WORKER
+
+
+def status_path() -> str:
+    """The current host's status.json: the primary's out dir, or the worker's tree."""
+    return W_STATUS if is_worker() else STATUS
+
+
 def status() -> dict:
-    return json.loads(out(f"sudo cat {STATUS}", timeout=60))
+    return json.loads(out(f"sudo cat {status_path()}", timeout=60))
 
 
-def boot_id() -> str:
-    return out("cat /proc/sys/kernel/random/boot_id", timeout=30).strip()
+def boot_id(host: str | None = None) -> str:
+    return out("cat /proc/sys/kernel/random/boot_id", timeout=30, host=host).strip()
 
 
 def backups() -> int:
-    return int(out(f"ls -1A {CK}/backups | wc -l").strip())
+    """The primary's core backups (never the worker's: it has none)."""
+    return int(out(f"ls -1A {CK}/backups | wc -l", host=HOST).strip())
 
 
 def write_hub_file(name: str, doc: dict) -> None:
     """A file of the Hub's input dir as the Hub writes it: its uid, 0640."""
-    on(f"sudo install -o 10001 -g 10001 -m 0640 /dev/stdin {HUB_IN}/{name}", inp=json.dumps(doc))
+    on(f"sudo install -o 10001 -g 10001 -m 0640 /dev/stdin {HUB_IN}/{name}", inp=json.dumps(doc), host=HOST)
 
 
 def rm_hub_file(name: str) -> None:
-    on(f"sudo rm -f {HUB_IN}/{name}")
+    on(f"sudo rm -f {HUB_IN}/{name}", host=HOST)
 
 
 # ── the Hub ───────────────────────────────────────────────
 
 def hub_id() -> str:
-    return out("docker ps -q --filter label=com.docker.compose.project=portcullis --filter label=com.docker.compose.service=hub").strip()
+    return out("docker ps -q --filter label=com.docker.compose.project=portcullis --filter label=com.docker.compose.service=hub",
+               host=HOST).strip()
 
 
 def hub_health() -> str:
     i = hub_id()
-    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}").strip() if i else "missing"
+    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", host=HOST).strip() if i else "missing"
 
 
 def hub_mounts() -> list[dict]:
-    return json.loads(out(f"docker inspect -f '{{{{json .Mounts}}}}' {hub_id()}"))
+    return json.loads(out(f"docker inspect -f '{{{{json .Mounts}}}}' {hub_id()}", host=HOST))
 
 
 def hub_healthy(timeout: float = 300) -> None:
@@ -251,8 +307,9 @@ def hub_healthy(timeout: float = 300) -> None:
 
 
 def hubapi(method: str, path: str, body: dict | None = None) -> tuple[int, dict | str]:
-    """The Hub's admin API through ~/e2e-hostcare/hubapi on the host."""
-    o = out(f"~/e2e-hostcare/hubapi {method} {shlex.quote(path)}", inp=json.dumps(body) if body is not None else "")
+    """The Hub's admin API through ~/e2e-hostcare/hubapi on the primary."""
+    o = out(f"~/e2e-hostcare/hubapi {method} {shlex.quote(path)}", inp=json.dumps(body) if body is not None else "",
+            host=HOST)
     code, _, rest = o.partition("\n")
     try:
         return int(code), json.loads(rest) if rest.strip() else {}
@@ -274,7 +331,23 @@ def is_on() -> bool:
 def enable(args: str = "") -> None:
     host_pc(f"enable {args}".strip(), timeout=2700)
     swap_test_binary()
-    hub_healthy()
+    if is_worker():
+        worker_ready()  # a worker has no Hub: its agent
+    else:
+        hub_healthy()
+
+
+def worker_ready(timeout: float = 300) -> None:
+    """vm2's agent ready (./portcullis worker status --json on vm2) and the
+    Hub's view of server vm2 ready."""
+    def ready():
+        rc, o = on("~/e2e-hostcare/pc worker status --json", timeout=120, check=False, host=WORKER)
+        ag = (json.loads(o) if rc == 0 else {}).get("agent") or {}
+        if ag.get("state") != "ready" or ag.get("server_id") != WORKER:
+            return None
+        code, s = hubapi("GET", f"/api/servers/{WORKER}")
+        return code == 200 and isinstance(s, dict) and s.get("state") == "ready"
+    wait(ready, timeout, f"{WORKER}'s agent ready (worker status, the Hub's server state)", every=10)
 
 
 def disable() -> None:
@@ -430,40 +503,45 @@ RESEED_EVERY = 20
 
 
 def wait_reboot(b0: str, timeout: float = 900) -> str:
-    """The VM back with another boot id, then the fake DNS zone re-seeded
-    (ruling R44). The fake provider's zone lives in the domains container's
-    memory, so a reboot empties it and ./portcullis status (hostcare's
+    """The current VM back with another boot id, then, when it is the
+    primary, the fake DNS zone re-seeded (ruling R44). The fake provider's
+    zone lives in the primary's domains container's memory, so the
+    primary's reboot empties it and ./portcullis status (hostcare's
     post-boot check) can't come out clean. Within POST_BOOT_WINDOW of the
     boot id change: the domains service healthy AND `pc dns setup --yes`
     exit 0 (the harness's install step), retried every RESEED_EVERY s;
-    still failing at the end raises (the scenario fails). It never judges
-    the reboot: the callers' status / last_result checks run after it,
-    unchanged. VM only (wait_reboot is: the local target never reboots)."""
+    still failing at the end raises (the scenario fails). A worker's reboot
+    (at(WORKER)) leaves the primary's zone alone: nothing re-seeded. It
+    never judges the reboot: the callers' status / last_result checks run
+    after it, unchanged. VM only (the local target never reboots)."""
     assert TARGET == "vm", "wait_reboot is the VM target's"
     d = os.environ["E2E_HA_VM_DIR"]
+    h = CUR["host"]
 
     def back():
-        subprocess.run(["ssh", "-F", os.path.join(d, "ssh_config"), "-O", "exit", "vm1"], capture_output=True, timeout=20)
+        subprocess.run(["ssh", "-F", os.path.join(d, "ssh_config"), "-O", "exit", h], capture_output=True, timeout=20)
         rc, b = on("cat /proc/sys/kernel/random/boot_id", timeout=30, check=False)
         b = b.strip()
         return b if rc == 0 and b and b != b0 else None
-    b = wait(back, timeout, "vm1 rebooted (a new boot id)", every=15)
-    reseed_zone(time.time())
+    b = wait(back, timeout, f"{h} rebooted (a new boot id)", every=15)
+    if h == HOST:
+        reseed_zone(time.time())
     return b
 
 
 def domains_health(timeout: float = 60) -> str:
-    """The domains service's container health (missing when none runs);
-    `timeout` bounds the two docker calls together."""
+    """The primary's domains service's container health (missing when none
+    runs); `timeout` bounds the two docker calls together."""
     t0 = time.time()
     i = out("docker ps -q --filter label=com.docker.compose.project=portcullis "
-            "--filter label=com.docker.compose.service=domains", timeout=timeout, check=False).strip()
+            "--filter label=com.docker.compose.service=domains", timeout=timeout, check=False, host=HOST).strip()
     if not i:
         return "missing"
     rest = timeout - (time.time() - t0)
     if rest <= 0:
         return "unknown"
-    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", timeout=rest, check=False).strip() or "unknown"
+    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", timeout=rest, check=False,
+               host=HOST).strip() or "unknown"
 
 
 RESEED_MIN_LEFT = 5  # s: with this little of the window left, no new step starts
@@ -486,7 +564,7 @@ def reseed_zone(t_boot: float, window: float = POST_BOOT_WINDOW, every: float = 
         if h != "healthy":
             last = f"the domains service is {h}"
         elif left() > RESEED_MIN_LEFT:
-            rc, o = pc("dns setup --yes", timeout=min(300.0, left()), check=False)
+            rc, o = pc("dns setup --yes", timeout=min(300.0, left()), check=False, host=HOST)
             if rc == 0:
                 print(f"  fake DNS zone re-seeded {time.time() - t_boot:.0f} s after the boot", flush=True)
                 return
@@ -510,7 +588,7 @@ def status_ok(timeout: float = 900) -> None:
 
 def no_reboot(b0: str) -> None:
     run_finished()
-    assert boot_id() == b0, "vm1 rebooted although the reboot was postponed"
+    assert boot_id() == b0, f"{CUR['host']} rebooted although the reboot was postponed"
 
 
 def cli_reboot() -> str:
@@ -550,17 +628,20 @@ def check(name: str, fn) -> None:
 
 
 def evidence(label: str) -> None:
-    """status.json and the host-care journal of the moment (no secret in either)."""
-    try:
-        os.makedirs(ART, exist_ok=True)
-        rc, st = on(f"sudo cat {STATUS}", check=False)
-        with open(os.path.join(ART, f"hostcare-{label}-status.json"), "w") as f:
-            f.write(st if rc == 0 else "(no status.json)\n")
-        rc, j = on("sudo journalctl -u 'portcullis-host*' --no-pager -n 300 -o short-iso", check=False)
-        with open(os.path.join(ART, f"hostcare-{label}-journal.log"), "w") as f:
-            f.write(redact(j))
-    except Exception as e:  # noqa: BLE001
-        print(f"  (no evidence for {label}: {e})", flush=True)
+    """status.json and the host-care journal of the moment (no secret in
+    either); a worker scenario's from vm2 too."""
+    hosts = [(HOST, STATUS, "")] + ([(WORKER, W_STATUS, f"-{WORKER}")] if label.startswith("hc_worker") else [])
+    for h, path, suffix in hosts:
+        try:
+            os.makedirs(ART, exist_ok=True)
+            rc, st = on(f"sudo cat {path}", check=False, host=h)
+            with open(os.path.join(ART, f"hostcare-{label}{suffix}-status.json"), "w") as f:
+                f.write(st if rc == 0 else "(no status.json)\n")
+            rc, j = on("sudo journalctl -u 'portcullis-host*' --no-pager -n 300 -o short-iso", check=False, host=h)
+            with open(os.path.join(ART, f"hostcare-{label}{suffix}-journal.log"), "w") as f:
+                f.write(redact(j))
+        except Exception as e:  # noqa: BLE001
+            print(f"  (no evidence for {label} on {h}: {e})", flush=True)
 
 
 # ── scenarios ─────────────────────────────────────────────
@@ -980,14 +1061,15 @@ def hc_boot_hold() -> None:
     assert reboot_of(st).get("hold") is None, f"clear-hold left the hold: {reboot_of(st).get('hold')}"
 
 
-def fresh_proof(page, label: str) -> dict:
+def fresh_proof(page, label: str, view_path: str = "/api/servers/primary/hostcare") -> dict:
     """The Hub's fresh sign-in (prompt=login, max_age=0, PKCE S256), as
-    e2e_servers.py's fresh_proof: the proof a reboot request takes."""
+    e2e_servers.py's fresh_proof: the proof a reboot request (or a server
+    add, view_path /api/servers) takes; view_path's answer has fresh_auth."""
     import base64
     import hashlib
     import urllib.parse
-    code, view = hubapi("GET", "/api/servers/primary/hostcare")
-    assert code == 200 and isinstance(view, dict), f"GET hostcare: {code}"
+    code, view = hubapi("GET", view_path)
+    assert code == 200 and isinstance(view, dict), f"GET {view_path}: {code}"
     fa = view["fresh_auth"]
     redirect = fa["redirect_uri"]
     seen: list[str] = []
@@ -1021,6 +1103,25 @@ def mint_admin() -> str:
     return url
 
 
+def signed_in_proof(label: str, view_path: str = "/api/servers/primary/hostcare") -> dict:
+    """admin signed in from a setup link (Chromium, CDP virtual authenticator,
+    vm1's names mapped to its public address), then fresh_proof()."""
+    from playwright.sync_api import sync_playwright
+    import e2e_login
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(args=[f"--host-resolver-rules=MAP {DOMAIN} {VM1_PUBLIC},MAP *.{DOMAIN} {VM1_PUBLIC}"])
+        try:
+            ctx = browser.new_context(ignore_https_errors=True)
+            page = ctx.new_page()
+            page.set_default_timeout(30_000)
+            e2e_login.Authenticator(page)
+            e2e_login.setup_link_signin(page, mint_admin(), who="admin", mint=mint_admin, until=f"https://{DOMAIN}/",
+                                        label=f"{label}-admin", expect_stepups=1)
+            return fresh_proof(page, label, view_path)
+        finally:
+            browser.close()
+
+
 def hc_hub_reboot_request() -> None:
     needs("recent_reboot")
     ensure_on()
@@ -1040,20 +1141,7 @@ def hc_hub_reboot_request() -> None:
     saved = put_window(out("date -d '+6 hours' +%H:%M").strip())
     run_once()
     assert status()["settings"]["seq"] == saved["seq"], "the Hub's settings didn't apply"
-    from playwright.sync_api import sync_playwright
-    import e2e_login
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(args=[f"--host-resolver-rules=MAP {DOMAIN} {VM1_PUBLIC},MAP *.{DOMAIN} {VM1_PUBLIC}"])
-        try:
-            ctx = browser.new_context(ignore_https_errors=True)
-            page = ctx.new_page()
-            page.set_default_timeout(30_000)
-            e2e_login.Authenticator(page)
-            e2e_login.setup_link_signin(page, mint_admin(), who="admin", mint=mint_admin, until=f"https://{DOMAIN}/",
-                                        label="hostcare-admin", expect_stepups=1)
-            proof = fresh_proof(page, "hc_hub_reboot_request")
-        finally:
-            browser.close()
+    proof = signed_in_proof("hc_hub_reboot_request")
     b0 = boot_id()
     code, acc = hubapi("POST", "/api/servers/primary/hostcare/reboot", {"when": "window", **proof})
     assert code == 202 and isinstance(acc, dict) and re.fullmatch(r"[0-9a-f]{16}", acc.get("request_id", "")), \
@@ -1093,6 +1181,301 @@ def hc_hub_reboot_request() -> None:
     status_ok()
 
 
+# ── worker servers (plan 04: vm2 joined vm1 in the harness's join phase) ──
+
+AGENT_IDS = "10008:10001"  # the agent and the Hub's group: rootful Docker, host ids = container ids
+W_ECHO = "hcw-echo"  # the CI template echo on vm2 (hc_worker_ops_block)
+
+
+def hub_view(server: str) -> dict:
+    code, v = hubapi("GET", f"/api/servers/{server}/hostcare")
+    assert code == 200 and isinstance(v, dict), f"GET /api/servers/{server}/hostcare: {code} {str(v)[:300]}"
+    return v
+
+
+def mode_owner(path: str) -> str:
+    """'<octal mode> <uid>:<gid>' of path on the current host, as root."""
+    return out(f"sudo stat -c '%a %u:%g' {path}").strip()
+
+
+def hub_op(method: str, path: str, body: dict, timeout: float = 900, instance: str | None = None) -> dict:
+    """A Hub route that answers 202, then its record until it ended, ok."""
+    import e2e_ops
+    code, ans = hubapi(method, path, body)
+    assert code == 202, f"{method} {path}: {code} {str(ans)[:300]}"
+    acc = e2e_ops.accepted(ans, instance=instance)
+    return e2e_ops.wait_ok(lambda p: hubapi("GET", p)[1], acc, timeout)
+
+
+def add_worker(code_path: str) -> int:
+    """The harness's join phase: server vm2 added on vm1's Hub (POST
+    /api/servers with admin's fresh sign-in proof); the join code goes to
+    code_path (O_EXCL, 0600) only, never to stdout, stderr or argv."""
+    assert TARGET == "vm", "add-worker: the VM pair only"
+    proof = signed_in_proof("add-vm2", "/api/servers")
+    code, ans = hubapi("POST", "/api/servers", {"id": WORKER, "name": WORKER.upper(), **proof})
+    if not (code == 201 and isinstance(ans, dict) and str(ans.get("code") or "").startswith("pcj1.")):
+        print(f"FAIL: POST /api/servers {WORKER}: {code} {redact(str(ans))[:300]}", file=sys.stderr, flush=True)
+        return 1
+    with os.fdopen(os.open(code_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(ans["code"])
+    print(f"server {WORKER} added on vm1's Hub (the join code in a 0600 file, op {ans.get('op_id')})", flush=True)
+    return 0
+
+
+def hc_worker_enable_settings() -> None:
+    worker_ready()
+    # Nothing of host care on vm2 before its enable (U3), and the Hub reads off.
+    v = hub_view(WORKER)
+    assert v.get("state") == "off" and v.get("status") is None, f"vm2's host care before enable: {str(v)[:300]}"
+    with at(WORKER):
+        assert not is_on(), "host care is on on vm2 before the test enabled it"
+        assert not exists(W_HC), f"{W_HC} exists on vm2 before host enable"
+        enable()
+        assert mode_owner(W_HC) == f"750 {AGENT_IDS}", f"{W_HC} is {mode_owner(W_HC)} (want 750 {AGENT_IDS})"
+        assert mode_owner(W_STATUS) == "644 0:0", f"{W_STATUS} is {mode_owner(W_STATUS)} (want 644 0:0)"
+        cfg = json.loads(out("sudo cat /etc/portcullis-hostcare/config.json"))
+        assert (cfg.get("carrier"), cfg.get("server"), cfg.get("holds_core")) == ("worker", WORKER, False), \
+            f"vm2's config.json: carrier {cfg.get('carrier')}, server {cfg.get('server')}, holds_core {cfg.get('holds_core')}"
+        st = status()
+        assert (st.get("server"), st.get("carrier"), st["settings"]["source"]) == (WORKER, "worker", "cli"), \
+            f"vm2's status: server {st.get('server')}, carrier {st.get('carrier')}, settings {st.get('settings')}"
+        # A window day three days on (no reboot can fall in it during the run).
+        day = out("date -d '+3 days' +%a").strip().lower()[:3]
+        assert day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"), f"date +%a gave {day!r}"
+    t_on = time.time()
+
+    def hub_on():
+        x = hub_view(WORKER)
+        s = x.get("status") or {}
+        return x if x.get("state") == "on" and s.get("server") == WORKER and s.get("carrier") == "worker" else None
+    v = wait(hub_on, 60, "the Hub reads vm2's host care on (through the agent)", every=5)
+    s = v["status"]["settings"]
+    want = max(s["seq"], (s.get("refused") or {}).get("seq") or 0) + 1
+    body = {"mode": "A", "window": {"days": [day], "start": "03:00", "minutes": 120}, "grace_days": 14, "updates": "security"}
+    code, saved = hubapi("PUT", f"/api/servers/{WORKER}/hostcare/settings", body)
+    assert code == 200 and isinstance(saved, dict) and saved.get("seq") == want, \
+        f"PUT vm2's settings: {code} {str(saved)[:300]} (want seq {want})"
+    with at(WORKER):
+        assert mode_owner(f"{W_HC}/settings.json") == f"640 {AGENT_IDS}", \
+            f"settings.json is {mode_owner(f'{W_HC}/settings.json')} (want 640 {AGENT_IDS}: the agent wrote it)"
+        got = json.loads(out(f"sudo cat {W_HC}/settings.json"))
+        assert got.get("seq") == want and got.get("mode") == "A" and got.get("window") == body["window"] \
+            and got.get("actor") == "admin", f"the agent's settings.json: {got}"
+
+        # The Hub's running-ops push (every 30 s while it reads on): within
+        # 60 s of the Hub reading on, checked before the run below.
+        def ops():
+            return on(f"sudo test -f {W_HC}/running-ops.json", check=False)[0] == 0 \
+                and json.loads(out(f"sudo cat {W_HC}/running-ops.json")).get("v") == 1
+        wait(ops, max(5.0, 60 - (time.time() - t_on)), "the Hub's running-ops.json on vm2", every=5)
+        print(f"    running-ops.json on vm2 {time.time() - t_on:.0f} s after the Hub read on", flush=True)
+        assert mode_owner(f"{W_HC}/running-ops.json") == f"640 {AGENT_IDS}", \
+            f"running-ops.json is {mode_owner(f'{W_HC}/running-ops.json')} (want 640 {AGENT_IDS})"
+        run_once()
+        st = status()["settings"]
+        assert st["source"] == "hub" and st["seq"] == want and st["effective"]["mode"] == "A" and st["refused"] is None, \
+            f"vm2's settings after the Hub's save: {st}"
+
+
+def hc_worker_ops_block() -> None:
+    import e2e_ops
+    worker_ready()
+    with at(WORKER):
+        ensure_on()
+        clock(0)
+    # The Hub pushes running-ops only while it reads vm2's host care on.
+    wait(lambda: hub_view(WORKER).get("state") == "on", 90, "the Hub reads vm2's host care on", every=5)
+    # The CI template echo on vm2, its backup slowed by the stop grace
+    # (compose waits out the SIGTERM-ignoring hold): 600 s covers the push
+    # (≤ 60 s) and the host-care run with a wide margin (the times are
+    # printed for tuning).
+    code, _ = hubapi("GET", f"/api/instances/{W_ECHO}")
+    if code == 404:
+        hub_op("POST", "/api/instances", {"template": "echo", "id": W_ECHO, "label": "HCW", "hosts": {"echo": f"{W_ECHO}.{DOMAIN}"},
+                                          "server": WORKER})
+    else:
+        assert code == 200, f"GET /api/instances/{W_ECHO}: {code}"
+    # The 600 s save is inside the try: whatever fails after it (the save's
+    # own restart, the enable, the backup's start), the finally sets the
+    # grace back to 1s.
+    acc = None
+    made_rr = False
+    reset_err = None
+    try:
+        # (Enabled already, on a re-run: the restart this save queues ends first.)
+        settings_and_restart(W_ECHO, {"echo_stop_grace": "600s"})
+        hub_op("POST", "/api/templates/enable", {"id": W_ECHO}, timeout=900)
+        code, rows = hubapi("GET", "/api/instances")
+        rows = rows if isinstance(rows, list) else (rows.get("instances") or []) if isinstance(rows, dict) else []
+        srv = [r.get("server") for r in rows if isinstance(r, dict) and r.get("id") == W_ECHO]
+        assert code == 200 and srv == [WORKER], f"{W_ECHO}'s server: {srv} (want [{WORKER!r}])"
+        with at(WORKER):
+            made_rr = not exists("/var/run/reboot-required")
+            on("sudo touch /var/run/reboot-required")
+        code, ans = hubapi("POST", f"/api/instances/{W_ECHO}/backups", {})
+        assert code == 202, f"POST {W_ECHO}'s backup: {code} {str(ans)[:300]}"
+        acc = e2e_ops.accepted(ans, instance=W_ECHO)
+        t_b = time.time()
+        with at(WORKER):
+            def listed():
+                d = json.loads(out(f"sudo cat {W_HC}/running-ops.json"))
+                return d if any(o.get("key") == W_ECHO and o.get("op_id") == acc["op_id"] for o in d.get("ops") or []) else None
+            wait(listed, max(5.0, 60 - (time.time() - t_b)), f"{W_ECHO}'s backup in vm2's running-ops.json", every=5)
+            t_listed = time.time() - t_b
+            p0, b0 = boot_id(HOST), boot_id()
+            t_req = host_now()
+            host_pc("reboot --at now", timeout=300)
+
+            # This request's postponement (postponed.at at or after it), not an earlier one's.
+            def this_postponed():
+                st = status()
+                p = reboot_of(st).get("postponed") or {}
+                ok = p.get("reason") == "operation_running" and p.get("at") and parse_iso(p["at"]) >= t_req
+                return st if ok else None
+            st = wait(this_postponed, 300, "reboot.postponed operation_running for this request", every=10)
+            t_post = time.time() - t_b
+            assert (reboot_of(st).get("request") or {}).get("state") == "accepted", f"the CLI request: {reboot_of(st)}"
+            no_reboot(b0)
+        assert boot_id(HOST) == p0, "vm1 rebooted (a worker's request)"
+        rec = hubapi("GET", acc["poll"])[1]
+        t_done = time.time() - t_b
+        print(f"    timing (from the backup's 202): listed {t_listed:.0f} s, postponed {t_post:.0f} s, "
+              f"checks done {t_done:.0f} s (stop grace 600 s)", flush=True)
+        assert isinstance(rec, dict) and rec.get("running") is True, \
+            f"{W_ECHO}'s backup ended before the check (the 600 s margin too short?): {e2e_ops.describe(rec)}"
+    finally:
+        if acc is not None:
+            # Host care off first: the accepted CLI request goes with its
+            # state (it would reboot vm2 at the next run once the backup
+            # ended).
+            with at(WORKER):
+                disable()
+                if made_rr:
+                    on("sudo rm -f /var/run/reboot-required", check=False)
+            hubapi("POST", f"/api/instances/{W_ECHO}/op/stop", {"op_id": acc["op_id"]})
+            try:
+                e2e_ops.wait(lambda p: hubapi("GET", p)[1], acc, 1200)
+            except Exception as e:  # noqa: BLE001
+                print(f"    ({W_ECHO}'s backup: {redact(str(e))[:200]})", flush=True)
+        elif made_rr:
+            # The backup never started: only the marker this run made goes.
+            with at(WORKER):
+                on("sudo rm -f /var/run/reboot-required", check=False)
+        # The slow stop back to the template's default (1s): putback's
+        # worker leave and later stops never wait out 600 s. The save
+        # queues a background restart whose down still waits out the old
+        # 600 s: waited for here, so hc_worker_metrics /
+        # hc_worker_reboot_window never meet it as operation_running.
+        try:
+            settings_and_restart(W_ECHO, {"echo_stop_grace": "1s"})
+        except Exception as e:  # noqa: BLE001
+            print(f"    ({W_ECHO}'s reset: {redact(str(e))[:300]})", flush=True)
+            reset_err = e
+    if reset_err:
+        raise reset_err
+
+
+def settings_and_restart(iid: str, values: dict, timeout: float = 1200) -> None:
+    """PUT an instance's settings and, when the answer owes a restart (the
+    Hub ran or queued a delivery for an enabled instance, effect restart;
+    unclear = owed), wait until that restart's record ended, ok: the
+    first `restart` record whose op_id isn't the one current before the
+    save (the restart is queued in the background and replaces it). No
+    such record within the timeout fails."""
+    import e2e_ops
+    code, r = hubapi("GET", f"/api/instances/{iid}/op")
+    assert code == 200 and isinstance(r, dict) and r.get("op_id"), f"{iid}'s current op record: {code} {str(r)[:200]}"
+    before = r["op_id"]
+    code, ans = hubapi("PUT", f"/api/instances/{iid}/settings", {"values": values})
+    assert code == 200 and isinstance(ans, dict), f"PUT {iid}'s settings: {code} {str(ans)[:300]}"
+    if "deliveries" not in ans or ans.get("effect", "restart") != "restart":
+        return
+
+    def ended():
+        c, rec = hubapi("GET", f"/api/instances/{iid}/op")
+        if c != 200 or not isinstance(rec, dict) or rec.get("op") != "restart" \
+                or not rec.get("op_id") or rec.get("op_id") == before:
+            return None
+        # An ended record has no `running` key (the Hub's omitempty).
+        return rec if not rec.get("running") else None
+    t0 = time.time()
+    rec = wait(ended, timeout, f"{iid}'s queued restart ended", every=10)
+    assert rec.get("ok") is True, f"{iid}'s restart after the settings save failed: {e2e_ops.describe(rec)}"
+    print(f"    {iid}'s restart after the settings save: {time.time() - t0:.0f} s", flush=True)
+
+
+def hc_worker_metrics() -> None:
+    import urllib.parse
+    worker_ready()
+    with at(WORKER):
+        ensure_on()
+        run_once()
+    q = urllib.parse.quote(f'portcullis_host_info{{server="{WORKER}"}}', safe="")
+
+    def series():
+        o = out(f"cd {CK} && docker compose exec -T prometheus wget -q -T 10 -O - "
+                f"'http://127.0.0.1:9090/api/v1/query?query={q}'", timeout=60, host=HOST)
+        d = json.loads(o)
+        assert d.get("status") == "success", f"Prometheus: {o[:300]}"
+        return d["data"]["result"] or None
+    res = wait(series, 300, f'portcullis_host_info{{server="{WORKER}"}} in vm1\'s Prometheus', every=15)
+    m = res[0]["metric"]
+    assert len(res) == 1 and m.get("job") == "link" and m.get("carrier") == "worker" and res[0]["value"][1] == "1", \
+        f"vm2's host-care metric: {res}"
+
+
+def worker_backups() -> str:
+    """vm2's checkout backups/: "absent", else its entries (a worker never has one)."""
+    rc, o = on(f"if [ -e {CK}/backups ]; then ls -1A {CK}/backups; else echo '<absent>'; fi", host=WORKER, check=False)
+    assert rc == 0, f"vm2's {CK}/backups can't be listed (exit {rc})"
+    return o.strip() or "<empty>"
+
+
+def hc_worker_reboot_window() -> None:
+    worker_ready()
+    with at(WORKER):
+        begin = (host_now() // 60 + 3) * 60
+        start = out(f"date -d @{begin} +%H:%M").strip()
+        fresh_on(f"--mode C --grace 1 --window daily@{start}+60")
+        # The re-enabled config is still a worker's: no core to back up.
+        cfg = json.loads(out("sudo cat /etc/portcullis-hostcare/config.json"))
+        assert (cfg.get("carrier"), cfg.get("holds_core")) == ("worker", False), \
+            f"vm2's config.json after fresh_on: carrier {cfg.get('carrier')}, holds_core {cfg.get('holds_core')}"
+        clock(0)
+        on("sudo touch /var/run/reboot-required")
+        run_once()  # the announcement, at hostcare's real now
+        assert reboot_of(status()).get("required") is True, f"vm2: reboot not required: {reboot_of(status())}"
+    n_backups, p0 = backups(), boot_id(HOST)
+    w_backups = worker_backups()
+    with at(WORKER):
+        clock((1 + 1) * 86400)  # grace (1 day) + the 24 h announcement
+        assert host_now() < begin + 50 * 60, "the window was nearly over before the clock moved (enable took too long)"
+        wait(lambda: host_now() >= begin + 30, 600, "vm2's window opened", every=10)
+        b0 = boot_id()
+        t_run = host_now()
+        run_no_block()
+        wait_reboot(b0)
+        last = last_result()
+        assert last["result"] == "healthy", f"vm2's reboot.last: {last}"
+        clock(0)
+        assert reboot_of(status()).get("hold") is None, f"a hold on vm2 after a healthy reboot: {reboot_of(status()).get('hold')}"
+    worker_ready()
+    with at(WORKER):
+        status_ok()
+        # A worker holds no core: the run took no backup step (hostcare's
+        # step 4 runs ./portcullis backup, and its output and any failure
+        # reach the journal as "./portcullis backup …"; operator.rs).
+        rc, j = on(f"sudo journalctl -u portcullis-host.service --since @{t_run} --no-pager -o short-iso", check=False)
+        assert rc == 0 and "portcullis-host" in j, f"vm2's portcullis-host journal since the run is unreadable or empty (exit {rc})"
+        hits = [ln for ln in j.splitlines() if "./portcullis backup" in ln]
+        assert not hits, f"vm2's run took a backup step: {redact(hits[0])[:300]}"
+    assert worker_backups() == w_backups, f"vm2's {CK}/backups changed: {w_backups} → {worker_backups()}"
+    # And none on vm1; vm1 kept running.
+    assert backups() == n_backups, "vm1 took a core backup for vm2's reboot"
+    assert boot_id(HOST) == p0, "vm1 rebooted with vm2"
+
+
 def main() -> int:
     print(f"host care e2e on {HOST} ({TARGET})", flush=True)
     check("hc_enable_restore: enable, an automatic update, disable puts the host back", hc_enable_restore)
@@ -1106,11 +1489,20 @@ def main() -> int:
           hc_post_boot_container_restart)
     check("hc_boot_hold: an unhealthy boot holds the next reboot until clear-hold", hc_boot_hold)
     check("hc_hub_reboot_request: the Hub's window request waits on the limit, then reboots", hc_hub_reboot_request)
+    # vm2, the worker (the harness's join phase), after vm1's reboots.
+    check("hc_worker_enable_settings: host care on the worker, the agent its carrier, the Hub's settings",
+          hc_worker_enable_settings)
+    check("hc_worker_ops_block: a running op on the worker postpones its reboot", hc_worker_ops_block)
+    check("hc_worker_metrics: the worker's host-care metrics in vm1's Prometheus (job link)", hc_worker_metrics)
+    check("hc_worker_reboot_window: mode C reboots the worker in its window, healthy, vm1 untouched",
+          hc_worker_reboot_window)
     if TARGET == "vm":
-        try:
-            clock_off()
-        except Exception as e:  # noqa: BLE001
-            print(f"  (the clock hook stays for putback: {e})", flush=True)
+        for h in (HOST, WORKER):
+            try:
+                with at(h):
+                    clock_off()
+            except Exception as e:  # noqa: BLE001
+                print(f"  (the clock hook on {h} stays for putback: {e})", flush=True)
     failed = [r for r in results if not r[1]]
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -1123,4 +1515,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # e2e-hostcare-vm.sh join: e2e_hostcare.py add-worker <code file>.
+    if len(sys.argv) == 3 and sys.argv[1] == "add-worker":
+        sys.exit(add_worker(sys.argv[2]))
+    if len(sys.argv) != 1:
+        print("usage: e2e_hostcare.py [add-worker <code file>]", file=sys.stderr)
+        sys.exit(2)
     sys.exit(main())

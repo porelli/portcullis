@@ -1,8 +1,12 @@
 //! internal/link metrics.go: the agent metrics. The link role scrapes each
 //! ready worker's agent (`https://<id>.node.portcullis.internal:7443/
 //! v1/metrics` through the tunnel, mTLS with link.control) and exposes its
-//! `portcullis_agent_*` families relabelled with `server=<id>`, plus
-//! `wg_link_agent_scrape_ok`.
+//! `portcullis_agent_*` families and host care's `portcullis_host_*`
+//! families (a worker's, contract §21.10; the agent renders them without
+//! a `server` label) relabelled with `server=<id>`, plus
+//! `wg_link_agent_scrape_ok`. An agent never picks the `server` label:
+//! an agent series naming another server and a host series naming any
+//! server are dropped.
 //!
 //! - [`tls`]: the TLS client (`tlsConfig`, crypto/tls), with [`x509`]'s
 //!   certificate gate.
@@ -17,8 +21,12 @@ mod x509;
 pub use gather::{scrape, AgentGatherer, AgentLink, DialFuture};
 pub use tls::{Conn, TlsStream};
 
-/// Go `AgentMetricPrefix`: the only families an agent may expose.
+/// Go `AgentMetricPrefix`: the agent's own families.
 pub const AGENT_METRIC_PREFIX: &str = "portcullis_agent_";
+/// Host care's families on a worker (contract §21.10, ruling R19; no Go
+/// counterpart): with [`AGENT_METRIC_PREFIX`] the only families an agent
+/// may expose. Prometheus' `link` job keeps both (prometheus.yml).
+pub const HOST_METRIC_PREFIX: &str = "portcullis_host_";
 /// Go `NodeDomain`.
 pub const NODE_DOMAIN: &str = "node.portcullis.internal";
 /// Go `ControlPort`: the agent's port on its tunnel address.

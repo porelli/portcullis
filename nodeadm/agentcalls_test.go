@@ -24,7 +24,7 @@ type seenCall struct{ method, path, body, clientCN string }
 // test CA), requiring a client certificate.
 func agentServer(t *testing.T, h *harness, id string) (*httptest.Server, *x509.Certificate, *[]seenCall) {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	der, leaf := h.ca.sign(id+"."+clusterDomain, &k.PublicKey, []string{id + "." + clusterDomain})
+	der, leaf := h.ca.signLive(id+"."+clusterDomain, &k.PublicKey, []string{id + "." + clusterDomain})
 	var mu sync.Mutex
 	seen := &[]seenCall{}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +54,7 @@ func agentServer(t *testing.T, h *harness, id string) (*httptest.Server, *x509.C
 	t.Cleanup(srv.Close)
 	// nodeadm's own node-nodeadm certificate.
 	ok, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	oder, oleaf := h.ca.sign(clientNodeadm, &ok.PublicKey, []string{"nodeadm.portcullis-nodeadm.svc"})
+	oder, oleaf := h.ca.signLive(clientNodeadm, &ok.PublicKey, []string{"nodeadm.portcullis-nodeadm.svc"})
 	h.s.pki.mu.Lock()
 	h.s.pki.own = &tls.Certificate{Certificate: [][]byte{oder}, PrivateKey: ok, Leaf: oleaf}
 	h.s.pki.mu.Unlock()

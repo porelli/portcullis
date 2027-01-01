@@ -208,6 +208,36 @@ class Launch(unittest.TestCase):
         self.assertTrue(any(l.startswith("shutdown -c") for l in lines[:d]))
         self.assertFalse(any("shutdown -c" in l for l in lines[d + 1:]))
 
+    def test_bootstrap_powers_off_when_the_runner_exits(self):
+        # Run 52989884767: ec2-stop sat queued over an hour behind the
+        # account's 20-job cap with the instance still running. The EXIT
+        # trap of the action's setup script (bootstrap.sh is `source`d into
+        # it; the JIT run.sh is its last command) powers off when the job is
+        # over; set right after the deadline, before anything can fail.
+        lines = [l for l in (EC2 / "bootstrap.sh").read_text().splitlines() if l.strip() and not l.startswith("#")]
+        d = next(i for i, l in enumerate(lines) if l.startswith("shutdown -h +240"))
+        self.assertTrue(lines[d + 1].startswith("trap 'shutdown -h now "), lines[d + 1])
+        self.assertTrue(lines[d + 1].endswith("|| true' EXIT"), lines[d + 1])
+        self.assertEqual(sum(l.startswith("trap ") for l in lines), 1)
+
+    def test_on_demand_runner_terminates_on_power_off(self):
+        steps = CI["jobs"]["ec2-start"]["steps"]
+        names = [s.get("name") for s in steps]
+        od = next(i for i, s in enumerate(steps) if s.get("id") == "ondemand")
+        mod = next(i for i, s in enumerate(steps) if "modify-instance-attribute" in str(s.get("run", "")))
+        self.assertGreater(mod, od, names)
+        st = steps[mod]
+        self.assertEqual(st["if"], "steps.ondemand.outcome == 'success'")
+        self.assertEqual(st["env"]["ID"], "${{ steps.ondemand.outputs.ec2-instance-id }}")
+        self.assertIn("--instance-initiated-shutdown-behavior Value=terminate", st["run"])
+        self.assertIn('--region "$EC2_REGION"', st["run"])
+        self.assertEqual(sum("modify-instance-attribute" in str(s.get("run", "")) for s in steps), 1)
+        self.assertNotIn("continue-on-error", st)
+        m = {s["Sid"]: s for s in json.loads((EC2 / "aws" / "policy-ec2.json").read_text())["Statement"]}["TerminateOnShutdownOnlyRunners"]
+        self.assertEqual(m["Action"], "ec2:ModifyInstanceAttribute")
+        self.assertEqual(m["Condition"], {"StringEquals": {"aws:ResourceTag/portcullis-ci": "runner",
+                                                           "ec2:Attribute/InstanceInitiatedShutdownBehavior": "terminate"}})
+
     def test_bootstrap_no_reboot_guard(self):
         # Run 48466302392's and 48475936642's shard 3: the account's SSM
         # Patch Manager association (AWS-RunPatchBaseline Install, every
@@ -317,7 +347,7 @@ class Iam(unittest.TestCase):
         for s in self.doc("policy-ec2.json")["Statement"]:
             acts |= set([s["Action"]] if isinstance(s["Action"], str) else s["Action"])
         self.assertEqual(acts, {"ec2:RunInstances", "ec2:CreateTags", "ec2:TerminateInstances", "ec2:GetConsoleOutput",
-                                "ec2:DescribeInstances", "ec2:DescribeInstanceStatus"})
+                                "ec2:ModifyInstanceAttribute", "ec2:DescribeInstances", "ec2:DescribeInstanceStatus"})
         acts = set()
         for s in self.doc("policy-reaper.json")["Statement"]:
             acts |= set([s["Action"]] if isinstance(s["Action"], str) else s["Action"])

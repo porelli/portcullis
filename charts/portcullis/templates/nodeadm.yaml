@@ -485,11 +485,15 @@ spec:
               containerPort: 8080
             - name: metrics
               containerPort: 9105
+          # Ready once the internal listener (:8443) accepts: /readyz is
+          # 503 while nodeadm waits for enroll to sign its certificate.
+          # Every 2 s (the handler only reads a flag), so the Service
+          # follows a new nodeadm within ~2 s of it binding :8443.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: 9105
-            periodSeconds: 10
+            periodSeconds: 2
           livenessProbe:
             httpGet:
               path: /healthz

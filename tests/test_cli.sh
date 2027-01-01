@@ -838,18 +838,14 @@ docker|clear-hold
 worker|run
 worker|clear-hold
 EOF
-# R10: disable on a worker: "already off" from the files on disk, anything
-# left isn't wired in yet. On a Kubernetes install host that isn't a node
-# (no k3s.service here) there is no own node to turn off (plan 05).
+# disable on a worker with nothing left: "already off" from the files on
+# disk (a worker's disable itself: plan 04's tests below, R18). On a
+# Kubernetes install host that isn't a node (no k3s.service here) there is
+# no own node to turn off (plan 05).
 for root in worker kube; do
   hc "$root" host disable
   expect_eq "host_disable_already_off ($root): nothing left → exit 0, already off" "$RC:$(printf '%s%s' "$OUT" "$ERR" | grep -c 'host care is already off')" "0:1"
 done
-mkdir "$HC/worker/hostcare-data"
-hc worker host disable
-expect_eq "host disable on a worker with a leftover → exit 1, not wired in yet, nothing changed" \
-  "$RC:$(printf '%s' "$ERR" | grep -c "host care on a worker isn't wired in yet"):$([ -d "$HC/worker/hostcare-data" ] && echo kept)" "1:1:kept"
-rmdir "$HC/worker/hostcare-data"
 for args in "--node x" "--all-nodes"; do
   # shellcheck disable=SC2086
   hc kube host disable $args
@@ -866,13 +862,11 @@ for args in "--hub-only --node x" "--hub-only --all-nodes"; do
   expect_eq "host_disable_hub_only_usage: '$args' → exit 2" "$RC" 2
 done
 expect_eq "host help and argument handling never call an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
-# R10: enable on a worker isn't wired in yet; a Kubernetes install host
-# without a context is refused (need_env) before anything is asked.
-hc worker host enable
-expect_eq "host_enable_refuses_on_worker" "$RC:$(printf '%s' "$ERR" | grep -c "host care on a worker isn't wired in yet")" "1:1"
+# A Kubernetes install host without a context is refused (need_env) before
+# anything is asked (a worker's enable: plan 04's tests below, R18).
 hc kube host enable
 expect_eq "host enable on Kubernetes without a context → exit 1 naming it" "$RC:$(printf '%s' "$ERR" | grep -c "PORTCULLIS_KUBE_CONTEXT is not set")" "1:1"
-expect_eq "host enable refused on a worker / Kubernetes never calls an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
+expect_eq "host enable refused on Kubernetes never calls an engine" "$(grep -c . "$WORK/hc-calls" || true)" 0
 # R15: host enable / disable take the CLI lock, the others never.
 expect_eq "host_enable_takes_cli_lock: enable, disable lock; status, run, reboot, clear-hold and --help don't" \
   "$( (source "$HERE/../scripts/lib/common.sh"; PORTCULLIS_ROOT="$HC/docker"
@@ -900,7 +894,18 @@ case "$1" in
     # A failure that left host changes and prior.json behind (run.rs).
     [ "${HE_LEAVE_PRIOR:-0}" = 0 ] || { mkdir -p "$HE_SYS/var/lib/portcullis-hostcare"; : > "$HE_SYS/var/lib/portcullis-hostcare/prior.json"; }
     [ "${HE_ENABLE_RC:-0}" = 0 ] || { echo "${HE_ENABLE_ERR:-the run lock is busy}" >&2; exit "$HE_ENABLE_RC"; } ;;
-  status) echo "Host care (stub status)" ;;
+  status)
+    [ "${2:-}" = --json ] || { echo "Host care (stub status)"; exit 0; }
+    # A worker's tree (R23): the operator's view of the agent's 0750 tree is
+    # mode 0 here (hw_foreign); only "root" (sudo's HE_AS_ROOT) gets in.
+    [ "$3 $4" = "--config $HE_SYS/etc/portcullis-hostcare/config.json" ] || { echo "hostcare: bad argv $*" >&2; exit 2; }
+    d="$PORTCULLIS_ROOT/worker-data/hostcare"
+    [ "${HE_AS_ROOT:-}" = 1 ] || { echo "hostcare: $d: Permission denied" >&2; exit 1; }
+    [ -z "${HE_HC_STATUS_ERR:-}" ] || { echo "hostcare: $HE_HC_STATUS_ERR" >&2; exit 1; }
+    m="$(stat -c %a "$d" 2>/dev/null)" || { echo "hostcare: no status yet ($d/status.json)" >&2; exit 1; }
+    chmod 0750 "$d"; rc=0
+    if [ -f "$d/status.json" ]; then cat "$d/status.json"; else echo "hostcare: no status yet ($d/status.json)" >&2; rc=1; fi
+    chmod "$m" "$d"; exit "$rc" ;;
   disable)
     # What hostcare disable removes (§21.14), or a failure / a leftover.
     cp "$HE_SYS/etc/portcullis-hostcare/config.json" "$HE_SYS/cfg-seen" 2>/dev/null || true
@@ -909,7 +914,7 @@ case "$1" in
     case "${HE_DISABLE_LEAVE:-}" in
       tree) ;;
       dangling) /bin/rm -rf "$PORTCULLIS_ROOT/hostcare-data"; ln -s "$PORTCULLIS_ROOT/nowhere" "$PORTCULLIS_ROOT/hostcare-data" ;;
-      *) /bin/rm -rf "$PORTCULLIS_ROOT/hostcare-data" ;;
+      *) /bin/rm -rf "$PORTCULLIS_ROOT/hostcare-data" "$PORTCULLIS_ROOT/worker-data/hostcare" ;;
     esac
     /bin/rm -rf "$HE_SYS/var/lib/portcullis-hostcare" ;;
   run) exit "${HE_HC_RC:-0}" ;;
@@ -950,6 +955,9 @@ a="$*"; echo "sudo ${a%%$'\n'*}" >> "$HE_LOG"   # a script's first line only
 shift
 [ "$1" != test ] || [ "${HE_TEST_FAIL:-0}" = 0 ] || exit 1
 [ "${HE_SUDO:-ok}" = ok ] || { echo "sudo: a password is required" >&2; exit 1; }
+# HE_SUDO_MIDRUN=fail: the probe (sudo -n true) passes, every later call fails.
+[ "${HE_SUDO_MIDRUN:-ok}" = ok ] || [ "$1" = true ] || { echo "sudo: a password is required" >&2; exit 1; }
+export HE_AS_ROOT=1
 exec "$@"
 STUB
 # install: recorded, then the real one without -o / -g (the tests aren't root).
@@ -962,8 +970,24 @@ while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esa
 exec /usr/bin/install "${a[@]}"
 STUB
 printf '#!/usr/bin/env bash\necho "chown $*" >> "$HE_LOG"\n' > "$HE/bin/chown"
-# rm: recorded, then the real one.
-printf '#!/usr/bin/env bash\necho "rm $*" >> "$HE_LOG"\nexec /bin/rm "$@"\n' > "$HE/bin/rm"
+# rm: recorded, then the real one. HE_RM_BUSY=<n>: the first n removals of
+# a worker's tree (worker-data/hostcare) meet a file the agent wrote
+# meanwhile (ENOTEMPTY, the tree left with that one file).
+cat > "$HE/bin/rm" <<'STUB'
+#!/usr/bin/env bash
+echo "rm $*" >> "$HE_LOG"
+last="${*: -1}"
+if [ -n "${HE_RM_BUSY:-}" ] && [ "$1 $2" = "-r --one-file-system" ] && [ "${last%/worker-data/hostcare}" != "$last" ]; then
+  n="$(cat "$HE_SYS/rm-busy" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$HE_SYS/rm-busy"
+  if [ "$n" -lt "$HE_RM_BUSY" ]; then
+    /bin/rm -r -- "$last"; mkdir "$last"; echo '{}' > "$last/request.json"
+    echo "rm: cannot remove '$last': Directory not empty" >&2
+    exit 1
+  fi
+fi
+exec /bin/rm "$@"
+STUB
+printf '#!/usr/bin/env bash\necho "sleep $*" >> "$HE_LOG"\nexec /bin/sleep "$@"\n' > "$HE/bin/sleep"
 printf '#!/usr/bin/env bash\necho "rmdir $*" >> "$HE_LOG"\nexec /bin/rmdir "$@"\n' > "$HE/bin/rmdir"
 cat > "$HE/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
@@ -1075,6 +1099,7 @@ he_steps() {
     /^sudo -n systemctl enable --now portcullis-host.timer portcullis-host-request.path$/ { print "enable-now"; next }
     /^sudo -n systemctl enable portcullis-host-boot.service$/ { print "enable-boot"; next }
     /^sudo -n rm / { print "rm"; next }
+    /^sudo -n timeout -k 2 [0-9]+ .*hostcare status --json / { print "status-read"; next }
     /^docker compose hub / { print "hub"; next }
     /^sudo / && $0 != "sudo -n true" { print "other-sudo: " $0 }' "$HE/log" | uniq | paste -sd' ' -
 }
@@ -1483,6 +1508,156 @@ esac
 expect_eq "host_enable_units_before_hub: the Hub's COMPOSE_FILE has the overlay" \
   "$(grep -c '^docker compose hub .*docker-compose\.hostcare\.yml' "$HE/log")" 1
 
+# ── host care on a worker (contract §21.1 worker row, §21.15; plan 04 Task 3) ──
+# hw_reset [runtime] — a fresh worker checkout: the worker's .env and its
+# worker-data (0751, as worker join leaves it), no hostcare/ inside.
+hw_reset() {
+  he_reset "${1:-docker}"
+  printf 'PORTCULLIS_ROLE=worker\nCONTAINER_RUNTIME=%s\nPORTCULLIS_WORKER_DATA=%s/root/worker-data\n' "${1:-docker}" "$HE" > "$HE/root/.env"
+  mkdir -m 0751 "$HE/root/worker-data"
+}
+# The worker's agent: ready as se1 (HW_AGENT_ST overrides the answer).
+export HW_AGENT_ST='{"state":"ready","server_id":"se1"}'
+HW_AGENT='_worker_agent() { printf "%s\n" "$HW_AGENT_ST"; }; '
+HW_TREE="$HE/root/worker-data/hostcare"
+
+hw_reset
+he "$HW_AGENT"'cmd_host enable'
+expect_eq "host_enable_worker_makes_dir_and_config: exit 0" "$RC" 0
+expect_eq "host_enable_worker_makes_dir_and_config: the tree as root, then the one root script (config, binary, units through put; no out_dir chown), daemon-reload, hostcare enable, units enabled; no Hub" \
+  "$(he_steps)" "other-sudo: sudo -n mkdir -m 0750 -- $HW_TREE other-sudo: sudo -n chown -h 10008:10001 -- $HW_TREE root-script dirs config dirs binary units daemon-reload hostcare-enable enable-now enable-boot status-read"
+expect_eq "host_enable_worker_makes_dir_and_config: worker-data/hostcare 0750, 10008:10001 (as root, never following a link: no ct_own helper)" \
+  "$(file_mode "$HW_TREE"):$(grep -c '^docker run' "$HE/log" || true)" "750:0"
+expect_eq "host_enable_worker_makes_dir_and_config: no hostcare-data/, no out_dir chown 0:0, no Hub recreate" \
+  "$(he_tree):$(grep -c '^sudo -n chown -h 0:0' "$HE/log" || true):$(grep -c '^docker compose' "$HE/log" || true)" "none:0:0"
+expect_eq "host_enable_worker_makes_dir_and_config: config.json (§21.2 worker: server from the agent, holds_core false, writer 10008, operator + checkout)" \
+  "$(jq -c '[.carrier, .server, .holds_core, .in_dir, .out_dir, .textfile_dir, .writer_uid, .operator.user, .operator.uid, .operator.home, .checkout, .lock_file]' "$HE_ETC/config.json" 2>&1)" \
+  "$(jq -cn --arg r "$HE/root" '["worker", "se1", false, ($r + "/worker-data/hostcare"), ($r + "/worker-data/hostcare"), null, 10008, "pc", 1000, "/home/pc", $r, ($r + "/.portcullis.lock")]')"
+expect_eq "host_enable_worker_makes_dir_and_config: the boot unit after the engine, the request path in worker-data/hostcare" \
+  "$(grep -h '^After=\|^PathModified=' "$HE_UNITS/portcullis-host-boot.service" "$HE_UNITS/portcullis-host-request.path")" \
+  "After=multi-user.target docker.service
+PathModified=$HW_TREE/request.json"
+case "$OUT" in *"Host care is on: mode C"*) t_pass "host enable on a worker prints the settings" ;; *) t_fail "host enable on a worker: $OUT $ERR" ;; esac
+expect_eq "host enable on a worker: the settings document on hostcare's stdin, seq 1" "$(jq -c '[.mode, .seq]' "$HE/stdin")" '["C",1]'
+# R23: the tree is the agent's (0750, 10008:10001), so the operator can't
+# traverse it. hw_foreign gives the operator that view (no bits: the tests
+# aren't root and can't chown); hw_put writes into it as the agent would.
+hw_foreign() { chmod 0 "$HW_TREE"; }
+hw_put() { chmod 0750 "$HW_TREE"; cat > "$HW_TREE/status.json"; chmod 0 "$HW_TREE"; }
+hw_foreign; : > "$HE/log"
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: no status yet → missing, read as root through the installed binary (sudo -n)" \
+  "$(printf '%s' "$OUT" | jq -c '[.enabled, .status, .problems[0]]'):$(grep -c "^sudo -n timeout -k 2 10 $HE_INSTALLED status --json --config $HE_ETC/config.json$" "$HE/log")" \
+  '[true,null,"host care'"'"'s status.json is unreadable: it is missing"]:1'
+# The contract's full vector, fresh, seq 6.
+HW_DOC="$(jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.cases[0].doc | .written_at = $now | .settings.seq = 6' \
+  "$HERE/../hostcare/testdata/contract/status_vectors.json")"
+printf '%s\n' "$HW_DOC" | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: the agent's 0750 tree read through hostcare status --json, the document as written, fresh" \
+  "$(printf '%s' "$OUT" | jq -c '[.stale, .status.settings.seq, (.status == $d)]' --argjson d "$HW_DOC")" '[false,6,true]'
+he "$HW_AGENT"'cmd_host status'
+expect_eq "host_status_worker_reads_as_root: the Host block shows its facts" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^  · mode ')" "0:1"
+printf 'garbage\n' | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: an invalid document is still refused" \
+  "$(printf '%s' "$OUT" | jq -c '[.status, .problems[0]]')" '[null,"host care'"'"'s status.json is unreadable: it isn'"'"'t a valid status document"]'
+# Without root: never "missing", never a fact; text and JSON both say so.
+HW_NOROOT="host care's status can't be read without root on a worker (worker-data/hostcare is the agent's): run it where sudo -n works, or as root"
+HE_SUDO=fail he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_without_root: status null, stale, the no-root problem, nothing says missing" \
+  "$(printf '%s' "$OUT" | jq -c '[.enabled, .status, .stale, .problems[0]]'):$(printf '%s' "$OUT" | grep -c missing || true)" \
+  "$(jq -cn --arg p "$HW_NOROOT" '[true, null, true, $p]'):0"
+HE_SUDO=fail he "$HW_AGENT"'cmd_host status'
+expect_eq "host_status_worker_without_root: the Host block says it, no missing, no settings line" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -cF "$HW_NOROOT"):$(printf '%s\n' "$OUT" | grep -c 'missing\|mode \|updates:' || true)" "0:1:0"
+# The same checks as the operator's read: a NUL, more than 64 KiB, an error.
+printf '{"a":1}\0\n' | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: a NUL byte in what hostcare prints is refused" \
+  "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: it isn't a valid status document"
+head -c 70000 /dev/zero | tr '\0' ' ' | hw_put
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: more than 64 KiB is refused" \
+  "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: it is larger than 64 KiB"
+HE_HC_STATUS_ERR="$HW_TREE/status.json: not a regular file" he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_reads_as_root: hostcare's refusal is named" \
+  "$(printf '%s' "$OUT" | jq -r '.problems[0]')" "host care's status.json is unreadable: hostcare status refused it: $HW_TREE/status.json: not a regular file"
+# Final review Minor 3: no binary, or sudo failing after its probe, is "can't
+# be read" with the reason, never "hostcare status refused it".
+mv "$HE_INSTALLED" "$HE_INSTALLED.off"
+he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_no_binary_cant_be_read: the reason named, not a refusal by hostcare" \
+  "$(printf '%s' "$OUT" | jq -c --arg p "host care's status.json is unreadable: it can't be read (the hostcare binary $HE_INSTALLED is missing or can't be run)" \
+     '[.status, (.problems | index($p) != null), any(.problems[]; test("refused it"))]')" '[null,true,false]'
+mv "$HE_INSTALLED.off" "$HE_INSTALLED"
+HE_SUDO_MIDRUN=fail he "$HW_AGENT"'cmd_host status --json'
+expect_eq "host_status_worker_sudo_fails_midrun_cant_be_read: sudo's reason named, not a refusal by hostcare" \
+  "$(printf '%s' "$OUT" | jq -c --arg p "host care's status.json is unreadable: it can't be read (sudo failed: a password is required)" \
+     '[.status, (.problems | index($p) != null), any(.problems[]; test("refused it"))]')" '[null,true,false]'
+# A second enable: the seq from the worker's status.json, read as root.
+printf '%s\n' "$HW_DOC" | hw_put; : > "$HE/log"
+HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
+expect_eq "host enable again on a worker: seq 6 → 7 from worker-data/hostcare/status.json (as root: the seq, then the Host block)" \
+  "$RC:$(jq -c '[.mode, .seq]' "$HE/stdin"):$(grep -c "^sudo -n timeout -k 2 10 $HE_INSTALLED status --json" "$HE/log")" '0:["A",7]:2'
+expect_eq "host enable again on a worker: the tree kept" "$(chmod 0750 "$HW_TREE"; file_mode "$HW_TREE"; hw_foreign)" 750
+# Without root a second enable refuses before anything (no print mode).
+: > "$HE/log"; rm -f "$HE/stdin"
+HE_SUDO=fail HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
+expect_eq "host_enable_worker_again_without_root_refuses: exit 1, the message, no build, no install, nothing printed to run" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'which only root can read (worker-data/hostcare is the agent'"'"'s), and neither root, sudo -n nor an interactive sudo works here: nothing was changed'):$(grep -cE '^(docker build|install)' "$HE/log" || true):$([ -e "$HE/stdin" ] && echo ran || echo none)" \
+  "1:1:0:none"
+HE_HC_STATUS_ERR="no status yet ($HW_TREE/status.json)" HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
+expect_eq "host enable again on a worker, no status.json (as root): refused, nothing changed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "can't read the settings seq from $HW_TREE/status.json as root"):$(grep -cE '^(docker build)' "$HE/log" || true)" "1:1:0"
+chmod 0750 "$HW_TREE"
+# Under rootless Podman: the mapped 10008 (print mode: no root here).
+hw_reset podman
+HE_SUDO=fail he "$HE_POD$HW_AGENT"'cmd_host enable'
+expect_eq "host_enable_worker_makes_dir_and_config (podman): writer_uid and the tree's owner are the mapped 10008 / 10001; nothing made" \
+  "$RC:$(jq -c .writer_uid "$HE/root/tmp/hostcare-install/config.json"):$(he_block; grep -cxF -e "TREE=worker" -e "T='$HW_TREE'" -e "HU=110007" -e "HG=110000" -e "OUT=''" "$HE/install.sh"):$([ -e "$HW_TREE" ] && echo made || echo none)" "1:110007:5:none"
+expect_eq "host enable print mode on a worker: no hostcare-data, no Hub step" \
+  "$(printf '%s\n' "$OUT" | grep -c 'hostcare-data\|recreate the Hub\|./portcullis up' || true)" 0
+# The printed worker script, run with sh: worker-data/hostcare made 0750
+# and given to the agent from inside it (tdir: no link followed), the
+# files through put, no out_dir chown 0:0 (a worker's <out> is the agent's).
+hw_reset
+HE_SUDO=fail he "$HW_AGENT"'cmd_host enable'; he_block; : > "$HE/log"
+he_block_sh
+expect_eq "host_enable_printed_script_worker_tree: exit 0; the tree 0750, chowned 10008:10001 on .; six puts; no chown -h 0:0; the binary installed" \
+  "$RC:$(file_mode "$HW_TREE"):$(grep -cx 'chown 10008:10001 \.' "$HE/log"):$(grep -c '^chown 0:0 .*/\.hostcare-put\.' "$HE/log"):$(grep -c '^chown -h 0:0' "$HE/log" || true):$(file_mode "$HE_INSTALLED")" \
+  "0:750:1:6:0:755"
+hw_reset
+HE_SUDO=fail he "$HW_AGENT"'cmd_host enable'; he_block; : > "$HE/log"
+rm -rf -- "${HE:?}/victim"; mkdir -m 0700 "$HE/victim"; ln -s "$HE/victim" "$HW_TREE"
+he_block_sh
+expect_eq "host_enable_printed_script_worker_refuses_symlink_tree: exit non-zero naming it, no owner change, the target's mode kept, nothing installed" \
+  "$([ "$RC" != 0 ] && echo failed):$(printf '%s' "$ERR" | grep -cF "host care: $HW_TREE is a symlink or not a directory: refused"):$(grep -c '^chown [0-9]*:[0-9]* \.$' "$HE/log" || true):$(file_mode "$HE/victim"):$([ -e "$HE_INSTALLED" ] && echo installed)" \
+  "failed:1:0:700:"
+# The agent not ready (or not answering): refused before anything.
+for st in '{"state":"enrolling","server_id":"se1"}' ''; do
+  hw_reset
+  HW_AGENT_ST="$st" he "$HW_AGENT"'cmd_host enable'
+  expect_eq "host_enable_worker_agent_not_ready_refuses ('$st'): exit 1, the message, no build, no root step, no tree" \
+    "$RC:$(printf '%s' "$ERR" | grep -c "the worker's agent isn't ready: ./portcullis worker status"):$(grep -cE '^(docker build|sudo)' "$HE/log" || true):$([ -e "$HW_TREE" ] && echo made || echo none)" "1:1:0:none"
+done
+# A failed first enable takes the tree it made away again (as root).
+hw_reset
+HE_ENABLE_RC=5 HE_ENABLE_ERR=bad_in_dir he "$HW_AGENT"'cmd_host enable'
+expect_eq "host enable on a worker, hostcare refuses: exit 1, the tree this run made removed as root, nothing installed" \
+  "$RC:$([ -e "$HW_TREE" ] && echo made || echo none):$(grep -c "^sudo -n rmdir -- $HW_TREE$" "$HE/log"):$([ -e "$HE_INSTALLED" ] && echo bin || echo nobin)" "1:none:1:nobin"
+hw_reset; ln -s "$HE/elsewhere" "$HW_TREE"
+he "$HW_AGENT"'cmd_host enable'
+expect_eq "host enable on a worker: a symlinked worker-data/hostcare refuses, nothing installed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "$HW_TREE exists and isn't a directory"):$(grep -c '^sudo -n install' "$HE/log" || true)" "1:1:0"
+# A shell CONTAINER_RUNTIME=kubernetes wins over .env: refused on a worker.
+HW_NOKUBE="a worker runs Docker or rootless Podman, not CONTAINER_RUNTIME=kubernetes: nothing was changed"
+hw_reset
+CONTAINER_RUNTIME=kubernetes he "$HW_AGENT"'cmd_host enable'
+expect_eq "host_enable_worker_refuses_kubernetes_env: exit 1, the message, no sudo / hostcare / engine call, no tree" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HW_NOKUBE"):$(wc -l < "$HE/log" | tr -d ' '):$([ -e "$HW_TREE" ] && echo made || echo none)" "1:1:0:none"
+
 # ── host care: host disable / run / reboot / clear-hold (plan 02 Task 4) ──
 HE_STATE="$HE/sys/var/lib/portcullis-hostcare"
 HE_ALL_UNITS="portcullis-host.service portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service"
@@ -1515,6 +1690,7 @@ hd_left() {
   if [ -e "$HE_INSTALLED" ]; then s="$s bin"; fi
   if [ -e "$HE_LIBD" ]; then s="$s lib"; fi
   if [ -e "$HE/root/hostcare-data" ] || [ -L "$HE/root/hostcare-data" ]; then s="$s tree"; fi
+  if [ -e "$HE/root/worker-data/hostcare" ] || [ -L "$HE/root/worker-data/hostcare" ]; then s="$s wtree"; fi
   if [ -e "$HE_STATE" ]; then s="$s state"; fi
   if [ -e "$HE_STATE/prior.json" ] || [ -L "$HE_STATE/prior.json" ]; then s="$s prior"; fi
   if [ -e "$HE/root/monitoring/textfile/host.prom" ]; then s="$s prom"; fi
@@ -1532,6 +1708,7 @@ hd_steps() {
     /^chown 0:0 .*\/usr\/local\/lib\/portcullis\/\.hostcare-put\./ { print "install-bin"; next }
     /^chown 0:0 .*\/etc\/portcullis-hostcare\/\.hostcare-put\./ { print "install-config"; next }
     /^rm -r --one-file-system -- .*\/hostcare-data$/ { print "rm-tree"; next }
+    /^rm -r --one-file-system -- .*\/worker-data\/hostcare$/ { print "rm-wtree"; next }
     /^rm -r --one-file-system -- .*\/portcullis-hostcare$/ { print "rm-state"; next }
     /^rm -f -- .*\/host\.prom$/ { print "rm-prom"; next }
     /^rm -f -- .*\/portcullis-host[^ \/]*$/ { print "rm-unit"; next }
@@ -1841,6 +2018,182 @@ HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
 hd_sh
 expect_eq "host_disable_script_installs_staged_config: put 0644, then hostcare disable reads it" \
   "$RC:$(grep -c "^chown 0:0 $HE_ETC/\.hostcare-put\." "$HE/log"):$(jq -r .carrier "$HE/sys/cfg-seen"):$(hd_left)" "0:1:primary:"
+
+# ── host disable on a worker (§21.15 "On a worker": no step 2; its tree
+# is worker-data/hostcare; plan 04 Task 3) ──
+# hw_on — host care on on a worker: binary, config, units, the tree with
+# the agent's files and hostcare's status, the state dir with prior.json.
+hw_on() {
+  local u
+  hw_reset
+  mkdir -p "$HE_LIBD" "$HE_ETC" "$HW_TREE" "$HE_STATE" "$HE/sys/sc"
+  cp "$HE/hostcare" "$HE_INSTALLED"
+  echo '{"v":1,"carrier":"worker"}' > "$HE_ETC/config.json"
+  for u in $HE_ALL_UNITS; do echo '[Unit]' > "$HE_UNITS/$u"; done
+  echo enabled > "$HE/sys/sc/portcullis-host.timer.is-enabled"
+  echo enabled > "$HE/sys/sc/portcullis-host-request.path.is-enabled"
+  echo '{"v":1,"files":[]}' > "$HE_STATE/prior.json"
+  echo '{}' > "$HW_TREE/running-ops.json"; echo '{}' > "$HW_TREE/settings.json"; echo '{}' > "$HW_TREE/status.json"
+}
+HW_ALL="units config etc bin lib wtree state prior"
+HW_KEPT() { [ -d "$HE/root/worker-data" ] && [ ! -L "$HE/root/worker-data" ] && echo kept || echo gone; }
+
+hw_on
+he 'cmd_host disable'
+expect_eq "host_disable_worker_removes_dir: exit 0, the ok line, nothing left, worker-data/ kept" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'Host care is off; the package-manager configuration is as it was before enable'):$(hd_left):$(HW_KEPT)" "0:1::kept"
+expect_eq "host_disable_worker_removes_dir: units stopped and disabled, hostcare disable (which removes the tree), then units / config / binary; no Hub step" \
+  "$(hd_steps):$(grep -c '^docker compose' "$HE/log" || true)" "stop runtime hostcare-disable rm-unit daemon-reload rm-config rm-bin:0"
+expect_eq "host_disable_worker_removes_dir: step 1 disables all four units, as root" \
+  "$(grep '^sudo -n systemctl disable' "$HE/log")" \
+  "sudo -n systemctl disable --now portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service
+sudo -n systemctl disable --runtime portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service"
+he 'cmd_host disable'
+expect_eq "host disable on a worker again: already off" "$RC:$(printf '%s' "$OUT" | grep -c 'host care is already off')" "0:1"
+
+# A shell CONTAINER_RUNTIME=kubernetes: never the Kubernetes branch's
+# "already off here" while this worker's host care is on.
+hw_on; HD_BEFORE="$(hd_snap)"
+CONTAINER_RUNTIME=kubernetes he 'cmd_host disable'
+expect_eq "host_disable_worker_refuses_kubernetes_env: exit 1, the message, not judged off" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HW_NOKUBE"):$(printf '%s' "$OUT" | grep -c 'already off' || true)" "1:1:0"
+expect_eq "host_disable_worker_refuses_kubernetes_env: no sudo / hostcare / engine call, nothing removed" \
+  "$(wc -l < "$HE/log" | tr -d ' '):$(hd_left):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same)" "0:$HW_ALL:same"
+
+# I1(c): no prior.json → the CLI removes the tree (a link inside unlinked,
+# its target untouched), the state dir, then config / binary / units.
+hw_on; rm -f "$HE_STATE/prior.json"
+mkdir -p "$HE/outside"; echo keep > "$HE/outside/file"; ln -s "$HE/outside" "$HW_TREE/link"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_no_prior_removes_leftover: exit 1 with the warning, hostcare disable not run" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "$HD_NOPRIOR"):$(grep -c '^hostcare disable' "$HE/log" || true)" "1:1:0"
+expect_eq "host_disable_worker_no_prior_removes_leftover: everything gone, the link's target kept, worker-data/ kept" \
+  "$(hd_left):$(cat "$HE/outside/file"):$(HW_KEPT)" ":keep:kept"
+expect_eq "host_disable_worker_no_prior_removes_leftover: the tree, then the state dir, then units / config / binary" \
+  "$(hd_steps)" "stop runtime rm-wtree rm-state rm-unit daemon-reload rm-config rm-bin"
+expect_eq "host_disable_worker_no_prior_removes_leftover: the literal tree path" \
+  "$(grep -c "^rm -r --one-file-system -- $HW_TREE$" "$HE/log")" 1
+
+# The agent writes into the tree until it is gone: the CLI's removal
+# retries ENOTEMPTY, 5 tries 1 s apart, then fails.
+hw_on; rm -rf "${HE_STATE:?}"
+HE_RM_BUSY=1 he 'cmd_host disable'
+expect_eq "host_disable_worker_enotempty_retries: a file added once → the second try removes it, exit 0" \
+  "$RC:$(grep -c "^rm -r --one-file-system -- $HW_TREE$" "$HE/log"):$(grep -c '^sleep 1$' "$HE/log"):$(hd_left)" "0:2:1:"
+hw_on; rm -rf "${HE_STATE:?}"
+HE_RM_BUSY=99 he 'cmd_host disable'
+expect_eq "host_disable_worker_enotempty_retries: always busy → exit 1 after 5 tries, the tree named; config, binary and units kept" \
+  "$RC:$(grep -c "^rm -r --one-file-system -- $HW_TREE$" "$HE/log"):$(grep -c '^sleep 1$' "$HE/log"):$(printf '%s' "$ERR" | grep -c "$HW_TREE is still there"):$(hd_left)" \
+  "1:5:4:1:units config etc bin lib wtree"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_enotempty_retries: a re-run once the agent stops writing finishes" "$RC:$(hd_left)" "0:"
+
+# R-round: prior.json present, the binary or config.json missing.
+hw_on; rm -f "$HE_INSTALLED"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_prior_present_binary_missing_reinstalls: built, installed root-owned 0755, then hostcare disable; no warning" \
+  "$RC:$(hd_steps):$(grep -c "^chown 0:0 $HE_LIBD/\.hostcare-put\." "$HE/log"):$(printf '%s' "$ERR" | grep -c 'no prior.json' || true)" \
+  "0:stop runtime build install-bin hostcare-disable rm-unit daemon-reload rm-config rm-bin:1:0"
+hw_on; rm -f "$HE_ETC/config.json"
+he "$HW_AGENT"'cmd_host disable'
+expect_eq "host_disable_worker_config_missing_regenerates: the worker's config.json written again, then hostcare disable reads it" \
+  "$RC:$(hd_steps):$(jq -r '[.carrier, .server, .in_dir] | join(" ")' "$HE/sys/cfg-seen")" \
+  "0:stop runtime install-config hostcare-disable rm-unit daemon-reload rm-config rm-bin:worker se1 $HW_TREE"
+hw_on; rm -f "$HE_ETC/config.json"
+HW_AGENT_ST='{"state":"enrolling"}' he "$HW_AGENT"'cmd_host disable'
+expect_eq "host disable on a worker: config.json can't be written again (agent not ready) → exit 1, prior.json and the tree kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'prior.json is kept; host care can only be turned off with it: fix config.json'):$(hd_left)" "1:1:units etc bin lib wtree state prior"
+
+# Step 4's guards on a worker's tree.
+hw_on; rm -f "$HE_STATE/prior.json"
+printf '40 22 0:50 / %s rw - tmpfs tmpfs rw\n' "$HW_TREE" >> "$HE/sys/mountinfo"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_refuses_mount_under_tree: exit 1 naming the mount, nothing removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "a mount is at or under host care's files: $HW_TREE"):$(hd_left):$(hd_steps)" "1:1:units config etc bin lib wtree state:stop runtime"
+hw_reset; mkdir -p "$HE/elsewhere" "$HE_ETC"; echo keep > "$HE/elsewhere/settings.json"; echo '{}' > "$HE_ETC/config.json"
+ln -s "$HE/elsewhere" "$HW_TREE"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_symlinked_top_unlinks_link_only: the link gone, its target kept, the message, worker-data/ kept" \
+  "$RC:$(hd_left):$(cat "$HE/elsewhere/settings.json"):$(printf '%s' "$OUT" | grep -c "$HW_TREE was a symlink to $HE/elsewhere: removed the link only, $HE/elsewhere was left as it is"):$(HW_KEPT)" "0::keep:1:kept"
+# Final review Minor 1: the link's target is the agent's to choose; its
+# control characters never reach the terminal.
+hw_reset; mkdir -p "$HE_ETC"; echo '{}' > "$HE_ETC/config.json"
+ln -s "$HE/x$(printf '\033')]0;pwn$(printf '\a')y" "$HW_TREE"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_symlink_target_sanitised: the link gone, the target printed with ? for each control character, no ESC / BEL" \
+  "$RC:$(hd_left):$(printf '%s' "$OUT" | grep -cF "$HW_TREE was a symlink to $HE/x?]0;pwn?y: removed the link only"):$(printf '%s%s' "$OUT" "$ERR" | LC_ALL=C grep -c "$(printf '[\033\a]')" || true)" "0::1:0"
+
+# T-round: hostcare disable exits 0 but leaves the tree.
+hw_on
+HE_DISABLE_LEAVE=tree he 'cmd_host disable'
+expect_eq "host_disable_worker_tree_left_after_success_not_removed: no CLI removal, the gone-check names it, config / binary / units kept" \
+  "$RC:$(grep -c '^rm -r --one-file-system' "$HE/log" || true):$(printf '%s' "$ERR" | grep -c "$HW_TREE is still there"):$(hd_left)" "1:0:1:units config etc bin lib wtree"
+
+# I1: re-runs from whatever is left.
+hw_on
+HE_DISABLE_RC=1 he 'cmd_host disable'
+expect_eq "host_disable_worker_rerun_after_failure: a failed hostcare disable keeps everything, exit 1" "$RC:$(hd_left)" "1:$HW_ALL"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_rerun_after_failure: the re-run finishes" "$RC:$(hd_left):$(HW_KEPT)" "0::kept"
+mkdir "$HW_TREE"; echo '{}' > "$HW_TREE/request.json"
+he 'cmd_host disable'
+expect_eq "host_disable_worker_rerun_after_failure: no config, only the tree left → removed, exit 0" "$RC:$(hd_left):$(HW_KEPT)" "0::kept"
+
+# Final review I1: worker leave wipes worker-data (worker-data/hostcare with
+# it), but host care's units, config.json, binary and state dir are the
+# host's. Leave says so (a warning and its last line) and still exits 0:
+# the e2e putback's step 0 is leave, then host disable. No engine call and
+# no root to judge it (files on disk only, as the caller).
+HW_LEAVE='_worker_projects() { :; }; dc() { echo "dc $*" >> "$HE_LOG"; }; '
+HW_LEAVE_WARN="host care is still on on this host (its units, config and state remain): run ./portcullis host disable"
+hw_on
+HE_UID=0 he "$HW_AGENT$HW_LEAVE"'cmd_worker leave --yes'
+expect_eq "worker_leave_warns_host_care_still_on: exit 0, worker-data gone, the warning, the last line names host disable" \
+  "$RC:$([ -e "$HE/root/worker-data" ] && echo kept || echo gone):$(printf '%s\n' "$ERR" | grep -cxF "==> $HW_LEAVE_WARN"):$(printf '%s\n' "$OUT" | grep 'This host left' | grep -c 'host care is still on: run ./portcullis host disable')" "0:gone:1:1"
+expect_eq "worker_leave_warns_host_care_still_on: host care's own files untouched, no root step, no hostcare call" \
+  "$(hd_left):$(grep -cE '^(sudo|hostcare)' "$HE/log" || true)" "units config etc bin lib state prior:0"
+# Then host disable (the putback's order): the tree already gone with
+# worker-data, prior.json present → hostcare disable, everything removed.
+he 'cmd_host disable'
+expect_eq "host_disable_after_worker_leave: tree gone, prior.json present → hostcare disable, then units / config / binary, exit 0" \
+  "$RC:$(hd_left):$(hd_steps):$(printf '%s' "$OUT" | grep -c 'Host care is off; the package-manager configuration is as it was before enable')" \
+  "0::stop runtime hostcare-disable rm-unit daemon-reload rm-config rm-bin:1"
+# Host care off: leave says nothing about it.
+hw_reset
+HE_UID=0 he "$HW_AGENT$HW_LEAVE"'cmd_worker leave --yes'
+expect_eq "worker_leave_host_care_off_no_warning: exit 0, worker-data gone, no host-care text" \
+  "$RC:$([ -e "$HE/root/worker-data" ] && echo kept || echo gone):$(printf '%s\n' "$OUT" "$ERR" | grep -c 'host care' || true):$(printf '%s\n' "$OUT" | grep -c 'This host left as se1. Remove the server in the Hub')" "0:gone:0:1"
+
+# S-round print mode on a worker: nothing changed, never a test of the
+# root-only state dir, step 1 then steps 3–6 (no step 2: no Hub).
+hw_on
+HD_BEFORE="$(hd_snap)"
+HE_SUDO=fail he 'cmd_host disable'
+expect_eq "host_disable_worker_print_mode_root_script: exit 1, no root step, no file touched" \
+  "$RC:$(grep '^sudo' "$HE/log" | paste -sd' ' -):$([ "$(hd_snap)" = "$HD_BEFORE" ] && echo same)" "1:sudo -n true:same"
+expect_eq "host_disable_worker_print_mode_root_script: step 1 (root), then steps 3–6 (root); no step 2, no hub-only" \
+  "$(printf '%s\n' "$OUT" | grep -E '^# step' | paste -sd'|' -):$(printf '%s\n' "$OUT" | grep -c 'hub-only' || true)" "# step 1 (root)|# steps 3–6 (root):0"
+hd_script
+expect_eq "host_disable_worker_print_mode_root_script: the script's tree is worker-data/hostcare" \
+  "$(grep -c "^T='$HW_TREE'$" "$HE/script.sh")" 1
+: > "$HE/log"; hd_sh
+expect_eq "host_disable_worker_print_mode_root_script: P present → hostcare disable, everything removed, exit 0, worker-data/ kept" \
+  "$RC:$(grep -c '^hostcare disable$' "$HE/log"):$(hd_left):$(HW_KEPT)" "0:1::kept"
+hw_on; rm -f "$HE_STATE/prior.json"
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+hd_sh
+expect_eq "host_disable_worker_print_mode_root_script: S without P → no hostcare disable, removed, the warning, exit 1" \
+  "$RC:$(grep -c '^hostcare disable' "$HE/log" || true):$(hd_left):$(printf '%s' "$ERR" | grep -c "$HD_NOPRIOR"):$(HW_KEPT)" "1:0::1:kept"
+hw_on
+HE_SUDO=fail he 'cmd_host disable'; hd_script; : > "$HE/log"
+HE_DISABLE_RC=1 HE_DISABLE_ERR="$HD_INVALID" hd_sh
+expect_eq "host_disable_worker_print_mode_root_script: an invalid P → the fix-by-hand text, exit 1, nothing else removed" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "$HD_INVALID"):$(hd_left)" "1:1:$HW_ALL"
+hw_reset; mkdir -p "$HE_STATE"; chmod 0000 "$HE/sys/var/lib"
+HE_SUDO=fail he 'cmd_host disable'
+chmod 0755 "$HE/sys/var/lib"
+expect_eq "host_disable_worker_print_mode_root_script: only the (unreadable) state dir left → not judged off, the script printed" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^==> host care is already off' || true):$(printf '%s\n' "$OUT" | grep -c "^sudo sh -eu <<'EOF'$")" "1:0:1"
 
 # host run / reboot / clear-hold: the installed binary as root, no lock,
 # no .env or engine needed (R14, R15).
@@ -2209,6 +2562,28 @@ expect_eq "worker join: the folder roots bound read-only at their paths (generat
 expect_eq "worker join: compose on the worker files only (never docker-compose.yml)" \
   "$(grep '^COMPOSE_FILE=' "$WK/log" | sort -u)" "COMPOSE_FILE=$ROOT_DIR_SOCK/docker-compose.worker.yml:$WK/root/docker-compose.worker.roots.yml"
 expect_eq "worker join: the agent's join runs before up" "$(grep -oE '^compose .* (run --rm|up -d)' "$WK/log" | grep -oE '(run --rm|up -d)$' | tr '\n' ' ')" "run --rm up -d "
+# U3: off means off: join and upgrade never make worker-data/hostcare (only
+# ./portcullis host enable does; the agent never creates it).
+RC=0; PATH="$WK/bin:$PATH" WK_LOG="$WK/log-up" WK_ENGINE="$WK/engine" PORTCULLIS_ROOT="$WK/root" \
+  "$CLI" worker upgrade >/dev/null 2>"$WORK/err" </dev/null || RC=$?
+expect_eq "worker_off_has_no_hostcare_dir: after worker join and worker upgrade (exit $RC), no worker-data/hostcare" \
+  "$RC:$([ -e "$WK/root/worker-data/hostcare" ] || [ -L "$WK/root/worker-data/hostcare" ] && echo made || echo none)" "0:none"
+# R23 (plan 02 → 04): on a worker `./portcullis status` shows the Host block
+# and `host` in --json; `worker status` (the post-boot health command,
+# whose output hostcare reads under a 64 KiB cap) stays the agent's alone.
+# Host care never changes either exit code.
+wst() { RC=0; PATH="$WK/bin:$PATH" WK_LOG="$WK/log" WK_ENGINE="$WK/engine" PORTCULLIS_ROOT="$WK/root" "$CLI" "$@" >"$WORK/out" 2>"$WORK/err" </dev/null || RC=$?; OUT="$(cat "$WORK/out")"; }
+wst status --json
+expect_eq "worker_status_host_block: status --json on a worker has host (off), exit 0" \
+  "$RC:$(printf '%s' "$OUT" | jq -c '[.agent.state, .host]')" '0:["ready",{"enabled":false,"status":null,"stale":false,"problems":[]}]'
+wst status
+expect_eq "worker_status_host_block: status on a worker prints the Worker block, then host care's line" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^Worker'):$(printf '%s\n' "$OUT" | grep -c 'host care is off (./portcullis host enable)')" "0:1:1"
+wst worker status --json
+expect_eq "worker_status_host_block: worker status --json has no host key (the health command's output)" \
+  "$RC:$(printf '%s' "$OUT" | jq -c 'has("host")')" "0:false"
+wst worker status
+expect_eq "worker_status_host_block: worker status prints no Host line" "$RC:$(printf '%s\n' "$OUT" | grep -c 'host care' || true)" "0:0"
 RC=0; printf '%s\n' "$CODE" | PATH="$WK/bin:$PATH" WK_LOG="$WK/log2" WK_STDIN="$WK/stdin2" WK_ENGINE="$WK/engine" \
   PORTCULLIS_ROOT="$WK/root" WORKER_JOIN_WAIT=5 sh -c 'mkdir -p "$PORTCULLIS_ROOT/worker-data/identity" && : > "$PORTCULLIS_ROOT/worker-data/identity/pins.json" && "$0" worker join' "$CLI" >/dev/null 2>"$WORK/err" || RC=$?
 expect_eq "worker join over an existing identity, no --force → exit 1, the agent not asked" \

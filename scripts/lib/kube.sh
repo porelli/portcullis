@@ -1708,15 +1708,21 @@ kube_render_values() {
 # never env, never a Secret). Best effort.
 kube_health_report() {
   local ns pods p
-  ns="$(kube_ns)"
-  pods="$(kube_ctl -n "$ns" get pods -o json 2>/dev/null)" || return 0
-  printf '%s' "$pods" | jq -r '.items[] | select(([.status.containerStatuses[]?.ready] | all) | not)
-      | "\(.metadata.name) \(.status.phase) restarts=\([.status.containerStatuses[]?.restartCount] | add // 0)"' 2>/dev/null \
-  | while IFS= read -r p; do
-      warn "$p is not ready; its last events:"
-      kube_ctl -n "$ns" get events --field-selector "involvedObject.name=${p%% *}" -o json 2>/dev/null \
-        | jq -r '(.items // []) | sort_by(.lastTimestamp // .eventTime // "") | .[-3:][] | "    \(.reason): \((.message // "") | gsub("\\s+"; " ") | .[0:300])"' >&2 2>/dev/null || true
-    done
+  # nodeadm has its own namespace (node.sh); it stays not Ready until
+  # enroll signs its certificate, so a helm timeout can be nodeadm's.
+  for ns in "$(kube_ns)" ${KUBE_NODEADM_NS:+"$KUBE_NODEADM_NS"}; do
+    pods="$(kube_ctl -n "$ns" get pods -o json 2>/dev/null)" || continue
+    printf '%s' "$pods" | jq -r '.items[] | select(([.status.containerStatuses[]?.ready] | all) | not)
+        | "\(.metadata.name) \(.status.phase) restarts=\([.status.containerStatuses[]?.restartCount] | add // 0)"' 2>/dev/null \
+    | while IFS= read -r p; do
+        warn "$p is not ready; its last events:"
+        kube_ctl -n "$ns" get events --field-selector "involvedObject.name=${p%% *}" -o json 2>/dev/null \
+          | jq -r '(.items // []) | sort_by(.lastTimestamp // .eventTime // "") | .[-3:][] | "    \(.reason): \((.message // "") | gsub("\\s+"; " ") | .[0:300])"' >&2 2>/dev/null || true
+        case "$p" in nodeadm-*)
+          kube_ctl -n "$ns" logs "${p%% *}" --tail=200 2>/dev/null | grep -F 'waiting for enroll' | tail -1 | sed 's/^/    /' >&2 || true ;;
+        esac
+      done
+  done
   return 0
 }
 
