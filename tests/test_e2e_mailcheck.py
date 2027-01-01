@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for tests/e2e/e2e_mailcheck.py (e2e_mail's pure helpers:
-no stack, no network, no Playwright).
+no stack, no network, no Playwright) and tests/e2e/netsettle.py (the
+runner's network quiet, with a fake clock and interface reader).
 
 Run: python3 tests/test_e2e_mailcheck.py (or python3 -m pytest -q tests/)
 """
@@ -10,6 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "e2e"))
 import e2e_mailcheck as mc  # noqa: E402
+import netsettle  # noqa: E402  (e2e_mail / e2e_vpn / e2e_totp: the runner's network quiet)
 
 DAY = "2026-11-19"
 CHANGED = f"the mail server changed on {DAY}: create a new mail password"
@@ -275,6 +277,58 @@ class AdminViewFlow(unittest.TestCase):
     def test_a_failed_step(self):
         seen = [(m, 400 if u.endswith("/auth/token") else s, u) for m, s, u in self.good()]
         self.assertTrue(any("/auth/token" in p for p in mc.admin_view_problems(seen)))
+
+
+class NetworkSettled(unittest.TestCase):
+    """netsettle.network_settled on a fake clock: each sleep(1) advances
+    it one second and reads the next interface snapshot."""
+
+    def run_with(self, snapshots, **kw):
+        t = [0.0]
+        it = iter(snapshots)
+        last = [None]
+
+        def read():
+            last[0] = next(it, last[0])
+            return last[0]
+
+        def sleep(s):
+            t[0] += s
+        return netsettle.network_settled(read=read, clock=lambda: t[0], sleep=sleep, **kw), t[0]
+
+    def test_quiet_at_once(self):
+        ok, waited = self.run_with(["a"], quiet=5)
+        self.assertTrue(ok)
+        self.assertEqual(waited, 5)
+
+    def test_a_change_restarts_the_quiet_time(self):
+        # 0: a, 1: a, 2: b (a veth), 3: b, ...: quiet 5 s after second 2.
+        ok, waited = self.run_with(["a", "a", "b"], quiet=5)
+        self.assertTrue(ok)
+        self.assertEqual(waited, 7)
+
+    def test_never_quiet_strict_raises(self):
+        with self.assertRaises(AssertionError) as cm:
+            self.run_with([str(i) for i in range(100)], quiet=5, limit=20, what="the switch")
+        self.assertIn("the switch", str(cm.exception))
+
+    def test_never_quiet_lenient_warns(self):
+        ok, waited = self.run_with([str(i) for i in range(100)], quiet=5, limit=20, strict=False)
+        self.assertFalse(ok)
+        self.assertEqual(waited, 20)
+
+    def test_interfaces_reads_links_and_addresses(self):
+        rows = {"link": ["3: vethab@if2: <BROADCAST,UP,LOWER_UP> mtu 1500 qdisc noqueue"],
+                "addr": ["3: vethab    inet6 fe80::1/64 scope link"]}
+        orig = netsettle._ip
+        netsettle._ip = lambda kind: rows[kind]
+        try:
+            self.assertEqual(netsettle.interfaces(),
+                             "vethab inet6 fe80::1/64\nvethab@if2: <BROADCAST,UP,LOWER_UP>")
+            netsettle._ip = lambda kind: None
+            self.assertEqual(netsettle.interfaces(), "")
+        finally:
+            netsettle._ip = orig
 
 
 if __name__ == "__main__":
