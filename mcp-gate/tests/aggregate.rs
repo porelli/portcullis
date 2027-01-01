@@ -1725,10 +1725,12 @@ async fn fanout_4_within_30s() {
         start.elapsed()
     );
     assert!(instructions(&cs).contains("Grafana is unavailable right now"));
-    assert!(h
-        .log_lines()
-        .iter()
-        .any(|l| l == "mcp-gate: aggregate: https://grafana.example.com/mcp for \"alice\": context deadline exceeded"));
+    let logs = h.log_lines();
+    assert!(
+        logs.iter().any(|l| l
+            == "mcp-gate: aggregate: https://grafana.example.com/mcp for \"alice\": context deadline exceeded"),
+        "{logs:?}"
+    );
 }
 
 /// TestAggregateNeverHasAdminTools (G38, §15.9).

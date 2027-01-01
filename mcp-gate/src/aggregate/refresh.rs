@@ -378,10 +378,14 @@ impl Aggregate {
                     };
                     a.list_one(lctx, deadline, &u, &req, &id, &mut sz).await
                 });
-                // The whole fan-out's deadline: never waits past it.
+                // The whole fan-out's deadline: never waits past it. Biased:
+                // the list's own forward shares this deadline, so once it
+                // has passed, the fan-out's error wins over the list's
+                // timeout text, as Go's outer select does (aggregate.go:641).
                 let out = tokio::select! {
-                    r = inner => r.unwrap_or(Err(ListErr::Internal)),
+                    biased;
                     err = end(lc) => Err(err),
+                    r = inner => r.unwrap_or(Err(ListErr::Internal)),
                 };
                 drop(permit);
                 out
