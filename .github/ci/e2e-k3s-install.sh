@@ -93,6 +93,11 @@ fi
 # k3s the way `init --runtime kubernetes` installs it (the pins overridden
 # only for K3S_LINE): the mesh, then the server with the shared flags.
 here="$(cd "$(dirname "$0")/../.." && pwd)"
+# CI only (flaky-tests B, Docker Hub's unauthenticated pull limit): k3s's
+# containerd pulls docker.io through mirror.gcr.io first, Docker Hub after
+# it (no credential; images are pinned by digest). The CLI never writes it.
+sudo mkdir -p /etc/rancher/k3s
+printf '%s\n' 'mirrors:' '  docker.io:' '    endpoint: ["https://mirror.gcr.io"]' | sudo tee /etc/rancher/k3s/registries.yaml >/dev/null
 command -v wg-quick >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends wireguard-tools; }
 (
   # shellcheck source=../../scripts/lib/common.sh
