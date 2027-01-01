@@ -1779,8 +1779,8 @@ _rtk_up() {
   vf="$(kube_values_file)"
   kube_vault_shrink_prepare; ! kube_ha_on || _ha_services_move  # fewer voters first; HA's Traefik Services (ha.sh)
   info "helm upgrade --install $KUBE_RELEASE${wait[*]:+ (waits up to 10 minutes)}..."
-  kube_helm upgrade --install "$KUBE_RELEASE" "$PORTCULLIS_HOME/charts/portcullis" -n "$(kube_ns)" \
-    --skip-crds ${wait[@]+"${wait[@]}"} -f "$vf" >&2 || rc=$?
+  kube_cnpg_release kube_helm upgrade --install "$KUBE_RELEASE" "$PORTCULLIS_HOME/charts/portcullis" -n "$(kube_ns)" \
+    --skip-crds ${wait[@]+"${wait[@]}"} -f "$vf" || rc=$?  # once CNPG's webhook serves (ha.sh)
   if [ "$rc" -ne 0 ]; then
     kube_health_report
     return "$rc"

@@ -5266,6 +5266,17 @@ case "$*" in
   "exec client-allowed -- nc"*) exit "${STUB_DIAL_ALLOWED:-0}" ;;
   "exec -i deploy/wg -c wg -- /wg keypair") printf '{"private_key":"%s","public_key":"%s"}\n' "${STUB_WG_PRIV:-cHJpdg==}" "${STUB_WG_PUB:-cHVi}" ;;
   "get pods -l portcullis.io/component=hub -o json"|"get pods -l portcullis.io/component=wg -o json") echo '{"items":[{"status":{"phase":"Running","containerStatuses":[{"ready":true,"started":true}]},"spec":{"containers":[{"readinessProbe":{}}]}}]}' ;;
+  # kube_cnpg_webhook_wait (flaky-tests row 57): the operator rolled out, the
+  # webhook Service's endpoints ready, the dry-run Cluster answered, unless
+  # a fixture says otherwise (cnpg-probe-fails: that many failed probes first).
+  "get deploy cnpg-cloudnative-pg -o json") printf 'cnpg deploy\n' >> "$STUB_DIR/order"
+    cat "$K/cnpg-deploy.json" 2>/dev/null || echo '{"metadata":{"generation":2},"spec":{"replicas":1},"status":{"observedGeneration":2,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}' ;;
+  "get endpointslices -l kubernetes.io/service-name=cnpg-webhook-service -o json")
+    cat "$K/cnpg-eps.json" 2>/dev/null || echo '{"items":[{"endpoints":[{"addresses":["10.42.0.7"],"conditions":{"ready":true}}]}]}' ;;
+  "create --dry-run=server -o name -f -") cat > "$STUB_DIR/cnpg-probe.json"; printf 'cnpg probe %s\n' "$ns" >> "$STUB_DIR/order"
+    n="$(cat "$K/cnpg-probe-fails" 2>/dev/null || echo 0)"
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$K/cnpg-probe-fails"; cat "$K/cnpg-probe.err" >&2; exit 1; fi
+    echo cluster.postgresql.cnpg.io/portcullis-webhook-probe ;;
   # _rtk_health / _rtk_wait_ready: every Deployment rolled out, its pod Running.
   "get deploy "*" -o json") echo '{"metadata":{"generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}' ;;
   "get pods -l portcullis.io/component="*" -o json") echo '{"items":[{"status":{"phase":"Running","containerStatuses":[{"ready":true,"started":true}]},"spec":{"containers":[{"readinessProbe":{}}]}}]}' ;;
@@ -5313,7 +5324,9 @@ printf '%s\n' "$*" >> "$STUB_DIR/helm-calls"
 printf 'helm %s\n' "$*" >> "$STUB_DIR/order"
 case "$*" in
   *" template "*"--show-only templates/oneshot.yaml"*) printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: oneshot\nspec:\n  containers:\n    - name: x\n      image: ghcr.io/porelli/portcullis-hub@sha256:%064d\n      command: ["/usr/local/bin/hub"]\n' 1 ;;
-  *" upgrade --install portcullis "*) [ -z "${STUB_HELM_FAIL:-}" ] || { echo "Error: context deadline exceeded" >&2; exit 1; } ;;
+  *" upgrade --install portcullis "*) [ -z "${STUB_HELM_FAIL:-}" ] || { echo "Error: context deadline exceeded" >&2; exit 1; }
+    n="$(cat "$STUB_DIR/helm-cnpg-fails" 2>/dev/null || echo 0)"
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB_DIR/helm-cnpg-fails"; echo "helm out $n"; echo "${STUB_HELM_ERR:-Error: UPGRADE FAILED: server-side apply failed for object cnpg-system/portcullis-pg postgresql.cnpg.io/v1, Kind=Cluster: Internal error occurred: failed calling webhook \"mcluster.cnpg.io\": failed to call webhook: Post \"https://cnpg-webhook-service.cnpg-system.svc:443/mutate-postgresql-cnpg-io-v1-cluster?timeout=10s\": proxy error from 127.0.0.1:6443 while dialing 10.42.0.7:9443, code 502: 502 Bad Gateway}" >&2; exit 1; fi ;;
 esac
 exit 0
 HSTUB
@@ -8269,6 +8282,67 @@ expect_eq "ha_install_cnpg: default-deny, kube-dns and cnpg-operator (its webhoo
 OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot' PORTCULLIS_KUBE_API_ENDPOINTS=; kube_ctl() { echo \"K \$*\"; return 1; }; kube_helm() { echo HELM-RAN; }; ha_install_cnpg" 2>&1)"
 case "$OUT" in *"the CNPG webhook would admit nobody (nothing installed)"*"rc=1") t_pass "ha_install_cnpg: no API server address → refused before anything" ;; *) t_fail "cnpg no sources: $OUT" ;; esac
 expect_eq "ha_install_cnpg: refused → no helm, no apply" "$(printf '%s\n' "$OUT" | grep -c 'HELM-RAN\|K apply' || true)" 0
+# Flaky-tests row 57: the core release waits until CNPG's webhook serves
+# (Deployment available, a ready endpoint, a dry-run Cluster answered), and
+# retries the release, bounded, only on a webhook-unreachable failure.
+CNPG_502='Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "mcluster.cnpg.io": failed to call webhook: Post "https://cnpg-webhook-service.cnpg-system.svc:443/mutate-postgresql-cnpg-io-v1-cluster?timeout=10s": proxy error from 127.0.0.1:6443 while dialing 10.42.0.7:9443, code 502: 502 Bad Gateway'
+cw() { rm -f "$KS/order" "$KS/helm-calls" "$KS/helm-cnpg-fails" "$KS/cnpg-probe.json"; kt "KUBE_CNPG_WEBHOOK_POLL=0; $1"; }
+k_fixtures
+OUT="$(cw 'kube_cnpg_webhook_wait')"
+expect_eq "kube_cnpg_webhook_wait: all ready → 0 after one Deployment read and one dry-run Cluster in cnpg-system" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(tr '\n' ';' < "$KS/order"):$(jq -c '[.kind, .metadata.namespace, .metadata.name, .spec.instances]' "$KS/cnpg-probe.json")" \
+  'rc=0:cnpg deploy;cnpg probe cnpg-system;:["Cluster","cnpg-system","portcullis-webhook-probe",1]'
+printf '%s\n' "$CNPG_502" > "$KS/kube/cnpg-probe.err"; echo 2 > "$KS/kube/cnpg-probe-fails"
+OUT="$(cw 'kube_cnpg_webhook_wait')"
+expect_eq "kube_cnpg_webhook_wait: the webhook unreachable (502) twice, then answering → 0 after three probes" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c '^cnpg probe' "$KS/order")" "rc=0:3"
+echo 99 > "$KS/kube/cnpg-probe-fails"
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_webhook_wait || echo "WHY $_K_ERR"')"
+case "$OUT" in *"WHY a dry-run Cluster didn't reach the webhook: Error from server (InternalError)"*'failed calling webhook "mcluster.cnpg.io"'*"rc=0") t_pass "kube_cnpg_webhook_wait: still unreachable at the bound → 1, the last answer in _K_ERR" ;; *) t_fail "cnpg wait timeout: $OUT" ;; esac
+echo 99 > "$KS/kube/cnpg-probe-fails"; echo 'Error from server (Forbidden): clusters.postgresql.cnpg.io is forbidden' > "$KS/kube/cnpg-probe.err"
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_webhook_wait || echo "WHY $_K_ERR"')"
+case "$OUT" in *"WHY a dry-run Cluster didn't reach the webhook: Error from server (Forbidden)"*) t_pass "kube_cnpg_webhook_wait: any other refusal of the dry run proves nothing → not serving" ;; *) t_fail "cnpg wait forbidden: $OUT" ;; esac
+echo 99 > "$KS/kube/cnpg-probe-fails"; echo 'Error from server (Forbidden): error when creating "STDIN": admission webhook "vcluster.cnpg.io" denied the request: spec.storage: Invalid value' > "$KS/kube/cnpg-probe.err"
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_webhook_wait')"
+expect_eq "kube_cnpg_webhook_wait: a denial by the CNPG webhook itself → it answered, 0" "$(printf '%s\n' "$OUT" | tail -n1)" "rc=0"
+rm -f "$KS/kube/cnpg-probe-fails"
+echo '{"metadata":{"generation":3},"spec":{"replicas":1},"status":{"observedGeneration":3,"replicas":1,"updatedReplicas":1,"availableReplicas":0}}' > "$KS/kube/cnpg-deploy.json"
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_webhook_wait || echo "WHY $_K_ERR"')"
+expect_eq "kube_cnpg_webhook_wait: the operator restarting (0 available) → not serving, no dry run sent" \
+  "$(printf '%s\n' "$OUT" | grep '^WHY'):$(grep -c '^cnpg probe' "$KS/order" || true)" "WHY the Deployment cnpg-cloudnative-pg isn't rolled out and available:0"
+echo '{"metadata":{"generation":3},"spec":{"replicas":1},"status":{"observedGeneration":2,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}' > "$KS/kube/cnpg-deploy.json"
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_webhook_wait || echo "WHY $_K_ERR"')"
+expect_eq "kube_cnpg_webhook_wait: a Deployment change not yet observed → not serving" "$(printf '%s\n' "$OUT" | grep -c "^WHY the Deployment cnpg-cloudnative-pg isn't rolled out")" 1
+rm -f "$KS/kube/cnpg-deploy.json"; echo '{"items":[{"endpoints":[{"addresses":["10.42.0.7"],"conditions":{"ready":false}}]}]}' > "$KS/kube/cnpg-eps.json"
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_webhook_wait || echo "WHY $_K_ERR"')"
+expect_eq "kube_cnpg_webhook_wait: no ready webhook endpoint → not serving, no dry run sent" \
+  "$(printf '%s\n' "$OUT" | grep '^WHY'):$(grep -c '^cnpg probe' "$KS/order" || true)" "WHY the Service cnpg-webhook-service has no ready endpoint:0"
+# The release: the wait first; on the webhook-unreachable answer only, wait and run again (3 runs at most).
+OUT="$(cw 'KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_release kube_helm upgrade --install portcullis c -n portcullis')"
+case "$OUT" in *"ERROR:"*"the CloudNativePG webhook isn't serving after 0 s: the Service cnpg-webhook-service has no ready endpoint (nothing released)"*"rc=1") t_pass "kube_cnpg_release: the webhook not serving at the bound → refused, clear error" ;; *) t_fail "cnpg release pre-wait: $OUT" ;; esac
+expect_eq "kube_cnpg_release: refused before the release → helm never ran" "$(cat "$KS/helm-calls" 2>/dev/null | wc -l | tr -d ' ')" 0
+k_fixtures
+OUT="$(cw "echo 1 > '$KS/helm-cnpg-fails'; kube_cnpg_release kube_helm upgrade --install portcullis c -n portcullis")"
+expect_eq "kube_cnpg_release: the release hit the restarting webhook once → waited, ran again, 0" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'upgrade --install portcullis' "$KS/helm-calls"):$(grep -c '^cnpg probe' "$KS/order"):$(printf '%s\n' "$OUT" | grep -c "the release couldn't reach the CloudNativePG webhook (its operator restarted?): waiting for it to serve, then run 2 of 3")" \
+  "rc=0:2:2:1"
+expect_eq "kube_cnpg_release: helm's own output still shown (stdout and stderr)" "$(printf '%s\n' "$OUT" | grep -c '^helm out 1$\|UPGRADE FAILED: .*failed calling webhook "mcluster.cnpg.io"')" 2
+OUT="$(cw "echo 9 > '$KS/helm-cnpg-fails'; kube_cnpg_release kube_helm upgrade --install portcullis c -n portcullis")"
+expect_eq "kube_cnpg_release: unreachable every time → 3 runs, then helm's failure" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'upgrade --install portcullis' "$KS/helm-calls")" "rc=1:3"
+OUT="$(cw "export STUB_HELM_FAIL=1; kube_cnpg_release kube_helm upgrade --install portcullis c -n portcullis")"
+expect_eq "kube_cnpg_release: any other failure → one run, never retried" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'upgrade --install portcullis' "$KS/helm-calls"):$(printf '%s\n' "$OUT" | grep -c 'run 2 of' || true)" "rc=1:1:0"
+OUT="$(cw "export STUB_HELM_ERR='Error: UPGRADE FAILED: admission webhook \"vcluster.cnpg.io\" denied the request: bad'; echo 1 > '$KS/helm-cnpg-fails'; kube_cnpg_release kube_helm upgrade --install portcullis c -n portcullis")"
+expect_eq "kube_cnpg_release: the webhook denying the Cluster → one run, never retried" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'upgrade --install portcullis' "$KS/helm-calls")" "rc=1:1"
+printf '%s\n' "$CNPG_502" > "$KS/kube/cnpg-probe.err"
+OUT="$(cw "echo 1 > '$KS/helm-cnpg-fails'; helm() { command helm \"\$@\"; rc=\$?; echo 99 > '$KS/kube/cnpg-probe-fails'; return \$rc; }; KUBE_CNPG_WEBHOOK_WAIT=0; kube_cnpg_release kube_helm upgrade --install portcullis c -n portcullis")"
+expect_eq "kube_cnpg_release: after an unreachable run the webhook doesn't come back by the bound → helm's failure, one run, the reason warned" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'upgrade --install portcullis' "$KS/helm-calls"):$(printf '%s\n' "$OUT" | grep -c "the CloudNativePG webhook isn't serving after 0 s: a dry-run Cluster didn't reach the webhook")" "rc=1:1:1"
+rm -f "$KS/kube/cnpg-probe-fails" "$KS/kube/cnpg-probe.err"
+expect_eq "rt_up: the core release goes through kube_cnpg_release (the CNPG webhook wait, row 57)" \
+  "$(declare -f _rtk_up | grep -c 'kube_cnpg_release kube_helm upgrade --install')" 1
 OUT="$(kt "_kube_pg_exec() { echo 3; }; _kube_pg_lldap_count; _kube_pg_exec() { echo 'ERROR: relation \"users\" does not exist'; return 1; }; _kube_pg_lldap_count")"
 expect_eq "the restore's LLDAP guard on Kubernetes counts LLDAP's users in Postgres; no schema → missing" "$(printf '%s\n' "$OUT" | head -n2 | tr '\n' ' ')" "3 missing "
 OUT="$(kt "_kube_pg_exec() { echo \"PG \$*\"; }; rt_exec postgres -- pg_dump -d keycloak -Fc; rt_exec -i postgres -- pg_restore --list")"
@@ -9908,12 +9982,12 @@ expect_eq "switch: writers on their old volumes" "$RC:$OUT" "0:LOCAL"
 # with HA on, the front door's credentials after the sync and Traefik's
 # old Services moved after the images, sync and probes, right before helm;
 # with HA off neither.
-HE_UP='for f in kube_images_ready hub_env_write kube_sync_secrets ha_frontdoor_env_sync ha_default_cert_sync kube_cluster_setup kube_pg_sync_secrets kube_lldap_schema_retry kube_netpol_probe kube_render_values kube_vault_shrink_prepare _ha_services_move kube_vault_shrink_finish kube_backup_after_release kube_cluster_check kube_first_nodeagent kube_forward_core; do eval "$f() { echo $f >> \"\$HE/ran\"; }"; done
+HE_UP='for f in kube_images_ready hub_env_write kube_sync_secrets ha_frontdoor_env_sync ha_default_cert_sync kube_cluster_setup kube_pg_sync_secrets kube_lldap_schema_retry kube_netpol_probe kube_render_values kube_vault_shrink_prepare _ha_services_move kube_cnpg_webhook_wait kube_vault_shrink_finish kube_backup_after_release kube_cluster_check kube_first_nodeagent kube_forward_core; do eval "$f() { echo $f >> \"\$HE/ran\"; }"; done
   kube_helm() { echo "helm $1" >> "$HE/ran"; }; export PORTCULLIS_HOME=/x; need_env'
 rm -f "$HE/ran"; hacli "" "$HE_UP; export PORTCULLIS_HA=on; _rtk_up; exit 0" status
-expect_eq "an HA release: the front door's credentials after the sync, Traefik's Services moved right before helm" \
+expect_eq "an HA release: the front door's credentials after the sync, Traefik's Services moved, then the CNPG webhook wait right before helm" \
   "$RC:$(tr '\n' ' ' < "$HE/ran")" \
-  "0:kube_images_ready hub_env_write kube_sync_secrets ha_frontdoor_env_sync ha_default_cert_sync kube_cluster_setup kube_pg_sync_secrets kube_lldap_schema_retry kube_netpol_probe kube_render_values kube_vault_shrink_prepare _ha_services_move helm upgrade kube_vault_shrink_finish kube_backup_after_release kube_cluster_check kube_first_nodeagent kube_forward_core "
+  "0:kube_images_ready hub_env_write kube_sync_secrets ha_frontdoor_env_sync ha_default_cert_sync kube_cluster_setup kube_pg_sync_secrets kube_lldap_schema_retry kube_netpol_probe kube_render_values kube_vault_shrink_prepare _ha_services_move kube_cnpg_webhook_wait helm upgrade kube_vault_shrink_finish kube_backup_after_release kube_cluster_check kube_first_nodeagent kube_forward_core "
 rm -f "$HE/ran"; hacli "" "$HE_UP; unset PORTCULLIS_HA; _rtk_up; exit 0" status
 expect_eq "a non-HA release: no front-door credentials, no default certificate, no Services moved" "$RC:$(grep -c 'ha_frontdoor_env_sync\|ha_default_cert_sync\|_ha_services_move' "$HE/ran")" "0:0"
 # The switch on replicated writers copies nothing (never over a writer's new data).
