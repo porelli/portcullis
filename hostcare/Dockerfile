@@ -2,7 +2,7 @@
 # platform and builds BOTH static binaries, whatever the target platform: its
 # own triple with the image's gcc, the other one cross-compiled (never under
 # QEMU). The image carries the two files the installer copies onto a host.
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-alpine3.25@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.101.0-alpine3.25@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS build
 
 WORKDIR /build
 
