@@ -81,6 +81,9 @@ case "$1" in
   list-unit-files) find "$FAKE_ROOT/etc/systemd/system" -maxdepth 1 -name 'portcullis-host*' -printf '%f enabled\n' ;;
   is-enabled) cat "$FAKE_ROOT/enabled-$2" 2>/dev/null || { echo "Failed to get unit file state for $2: No such file or directory" >&2; exit 1; } ;;
   is-active) echo inactive; exit 3 ;;
+  # R58: the ActiveState the put-back waits on: $FAKE_ROOT/active-<unit>, else inactive.
+  show) cat "$FAKE_ROOT/active-${*: -1}" 2>/dev/null || echo inactive ;;
+  start|stop) for u in "${@:2}"; do case "$1" in start) echo active ;; stop) echo inactive ;; esac > "$FAKE_ROOT/active-$u"; done ;;
 esac
 EOF
 chmod 755 "$W/bin/sudo" "$W/bin/sleep" "$W/bin/getent" "$W/bin/dpkg-query" "$W/bin/systemctl"
@@ -316,22 +319,35 @@ expect_eq "reset_disables_hostcare_first: exit 0" "$rc" "0"
 a="$(line_of "vm2: hostcare disable")" b="$(line_of "vm2: sudo systemctl disable k3s.service")"
 expect_eq "reset_disables_hostcare_first: before the reset's first step" "$([ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && echo before)" "before"
 for u in $UNITS; do
-  expect_in "reset: $u disabled" "$log" "vm2: systemctl disable --now $u"
+  expect_in "reset: $u disabled" "$log" "vm2: systemctl disable $u"
   expect_in "reset: $u's runtime enablement dropped" "$log" "vm2: systemctl disable --runtime $u"
   expect_in "reset: removing $u is logged" "$out" "vm2: host care: removed $r/etc/systemd/system/$u"
 done
 expect_in "reset: daemon-reload" "$log" "vm2: systemctl daemon-reload"
+# R58: the timer and path stopped before hostcare disable, no service ever stopped.
+a="$(line_of "vm2: systemctl stop portcullis-host.timer portcullis-host-request.path")" b="$(line_of "vm2: hostcare disable")"
+expect_eq "reset_hostcare_waits_for_run: the timer and path stopped before hostcare disable" "$([ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && echo before)" "before"
+expect_eq "reset_hostcare_waits_for_run: no service stopped, no disable --now" \
+  "$(grep -cE 'vm2: systemctl (stop .*portcullis-host(-boot)?\.service|disable --now)' <<<"$log" || true)" "0"
 for p in "$r/etc/portcullis-hostcare/config.json" "$r/etc/portcullis-hostcare" "$r/usr/local/lib/portcullis/hostcare" "$r/usr/local/lib/portcullis"; do
   expect_in "reset: removing ${p#"$r"} is logged" "$out" "vm2: host care: removed $p"
   expect_eq "reset: ${p#"$r"} is gone" "$([ -e "$p" ] && echo there || echo gone)" "gone"
 done
 expect_not_in "reset: a VM without host care has nothing disabled" "$log" "vm3: hostcare"
+# A run still going: the reset refuses, the timer started again, nothing disabled or removed.
+care vm2 0; echo active > "$r/active-portcullis-host.service"; echo active > "$r/active-portcullis-host.timer"; do_reset
+expect_eq "reset_hostcare_run_going_refuses: exit 1, named" "$rc:$(grep -c 'vm2: a host-care run is still going' <<<"$out")" "1:1"
+expect_eq "reset_hostcare_run_going_refuses: the timer started again, no hostcare disable, no unit disabled, nothing removed" \
+  "$(grep -c 'vm2: systemctl start portcullis-host.timer$' <<<"$log"):$(grep -c 'vm2: hostcare disable' <<<"$log" || true):$(grep -c 'vm2: systemctl disable' <<<"$log" || true):$([ -e "$r/usr/local/lib/portcullis/hostcare" ] && [ -e "$r/var/lib/portcullis-hostcare/prior.json" ] && echo kept)" \
+  "1:0:0:kept"
 
 care vm2 0; echo x > "$RT/vm2/usr/local/lib/portcullis/other"; do_reset
 expect_eq "reset: /usr/local/lib/portcullis with another file is kept" "$rc $([ -e "$r/usr/local/lib/portcullis/other" ] && echo kept)" "0 kept"
 
-care vm2 1; do_reset
+care vm2 1; echo active > "$r/active-portcullis-host.timer"; do_reset
 expect_eq "reset: a failed hostcare disable fails the reset" "$rc" "1"
+expect_eq "reset: a failed hostcare disable starts the timer again (it was active), not the path (it wasn't)" \
+  "$(grep -c 'vm2: systemctl start portcullis-host.timer$' <<<"$log"):$(grep -c 'vm2: systemctl start .*portcullis-host-request.path' <<<"$log" || true):$(cat "$r/active-portcullis-host.timer")" "1:0:active"
 expect_in "reset: a failed hostcare disable names the VM" "$out" "vm2: hostcare disable failed"
 expect_eq "reset: a failed disable removes nothing" "$([ -e "$r/usr/local/lib/portcullis/hostcare" ] && [ -e "$r/etc/systemd/system/portcullis-host.timer" ] && echo kept)" "kept"
 expect_not_in "reset: a failed disable stops the VM's reset" "$log" "vm2: sudo systemctl disable k3s.service"
