@@ -27,7 +27,9 @@
 //! Not replayable, counted and named (`SKIP_GROUPS`): g28 (a tmpfs the
 //! harness mounted with sudo, the disk filling up) and the perf group
 //! (no export); and every scenario with a step marked
-//! `"replay": false` (`replayable`: an mcpclient flow, a parallel step).
+//! `"replay": false` (`replayable`: an mcpclient flow, a parallel step);
+//! and the scenarios named in `SKIP_SCENARIOS`, whose fakes' timing or
+//! peer the recording doesn't hold, each with its reason.
 
 #![allow(
     dead_code,
@@ -61,6 +63,45 @@ use mcp_gate::server::{self, Config, Hooks};
 
 /// Groups whose scenarios can't be replayed (see the module doc).
 pub const SKIP_GROUPS: [&str; 1] = ["g28"];
+
+/// Serve scenarios skipped by name (counted): (name, why the recording
+/// can't drive them). Every name must be a serve scenario of the export
+/// (`skip_scenarios_exist`).
+pub const SKIP_SCENARIOS: [(&str, &str); 8] = [
+    (
+        "companion_server_requests_declared",
+        "the fake's elicit chunks wait for the gate's answer (fake_companion.py), not in the recording",
+    ),
+    (
+        "companion_server_requests_none",
+        "the fake's elicit chunks wait for the gate's answer (fake_companion.py), not in the recording",
+    ),
+    (
+        "companion_streaming",
+        "the fake's gated chunks wait for the downstream release (fake_companion.py), not in the recording",
+    ),
+    (
+        "companion_tool_unknown_id",
+        "the call's timeout ends after the recording's end: its deny:timeout line isn't in it",
+    ),
+    ("mint_ok", "the mint's timing isn't in the recording"),
+    ("mint_slow_write", "the mint's timing isn't in the recording"),
+    (
+        "logport_paging",
+        "recorded cursors aren't paired with live ones, nor the lines' times",
+    ),
+    (
+        "pipeline_refusals",
+        "container-mode client is never loopback; /healthz answers a loopback peer",
+    ),
+];
+
+pub fn skip_scenario(name: &str) -> Option<&'static str> {
+    SKIP_SCENARIOS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, why)| *why)
+}
 
 /// A step the harness marked `"meta": {"replay": false}`: an mcpclient
 /// flow or a parallel step, not one raw request. Its scenario is skipped

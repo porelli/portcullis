@@ -73,8 +73,9 @@ const EXPORTS: [&str; 2] = [
 ];
 
 /// (CI run id, scenario count, step count, the file's sha256, the names of
-/// the serve scenarios the replay skips — `SKIP_GROUPS` and those with a
-/// step marked `replay: false`, sorted —): set by Task 25 with the export,
+/// the serve scenarios the replay skips — `SKIP_GROUPS`, `SKIP_SCENARIOS`
+/// and those with a step marked `replay: false`, sorted —): set by Task 25
+/// with the export,
 /// the names from the replay's own `skipped` line, reviewed. A scenario
 /// that newly stops replaying fails here rather than shrinking the proof.
 type Pinned = (
@@ -1056,10 +1057,11 @@ fn replay_diff_fixed() {
     let (exits, served, skipped) = replay_all(&doc, "diff-fixed");
     eprintln!(
         "diff_fixed: run {run_id}: {exits} exit scenarios replayed, {served} serve scenarios ({} steps) \
-         replayed, {} skipped (groups {:?}): {skipped:?}",
+         replayed, {} skipped (groups {:?}, {} by name): {skipped:?}",
         steps.len(),
         skipped.len(),
-        diff_replay::SKIP_GROUPS
+        diff_replay::SKIP_GROUPS,
+        diff_replay::SKIP_SCENARIOS.len()
     );
     check_skips(&skipped, pinned_skips);
 }
@@ -1077,6 +1079,49 @@ fn check_skips(skipped: &[String], pinned: &[&str]) {
     );
     let have: Vec<&str> = skipped.iter().map(String::as_str).collect();
     assert_eq!(have, want, "the skipped serve scenarios aren't PINNED's");
+}
+
+/// Every `SKIP_SCENARIOS` name is a serve scenario of the committed
+/// export (once), so a stale name fails.
+#[test]
+fn skip_scenarios_exist() {
+    let mut names: Vec<&str> = diff_replay::SKIP_SCENARIOS
+        .iter()
+        .map(|(n, _)| *n)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        diff_replay::SKIP_SCENARIOS.len(),
+        "a SKIP_SCENARIOS name repeats"
+    );
+    assert!(
+        diff_replay::SKIP_SCENARIOS
+            .iter()
+            .all(|(_, why)| !why.is_empty()),
+        "a SKIP_SCENARIOS entry without its reason"
+    );
+    let Some((_, text)) = load_export() else {
+        assert!(
+            std::env::var("MCP_GATE_DIFF_REQUIRE").as_deref() != Ok("1"),
+            "MCP_GATE_DIFF_REQUIRE=1 and no tests/vectors/diff_fixed.json(.gz)"
+        );
+        return;
+    };
+    let doc: Value = serde_json::from_str(&text).expect("the export parses");
+    let scs = doc["scenarios"].as_array().expect("scenarios");
+    for n in names {
+        let sc = scs
+            .iter()
+            .find(|s| s["name"].as_str() == Some(n))
+            .unwrap_or_else(|| panic!("SKIP_SCENARIOS names {n:?}: not in the export"));
+        assert_eq!(
+            sc["expect"].as_str(),
+            Some("serve"),
+            "SKIP_SCENARIOS names {n:?}: not a serve scenario"
+        );
+    }
 }
 
 /// Every `REBUILT` entry rebuilds to its sha256 and length, and a value
@@ -1151,6 +1196,7 @@ fn replay_all(doc: &Value, tag: &str) -> (usize, usize, Vec<String>) {
                 let steps = by_sc.remove(name).unwrap_or_default();
                 assert!(!steps.is_empty(), "serve scenario {name} without steps");
                 if diff_replay::SKIP_GROUPS.contains(&sc["group"].as_str().unwrap_or_default())
+                    || diff_replay::skip_scenario(name).is_some()
                     || steps.iter().any(|st| !diff_replay::replayable(st))
                 {
                     skipped.push(name.to_owned());
