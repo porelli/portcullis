@@ -15,7 +15,15 @@
 #
 # GitHub-hosted runners only: a self-hosted runner (the builder, the EC2
 # legs, run-job.sh) has no outbound-proxy and no other VM to re-run on.
+#
+# --netns: a job whose stack runs in a network namespace of its own
+# (.github/ci/stack-netns.sh): no listener in the runner's namespace can
+# collide with it, so the listeners are only reported (whether this VM has
+# the proxy) and it passes. stack-netns.sh up fails the job when the stack's
+# own namespace has :80 / :443 taken.
 set -uo pipefail
+netns=false
+[ "${1:-}" != --netns ] || netns=true
 
 # The same holder pattern as flake-rerun.sh's HOLDER_RE.
 HOLDER_RE='127\.0\.0\.2:443 .*\(\("outbound-proxy",'
@@ -33,6 +41,11 @@ if [ -z "$held" ]; then
   exit 0
 fi
 printf '%s\n' "$held"
+if [ "$netns" = true ]; then
+  if ! grep -Evq "$HOLDER_RE" <<<"$held"; then what="GitHub's outbound-proxy (actions/runner-images#15496)"; else what="the listeners above"; fi
+  echo "port443-precheck: ok (the stack has its own network namespace): $what in the runner's can't take its :80 / :443"
+  exit 0
+fi
 if ! grep -Evq "$HOLDER_RE" <<<"$held"; then
   echo "port443-precheck: FAIL: only GitHub's outbound-proxy holds 127.0.0.2:443 on this runner (actions/runner-images#15496): Traefik's 0.0.0.0:443 can't bind here"
 else

@@ -186,5 +186,25 @@ grep -q "only GitHub's" "$FIX/log.11" || bad "fixture lost the precheck line"
 out=$(RUN_ID=4242 bash "$SCRIPT")
 if ! reran; then ok "precheck line without the ss line → no re-run"; else bad "precheck line alone re-ran"; fi
 
+# 14. --netns (the stack in its own namespace, stack-netns.sh): the proxy or
+#     any other holder in the runner's namespace is only reported → ok, and
+#     its log never reads as the fault (no FAIL line)
+precheck_netns() {
+  printf '%s\n' "$@" > "$SS_OUT"; prc=0
+  RUNNER_ENVIRONMENT=github-hosted bash "$PRE" --netns > "$WORK/pre.out" 2>&1 || prc=$?
+  sed 's/^/2026-12-19T01:02:03.4567890Z /' "$WORK/pre.out" > "$PRE_LOG"
+}
+run; precheck_netns "$SS_HOLDER"
+if [ "$prc" = 0 ] && grep -q "ok (the stack has its own network namespace): GitHub's outbound-proxy" "$PRE_LOG" && ! grep -q FAIL "$PRE_LOG"; then
+  ok "precheck --netns: outbound-proxy → ok, reported"; else bad "precheck --netns proxy: rc=$prc $(cat "$PRE_LOG")"; fi
+printf '11\te2e-mail\n' > "$FIX/jobs"; cp "$PRE_LOG" "$FIX/log.11"; printf 'FAIL: a real test\n' >> "$FIX/log.11"
+out=$(RUN_ID=4242 bash "$SCRIPT")
+if ! reran; then ok "precheck --netns line + a real failure → no re-run"; else bad "precheck --netns re-ran: $out"; fi
+run; precheck_netns "$SS_HOLDER" "$SS_OURS"
+if [ "$prc" = 0 ] && grep -q 'ok (the stack has its own network namespace): the listeners above' "$PRE_LOG"; then
+  ok "precheck --netns: other holder → ok, reported"; else bad "precheck --netns other: rc=$prc $(cat "$PRE_LOG")"; fi
+run; precheck_netns
+if [ "$prc" = 0 ] && grep -q 'ok, nothing listens' "$PRE_LOG"; then ok "precheck --netns: free → ok"; else bad "precheck --netns free: rc=$prc"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

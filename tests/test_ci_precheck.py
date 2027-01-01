@@ -49,8 +49,21 @@ def job_text(job):
     return "\n".join(parts)
 
 
+PRECHECK_NETNS = PRECHECK_RUN + " --netns"
+NETNS_UP = "bash .github/ci/stack-netns.sh up"
+NETNS_DOWN = "bash .github/ci/stack-netns.sh down"
+NETNS_SHELL = "bash .github/ci/stack-netns.sh run {0}"
+# A step that runs the product or dials the stack (after `up`, it must run
+# in the stack's namespace).
+STACK_RE = re.compile(r"\./portcullis|docker compose (up|restart|exec|down|logs|ps)|(^|[ |;(])curl |iptables|/etc/hosts|\bss\b|python3? tests/e2e/|bash \.github/ci/e2e-")
+
+
 def has_precheck(job):
-    return any(s.get("run", "").strip() == PRECHECK_RUN for s in job.get("steps", []))
+    return any(s.get("run", "").strip() in (PRECHECK_RUN, PRECHECK_NETNS) for s in job.get("steps", []))
+
+
+def is_netns_job(job):
+    return any(s.get("run", "").strip() == NETNS_UP for s in job.get("steps", []))
 
 
 class Precheck(unittest.TestCase):
@@ -70,7 +83,8 @@ class Precheck(unittest.TestCase):
                 continue
             steps = j["steps"]
             self.assertTrue(steps[0].get("uses", "").startswith("actions/checkout@"), f"{n}: first step isn't checkout")
-            self.assertEqual(steps[1].get("run", "").strip(), PRECHECK_RUN, f"{n}: the pre-check isn't the step right after checkout")
+            self.assertEqual(steps[1].get("run", "").strip(), PRECHECK_NETNS if is_netns_job(j) else PRECHECK_RUN,
+                             f"{n}: the pre-check isn't the step right after checkout (--netns exactly when the stack has its own namespace)")
             self.assertLessEqual(int(steps[1].get("timeout-minutes", 99)), 5, f"{n}: the pre-check needs a short timeout")
             self.assertNotIn("if", steps[1], f"{n}: the pre-check always runs")
             self.assertEqual(sum(has_precheck({"steps": [s]}) for s in steps), 1, f"{n}: one pre-check")
@@ -78,6 +92,29 @@ class Precheck(unittest.TestCase):
     def test_not_on_self_hosted_only_jobs(self):
         for n in ("e2e-ha-vm", "e2e-ha-k3d-ec2", "e2e-hostcare-vm"):
             self.assertFalse(has_precheck(JOBS[n]), n)
+
+    def test_netns_jobs(self):
+        """A job whose stack has its own namespace (stack-netns.sh): `up`
+        right after ghcr-login (its Docker Hub mirror restarts dockerd),
+        every later step that runs or dials the stack in that namespace,
+        `down` always and last."""
+        netns = {n for n, j in JOBS.items() if is_netns_job(j)}
+        self.assertIn("e2e-mail", netns)
+        for n in netns:
+            steps = JOBS[n]["steps"]
+            up = next(i for i, s in enumerate(steps) if s.get("run", "").strip() == NETNS_UP)
+            self.assertIn("ghcr-login", steps[up - 1].get("uses", ""), f"{n}: `up` isn't right after ghcr-login")
+            self.assertFalse(any("docker" in s.get("run", "") or s.get("uses", "").startswith("./.github/actions/")
+                                 for s in steps[:up - 1]), f"{n}: a Docker step before the namespace is up")
+            self.assertEqual(steps[-1].get("run", "").strip(), NETNS_DOWN, f"{n}: `down` isn't the last step")
+            self.assertEqual(steps[-1].get("if"), "always()", f"{n}: `down` must always run")
+            for s in steps[up + 1:-1]:
+                if STACK_RE.search(s.get("run", "")):
+                    self.assertEqual(s.get("shell"), NETNS_SHELL, f"{n}: {s.get('name')}: runs or dials the stack outside its namespace")
+        for n, j in JOBS.items():
+            if n not in netns:
+                self.assertFalse(any(s.get("run", "").strip() == PRECHECK_NETNS or s.get("shell") == NETNS_SHELL
+                                     for s in j.get("steps", [])), f"{n}: --netns / the namespace shell without `up`")
 
     def test_the_script_is_shared(self):
         # No copy-pasted check: the ss literal in ci.yml only in the logs
