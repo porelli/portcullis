@@ -238,7 +238,8 @@ fn build_tree(root: &Path, tree: &Map<String, Value>, ph: &BTreeMap<String, Stri
             } else {
                 panic!("{rel}: stored by sha256 only, not replayable");
             };
-            fs::write(&p, data).expect("tree file");
+            // The gate files' expiring times: a year from now (calendar).
+            fs::write(&p, diff_replay::expiring_from_now(rel, data)).expect("tree file");
             fs::set_permissions(&p, fs::Permissions::from_mode(mode(f))).expect("file mode");
         }
     }
@@ -1100,7 +1101,7 @@ fn replay_self_consistency() {
     let _one = REPLAY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let doc = record_selftest();
+    let doc = record_selftest("alice");
     let text = serde_json::to_string(&doc).expect("encode");
     secret_scan(&text);
     let ph = placeholders();
@@ -1154,6 +1155,81 @@ fn replay_self_consistency() {
     assert!(
         diffs.iter().any(|d| d.contains("request not sent")),
         "a recorded request the gate never sent compared equal: {diffs:?}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// Calendar: bob's session recorded today, its gate file then set to
+/// expire bob (and everyone) a minute ago — the calendar past the contract
+/// vector's 2027-03-31, as a replay of the committed export will be —
+/// replays equal: the replay's tree moves the gate files' expiring times to
+/// a year from now, and nothing else in the file.
+#[test]
+fn replay_moves_expiring_to_a_year_from_now() {
+    let _one = REPLAY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let doc = record_selftest("bob");
+    let ph = placeholders();
+    let rel = "hub_data/mcp-gate.json";
+    let mut sc = doc["scenarios"][0].as_object().expect("scenario").clone();
+    let recorded = sc["tree"][rel]["text"]
+        .as_str()
+        .expect("gate file")
+        .to_owned();
+    let past = std::time::SystemTime::now() - Duration::from_secs(60);
+    let past = gocompat::gotime::format_rfc3339(gocompat::gotime::Time::from_system_time(past));
+    let mut g: Value = serde_json::from_str(&recorded).expect("gate file parses");
+    let mut bob = 0;
+    for r in g["resources"].as_array_mut().expect("resources") {
+        if let Some(m) = r.get_mut("expiring").and_then(Value::as_object_mut) {
+            bob += usize::from(m.contains_key("bob"));
+            for t in m.values_mut() {
+                *t = Value::from(past.clone());
+            }
+        }
+    }
+    assert!(bob > 0, "the contract vector expires bob somewhere");
+    let expired = serde_json::to_string_pretty(&g).expect("encode") + "\n";
+    sc["tree"][rel]["text"] = Value::from(expired.clone());
+    // What the replay writes: the times a year from now, every other byte
+    // as recorded.
+    let moved = String::from_utf8(diff_replay::expiring_from_now(
+        rel,
+        unredact(&expired, &ph).into_bytes(),
+    ))
+    .expect("utf-8");
+    let soon = std::time::SystemTime::now() + Duration::from_secs(364 * 86_400);
+    let soon = gocompat::gotime::format_rfc3339(gocompat::gotime::Time::from_system_time(soon));
+    let mg: Value = serde_json::from_str(&moved).expect("the moved file parses");
+    let at = mg["resources"]
+        .as_array()
+        .expect("resources")
+        .iter()
+        .find_map(|r| r["expiring"]["bob"].as_str())
+        .expect("bob's time")
+        .to_owned();
+    assert!(at > soon, "bob's time {at} is a year from now");
+    assert_eq!(
+        moved.replace(&at, &past),
+        unredact(&expired, &ph),
+        "only the expiring times move"
+    );
+    let steps: Vec<Map<String, Value>> = doc["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .map(|s| s.as_object().expect("step").clone())
+        .collect();
+    let refs: Vec<&Map<String, Value>> = steps.iter().collect();
+    let base =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("diff-cal-{}", std::process::id()));
+    let fakes = diff_replay::Fakes::start();
+    let diffs = replay_serve(&sc, &refs, &fakes, &base, &ph);
+    assert!(
+        diffs.is_empty(),
+        "bob's replay past his recorded expiry differs:\n{}",
+        diffs.join("\n---\n")
     );
     let _ = fs::remove_dir_all(&base);
 }
@@ -1236,8 +1312,9 @@ fn fixture_text(rel: &str) -> String {
     fs::read_to_string(fixtures_dir().join(rel)).expect("a fixture")
 }
 
-/// The self-test's recording (run.py's export shape, version 2).
-fn record_selftest() -> Value {
+/// The self-test's recording (run.py's export shape, version 2), `user`'s
+/// session on gitea.
+fn record_selftest(user: &str) -> Value {
     use diff_replay::{apply, Role};
     let ph = placeholders();
     let red = diff_replay::redaction(&ph);
@@ -1316,7 +1393,7 @@ fn record_selftest() -> Value {
     sc["startup"] = serde_json::json!({"stderr": e, "access": a,
         "transcripts": diff_replay::to_export_transcripts(&fakes.phase_records(0), &red)});
     let tok = serde_json::from_str::<Value>(&fixture_text("tokens.json")).expect("tokens")
-        ["tokens"]["alice_gitea"]["token"]
+        ["tokens"][format!("{user}_gitea")]["token"]
         .as_str()
         .expect("token")
         .to_owned();

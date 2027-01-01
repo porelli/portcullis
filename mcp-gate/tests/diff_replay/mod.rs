@@ -1277,6 +1277,148 @@ pub fn to_export_transcripts(recs: &[(Role, Rec, FakeAns)], red: &[(Vec<u8>, Vec
     out
 }
 
+/// The gate file's name in a fixture tree (fixtures.py `GATE_FILE`).
+pub const GATE_FILE: &str = "mcp-gate.json";
+
+/// A year from now, as the gate file writes its times.
+pub fn year_from_now() -> String {
+    let at = std::time::SystemTime::now() + Duration::from_secs(365 * 86_400);
+    gocompat::gotime::format_rfc3339(gocompat::gotime::Time::from_system_time(at))
+}
+
+/// The gate files' `expiring` times are the contract vector's fixed dates
+/// (bob: 2027-03-31) and the gate judges them on the real clock, so a
+/// replay after that date would drop bob where the run kept him: a gate
+/// file's every `expiring` time moves to a year from now (the calendar
+/// fix of main's Go loaders, 52c79cbb). Only those string values change,
+/// in place: every other byte of the file stays the run's (checked: the
+/// file decodes to the recorded document with just those values changed).
+/// Other files, a gate file that doesn't decode or has no expiring time
+/// are written as recorded.
+pub fn expiring_from_now(rel: &str, data: Vec<u8>) -> Vec<u8> {
+    if Path::new(rel).file_name().and_then(|n| n.to_str()) != Some(GATE_FILE) {
+        return data;
+    }
+    let Ok(mut want) = serde_json::from_slice::<Value>(&data) else {
+        return data;
+    };
+    let at = year_from_now();
+    let mut moved = 0usize;
+    for r in want
+        .get_mut("resources")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for t in r
+            .get_mut("expiring")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|m| m.values_mut())
+        {
+            if t.is_string() {
+                *t = Value::from(at.clone());
+                moved += 1;
+            }
+        }
+    }
+    if moved == 0 {
+        return data;
+    }
+    let out = rewrite_expiring_text(&data, &at);
+    let got: Value = serde_json::from_slice(&out).expect("the moved gate file decodes");
+    assert_eq!(got, want, "{rel}: only the expiring times may change");
+    out
+}
+
+/// The index after the JSON string starting at `b[start]` (a `"`).
+fn json_string_end(b: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
+/// Every string value directly inside an `"expiring": {…}` object replaced
+/// by `at`; every other byte copied.
+fn rewrite_expiring_text(b: &[u8], at: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'"' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let Some(end) = json_string_end(b, i) else {
+            out.extend_from_slice(&b[i..]);
+            break;
+        };
+        out.extend_from_slice(&b[i..end]);
+        let key = &b[i + 1..end - 1] == b"expiring";
+        i = end;
+        if !key {
+            continue;
+        }
+        let colon = skip_json_ws(b, i);
+        if b.get(colon) != Some(&b':') {
+            continue;
+        }
+        let open = skip_json_ws(b, colon + 1);
+        if b.get(open) != Some(&b'{') {
+            continue;
+        }
+        out.extend_from_slice(&b[i..=open]);
+        i = open + 1;
+        // The object's members: a string right after a depth-1 `:` is a
+        // time.
+        let mut depth = 1usize;
+        let mut value_next = false;
+        while i < b.len() && depth > 0 {
+            match b[i] {
+                b'"' => {
+                    let Some(e) = json_string_end(b, i) else {
+                        break;
+                    };
+                    if depth == 1 && value_next {
+                        out.push(b'"');
+                        out.extend_from_slice(at.as_bytes());
+                        out.push(b'"');
+                    } else {
+                        out.extend_from_slice(&b[i..e]);
+                    }
+                    value_next = false;
+                    i = e;
+                    continue;
+                }
+                b':' if depth == 1 => value_next = true,
+                b'{' | b'[' => {
+                    depth += 1;
+                    value_next = false;
+                }
+                b'}' | b']' => depth -= 1,
+                b' ' | b'\t' | b'\n' | b'\r' => {}
+                _ => value_next = false,
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 pub fn write_tree_entry(
     root: &Path,
     rel: &str,
@@ -1304,6 +1446,7 @@ pub fn write_tree_entry(
     } else {
         panic!("{rel}: not replayable");
     };
+    let data = expiring_from_now(rel, data);
     // As the Hub writes (and fixtures.Tree.write): a rename.
     let tmp = p.with_file_name(format!(
         ".{}.replay-tmp",
