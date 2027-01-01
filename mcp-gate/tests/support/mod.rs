@@ -59,7 +59,28 @@ fn vector_json() -> serde_json::Value {
         env!("CARGO_MANIFEST_DIR"),
         "/internal/config/testdata/mcp-gate.json"
     );
-    serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    let mut v = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+    expiring_from_now(&mut v);
+    v
+}
+
+/// The vector's expiring times are fixed dates (bob: 2027-03-31) and the
+/// gate judges them on the real clock: each moves to a year from now, so
+/// bob stays in (main's Go loaders do the same, 52c79cbb). The vector
+/// file itself is byte-equal with the Hub's and never changes.
+pub fn expiring_from_now(v: &mut serde_json::Value) {
+    let at = std::time::SystemTime::now() + Duration::from_secs(365 * 86_400);
+    let at = gocompat::gotime::format_rfc3339(Time::from_system_time(at));
+    for r in v["resources"].as_array_mut().into_iter().flatten() {
+        if let Some(m) = r
+            .get_mut("expiring")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for t in m.values_mut() {
+                *t = serde_json::Value::String(at.clone());
+            }
+        }
+    }
 }
 
 /// `vectorFile`: the contract vector with `mutate` applied, validated.
