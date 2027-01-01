@@ -443,7 +443,18 @@ fn r4_godebug_ignored() {
         "MCPGODEBUG",
         "jsonformatcheck=0,panicnil=1",
     );
-    assert_eq!(serve(&env), serve(&base));
+    // Each line without its `2006/01/02 15:04:05 ` stamp: the two runs
+    // can straddle a second (seen under parallel load).
+    let unstamped = |(code, err): (i32, String)| {
+        let lines: Vec<String> = err
+            .lines()
+            .map(|l| l.get(20..).unwrap_or(l).to_string())
+            .collect();
+        (code, lines)
+    };
+    let (got, want) = (unstamped(serve(&env)), unstamped(serve(&base)));
+    assert!(!want.1.is_empty(), "no refusal printed");
+    assert_eq!(got, want);
     // And nothing in the crate names them outside comments.
     for f in walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
         let t = std::fs::read_to_string(&f).unwrap();
