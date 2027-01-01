@@ -152,6 +152,9 @@ case "$1" in
         exit "${FAKE_NA_DISABLE_RC:-0}" ;;
       *) exit 99 ;;
     esac ;;
+  # R58: a unit's ActiveState (active for the units FAKE_HC_ACTIVE names).
+  systemctl) [ "$2" = show ] || exit 0
+    case " ${FAKE_HC_ACTIVE:-} " in *" ${*: -1} "*) echo active ;; *) echo inactive ;; esac; exit 0 ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
   # apt-get update fails its first FAKE_APT_UPDATE_FAILS calls (counted in
   # $FAKE_APT_N): the harness's apt_update retry.
@@ -681,6 +684,25 @@ expect_in "local putback (no CLI, disable ok): hostcare disable" "$log" "SUDO /u
 expect_in "local putback (no CLI, disable ok): config removed after it" "$log" "SUDO rm -rf /etc/portcullis-hostcare"
 expect_rc "local putback (no CLI, disable ok): removal after the disable" \
   "$(( $(line_of "$log" "SUDO /usr/local/lib/portcullis/hostcare disable") < $(line_of "$log" "SUDO rm -rf /etc/portcullis-hostcare") ))" 1
+# R58: the timer and path stopped before hostcare disable; no service stopped.
+expect_rc "local putback (no CLI): the timer and path stopped before hostcare disable" \
+  "$(( $(line_of "$log" "SUDO systemctl stop portcullis-host.timer portcullis-host-request.path") > 0 && $(line_of "$log" "SUDO systemctl stop portcullis-host.timer portcullis-host-request.path") < $(line_of "$log" "SUDO /usr/local/lib/portcullis/hostcare disable") ))" 1
+expect_rc "local putback (no CLI): no service stopped, no disable --now" \
+  "$(grep -cE 'SUDO systemctl (stop .*portcullis-host(-boot)?\.service|disable --now)' <<<"$log")" 0
+# A run still going: waited for (the fake sleep), then FAILED with the
+# timer started again (it was active) and nothing disabled or removed.
+mkdir -p "$W/nosleep"; printf '#!/bin/sh\necho "SLEEP $*" >> "$FAKE_LOG"\n' > "$W/nosleep/sleep"; chmod 755 "$W/nosleep/sleep"
+: > "$LOG"
+out="$(PATH="$W/nosleep:$PATH" FAKE_PRIOR=1 FAKE_HC_ACTIVE="portcullis-host-boot.service portcullis-host.timer" bash "$H" local putback 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "local putback (no CLI, a run going): exit 1" "$rc" 1
+expect_in "local putback (no CLI, a run going): says so" "$out" "FAILED: 1. a host-care run is still going after 10 min (or its state is unreadable): nothing was changed (never stopped mid-run)"
+expect_rc "local putback (no CLI, a run going): 20 waits of 30 s" "$(grep -cx 'SLEEP 30' <<<"$log")" 20
+expect_in "local putback (no CLI, a run going): the timer started again" "$log" "SUDO systemctl start portcullis-host.timer"
+expect_not_in "local putback (no CLI, a run going): the path not started (it wasn't active)" "$log" "start portcullis-host.timer portcullis-host-request.path"
+expect_not_in "local putback (no CLI, a run going): no hostcare disable" "$log" "SUDO /usr/local/lib/portcullis/hostcare disable"
+expect_not_in "local putback (no CLI, a run going): no unit disabled" "$log" "SUDO systemctl disable"
+expect_not_in "local putback (no CLI, a run going): config kept" "$log" "SUDO rm -rf /etc/portcullis-hostcare"
 : > "$LOG"; export GITHUB_OUTPUT="$W/out5"; : > "$GITHUB_OUTPUT"
 out="$(FAKE_PRIOR=1 FAKE_HC_DISABLE_RC=5 bash "$H" local putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
@@ -928,7 +950,7 @@ eval "$(sed -n '/^APT_PAUSE=/,/^"$/p' "$H")"
 mkdir -p "$W/wck" "$W/home/e2e-hostcare/worker-docker"
 printf '#!/usr/bin/env bash\n' > "$W/wck/portcullis"; chmod 755 "$W/wck/portcullis"
 printf 'PORTCULLIS_ROLE=worker\n' > "$W/wck/.env"
-printf '#!/usr/bin/env bash\necho "PC $*" >> "${FAKE_LOG:?}"\n' > "$W/home/e2e-hostcare/pc"; chmod 755 "$W/home/e2e-hostcare/pc"
+printf '#!/usr/bin/env bash\necho "PC $*" >> "${FAKE_LOG:?}"\nexit "${FAKE_PC_RC:-0}"\n' > "$W/home/e2e-hostcare/pc"; chmod 755 "$W/home/e2e-hostcare/pc"
 : > "$W/home/e2e-hostcare/fixture-repo.sh"
 printf 'docker.io\ncontainerd\nrunc\n' > "$W/home/e2e-hostcare/worker-docker/added"
 : > "$W/home/e2e-hostcare/worker-docker/group-new"
@@ -952,6 +974,90 @@ printf 'PORTCULLIS_ROLE=\n' > "$W/wck/.env"
 out="$(bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
 expect_not_in "putback body (no worker): no worker leave" "$(cat "$LOG")" "worker leave"
 expect_not_in "putback body (no record): no Docker purge" "$(cat "$LOG")" "docker.io"
+# R58, the CLI branch: the bounded pre-wait before ./portcullis host disable
+# (the CLI's own wait is an hour: past putback's step limit).
+log="$(cat "$LOG")"
+expect_rc "putback body (CLI): the timer and path stopped before host disable" \
+  "$(( $(line_of "$log" "SUDO systemctl stop portcullis-host.timer portcullis-host-request.path") > 0 && $(line_of "$log" "SUDO systemctl stop portcullis-host.timer portcullis-host-request.path") < $(line_of "$log" "PC host disable") ))" 1
+: > "$LOG"
+out="$(PATH="$W/nosleep:$PATH" FAKE_HC_ACTIVE="portcullis-host.service portcullis-host-request.path" bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
+log="$(cat "$LOG")"
+expect_in "putback body (CLI, a run going): FAILED after the bounded wait" "$out" "putback: FAILED: 1. a host-care run is still going after 10 min (or its state is unreadable): nothing was changed (never stopped mid-run)"
+expect_rc "putback body (CLI, a run going): 20 waits of 30 s, the CLI never called" "$(grep -cx 'SLEEP 30' <<<"$log"):$(grep -c 'PC host disable' <<<"$log")" "20:0"
+expect_in "putback body (CLI, a run going): the path started again (it was active)" "$log" "SUDO systemctl start portcullis-host-request.path"
+expect_not_in "putback body (CLI, a run going): no ok line" "$out" "putback-ok"
+: > "$LOG"
+out="$(FAKE_PC_RC=1 bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
+expect_in "putback body (CLI failed): FAILED" "$out" "putback: FAILED: 1. ./portcullis host disable"
+: > "$LOG"
+out="$(FAKE_PC_RC=1 FAKE_HC_ACTIVE=portcullis-host.timer bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
+expect_in "putback body (CLI failed): the timer started again (active before, still enabled)" "$(cat "$LOG")" "SUDO systemctl start portcullis-host.timer"
+
+# No rm in an ssh command string (every phase, the whole file): a removal
+# goes to the host as a stdin body of `sh -s` / `sudo sh -s`. on_args
+# <file> prints each `on <host> <arg>` call's command-string argument
+# (quoted words joined as the shell would, escapes in "…" undone; a call's
+# string may span lines), one record per call, NUL-terminated; rm_cmd
+# <string> holds when the string runs rm (bare, with flags, after sudo /
+# xargs / exec / a separator or a quote / a path: `docker run --rm` and
+# rmdir are not rm).
+# The host: a quoted word ("$h", "$(primary)"), a plain name (vm1), or an
+# unquoted $var / ${var} / $1. Command strings kept in variables stay out
+# of scope (ruling R63).
+ON_RE='(^|[^A-Za-z0-9_.-])on[[:space:]]+("[^"]*"|[A-Za-z0-9]+|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|\$[0-9])[[:space:]]+(["'"'"'])'
+RM_RE='(^|[[:space:];&|(){}!`/"'"'"']|sudo[[:space:]]|xargs[[:space:]]|exec[[:space:]])rm([[:space:]]|$)'
+on_args() {
+  local LC_ALL=C s rest c arg q i n
+  s="$(cat "$1")"
+  while [[ "$s" =~ $ON_RE ]]; do
+    rest="${s#*"${BASH_REMATCH[0]}"}"
+    rest="${BASH_REMATCH[3]}$rest"
+    arg="" i=0 n="${#rest}" q=""
+    while [ "$i" -lt "$n" ]; do
+      c="${rest:i:1}"
+      if [ "$q" = "'" ]; then
+        if [ "$c" = "'" ]; then q=""; else arg+="$c"; fi
+      elif [ "$q" = '"' ]; then
+        if [ "$c" = '\' ]; then i=$((i + 1)); arg+="${rest:i:1}"
+        elif [ "$c" = '"' ]; then q=""
+        else arg+="$c"; fi
+      else
+        case "$c" in
+          "'"|'"') q="$c" ;;
+          ' '|$'\t'|$'\n'|';'|'|'|'&'|'<'|'>'|')') break ;;
+          *) arg+="$c" ;;
+        esac
+      fi
+      i=$((i + 1))
+    done
+    printf '%s\0' "$arg"
+    s="${rest:i}"
+  done
+}
+rm_cmd() { [[ "$1" =~ $RM_RE ]]; }
+rm_in_on_args() { # rm_in_on_args <file> — each offending string, one per line
+  local a
+  while IFS= read -r -d '' a; do if rm_cmd "$a"; then printf '%s\n' "$a" | head -1; fi; done < <(on_args "$1")
+}
+NRM="$W/norm"; mkdir -p "$NRM"
+# The two forms #252 had: both caught; the stdin-body forms allowed.
+printf '%s\n' "git archive --format=tar HEAD | on vm1 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'" > "$NRM/install.sh"
+printf '%s\n' "on vm1 \"cat > /tmp/x.tgz && [ \\\"\\\$(sha256sum /tmp/x.tgz | cut -d' ' -f1)\\\" = \$sum ] && gunzip -c /tmp/x.tgz | docker load -q && rm /tmp/x.tgz\" < \"\$D/x.tgz\"" > "$NRM/images.sh"
+printf '%s\n' 'on "$h" "sudo sh -c '"'"'rm -f /x'"'"'"' 'on "$h" "docker ps;
+rm -f /y"' 'on "$(primary)" "cd x && /bin/rm -f y"' > "$NRM/others.sh"
+printf '%s\n' "printf '%s\n' 'rm -rf ~/portcullis' 'mkdir ~/portcullis' | on vm1 \"sh -s\"" \
+  "printf 'rm -f %s\n' \"\$MARKER\" | on \"\$1\" \"sudo sh -s\"" \
+  'on "$h" "cd $(ck) && docker run --rm -i x sh -c '"'"'rmdir /a; echo term'"'"'"' > "$NRM/allowed.sh"
+expect_rc "no_rm_in_ssh_strings: the install form (single quotes) is caught" "$(rm_in_on_args "$NRM/install.sh" | wc -l | tr -d ' ')" 1
+expect_rc "no_rm_in_ssh_strings: the vm_images form (an rm without a dash, escaped quotes) is caught" "$(rm_in_on_args "$NRM/images.sh" | wc -l | tr -d ' ')" 1
+expect_rc "no_rm_in_ssh_strings: rm inside sh -c, after a newline, as /bin/rm: caught" "$(rm_in_on_args "$NRM/others.sh" | wc -l | tr -d ' ')" 3
+printf '%s\n' "on \$h 'rm -f /x'" 'on ${h} "rm /y"' "on \$1 'cd / && rm -rf z'" > "$NRM/varhost.sh"
+expect_rc "no_rm_in_ssh_strings: an unquoted \$var / \${var} / \$1 host is parsed and caught" "$(rm_in_on_args "$NRM/varhost.sh" | wc -l | tr -d ' ')" 3
+expect_rc "no_rm_in_ssh_strings: stdin bodies to sh -s / sudo sh -s, docker run --rm, rmdir: allowed" "$(rm_in_on_args "$NRM/allowed.sh" | wc -l | tr -d ' ')" 0
+expect_rc "no_rm_in_ssh_strings: the parser sees every on call of the harness (at least 60)" "$(( $(on_args "$H" | tr -cd '\0' | wc -c) >= 60 ))" 1
+bad="$(rm_in_on_args "$H")"
+expect_rc "no_rm_in_ssh_strings: none in $H" "$(printf '%s' "$bad" | grep -c . || true)" 0
+[ -z "$bad" ] || printf '  %s\n' "$bad"
 
 # 8d. putback body, carrier kubernetes (R65): nodeagent's hostcare unit is
 # waited for (bounded, 300 s by a fake clock: sleep advances it), then ONE
@@ -993,7 +1099,7 @@ expect_rc "putback body (k8s, disable busy): exactly one disable" "$(grep -cxF "
 kbody FAKE_NA_STATE=off
 expect_rc "putback body (k8s, already off): no unit wait, no disable" \
   "$(grep -c 'ActiveState\|hostcare disable' <<<"$log" || true):$(grep -c 'putback: 1. host care was off' <<<"$out")" "0:1"
-expect_rc "putback body (k8s): the old 6-retry loop is gone" "$(grep -c 'drc=6\|-lt 20 \]' "$H" || true)" 0
+expect_rc "putback body (k8s): the old 6-retry loop is gone" "$(grep -c 'drc=6\|while \[ "\$drc" = 6 \]' "$H" || true)" 0
 # R65 fix 1: a run that may still be going skips steps 2-3 (no apt-get,
 # no purge, no fixture-repo body), FAILED, and so does any other failed
 # disable after which the node doesn't read off; a failed disable (exit 1)
