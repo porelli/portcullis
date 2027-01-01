@@ -112,6 +112,66 @@ class CnpgSettled(unittest.TestCase):
             self.assertTrue(why and word in why, (c, why))
 
 
+class PsqlNotStarted(unittest.TestCase):
+    """psql(..., tunnel_wait) retries only errors that prove kubectl's
+    request ran nothing: the kubelet tunnel's 502 (row 4) and the
+    apiserver's own 503 "apiserver not ready" / a refused connection to
+    it (row 53, k3d run 53094437034: right after start_node)."""
+
+    NOT_RUN = (
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: Error from server (ServiceUnavailable): apiserver not ready",
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: error: unable to upgrade connection: error dialing backend: "
+        "proxy error from 127.0.0.1:6443 while dialing 10.215.0.1:10250, code 502",
+        "kubectl -n cnpg-system get cluster.postgresql.cnpg.io portcullis-pg -o: exit 1: "
+        "The connection to the server 0.0.0.0:6443 was refused - did you specify the right host or port?",
+    )
+    MAY_HAVE_RUN = (
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: ERROR:  relation \"e2e_ha_rows\" does not exist",
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: Error from server (ServiceUnavailable): the server is currently unable to handle the request",
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: Error from server (ServiceUnavailable)",
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: command terminated with exit code 2: connection refused",
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: error: Internal error occurred: error executing command in container",
+        "kubectl -n cnpg-system exec -i portcullis-pg-1 -c: exit 1: E0101 read: connection reset by peer",
+    )
+
+    def test_matcher(self):
+        for e in self.NOT_RUN:
+            self.assertTrue(m.not_started(e), e)
+        for e in self.MAY_HAVE_RUN:
+            self.assertFalse(m.not_started(e), e)
+
+    def run_psql(self, fails, tunnel_wait=60):
+        calls = []
+
+        def k(*argv, **kw):
+            calls.append(argv)
+            if len(calls) <= len(fails):
+                raise AssertionError(fails[len(calls) - 1])
+            return "1\n2\n"
+        with mock.patch.object(m, "K", k), mock.patch.object(m.time, "sleep", lambda s: None):
+            return m.psql(lambda: f"pg-{len(calls) + 1}", "SELECT 1;", tunnel_wait=tunnel_wait), calls
+
+    def test_apiserver_not_ready_retried(self):
+        out, calls = self.run_psql([self.NOT_RUN[0], self.NOT_RUN[1]])
+        self.assertEqual(out, "1\n2\n")
+        self.assertEqual(len(calls), 3)
+        # The pod is asked again on every try (a callable).
+        self.assertEqual([c[c.index("-i") + 1] for c in calls], ["pg-1", "pg-2", "pg-3"])
+
+    def test_other_errors_raised_at_once(self):
+        with self.assertRaises(AssertionError):
+            self.run_psql([self.MAY_HAVE_RUN[0]])
+
+    def test_no_wait_no_retry(self):
+        with self.assertRaises(AssertionError):
+            self.run_psql([self.NOT_RUN[0]], tunnel_wait=0)
+
+    def test_bound_kept(self):
+        t = iter([0.0] + [61.0] * 10)
+        with mock.patch.object(m.time, "time", lambda: next(t)), self.assertRaises(AssertionError):
+            self.run_psql([self.NOT_RUN[0]] * 5)
+
+
 class PgRecloneWanted(unittest.TestCase):
     """settle()'s runbook step: only the Postgres instances status names for
     a re-clone on their own live node (core #255 run 52798072733)."""
