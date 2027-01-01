@@ -110,6 +110,72 @@ ha_install_cnpg() {
   if kube_ha_on; then ha_refresh_sources || true; fi
 }
 
+# The operator's Deployment and webhook Service (the chart's fullname for
+# the release cnpg, its service.name).
+KUBE_CNPG_DEPLOY="cnpg-cloudnative-pg"
+KUBE_CNPG_WEBHOOK_SVC="cnpg-webhook-service"
+# The webhook-unreachable answer of a release (flaky-tests row 57): the API
+# server couldn't call a CNPG webhook at all (a denial reads "denied the
+# request" and is never retried).
+KUBE_CNPG_WEBHOOK_UNREACHABLE='failed calling webhook "[a-z]+\.cnpg\.io": failed to call webhook'
+
+# _cnpg_webhook_state — "" when the CNPG webhook serves the API server:
+# the operator's Deployment rolled out and available, the webhook
+# Service with a ready endpoint, and a server-side dry run of a Cluster
+# answered by the webhook (created, or denied by it: the API server
+# reached it through cnpg-system's NetworkPolicies). Else why not.
+_cnpg_webhook_state() {
+  local j out
+  j="$(kube_ctl -n "$KUBE_CNPG_NS" get deploy "$KUBE_CNPG_DEPLOY" -o json 2>/dev/null)" || { echo "the Deployment $KUBE_CNPG_NS/$KUBE_CNPG_DEPLOY can't be read"; return 0; }
+  printf '%s' "$j" | jq -e '(.spec.replicas // 1) as $r | $r >= 1 and (.status.observedGeneration // 0) >= .metadata.generation
+      and (.status.updatedReplicas // 0) >= $r and (.status.availableReplicas // 0) >= $r and (.status.replicas // 0) <= $r' >/dev/null 2>&1 \
+    || { echo "the Deployment $KUBE_CNPG_DEPLOY isn't rolled out and available"; return 0; }
+  kube_ctl -n "$KUBE_CNPG_NS" get endpointslices -l "kubernetes.io/service-name=$KUBE_CNPG_WEBHOOK_SVC" -o json 2>/dev/null \
+    | jq -e '[.items[]?.endpoints[]? | select(.conditions.ready == true)] | length > 0' >/dev/null 2>&1 \
+    || { echo "the Service $KUBE_CNPG_WEBHOOK_SVC has no ready endpoint"; return 0; }
+  out="$(NS="$KUBE_CNPG_NS" jq -n '{apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster",
+      metadata: {name: "portcullis-webhook-probe", namespace: env.NS}, spec: {instances: 1, storage: {size: "1Gi"}}}' \
+    | kube_ctl -n "$KUBE_CNPG_NS" create --dry-run=server -o name -f - 2>&1 >/dev/null)" && return 0
+  printf '%s' "$out" | grep -Eq 'admission webhook "[a-z]+\.cnpg\.io" denied the request' && return 0
+  echo "a dry-run Cluster didn't reach the webhook: $(printf '%s' "$out" | tr -s '\n' ' ' | cut -c1-300)"
+}
+
+# kube_cnpg_webhook_wait — until the CNPG webhook serves (_cnpg_webhook_state),
+# at most KUBE_CNPG_WEBHOOK_WAIT seconds (300), every KUBE_CNPG_WEBHOOK_POLL
+# (2). Exit 1 with the last reason in _K_ERR on timeout.
+kube_cnpg_webhook_wait() {
+  local end=$((SECONDS + ${KUBE_CNPG_WEBHOOK_WAIT:-300})) why
+  while :; do
+    why="$(_cnpg_webhook_state)"
+    [ -n "$why" ] || { _K_ERR=""; return 0; }
+    [ "$SECONDS" -lt "$end" ] || { _K_ERR="$why"; return 1; }
+    sleep "${KUBE_CNPG_WEBHOOK_POLL:-2}"
+  done
+}
+
+# kube_cnpg_release <command…> — the core release (_rtk_up's helm
+# upgrade) once the CNPG webhook serves; its output goes to stderr as it
+# runs. Flaky-tests row 57: under an etcd stall the operator loses its
+# leader lease and restarts (controller-runtime exits on a lost lease),
+# and the chart's Cluster / Database then find no webhook. Only when the
+# command fails with KUBE_CNPG_WEBHOOK_UNREACHABLE: the wait again, then
+# the command again, KUBE_CNPG_RELEASE_TRIES runs in all (3). Any other
+# failure is the command's exit status, never retried.
+kube_cnpg_release() {
+  local try=1 tries="${KUBE_CNPG_RELEASE_TRIES:-3}" rc log
+  kube_cnpg_webhook_wait || fail "the CloudNativePG webhook isn't serving after ${KUBE_CNPG_WEBHOOK_WAIT:-300} s: $_K_ERR (nothing released)"
+  log="$(mktemp)" || fail "could not make a temporary file for the release's output"
+  while :; do
+    { "$@" 2>&1 | tee "$log" >&2; rc="${PIPESTATUS[0]}"; } || true
+    if [ "$rc" = 0 ] || [ "$try" -ge "$tries" ] || ! grep -Eq "$KUBE_CNPG_WEBHOOK_UNREACHABLE" "$log"; then
+      rm -f "$log"; return "$rc"
+    fi
+    try=$((try + 1))
+    warn "the release couldn't reach the CloudNativePG webhook (its operator restarted?): waiting for it to serve, then run $try of $tries"
+    kube_cnpg_webhook_wait || { warn "the CloudNativePG webhook isn't serving after ${KUBE_CNPG_WEBHOOK_WAIT:-300} s: $_K_ERR"; rm -f "$log"; return "$rc"; }
+  done
+}
+
 # kube_apiserver_sources — the addresses the API server's webhook calls
 # come from (the CNPG webhook admits only these, contract §20.1): every API
 # endpoint, and per control-plane node the first two addresses of its pod
