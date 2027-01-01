@@ -78,6 +78,16 @@ pub const RUNTIME_PACKAGES: &[&str] = &[
     "catatonit",
 ];
 
+/// [`Adapter::auto_services`]: the services and what to call one of their
+/// runs in a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoServices {
+    /// `an apt run`, `a dnf-automatic run`.
+    pub run: &'static str,
+    /// The services, in a fixed order.
+    pub units: Vec<&'static str>,
+}
+
 /// At most this many `reboot.services` (§21.6).
 pub const MAX_SERVICES: usize = 16;
 
@@ -312,6 +322,10 @@ pub trait Adapter {
     fn managed_files(&self) -> Vec<ManagedFile>;
     /// The units `enable` enables and starts.
     fn units(&self) -> Vec<&'static str>;
+    /// The services [`Adapter::units`]' timers start: the automatic tool's
+    /// runs, which read [`Adapter::managed_files`]. `disable` waits for
+    /// them to be idle before it puts those files back (ruling R71).
+    fn auto_services(&self) -> AutoServices;
     /// Files the automatic tool reads after [`Adapter::managed_files`],
     /// which could override them (host paths). Not empty: report them and
     /// don't enable (fail closed); an `Err` likewise.

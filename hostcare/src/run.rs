@@ -15,7 +15,7 @@ use crate::docs::{
 };
 use crate::lock::{self, LockError, RunLock};
 use crate::mounts;
-use crate::prior::{self, PriorError, ReadError, Stopped, CREATABLE_DIRS};
+use crate::prior::{self, PriorError, ReadError, RestoreError, Stopped, CREATABLE_DIRS};
 use crate::safefs::{self, Dir, FsError};
 use crate::state::{self, StateError, STATE_DIR, STATE_DIR_NAME, STATE_PARENT};
 use crate::sys::{FsEvent, Sys};
@@ -571,8 +571,13 @@ fn rollback(
 ) -> Result<Vec<String>, String> {
     // Step 7 is the last one and writes state.json atomically: a failed
     // enable never wrote it.
+    // The same order as disable's (R71): the units, the wait for the
+    // automatic tool's runs, then the drop-ins.
     let mut notes = Vec::new();
-    prior::restore(sys, a, record, &mut notes).map_err(|s| s.error.0)?;
+    prior::restore(sys, a, record, &mut notes).map_err(|e| match e {
+        RestoreError::Stopped(s) => s.error.0,
+        RestoreError::Refused(m) => m,
+    })?;
     prior::remove(sys, dir).map_err(|e| e.0)?;
     undo_dir(sys, made_dir);
     Ok(notes)
@@ -704,8 +709,13 @@ fn remove_path(sys: &dyn Sys, path: &str) -> Result<(), String> {
 /// 1. the run lock;
 /// 2. `prior.json` (missing or invalid: exit 1, nothing changed, the
 ///    record never removed);
-/// 3. the files (bytes, mode, owner; `existed: false` unlinked);
-/// 4. the units;
+/// 3. the units (the timers stopped or put back as recorded), then a
+///    bounded wait (1 h, every 5 s) until the automatic tool's services
+///    are idle (ruling R71, [`prior::restore`]): a run still going, or a
+///    state that can't be read, puts the units back as this disable found
+///    them and refuses (exit 1) with every file untouched;
+/// 4. the files (bytes, mode, owner; `existed: false` unlinked): the
+///    drop-ins holding the runtime packages back go only now;
 /// 5. the packages `enable` installed;
 /// 6. `host.prom`, `<in>` and `<out>` with everything in them (on a
 ///    primary their `hostcare-data` parent too), last the state dir:
@@ -756,11 +766,11 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
     let total = record.files.len();
     let left = |from: u8| -> String {
         let mut l: Vec<String> = Vec::new();
-        if from <= 3 && total > 0 {
-            l.push("files".to_owned());
-        }
-        if from <= 4 && !record.units.is_empty() {
+        if from <= 3 && !record.units.is_empty() {
             l.push("units".to_owned());
+        }
+        if from <= 4 && total > 0 {
+            l.push("files".to_owned());
         }
         if from <= 5 && !record.packages_installed.is_empty() {
             l.push("packages".to_owned());
@@ -779,9 +789,12 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
     };
 
     // Steps 3–5.
-    prior::restore(sys, a.as_ref(), &record, notes).map_err(|s| {
-        let l = left(s.step);
-        stopped(s, l)
+    prior::restore(sys, a.as_ref(), &record, notes).map_err(|e| match e {
+        RestoreError::Stopped(s) => {
+            let l = left(s.step);
+            stopped(s, l)
+        }
+        RestoreError::Refused(m) => DisableError::Failed(m),
     })?;
 
     // Step 6.

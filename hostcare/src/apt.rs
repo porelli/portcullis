@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use crate::adapter::{
     self, allowed_names, count, held_names, push_held, push_reason, run_ok, runtime_name, text,
-    Adapter, AdapterError, AutoRun, Kernel, ManagedFile, Pending, RebootFacts, Result, Tool,
-    INSTALL_TIMEOUT, LIST_CAP, MAX_SERVICES, QUERY_TIMEOUT, RUNTIME_PACKAGES,
+    Adapter, AdapterError, AutoRun, AutoServices, Kernel, ManagedFile, Pending, RebootFacts,
+    Result, Tool, INSTALL_TIMEOUT, LIST_CAP, MAX_SERVICES, QUERY_TIMEOUT, RUNTIME_PACKAGES,
 };
 use crate::docs::{Held, RebootReason, Settings, Updates};
 use crate::exec::Cmd;
@@ -347,6 +347,13 @@ impl Adapter for Apt {
 
     fn units(&self) -> Vec<&'static str> {
         vec!["apt-daily.timer", "apt-daily-upgrade.timer"]
+    }
+
+    fn auto_services(&self) -> AutoServices {
+        AutoServices {
+            run: "an apt run",
+            units: vec!["apt-daily.service", AUTO_SERVICE],
+        }
     }
 
     fn config_overrides(&self, _: &dyn Sys) -> Result<Vec<String>> {

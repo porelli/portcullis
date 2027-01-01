@@ -46,6 +46,18 @@ struct Sim {
     fail_remove: bool,
     /// `apt-config dump` shows `APT::Periodic::Unattended-Upgrade "0"`.
     dump_override: bool,
+    /// R71: service → how many more `systemctl show` reads answer a run
+    /// (`activating` with a job; `u32::MAX`: for ever).
+    busy: BTreeMap<String, u32>,
+    /// R71: services whose next read answers `inactive` with a queued job.
+    queued: BTreeSet<String>,
+    /// R71: a service whose read answers an empty `ActiveState`.
+    show_bad: Option<String>,
+    /// R71: a service whose read panics (a process killed mid-wait), once.
+    show_panic: Option<String>,
+    /// Every unit change and service read, and (with [`Host::track`])
+    /// every filesystem event, in order.
+    log: Vec<String>,
 }
 
 struct Host {
@@ -109,6 +121,35 @@ fn respond(sim: &Arc<Mutex<Sim>>, root: &Path, cmd: &Cmd) -> Option<Result<Outpu
                 return exit(1);
             }
             let unit = (*rest.last()?).to_owned();
+            if *verb == "show" {
+                // Only disable's read (a run's `auto_last_run` stays unmapped).
+                if rest != ["-p", "ActiveState", "-p", "Job", unit.as_str()] {
+                    return None;
+                }
+                s.log.push(format!("show {unit}"));
+                if s.show_panic.as_deref() == Some(unit.as_str()) {
+                    s.show_panic = None;
+                    drop(s);
+                    panic!("killed mid-wait");
+                }
+                if s.show_bad.as_deref() == Some(unit.as_str()) {
+                    return ok("ActiveState=\nJob=\n");
+                }
+                let left = s.busy.get(&unit).copied().unwrap_or(0);
+                if left > 0 {
+                    if left != u32::MAX {
+                        s.busy.insert(unit, left - 1);
+                    }
+                    return ok("ActiveState=activating\nJob=7\n");
+                }
+                if s.queued.remove(&unit) {
+                    return ok("ActiveState=inactive\nJob=9\n");
+                }
+                return ok("ActiveState=inactive\nJob=\n");
+            }
+            if !verb.starts_with("is-") {
+                s.log.push(format!("{verb} {unit}"));
+            }
             let cur = s
                 .units
                 .get(&unit)
@@ -354,6 +395,26 @@ impl Host {
 
     fn calls(&self) -> Vec<String> {
         self.sys.call_lines()
+    }
+
+    /// Adds every filesystem event to the sim's log (R71's order tests)
+    /// and empties the log.
+    fn track(&self) {
+        let sim = self.sim.clone();
+        sim.lock().unwrap().log.clear();
+        self.sys.on_fs(move |ev| {
+            let line = match ev {
+                FsEvent::Unlink(p) => format!("rm {}", p.display()),
+                FsEvent::Rmdir(p) => format!("rmdir {}", p.display()),
+                FsEvent::Write(p) => format!("write {}", p.display()),
+                FsEvent::Mkdir(p) => format!("mkdir {}", p.display()),
+            };
+            sim.lock().unwrap().log.push(line);
+        });
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.sim.lock().unwrap().log.clone()
     }
 }
 
@@ -968,15 +1029,28 @@ fn disable_partial_failure_reports_and_rerun_continues() {
     clean.disable(&primary()).unwrap();
     let want = (clean.snapshot(), clean.units(), clean.installed());
 
-    // Step 4: the first unmask fails.
+    // Step 3: the first unmask fails; R71: no file restored yet, the
+    // drop-in still host care's.
     let h = enabled_masked();
+    let dropin = fs::read(h.p(APT_CONF)).unwrap();
     h.sim.lock().unwrap().fail_once = Some("unmask".to_owned());
     let m = failed(h.disable(&primary()).unwrap_err());
     assert_eq!(
         m,
-        "disable stopped at step 4 (systemctl unmask apt-daily-upgrade.timer: exited 1): restored 2 of 2 files; left: units, packages, host.prom, /srv/portcullis/hostcare-data/hub, /srv/portcullis/hostcare-data/host, /srv/portcullis/hostcare-data, the state dir; prior.json is kept: fix the cause and run the disable again"
+        "disable stopped at step 3 (systemctl unmask apt-daily-upgrade.timer: exited 1): restored 0 of 2 files; left: units, files, packages, host.prom, /srv/portcullis/hostcare-data/hub, /srv/portcullis/hostcare-data/host, /srv/portcullis/hostcare-data, the state dir; prior.json is kept: fix the cause and run the disable again"
     );
+    assert_eq!(fs::read(h.p(APT_CONF)).unwrap(), dropin);
     assert!(h.p(&format!("{STATE}/prior.json")).is_file());
+    h.sys.clear_log();
+    h.disable(&primary()).unwrap();
+    assert_eq!((h.snapshot(), h.units(), h.installed()), want);
+
+    // Step 5: the package removal fails; the files were restored (step
+    // 4), so the re-run writes none again.
+    let h = enabled_masked();
+    h.sim.lock().unwrap().fail_remove = true;
+    assert!(failed(h.disable(&primary()).unwrap_err()).contains("step 5"));
+    h.sim.lock().unwrap().fail_remove = false;
     h.sys.clear_log();
     h.disable(&primary()).unwrap();
     assert!(
@@ -1006,7 +1080,9 @@ fn disable_partial_failure_reports_and_rerun_continues() {
         .calls()
         .iter()
         .filter(|c| c.starts_with("/usr/bin/systemctl"))
-        .all(|c| c.contains(" is-enabled ") || c.contains(" is-active ")));
+        .all(|c| c.contains(" is-enabled ")
+            || c.contains(" is-active ")
+            || c.contains(" show -p ActiveState -p Job ")));
     assert_eq!((h.snapshot(), h.units(), h.installed()), want);
 
     // Step 6: ENOTEMPTY past the retries.
@@ -1458,11 +1534,16 @@ fn disable_failure_keeps_the_notes() {
     fs::create_dir_all(h.p("etc/dnf")).unwrap();
     h.enable(&primary()).unwrap();
     h.write("etc/dnf/automatic.conf.d/10-admin.conf", b"x\n", 0o644);
-    // Step 4 fails (the timer's stop).
-    h.sim.lock().unwrap().fail_once = Some("stop".to_owned());
+    // Step 6 fails (host.prom a directory), after step 4's note.
+    let _ = fs::remove_file(h.p("srv/portcullis/monitoring/textfile/host.prom"));
+    h.write(
+        "srv/portcullis/monitoring/textfile/host.prom/keep",
+        b"x\n",
+        0o644,
+    );
     let (r, notes) = disable_notes(&h, &primary());
     let m = failed(r.unwrap_err());
-    assert!(m.contains("step 4"), "{m}");
+    assert!(m.contains("step 6"), "{m}");
     assert!(
         notes
             .iter()
@@ -1524,4 +1605,366 @@ fn second_enable_failure_keeps_the_first_record_and_says_what_is_left() {
         fs::read(h.p(&format!("{STATE}/prior.json"))).unwrap(),
         first
     );
+}
+
+// ---- ruling R71: the units, the wait for the automatic tool, then the files ----------
+
+const DROPIN_RM: &str = "rm /etc/apt/apt.conf.d/52portcullis-hostcare";
+const R71_BUSY: &str = "an apt run (apt-daily-upgrade.service) is still going after 3600 s: nothing was changed; wait for it to finish (journalctl -u apt-daily-upgrade.service) and run the disable again";
+
+fn pos(log: &[String], line: &str) -> usize {
+    log.iter()
+        .position(|l| l == line)
+        .unwrap_or_else(|| panic!("{line} not in {log:?}"))
+}
+
+fn last_pos(log: &[String], pred: impl Fn(&str) -> bool) -> usize {
+    log.iter()
+        .rposition(|l| pred(l))
+        .unwrap_or_else(|| panic!("nothing matches in {log:?}"))
+}
+
+fn first_pos(log: &[String], pred: impl Fn(&str) -> bool) -> usize {
+    log.iter()
+        .position(|l| pred(l))
+        .unwrap_or_else(|| panic!("nothing matches in {log:?}"))
+}
+
+fn is_file_event(l: &str) -> bool {
+    l.starts_with("rm ") || l.starts_with("rmdir ") || l.starts_with("write ")
+}
+
+fn is_unit_change(l: &str) -> bool {
+    ["stop ", "start ", "enable ", "disable ", "mask ", "unmask "]
+        .iter()
+        .any(|v| l.starts_with(v))
+}
+
+type Snapshot = BTreeMap<String, String>;
+type Units = BTreeMap<String, (String, bool)>;
+
+/// An enabled Debian host, its pre-enable snapshot and units, the log
+/// tracked from here.
+fn enabled_debian() -> (Host, Snapshot, Units) {
+    let h = Host::debian();
+    let before = without(h.snapshot(), "srv/portcullis/hostcare-data");
+    let units = h.units();
+    h.enable(&primary()).unwrap();
+    h.track();
+    (h, before, units)
+}
+
+#[test]
+fn r71_disable_stops_the_timers_waits_then_removes_the_drop_in() {
+    let (h, before, units_before) = enabled_debian();
+    {
+        let mut s = h.sim.lock().unwrap();
+        // A run going for three reads, and a start queued behind it.
+        s.busy.insert("apt-daily-upgrade.service".to_owned(), 3);
+        s.queued.insert("apt-daily.service".to_owned());
+    }
+    let sleeps = h.sys.sleeps();
+    h.disable(&primary()).unwrap();
+    let log = h.log();
+    // The timer enable turned on: stopped and disabled first.
+    let stop = pos(&log, "stop apt-daily-upgrade.timer");
+    let disable = pos(&log, "disable apt-daily-upgrade.timer");
+    let last_unit = last_pos(&log, is_unit_change);
+    let first_show = first_pos(&log, |l| l.starts_with("show "));
+    let last_show = last_pos(&log, |l| l.starts_with("show "));
+    let first_file = first_pos(&log, is_file_event);
+    let dropin = pos(&log, DROPIN_RM);
+    assert!(stop < disable && disable <= last_unit, "{log:?}");
+    assert!(last_unit < first_show, "{log:?}");
+    assert!(last_show < first_file && first_file <= dropin, "{log:?}");
+    // Both services read each round until both are idle: 4 rounds, 3
+    // pauses of 5 s.
+    let shows: Vec<&String> = log.iter().filter(|l| l.starts_with("show ")).collect();
+    assert_eq!(shows.len(), 8, "{log:?}");
+    assert_eq!(h.sys.sleeps() - sleeps, 3);
+    assert_eq!(h.snapshot(), before);
+    assert_eq!(h.units(), units_before);
+
+    // Idle from the start: one round, no pause, the same order.
+    let (h, before, _) = enabled_debian();
+    let sleeps = h.sys.sleeps();
+    h.disable(&primary()).unwrap();
+    let log = h.log();
+    assert!(
+        last_pos(&log, is_unit_change) < first_pos(&log, |l| l.starts_with("show ")),
+        "{log:?}"
+    );
+    assert!(
+        last_pos(&log, |l| l.starts_with("show ")) < pos(&log, DROPIN_RM),
+        "{log:?}"
+    );
+    assert_eq!(h.sys.sleeps(), sleeps);
+    assert_eq!(h.snapshot(), before);
+}
+
+#[test]
+fn r71_disable_timeout_keeps_the_drop_in_and_puts_the_timers_back() {
+    let (h, _, _) = enabled_debian();
+    let on = h.units();
+    let snap = h.snapshot();
+    h.sim
+        .lock()
+        .unwrap()
+        .busy
+        .insert("apt-daily-upgrade.service".to_owned(), u32::MAX);
+    let sleeps = h.sys.sleeps();
+    let t0 = hostcare::sys::Sys::now(&h.sys);
+    let e = h.disable(&primary()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    assert_eq!(failed(e), R71_BUSY);
+    // 1 h in 5 s polls, the clock moved by exactly that.
+    assert_eq!(h.sys.sleeps() - sleeps, 720);
+    assert_eq!(
+        hostcare::sys::Sys::now(&h.sys).duration_since(t0),
+        jiff::SignedDuration::from_secs(3600)
+    );
+    // The timer stopped, then put back as it was; no file touched.
+    let log = h.log();
+    assert!(
+        pos(&log, "stop apt-daily-upgrade.timer") < pos(&log, "start apt-daily-upgrade.timer"),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| is_file_event(l)), "{log:?}");
+    assert_eq!(h.units(), on);
+    assert_eq!(h.snapshot(), snap);
+
+    // The run ends: the next disable finishes.
+    h.sim.lock().unwrap().busy.clear();
+    h.disable(&primary()).unwrap();
+    assert!(!h.p(STATE).exists());
+    assert!(!h.p(APT_CONF).exists());
+}
+
+#[test]
+fn r71_disable_timeout_with_a_failed_put_back_says_so() {
+    let (h, _, _) = enabled_debian();
+    let snap = h.snapshot();
+    {
+        let mut s = h.sim.lock().unwrap();
+        s.busy
+            .insert("apt-daily-upgrade.service".to_owned(), u32::MAX);
+        // Only the put-back enables.
+        s.fail_once = Some("enable".to_owned());
+    }
+    let m = failed(h.disable(&primary()).unwrap_err());
+    assert_eq!(
+        m,
+        "an apt run (apt-daily-upgrade.service) is still going after 3600 s, and the timers couldn't be put back as they were (systemctl enable apt-daily-upgrade.timer: exited 1): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, or wait for the run to finish, then run the disable again"
+    );
+    assert_eq!(h.snapshot(), snap);
+}
+
+#[test]
+fn r71_disable_unreadable_state_refuses_and_puts_the_timers_back() {
+    for (bad, why) in [
+        (
+            Some("apt-daily.service"),
+            "systemctl show -p ActiveState -p Job apt-daily.service: unexpected answer",
+        ),
+        (
+            None,
+            "systemctl show -p ActiveState -p Job apt-daily.service: exited 1",
+        ),
+    ] {
+        let (h, _, _) = enabled_debian();
+        let on = h.units();
+        let snap = h.snapshot();
+        {
+            let mut s = h.sim.lock().unwrap();
+            s.show_bad = bad.map(str::to_owned);
+            if bad.is_none() {
+                s.fail_once = Some("show".to_owned());
+            }
+        }
+        let sleeps = h.sys.sleeps();
+        let e = h.disable(&primary()).unwrap_err();
+        assert_eq!(e.exit_code(), 1);
+        assert_eq!(
+            failed(e),
+            format!(
+                "the state of apt-daily.service can't be read ({why}): nothing was changed; run the disable again"
+            )
+        );
+        // Refused at the first read: no wait, the timer back, no file.
+        assert_eq!(h.sys.sleeps(), sleeps);
+        let log = h.log();
+        assert!(!log.iter().any(|l| is_file_event(l)), "{log:?}");
+        assert!(log.contains(&"start apt-daily-upgrade.timer".to_owned()));
+        assert_eq!(h.units(), on);
+        assert_eq!(h.snapshot(), snap);
+    }
+}
+
+#[test]
+fn r71_disable_killed_mid_wait_keeps_the_drop_in_and_a_rerun_continues() {
+    // hostcare has no signal handler (no unsafe): a SIGINT / SIGTERM /
+    // SIGHUP ends it where it is. Killed during the wait, the drop-in and
+    // prior.json stay, the units read as recorded, the run lock goes with
+    // the process; a re-run waits again and finishes.
+    let (h, before, units_before) = enabled_debian();
+    let dropin = fs::read(h.p(APT_CONF)).unwrap();
+    {
+        let mut s = h.sim.lock().unwrap();
+        s.busy
+            .insert("apt-daily-upgrade.service".to_owned(), u32::MAX);
+        s.show_panic = Some("apt-daily-upgrade.service".to_owned());
+    }
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.disable(&primary())));
+    assert!(r.is_err());
+    assert_eq!(fs::read(h.p(APT_CONF)).unwrap(), dropin);
+    assert!(h.p(&format!("{STATE}/prior.json")).is_file());
+    assert!(!h.log().iter().any(|l| is_file_event(l)), "{:?}", h.log());
+    assert_eq!(h.units(), units_before);
+    // Still running: the re-run waits and refuses, the drop-in kept.
+    let sleeps = h.sys.sleeps();
+    assert_eq!(failed(h.disable(&primary()).unwrap_err()), R71_BUSY);
+    assert_eq!(h.sys.sleeps() - sleeps, 720);
+    assert_eq!(fs::read(h.p(APT_CONF)).unwrap(), dropin);
+    // Done: the re-run finishes.
+    h.sim.lock().unwrap().busy.clear();
+    h.disable(&primary()).unwrap();
+    assert_eq!(h.snapshot(), before);
+    assert_eq!(h.units(), units_before);
+}
+
+#[test]
+fn r71_dnf_disable_waits_for_dnf_automatic() {
+    let mut sim = Sim::default();
+    sim.installed
+        .extend(["dnf5-plugin-automatic", "dnf5-plugins"].map(str::to_owned));
+    sim.units.insert(
+        "dnf5-automatic.timer".to_owned(),
+        ("disabled".to_owned(), false),
+    );
+    let h = Host::new("fedora-44", sim);
+    fs::write(h.p("usr/bin/dnf5"), "").unwrap();
+    fs::create_dir_all(h.p("etc/dnf")).unwrap();
+    h.enable(&primary()).unwrap();
+    h.track();
+    h.sim
+        .lock()
+        .unwrap()
+        .busy
+        .insert("dnf5-automatic.service".to_owned(), 2);
+    h.disable(&primary()).unwrap();
+    let log = h.log();
+    assert!(
+        pos(&log, "stop dnf5-automatic.timer") < pos(&log, "show dnf5-automatic.service"),
+        "{log:?}"
+    );
+    let last_show = last_pos(&log, |l| l.starts_with("show "));
+    assert!(
+        last_show < first_pos(&log, |l| is_file_event(l) && l.contains(" /etc/dnf/")),
+        "{log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("show ")).count(),
+        3,
+        "{log:?}"
+    );
+
+    // Past the bound: dnf's wording, the drop-in kept.
+    let h = Host::new("fedora-44", {
+        let mut sim = Sim::default();
+        sim.installed
+            .extend(["dnf5-plugin-automatic", "dnf5-plugins"].map(str::to_owned));
+        sim.units.insert(
+            "dnf5-automatic.timer".to_owned(),
+            ("disabled".to_owned(), false),
+        );
+        sim
+    });
+    fs::write(h.p("usr/bin/dnf5"), "").unwrap();
+    fs::create_dir_all(h.p("etc/dnf")).unwrap();
+    h.enable(&primary()).unwrap();
+    let snap = h.snapshot();
+    h.sim
+        .lock()
+        .unwrap()
+        .busy
+        .insert("dnf5-automatic.service".to_owned(), u32::MAX);
+    assert_eq!(
+        failed(h.disable(&primary()).unwrap_err()),
+        "a dnf-automatic run (dnf5-automatic.service) is still going after 3600 s: nothing was changed; wait for it to finish (journalctl -u dnf5-automatic.service) and run the disable again"
+    );
+    assert_eq!(h.snapshot(), snap);
+}
+
+#[test]
+fn r71_failed_first_enable_rolls_back_in_the_same_order() {
+    // Step 6's second timer fails after the first was started: the
+    // rollback stops it, waits for the run it may have started, and only
+    // then removes the drop-in.
+    let h = Host::debian();
+    h.sim
+        .lock()
+        .unwrap()
+        .units
+        .insert("apt-daily.timer".to_owned(), ("disabled".to_owned(), false));
+    let before = h.snapshot();
+    let units = h.units();
+    h.track();
+    h.sim
+        .lock()
+        .unwrap()
+        .busy
+        .insert("apt-daily.service".to_owned(), 2);
+    h.sys.respond({
+        let (s, r) = (h.sim.clone(), h.root.clone());
+        move |cmd| {
+            let a: Vec<String> = cmd
+                .args
+                .iter()
+                .map(|x| x.to_string_lossy().into_owned())
+                .collect();
+            if a == ["enable", "--now", "apt-daily-upgrade.timer"] {
+                return exit(1);
+            }
+            respond(&s, &r, cmd)
+        }
+    });
+    let EnableError::Failed(m) = h.enable(&primary()).unwrap_err() else {
+        panic!()
+    };
+    assert!(
+        m.contains("step 6") && m.contains("everything it changed was restored"),
+        "{m}"
+    );
+    let log = h.log();
+    let dropin = last_pos(&log, |l| l == DROPIN_RM);
+    let first_show = first_pos(&log, |l| l.starts_with("show "));
+    let last_show = last_pos(&log, |l| l.starts_with("show "));
+    // The rollback's stop and disable of the timer step 6 started.
+    let stop = pos(&log, "stop apt-daily.timer");
+    let disable = pos(&log, "disable apt-daily.timer");
+    assert!(stop < disable && disable < first_show, "{log:?}");
+    assert!(last_show < dropin, "{log:?}");
+    assert_eq!(log.iter().filter(|l| l.starts_with("show ")).count(), 6);
+    assert_eq!(h.snapshot(), before);
+    assert_eq!(h.units(), units);
+
+    // A run that doesn't end: the rollback refuses, the drop-in and
+    // prior.json stay, and the message says to run hostcare disable.
+    let h = Host::debian();
+    h.sim
+        .lock()
+        .unwrap()
+        .busy
+        .insert("apt-daily.service".to_owned(), u32::MAX);
+    h.sim.lock().unwrap().fail_once = Some("enable".to_owned());
+    let EnableError::Failed(m) = h.enable(&primary()).unwrap_err() else {
+        panic!()
+    };
+    assert!(
+        m.contains("putting the host back failed too (an apt run (apt-daily.service) is still going after 3600 s: nothing was changed;"),
+        "{m}"
+    );
+    assert!(m.ends_with("is kept: run hostcare disable"), "{m}");
+    assert!(h.p(APT_CONF).is_file());
+    assert!(h.p(&format!("{STATE}/prior.json")).is_file());
 }

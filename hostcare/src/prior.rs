@@ -13,12 +13,16 @@
 //! equal to its recorded bytes, mode and owner is left alone (and a file
 //! that didn't exist and is gone is fine), a unit already in its recorded
 //! state gets no call, a recorded package no longer installed is skipped.
+//! The units go before the files, and the files only once the automatic
+//! tool's services are idle ([`restore`], ruling R71).
 
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::adapter::{Adapter, AdapterError};
+use jiff::SignedDuration;
+
+use crate::adapter::{Adapter, AdapterError, AutoServices};
 use crate::distro::Family;
 use crate::docs::{self, FileBefore, Prior, PriorFile, PriorUnit, PRIOR_FILE_CAP, V1};
 use crate::exec::Cmd;
@@ -271,41 +275,272 @@ pub fn foreign(p: &Prior, a: &dyn Adapter) -> Option<(String, &'static str)> {
 /// Where a restore stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stopped {
-    /// `disable`'s step: 3 files, 4 units, 5 packages.
+    /// `disable`'s step: 3 units, 4 files, 5 packages.
     pub step: u8,
-    /// Files restored before it stopped (all of them after step 3).
+    /// Files restored before it stopped (all of them after step 4).
     pub files_done: usize,
     /// What failed.
     pub error: PriorError,
+}
+
+/// Why [`restore`] didn't finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreError {
+    /// A step failed part-way: nothing is rolled back, a re-run continues
+    /// from what is left.
+    Stopped(Stopped),
+    /// Ruling R71: refused before any file changed (the automatic tool's
+    /// run still going past [`RUN_WAIT`], or its state unreadable): the
+    /// units are back as they were before this restore (or the text says
+    /// they couldn't be), the managed files untouched. The text is the
+    /// whole message.
+    Refused(String),
 }
 
 /// [`restore`]'s notes (a recorded-missing directory left because
 /// something else is in it now), in order.
 pub type Notes = Vec<String>;
 
-/// Restores `p` (§21.9): files, then units, then the packages. `notes`
-/// gets the notes as they come, so a caller prints them on a failure too.
+/// Ruling R71 (R58's bound and poll): how long [`restore`] waits for the
+/// automatic tool's services to be idle, and how often it reads them.
+pub const RUN_WAIT: Duration = Duration::from_secs(3600);
+/// [`RUN_WAIT`]'s poll.
+pub const RUN_POLL: Duration = Duration::from_secs(5);
+
+/// Restores `p` (§21.9), in the order ruling R71 sets:
+/// 3. the units (the timers stopped or put back as recorded: no new run
+///    of the automatic tool starts), then a bounded wait ([`RUN_WAIT`],
+///    every [`RUN_POLL`]) until every [`Adapter::auto_services`] is idle —
+///    a run never stopped, a queued start job counted as a run;
+/// 4. only then the files (the drop-ins holding the runtime packages
+///    back go last, so no run reads the pre-host-care configuration
+///    while host care's units are still on);
+/// 5. the packages.
+///
+/// A run still going after the bound, or a state that can't be read, puts
+/// the units back as they were before this call and refuses
+/// ([`RestoreError::Refused`]) with every file untouched. `notes` gets the
+/// notes as they come, so a caller prints them on a failure too.
+///
+/// An interrupt (SIGINT, SIGTERM, SIGHUP) ends the process where it is
+/// (the crate has no signal handler: `unsafe_code` is forbidden): during
+/// the wait that leaves the units as recorded and every file in place, a
+/// state a re-run continues from.
 pub fn restore(
     sys: &dyn Sys,
     a: &dyn Adapter,
     p: &Prior,
     notes: &mut Notes,
-) -> std::result::Result<(), Stopped> {
-    let done = restore_files(sys, p, notes).map_err(|(files_done, error)| Stopped {
-        step: 3,
-        files_done,
-        error,
-    })?;
-    let stop = |step: u8| {
-        move |error: PriorError| Stopped {
-            step,
-            files_done: done,
-            error,
+) -> std::result::Result<(), RestoreError> {
+    let stop = |step: u8, files_done: usize| {
+        move |error: PriorError| {
+            RestoreError::Stopped(Stopped {
+                step,
+                files_done,
+                error,
+            })
         }
     };
-    restore_units(sys, p).map_err(stop(4))?;
-    remove_packages(sys, a, p).map_err(stop(5))?;
+    // Step 3.
+    let before = snapshot_units(sys, p)?;
+    restore_units(sys, p).map_err(stop(3, 0))?;
+    let svc = a.auto_services();
+    if let Err(w) = wait_idle(sys, &svc) {
+        let back = put_back(sys, &before);
+        return Err(RestoreError::Refused(refusal(&svc, &w, back)));
+    }
+    // Step 4.
+    let done = restore_files(sys, p, notes).map_err(|(files_done, error)| {
+        RestoreError::Stopped(Stopped {
+            step: 4,
+            files_done,
+            error,
+        })
+    })?;
+    // Step 5.
+    remove_packages(sys, a, p).map_err(stop(5, done))?;
     Ok(())
+}
+
+/// The recorded units as they are now (what [`put_back`] restores). A
+/// state that can't be put back exactly refuses before anything changes.
+fn snapshot_units(sys: &dyn Sys, p: &Prior) -> std::result::Result<Vec<PriorUnit>, RestoreError> {
+    let mut out = Vec::new();
+    for u in &p.units {
+        let s = unit_state(sys, &u.name).map_err(|error| {
+            RestoreError::Stopped(Stopped {
+                step: 3,
+                files_done: 0,
+                error,
+            })
+        })?;
+        if s.enabled != "not-found" && !docs::PRIOR_ENABLED_WORDS.contains(&s.enabled.as_str()) {
+            return Err(RestoreError::Refused(format!(
+                "{} is {}: disable may have to put the timers back as they are now, and it can't put that state back; set it to enabled, disabled or masked, then run the disable again; nothing was changed",
+                u.name, s.enabled
+            )));
+        }
+        out.push(PriorUnit {
+            name: u.name.clone(),
+            enabled: s.enabled,
+            active: s.active,
+        });
+    }
+    Ok(out)
+}
+
+/// Puts the units back as [`snapshot_units`] found them; every failure
+/// named.
+fn put_back(sys: &dyn Sys, before: &[PriorUnit]) -> std::result::Result<(), String> {
+    let mut failed = Vec::new();
+    for u in before {
+        if let Err(e) = restore_unit(sys, u) {
+            failed.push(e.0);
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
+/// How [`wait_idle`] gave up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WaitEnd {
+    /// Past [`RUN_WAIT`]: these still run.
+    Busy(Vec<&'static str>),
+    /// A state that can't be read (never taken for idle or for a run).
+    Unreadable(&'static str, String),
+}
+
+/// Waits, bounded, until every service of `svc` is idle.
+fn wait_idle(sys: &dyn Sys, svc: &AutoServices) -> std::result::Result<(), WaitEnd> {
+    // An unrepresentable deadline is no wait at all (fail closed).
+    let deadline = SignedDuration::try_from(RUN_WAIT)
+        .ok()
+        .and_then(|w| sys.now().checked_add(w).ok());
+    let mut said = false;
+    loop {
+        let mut busy = Vec::new();
+        for u in &svc.units {
+            match run_state(sys, u) {
+                Ok(RunState::Idle) => {}
+                Ok(RunState::Busy) => busy.push(*u),
+                Err(e) => return Err(WaitEnd::Unreadable(u, e.0)),
+            }
+        }
+        if busy.is_empty() {
+            return Ok(());
+        }
+        if deadline.is_none_or(|d| sys.now() >= d) {
+            return Err(WaitEnd::Busy(busy));
+        }
+        if !said {
+            say(&format!(
+                "waiting for {} ({}) to finish before the package manager's configuration is put back (at most {} s; a run is never stopped mid-way)",
+                svc.run,
+                busy.join(", "),
+                RUN_WAIT.as_secs()
+            ));
+            said = true;
+        }
+        sys.sleep(RUN_POLL);
+    }
+}
+
+fn say(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "hostcare: {text}");
+}
+
+/// The refusal's message (R58's wording, caller-neutral: the carrier says
+/// its own command).
+fn refusal(svc: &AutoServices, w: &WaitEnd, back: std::result::Result<(), String>) -> String {
+    let secs = RUN_WAIT.as_secs();
+    match (w, back) {
+        (WaitEnd::Busy(busy), Ok(())) => format!(
+            "{} ({}) is still going after {secs} s: nothing was changed; wait for it to finish (journalctl -u {}) and run the disable again",
+            svc.run,
+            busy.join(", "),
+            busy.first().copied().unwrap_or_default()
+        ),
+        (WaitEnd::Busy(busy), Err(e)) => format!(
+            "{} ({}) is still going after {secs} s, and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, or wait for the run to finish, then run the disable again",
+            svc.run,
+            busy.join(", ")
+        ),
+        (WaitEnd::Unreadable(u, why), Ok(())) => format!(
+            "the state of {u} can't be read ({why}): nothing was changed; run the disable again"
+        ),
+        (WaitEnd::Unreadable(u, why), Err(e)) => format!(
+            "the state of {u} can't be read ({why}), and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, then run the disable again"
+        ),
+    }
+}
+
+/// A service's run state ([`run_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// `ActiveState` inactive or failed, and no job queued.
+    Idle,
+    /// Anything running, starting, stopping, or a queued job (a start a
+    /// timer queued isn't cancelled by stopping the timer).
+    Busy,
+}
+
+/// `systemctl show -p ActiveState -p Job <unit>` (R58's reading, plus the
+/// queued job): `ActiveState` exactly once — inactive / failed idle;
+/// active, activating, deactivating, reloading, refreshing, maintenance
+/// busy —, `Job` empty or absent (none) or a number (queued: busy). A
+/// unit systemd doesn't know reads inactive. Any other line or word, a
+/// non-zero exit or a truncated output is an error.
+pub fn run_state(sys: &dyn Sys, unit: &str) -> Result<RunState> {
+    let line = format!("systemctl show -p ActiveState -p Job {unit}");
+    let out = sys
+        .run(&systemctl(&[
+            "show",
+            "-p",
+            "ActiveState",
+            "-p",
+            "Job",
+            unit,
+        ]))
+        .map_err(|e| err(format!("{line}: {e}")))?;
+    if out.status != 0 {
+        return Err(err(format!("{line}: exited {}", out.status)));
+    }
+    if out.truncated {
+        return Err(err(format!("{line}: output over the cap")));
+    }
+    let bad = || err(format!("{line}: unexpected answer"));
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| bad())?;
+    let (mut state, mut job) = (None, false);
+    for l in text.lines().filter(|l| !l.is_empty()) {
+        if let Some(v) = l.strip_prefix("ActiveState=") {
+            if state.is_some() {
+                return Err(bad());
+            }
+            state = Some(match v {
+                "inactive" | "failed" => RunState::Idle,
+                "active" | "activating" | "deactivating" | "reloading" | "refreshing"
+                | "maintenance" => RunState::Busy,
+                _ => return Err(bad()),
+            });
+        } else if let Some(v) = l.strip_prefix("Job=") {
+            if !v.bytes().all(|c| c.is_ascii_digit()) || v.len() > 10 {
+                return Err(bad());
+            }
+            job = !v.is_empty() && v.bytes().any(|c| c != b'0');
+        } else {
+            return Err(bad());
+        }
+    }
+    match state {
+        None => Err(bad()),
+        Some(_) if job => Ok(RunState::Busy),
+        Some(s) => Ok(s),
+    }
 }
 
 /// Restores every recorded file, last recorded first (a file before the
@@ -515,4 +750,73 @@ pub fn write(sys: &dyn Sys, dir: &Dir, p: &Prior) -> Result<()> {
 pub fn remove(sys: &dyn Sys, dir: &Dir) -> Result<()> {
     safefs::unlink(sys, dir, PRIOR_NAME)
         .map_err(|e| err(format!("{}/{PRIOR_NAME}: {e}", dir.path().display())))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use crate::exec::{ExecError, Output};
+    use crate::fakesys::FakeSys;
+
+    fn read(answer: std::result::Result<Output, ExecError>) -> Result<RunState> {
+        let sys = FakeSys::new(Path::new("/nonexistent"), jiff::Timestamp::UNIX_EPOCH);
+        sys.on(
+            SYSTEMCTL,
+            &["show", "-p", "ActiveState", "-p", "Job", "x.service"],
+            answer,
+        );
+        run_state(&sys, "x.service")
+    }
+
+    /// R71: R58's ActiveState words, plus the queued job; anything else
+    /// (an empty word, an unknown line, a duplicate, a non-zero exit, a
+    /// truncated output, no answer) is an error, never idle.
+    #[test]
+    fn run_state_reads_active_state_and_the_job() {
+        for (text, want) in [
+            ("ActiveState=inactive\nJob=\n", RunState::Idle),
+            ("ActiveState=failed\n", RunState::Idle),
+            ("Job=\nActiveState=inactive\n", RunState::Idle),
+            ("ActiveState=inactive\nJob=0\n", RunState::Idle),
+            ("ActiveState=inactive\nJob=12\n", RunState::Busy),
+            ("ActiveState=failed\nJob=3\n", RunState::Busy),
+            ("ActiveState=active\nJob=\n", RunState::Busy),
+            ("ActiveState=activating\n", RunState::Busy),
+            ("ActiveState=deactivating\n", RunState::Busy),
+            ("ActiveState=reloading\n", RunState::Busy),
+            ("ActiveState=refreshing\n", RunState::Busy),
+            ("ActiveState=maintenance\n", RunState::Busy),
+        ] {
+            assert_eq!(read(Ok(Output::ok(text))).unwrap(), want, "{text:?}");
+        }
+        for text in [
+            "",
+            "\n",
+            "ActiveState=\n",
+            "ActiveState=unknown\n",
+            "ActiveState=Inactive\n",
+            "Job=\n",
+            "ActiveState=inactive\nActiveState=inactive\n",
+            "ActiveState=inactive\nJob=x\n",
+            "ActiveState=inactive\nJob=12345678901\n",
+            "ActiveState=inactive\nLoadState=loaded\n",
+            "ActiveState=inactive \n",
+        ] {
+            assert!(read(Ok(Output::ok(text))).is_err(), "{text:?}");
+        }
+        let exit3 = Output {
+            status: 3,
+            stdout: b"ActiveState=inactive\n".to_vec(),
+            ..Output::default()
+        };
+        assert!(read(Ok(exit3)).is_err());
+        let cut = Output {
+            truncated: true,
+            ..Output::ok("ActiveState=inactive\n")
+        };
+        assert!(read(Ok(cut)).is_err());
+        assert!(read(Err(ExecError::NotFound)).is_err());
+    }
 }
