@@ -33,8 +33,8 @@ use std::time::Duration;
 
 use crate::adapter::{
     self, allowed_names, count, held_names, push_held, push_reason, run_ok, runtime_name, text,
-    Adapter, AdapterError, AutoRun, Kernel, ManagedFile, Pending, RebootFacts, Result, Tool,
-    INSTALL_TIMEOUT, LIST_CAP, QUERY_TIMEOUT, RUNTIME_PACKAGES,
+    Adapter, AdapterError, AutoRun, AutoServices, Kernel, ManagedFile, Pending, RebootFacts,
+    Result, Tool, INSTALL_TIMEOUT, LIST_CAP, QUERY_TIMEOUT, RUNTIME_PACKAGES,
 };
 use crate::docs::{Held, RebootReason, Settings, Updates};
 use crate::exec::Cmd;
@@ -82,6 +82,15 @@ impl Dnf {
             DNF5_TOOLING
         } else {
             DNF4_TOOLING
+        }
+    }
+
+    /// The automatic tool's service (its timer starts it).
+    fn auto_service(self) -> &'static str {
+        if self.dnf5 {
+            "dnf5-automatic.service"
+        } else {
+            "dnf-automatic.service"
         }
     }
 
@@ -214,6 +223,13 @@ impl Adapter for Dnf {
         }]
     }
 
+    fn auto_services(&self) -> AutoServices {
+        AutoServices {
+            run: "a dnf-automatic run",
+            units: vec![self.auto_service()],
+        }
+    }
+
     fn config_overrides(&self, sys: &dyn Sys) -> Result<Vec<String>> {
         // dnf4's dnf-automatic reads /etc/dnf/automatic.conf alone.
         if !self.dnf5 {
@@ -338,14 +354,7 @@ impl Adapter for Dnf {
     }
 
     fn auto_last_run(&self, sys: &dyn Sys) -> Result<AutoRun> {
-        adapter::auto_last_run(
-            sys,
-            if self.dnf5 {
-                "dnf5-automatic.service"
-            } else {
-                "dnf-automatic.service"
-            },
-        )
+        adapter::auto_last_run(sys, self.auto_service())
     }
 
     fn install_runtime(&self, sys: &dyn Sys, held: &[Held]) -> Result<()> {
@@ -588,4 +597,18 @@ excludepkgs = {}
         excludepkgs()
     )
     .into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_services_name_each_dnf_s_service() {
+        let four = Dnf::new(false).auto_services();
+        assert_eq!(four.run, "a dnf-automatic run");
+        assert_eq!(four.units, vec!["dnf-automatic.service"]);
+        let five = Dnf::new(true).auto_services();
+        assert_eq!(five.units, vec!["dnf5-automatic.service"]);
+    }
 }

@@ -1310,8 +1310,22 @@ _host_disable_script() {
       install -d -m 0755 "$ETC"
       put "$SRC" config.json "$CFG" 0644 "$CAP" || { echo "prior.json is kept; run ./portcullis host disable again as the operator" >&2; exit 1; }
     fi
-    rc=0
+    rc=0 intr=no
+    # R76: an interrupt while hostcare disable runs only marks it (sh runs
+    # the trap once the call returns, and hostcare may have finished by
+    # then); prior.json decides what is said. Either way exit 1, the units
+    # left disabled (nothing restarted), and a re-run continues.
+    trap 'intr=yes' INT TERM HUP
     "$BIN" disable </dev/null || rc=$?
+    trap - INT TERM HUP
+    if [ "$intr" = yes ]; then
+      if there "$P"; then
+        echo "host care: disable interrupted while hostcare disable ran: prior.json and the package-manager configuration are kept, the host-care units stay disabled; run ./portcullis host disable again" >&2
+      else
+        echo "host care: disable interrupted after hostcare disable finished: the package-manager configuration is back as before enable, the host-care units stay disabled; run ./portcullis host disable again to remove what's left" >&2
+      fi
+      exit 1
+    fi
     if [ "$rc" != 0 ]; then
       echo "hostcare disable failed (exit $rc): prior.json is kept; fix what it says above and run ./portcullis host disable again" >&2
       exit 1

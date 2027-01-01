@@ -105,7 +105,7 @@ The full list, from `Cmd::new` in `src/` (tests and `fakesys.rs` aside):
 | `/usr/sbin/needrestart` | `-b -r l` (list only) | 300 s | 64 KiB |
 | `/usr/bin/dnf5`, `/usr/bin/dnf` (dnf4) | `-q check-update`; `-q advisory\|updateinfo list --updates --security`; `needs-restarting -r` (300 s, 64 KiB); `-y -q install\|upgrade <names>` (never `--allowerasing`); `-y -q --setopt=clean_requirements_on_remove=False remove <names>`; `-q clean packages` | 600 s query, 1800 s install / upgrade / remove | 4 MiB lists |
 | `/usr/bin/rpm` | `-q <name>`; `-q kernel-core --qf …`; `-q --qf … <names>`; `-e --test <names>` (dry run before any removal) | 600 s | 4 MiB |
-| `/usr/bin/systemctl` | `show --timestamp=utc -p Result -p ExecMainExitTimestamp <svc>` (60 s); `--failed --plain --no-legend` (30 s); `is-enabled\|is-active\|enable\|disable\|mask\|unmask\|start\|stop <unit>` and `enable --now <unit>` (enable step 6), unit names from the adapter's constants only, recorded in `prior.json` and restored to them (120 s); `reboot` (60 s) | as given | 64 KiB |
+| `/usr/bin/systemctl` | `show --timestamp=utc -p Result -p ExecMainExitTimestamp <svc>` (60 s); `--failed --plain --no-legend` (30 s); `show -p ActiveState -p Job <svc>` (disable's / a failed enable's wait for the automatic tool's services, R71: 120 s, every 5 s for at most 720 polls = 1 h); `is-enabled\|is-active\|enable\|disable\|mask\|unmask\|start\|stop <unit>` and `enable --now <unit>` (enable step 6), unit names from the adapter's constants only, recorded in `prior.json` and restored to them (120 s); `reboot` (60 s) | as given | 64 KiB |
 | `/usr/bin/timedatectl` | `show -p NTPSynchronized` | 10 s | 64 KiB |
 | `/usr/bin/chronyc` | `-n tracking` | 10 s | 64 KiB |
 | `/usr/bin/journalctl` | `_TRANSPORT=kernel --priority=info --output=json --output-fields=MESSAGE,PRIORITY,SYSLOG_FACILITY,_KERNEL_SUBSYSTEM,_KERNEL_DEVICE --no-pager --quiet` + one of `--after-cursor=<c>` / `--since=@<s>` / `--since=-24h` | 30 s | 4 MiB, stop-at-cap |
@@ -275,6 +275,38 @@ the fixed config path.
 
   A checkout of `/` or null refuses, and so does any other path; the message
   names it.
+- **Drop-ins last (R71).** `disable` (and a failed first enable's rollback)
+  puts the units' recorded enablement back first with every timer kept
+  stopped, then waits at most 720 polls of 5 s (1 h, counted in polls, not
+  by the clock) until the automatic tool's services (`apt-daily.service`
+  and `apt-daily-upgrade.service`, or dnf-automatic's) read `ActiveState`
+  inactive / failed with no queued job, and only then restores the
+  drop-ins that hold the runtime packages back, then removes the packages,
+  and only then starts the timers `prior.json` marks active: no run that was
+  already going or queued reads the pre-host-care configuration, and no
+  new run starts while the files or the packages change. A run still going
+  after the bound, or a state that can't be read, puts the units back as
+  the disable found them ("the timers are back as this disable found them;
+  no file was changed") and exits 1 with every file untouched; so does a
+  unit call failing in step 3 (the put-back's result named). A recorded
+  unit that now reads not-found stops the disable at step 3, before any
+  file is restored, when its record is enabled (`systemctl enable` fails
+  on a missing unit; fail closed). Recorded masked, it is masked again
+  (`systemctl mask` works on a missing name). Recorded disabled, static,
+  indirect, generated or not-found, it needs no call; one of those
+  recorded active fails the last start at step 5 instead. A timer that doesn't start at the end is
+  exit 1 (step 5, naming it and `sudo systemctl start …`), `prior.json`
+  kept; a re-run starts it; a step 4 / 5 failure lists it as "starting …"
+  among what is left. There is no signal handler (`unsafe_code` is
+  forbidden): an interrupt during the wait leaves the units stopped at
+  their recorded enablement, the drop-ins and `prior.json` in place, which
+  a re-run continues from (R75). The CLI's root script traps INT / TERM /
+  HUP around the `hostcare disable` call alone (R76): the trap only marks
+  the interrupt (sh runs it once the call returns), then the script exits 1
+  and restarts no host-care unit, saying `prior.json` and the
+  package-manager configuration are kept while `prior.json` is there, else
+  that the package-manager configuration is back as before enable and a
+  re-run removes what's left; an interrupted run never ends in success.
 - **The CLI lock** (`config.lock_file`). It is opened with `O_NOFOLLOW`. A
   symlink or a non-regular file counts as held (fail closed). The probe never
   creates it. Taking it before a backup or reboot creates it with
