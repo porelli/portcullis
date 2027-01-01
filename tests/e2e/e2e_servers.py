@@ -570,6 +570,7 @@ def wg_stopped_fails_closed():
 
 
 def wg_back_routes_again():
+    t_wg = time.time()
     sh("docker", "compose", "start", "wg")  # always: later cases need wg
     needs("se1")  # echo_on_worker_signed_in
     # link back first (the Hub reads servers as off until wg's status is
@@ -580,7 +581,20 @@ def wg_back_routes_again():
         st = json.loads(sh("./portcullis", "link", "status", "--json", check=False).stdout or "{}")
         return st.get("up") is True
     wait_for("link up again", link_up, 120)
-    wait_for("w1 ready again", lambda: server_state("w1") == "ready", 180)
+    # Ready from a poll after wg came back, never the state from before:
+    # the Hub keeps a server ready through two missed 30 s polls (offline
+    # at the third), so a bare "ready" here can be the stale one, and w1
+    # then goes offline under the next cases (CI run 53090028201: offline
+    # 05:17:51, back 05:18:42; hostcare_worker_carrier read "server
+    # offline" in between). last_contact moves on good polls only.
+    def w1_fresh():
+        code, s = hub("GET", "/api/servers/w1")
+        s = s if code == 200 and isinstance(s, dict) else {}
+        lc = s.get("last_contact")
+        fresh = isinstance(lc, str) and iso_time(lc) > t_wg
+        assert s.get("state") == "ready" and fresh, f"{code} state {s.get('state')}, last_contact {lc}"
+        return True
+    wait_for("w1 ready again (a poll after wg's start)", w1_fresh, 240)
     wait_for("se1 routed again", lambda: reach(state["alice_page"], "se1"), 240)
 
 
