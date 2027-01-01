@@ -579,7 +579,7 @@ fn rollback(
         RestoreError::Stopped(s) => s.error.0,
         RestoreError::Refused(r) => r.rollback_text(),
         RestoreError::NotStarted(n) => format!(
-            "the timers enable stopped didn't start again ({}): the files and packages are back; start them by hand (sudo systemctl start {})",
+            "the timers the rollback held stopped didn't start again ({}): the files and packages are back; start them by hand (sudo systemctl start {})",
             n.errors.join("; "),
             n.units.join(" ")
         ),
@@ -771,6 +771,14 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
         .filter(|_| cfg.carrier == Carrier::Primary)
         .map(|d| format!("{d}/host.prom"));
     let total = record.files.len();
+    // R71: after step 3 the units the record marks active (and not masked)
+    // are held stopped until the end of step 5.
+    let held: Vec<&str> = record
+        .units
+        .iter()
+        .filter(|u| u.active && u.enabled != "masked")
+        .map(|u| u.name.as_str())
+        .collect();
     let left = |from: u8| -> String {
         let mut l: Vec<String> = Vec::new();
         if from <= 3 && !record.units.is_empty() {
@@ -781,6 +789,9 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
         }
         if from <= 5 && !record.packages_installed.is_empty() {
             l.push("packages".to_owned());
+        }
+        if (from == 4 || from == 5) && !held.is_empty() {
+            l.push(format!("starting {}", held.join(" ")));
         }
         l.extend(host_prom.iter().map(|_| "host.prom".to_owned()));
         l.extend(t.dirs.iter().cloned());

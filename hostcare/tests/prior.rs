@@ -1031,15 +1031,24 @@ fn disable_partial_failure_reports_and_rerun_continues() {
     let want = (clean.snapshot(), clean.units(), clean.installed());
 
     // Step 3: the first unmask fails; R71: no file restored yet, the
-    // drop-in still host care's.
+    // drop-in still host care's, and the timers put back as the disable
+    // found them (apt-daily.timer, held stopped, started again).
     let h = enabled_masked();
     let dropin = fs::read(h.p(APT_CONF)).unwrap();
+    let found = h.units();
+    h.track();
     h.sim.lock().unwrap().fail_once = Some("unmask".to_owned());
     let m = failed(h.disable(&primary()).unwrap_err());
     assert_eq!(
         m,
-        "disable stopped at step 3 (systemctl unmask apt-daily-upgrade.timer: exited 1): restored 0 of 2 files; left: units, files, packages, host.prom, /srv/portcullis/hostcare-data/hub, /srv/portcullis/hostcare-data/host, /srv/portcullis/hostcare-data, the state dir; prior.json is kept: fix the cause and run the disable again"
+        "disable stopped at step 3 (systemctl unmask apt-daily-upgrade.timer: exited 1; the timers were put back as they were before this step): restored 0 of 2 files; left: units, files, packages, host.prom, /srv/portcullis/hostcare-data/hub, /srv/portcullis/hostcare-data/host, /srv/portcullis/hostcare-data, the state dir; prior.json is kept: fix the cause and run the disable again"
     );
+    let log = h.log();
+    assert!(
+        pos(&log, "stop apt-daily.timer") < pos(&log, "start apt-daily.timer"),
+        "{log:?}"
+    );
+    assert_eq!(h.units(), found);
     assert_eq!(fs::read(h.p(APT_CONF)).unwrap(), dropin);
     assert!(h.p(&format!("{STATE}/prior.json")).is_file());
     h.sys.clear_log();
@@ -1069,9 +1078,14 @@ fn disable_partial_failure_reports_and_rerun_continues() {
         m.starts_with("disable stopped at step 5 (removing unattended-upgrades: "),
         "{m}"
     );
+    // apt-daily.timer (recorded active) is still held stopped.
     assert!(
-        m.contains("restored 2 of 2 files; left: packages, host.prom,"),
+        m.contains("restored 2 of 2 files; left: packages, starting apt-daily.timer, host.prom,"),
         "{m}"
+    );
+    assert_eq!(
+        h.units().get("apt-daily.timer"),
+        Some(&("enabled".to_owned(), false))
     );
     h.sim.lock().unwrap().fail_remove = false;
     h.sys.clear_log();
@@ -1623,7 +1637,7 @@ fn second_enable_failure_keeps_the_first_record_and_says_what_is_left() {
 // ---- ruling R71: the units, the wait for the automatic tool, then the files ----------
 
 const DROPIN_RM: &str = "rm /etc/apt/apt.conf.d/52portcullis-hostcare";
-const R71_BUSY: &str = "an apt run (apt-daily-upgrade.service) is still going after 3600 s: nothing was changed; wait for it to finish (journalctl -u apt-daily-upgrade.service) and run the disable again";
+const R71_BUSY: &str = "an apt run (apt-daily-upgrade.service) is still going after 3600 s: the timers are back as this disable found them; no file was changed; wait for it to finish (journalctl -u apt-daily-upgrade.service) and run the disable again";
 
 fn pos(log: &[String], line: &str) -> usize {
     log.iter()
@@ -1846,7 +1860,7 @@ fn r71_disable_unreadable_state_refuses_and_puts_the_timers_back() {
         assert_eq!(
             failed(e),
             format!(
-                "the state of apt-daily.service can't be read ({why}): nothing was changed; run the disable again"
+                "the state of apt-daily.service can't be read ({why}): the timers are back as this disable found them; no file was changed; run the disable again"
             )
         );
         // Refused at the first read: no wait, the timer back, no file.
@@ -1959,7 +1973,7 @@ fn r71_dnf_disable_waits_for_dnf_automatic() {
         .insert("dnf5-automatic.service".to_owned(), u32::MAX);
     assert_eq!(
         failed(h.disable(&primary()).unwrap_err()),
-        "a dnf-automatic run (dnf5-automatic.service) is still going after 3600 s: nothing was changed; wait for it to finish (journalctl -u dnf5-automatic.service) and run the disable again"
+        "a dnf-automatic run (dnf5-automatic.service) is still going after 3600 s: the timers are back as this disable found them; no file was changed; wait for it to finish (journalctl -u dnf5-automatic.service) and run the disable again"
     );
     assert_eq!(h.snapshot(), snap);
 }
@@ -2115,10 +2129,48 @@ fn r71_failed_first_enable_rollback_timer_start_failure_says_how() {
         panic!()
     };
     assert!(
-        m.contains("putting the host back failed too (the timers enable stopped didn't start again (systemctl start apt-daily.timer: exited 1): the files and packages are back; start them by hand (sudo systemctl start apt-daily.timer));"),
+        m.contains("putting the host back failed too (the timers the rollback held stopped didn't start again (systemctl start apt-daily.timer: exited 1): the files and packages are back; start them by hand (sudo systemctl start apt-daily.timer));"),
         "{m}"
     );
     assert!(m.ends_with("is kept: run hostcare disable"), "{m}");
     assert!(!h.p(APT_CONF).exists());
     assert!(h.p(&format!("{STATE}/prior.json")).is_file());
+}
+
+#[test]
+fn r71_disable_step3_failure_with_a_failed_put_back_says_so() {
+    // Step 3's unmask fails, and putting apt-daily.timer (held stopped)
+    // back fails too: both named, no file touched, a re-run finishes.
+    let h = enabled_masked();
+    let snap = h.snapshot();
+    h.track();
+    h.sys.respond({
+        let (s, r) = (h.sim.clone(), h.root.clone());
+        move |cmd| {
+            let a: Vec<String> = cmd
+                .args
+                .iter()
+                .map(|x| x.to_string_lossy().into_owned())
+                .collect();
+            if a == ["unmask", "apt-daily-upgrade.timer"] || a == ["start", "apt-daily.timer"] {
+                return exit(1);
+            }
+            respond(&s, &r, cmd)
+        }
+    });
+    let e = h.disable(&primary()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    let m = failed(e);
+    assert!(
+        m.starts_with("disable stopped at step 3 (systemctl unmask apt-daily-upgrade.timer: exited 1; putting the timers back as they were failed too (systemctl start apt-daily.timer: exited 1)): restored 0 of 2 files; left: units, files, packages,"),
+        "{m}"
+    );
+    assert!(!h.log().iter().any(|l| is_file_event(l)), "{:?}", h.log());
+    assert_eq!(h.snapshot(), snap);
+    h.sys.respond({
+        let (s, r) = (h.sim.clone(), h.root.clone());
+        move |cmd| respond(&s, &r, cmd)
+    });
+    h.disable(&primary()).unwrap();
+    assert!(!h.p(STATE).exists());
 }

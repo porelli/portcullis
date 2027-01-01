@@ -333,7 +333,7 @@ impl Refusal {
             ),
             Refusal::Wait { run, end, back } => match (end, back) {
                 (WaitEnd::Busy(busy), Ok(())) => format!(
-                    "{run} ({}) is still going after {secs} s: nothing was changed; wait for it to finish (journalctl -u {}) and run the disable again",
+                    "{run} ({}) is still going after {secs} s: the timers are back as this disable found them; no file was changed; wait for it to finish (journalctl -u {}) and run the disable again",
                     busy.join(", "),
                     first(busy)
                 ),
@@ -342,7 +342,7 @@ impl Refusal {
                     busy.join(", ")
                 ),
                 (WaitEnd::Unreadable(u, why), Ok(())) => format!(
-                    "the state of {u} can't be read ({why}): nothing was changed; run the disable again"
+                    "the state of {u} can't be read ({why}): the timers are back as this disable found them; no file was changed; run the disable again"
                 ),
                 (WaitEnd::Unreadable(u, why), Err(e)) => format!(
                     "the state of {u} can't be read ({why}), and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, then run the disable again"
@@ -470,7 +470,15 @@ pub fn restore(
             enabled: u.enabled.clone(),
             active: false,
         };
-        restore_unit(sys, &held).map_err(stop(3, 0))?;
+        if let Err(e) = restore_unit(sys, &held) {
+            // As on a refused wait: the units back as this call found
+            // them, the result named.
+            let text = match put_back(sys, &before) {
+                Ok(()) => format!("{e}; the timers were put back as they were before this step"),
+                Err(b) => format!("{e}; putting the timers back as they were failed too ({b})"),
+            };
+            return Err(stop(3, 0)(PriorError(text)));
+        }
     }
     let svc = a.auto_services();
     if let Err(end) = wait_idle(sys, &svc) {

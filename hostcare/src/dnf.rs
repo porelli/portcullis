@@ -598,3 +598,17 @@ excludepkgs = {}
     )
     .into_bytes()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_services_name_each_dnf_s_service() {
+        let four = Dnf::new(false).auto_services();
+        assert_eq!(four.run, "a dnf-automatic run");
+        assert_eq!(four.units, vec!["dnf-automatic.service"]);
+        let five = Dnf::new(true).auto_services();
+        assert_eq!(five.units, vec!["dnf5-automatic.service"]);
+    }
+}

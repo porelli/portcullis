@@ -286,15 +286,25 @@ the fixed config path.
   already going or queued reads the pre-host-care configuration, and no
   new run starts while the files or the packages change. A run still going
   after the bound, or a state that can't be read, puts the units back as
-  the disable found them and exits 1 with every file untouched. A timer
-  that doesn't start at the end is exit 1 (step 5, naming it and
-  `sudo systemctl start …`), `prior.json` kept; a re-run starts it. There is
-  no signal handler (`unsafe_code` is forbidden): an interrupt during the
-  wait leaves the units stopped at their recorded enablement, the drop-ins
-  and `prior.json` in place, which a re-run continues from (R75). The CLI's
-  root script traps INT / TERM / HUP around the `hostcare disable` call
-  alone (R76): it exits 1 saying `prior.json` and the package-manager
-  configuration are kept, and restarts no host-care unit.
+  the disable found them ("the timers are back as this disable found them;
+  no file was changed") and exits 1 with every file untouched; so does a
+  unit call failing in step 3 (the put-back's result named). A recorded
+  unit that now reads not-found stops the disable at step 3, before any
+  file is restored, whenever its record needs an enable or a mask (fail
+  closed; one recorded disabled needs no call, and one recorded active
+  fails the last start instead). A timer that doesn't start at the end is
+  exit 1 (step 5, naming it and `sudo systemctl start …`), `prior.json`
+  kept; a re-run starts it; a step 4 / 5 failure lists it as "starting …"
+  among what is left. There is no signal handler (`unsafe_code` is
+  forbidden): an interrupt during the wait leaves the units stopped at
+  their recorded enablement, the drop-ins and `prior.json` in place, which
+  a re-run continues from (R75). The CLI's root script traps INT / TERM /
+  HUP around the `hostcare disable` call alone (R76): the trap only marks
+  the interrupt (sh runs it once the call returns), then the script exits 1
+  and restarts no host-care unit, saying `prior.json` and the
+  package-manager configuration are kept while `prior.json` is there, else
+  that the package-manager configuration is back as before enable and a
+  re-run removes what's left; an interrupted run never ends in success.
 - **The CLI lock** (`config.lock_file`). It is opened with `O_NOFOLLOW`. A
   symlink or a non-regular file counts as held (fail closed). The probe never
   creates it. Taking it before a backup or reboot creates it with

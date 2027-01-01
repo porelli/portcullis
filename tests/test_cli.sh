@@ -913,6 +913,10 @@ case "$1" in
     # gets that signal mid-call, as a Ctrl-C or a stop would send it; this
     # process then ends as killed, having changed nothing (R76).
     [ -z "${HE_DISABLE_KILL:-}" ] || { kill -s "$HE_DISABLE_KILL" "$PPID"; exit 143; }
+    # HE_DISABLE_KILL_DONE=<sig>: only the root script gets the signal
+    # (sudo relaying to its pid, a timeout); this process goes on, restores
+    # everything and exits 0.
+    [ -z "${HE_DISABLE_KILL_DONE:-}" ] || kill -s "$HE_DISABLE_KILL_DONE" "$PPID"
     [ "${HE_DISABLE_RC:-0}" = 0 ] || { echo "${HE_DISABLE_ERR:-disable failed}" >&2; exit "$HE_DISABLE_RC"; }
     /bin/rm -f "$PORTCULLIS_ROOT/monitoring/textfile/host.prom"
     case "${HE_DISABLE_LEAVE:-}" in
@@ -1916,24 +1920,33 @@ expect_eq "host_disable_stops_on_hostcare_failure: exit 1, its stderr, the units
 # its own line, exit 1, prior.json and everything else kept, no unit
 # restarted.
 HD_INTERRUPTED="host care: disable interrupted while hostcare disable ran: prior.json and the package-manager configuration are kept, the host-care units stay disabled; run ./portcullis host disable again"
-for sig in INT TERM; do
+for sig in INT TERM HUP; do
   he_reset; hd_on
   HE_DISABLE_KILL=$sig he 'cmd_host disable'
   expect_eq "host_disable_interrupted_mid_hostcare ($sig): exit 1, the line, prior.json kept, nothing removed, no unit started again" \
     "$RC:$(printf '%s\n' "$ERR" | grep -cxF "$HD_INTERRUPTED"):$([ -f "$HE_STATE/prior.json" ] && echo kept):$(hd_steps):$(hd_left):$(grep -c '^systemctl start' "$HE/log" || true)" \
     "1:1:kept:stop disable runtime hub hostcare-disable:$HD_ALL:0"
 done
+# R76: only the root script got the signal and hostcare finished (exit 0,
+# prior.json gone): never success, never "kept", no later step.
+HD_INTERRUPTED_DONE="host care: disable interrupted after hostcare disable finished: the package-manager configuration is back as before enable, the host-care units stay disabled; run ./portcullis host disable again to remove what's left"
+he_reset; hd_on
+HE_DISABLE_KILL_DONE=TERM he 'cmd_host disable'
+expect_eq "host_disable_interrupted_after_hostcare_finished: exit 1, the finished line, no kept line, no later step, no unit started again" \
+  "$RC:$(printf '%s\n' "$ERR" | grep -cxF "$HD_INTERRUPTED_DONE"):$(printf '%s\n' "$ERR" | grep -cF "are kept" || true):$(hd_steps):$(hd_left):$(grep -c '^systemctl start' "$HE/log" || true)" \
+  "1:1:0:stop disable runtime hub hostcare-disable:units config etc bin lib:0"
 # The trap covers the hostcare disable call alone: set on the line before
-# it, reset on the line after, and no other trap in the script.
+# it, reset on the line after, the intr check right after that, and no
+# other trap in the script.
 he_reset; hd_on
 he '_host_disable_script "$PORTCULLIS_ROOT/tmp" print'
-HD_TRAP_SHAPE="$(printf '%s\n' "$OUT" | grep -n -e '^ *trap ' -e '"\$BIN" disable </dev/null' \
+HD_TRAP_SHAPE="$(printf '%s\n' "$OUT" | grep -n -e '^ *trap ' -e '"\$BIN" disable </dev/null' -e '^ *if \[ "\$intr" = yes \]; then$' \
   | awk -F: '{ n++; l[n] = $1; sub(/^ */, "", $2); split($2, w, " "); k[n] = w[1] " " w[2] }
-      END { print n "|" k[1] "|" k[2] "|" k[3] "|" ((l[2] == l[1] + 1 && l[3] == l[2] + 1) ? "adjacent" : "apart") }')"
-expect_eq "host_disable_trap_scoped_to_the_hostcare_call: set just before, reset just after, no other trap" \
-  "$RC:$HD_TRAP_SHAPE" "0:3|trap 'trap|\"\$BIN\" disable|trap -|adjacent"
-expect_eq "host_disable_trap_reset_line: exactly trap - INT TERM HUP" \
-  "$(printf '%s\n' "$OUT" | grep -A1 -F '"$BIN" disable </dev/null' | sed -n '2s/^ *//p')" "trap - INT TERM HUP"
+      END { print n "|" k[1] "|" k[2] "|" k[3] "|" k[4] "|" ((l[2] == l[1] + 1 && l[3] == l[2] + 1 && l[4] == l[3] + 1) ? "adjacent" : "apart") }')"
+expect_eq "host_disable_trap_scoped_to_the_hostcare_call: set just before, reset just after, then the intr check, no other trap" \
+  "$RC:$HD_TRAP_SHAPE" "0:4|trap 'intr=yes'|\"\$BIN\" disable|trap -|if [|adjacent"
+expect_eq "host_disable_trap_lines: the set line only marks, the reset is exactly trap - INT TERM HUP" \
+  "$(printf '%s\n' "$OUT" | grep -B1 -A1 -F '"$BIN" disable </dev/null' | sed -e 's/^ *//' -e '2d' | paste -sd'|' -)" "trap 'intr=yes' INT TERM HUP|trap - INT TERM HUP"
 # T-round: a dangling or other-type prior.json goes to hostcare disable.
 for kind in dangling dir; do
   he_reset; hd_on; rm -f "$HE_STATE/prior.json"
