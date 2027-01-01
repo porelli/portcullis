@@ -115,8 +115,15 @@ case "$cmd" in
     pid="$(netns_pid)"
     [ -n "$pid" ] && [ "$pid" -gt 0 ] || { echo "stack-netns: FAIL: the stack's namespace ($NAME) isn't running (see the up step)"; exit 1; }
     resolv="$(outer inspect -f '{{.ResolvConfPath}}' "$NAME")"
+    # buildx keys its current builder (setup-buildx-action's) by endpoint:
+    # $DOCKER_HOST's outside, the default socket in here. Name it, so the
+    # CLI's `compose build` uses the same builder (and its layer cache) as
+    # without the namespace (else the daemon's own: a 7 min rebuild).
+    extra=()
+    bx="$(jq -r '.Name // empty' "$HOME/.docker/buildx/current" 2>/dev/null || true)"
+    [[ ! "$bx" =~ ^[A-Za-z0-9_.-]+$ ]] || extra+=("BUILDX_BUILDER=$bx")
     # shellcheck disable=SC2016  # expanded by the namespace's sh
-    exec sudo -E env "PATH=$PATH" "HOME=$HOME" nsenter --net="/proc/$pid/ns/net" unshare --mount --propagation slave sh -c '
+    exec sudo -E env "PATH=$PATH" "HOME=$HOME" "${extra[@]}" nsenter --net="/proc/$pid/ns/net" unshare --mount --propagation slave sh -c '
       mount --bind "$1" /var/run/docker.sock && mount --bind "$2" /etc/resolv.conf &&
       exec setpriv --reuid="$3" --regid="$4" --init-groups env -u DOCKER_HOST bash --noprofile --norc -eo pipefail "$5"' \
       sh "$SOCKDIR/docker.sock" "$resolv" "$(id -u)" "$(id -g)" "$script" ;;
