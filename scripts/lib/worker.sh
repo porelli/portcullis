@@ -284,9 +284,18 @@ worker_status_json() {
         or ([.services[].service] | (index("agent") == null or index("socket-proxy-agent") == null)))'
 }
 
+# worker_status <json> [host] — `worker status`, and with "host"
+# `./portcullis status` on a worker, which adds host care's block / `host`
+# key (contract §21.15). Host care never changes the exit code, and
+# `worker status` stays the agent's alone: it is the post-boot health
+# command (§21.13), whose output hostcare reads under a 64 KiB cap.
 worker_status() {
-  local j
+  local j h=""
   j="$(worker_status_json)"
+  if [ "${2:-}" = host ] && [ "$1" = true ] && declare -F host_status_json >/dev/null; then
+    h="$(host_status_json)" || h="$(host_status_fallback_json)"
+    j="$(printf '%s' "$j" | jq --slurpfile host <(printf '%s' "$h") '. + (if ($host | length) == 0 then {} else {host: $host[0]} end)')"
+  fi
   if [ "$1" = true ]; then printf '%s\n' "$j"
   else
     printf '%sWorker%s\n' "$C_CYAN" "$C_NC"
@@ -297,6 +306,7 @@ worker_status() {
       (.services[] | [(if .state == "running" and (.health == "" or .health == "healthy") then "ok" else "fail" end),
          "\(.service): \(.state)" + (if .health != "" then " (\(.health))" else "" end)])
       | @tsv')
+    if [ "${2:-}" = host ] && declare -F host_status_lines >/dev/null; then host_status_lines || true; fi
   fi
   [ "$(printf '%s' "$j" | jq -r .problem)" != true ]
 }
@@ -386,7 +396,18 @@ worker_leave() {
   dc down -v || fail "could not take the worker down (docker compose logs agent)"
   _worker_none_left "worker-data is kept"
   _worker_wipe "$(_worker_data)"
-  ok "This host left${sid:+ as $sid}. Remove the server in the Hub; ./portcullis worker join to join again."
+  # Host care's tree went with worker-data, but its units, config.json,
+  # binary and state dir (prior.json) are the host's: they stay until
+  # ./portcullis host disable (§21.15), which still completes after a leave.
+  # Judged from files on disk as the caller (no engine, no root); when it
+  # can't be judged, it is reported as still on. Leave itself succeeded, so
+  # it still exits 0 (the e2e putback runs host disable right after it).
+  if _host_root_phys >/dev/null 2>&1 && ! _host_leftover plain; then
+    ok "This host left${sid:+ as $sid}. Remove the server in the Hub; ./portcullis worker join to join again."
+    return 0
+  fi
+  warn "host care is still on on this host (its units, config and state remain): run ./portcullis host disable"
+  ok "This host left${sid:+ as $sid}; host care is still on: run ./portcullis host disable. Remove the server in the Hub; ./portcullis worker join to join again."
 }
 
 worker_stop_start() {

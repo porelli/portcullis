@@ -70,7 +70,7 @@ scrape_configs:
       - files: [/etc/portcullis/wg-targets.json]
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'wg_link_.*|portcullis_agent_.*'
+        regex: 'wg_link_.*|portcullis_agent_.*|portcullis_host_.*'
         action: drop
       # A server-labelled series is a worker's (job link's), never wg's own:
       # nothing a worker returns reaches the families the alerts read.
@@ -93,16 +93,24 @@ scrape_configs:
       - files: [/etc/portcullis/nodeadm-targets.json]
 
   # Multiple servers (contract §17.2): the link role's own metrics and the
-  # worker agents' (fetched over the tunnel by wg, labelled server=<id>),
-  # from the same wg target as job wg (one process, ruling P25); each job
-  # keeps only its own families.
+  # worker agents' (fetched over the tunnel by wg, labelled server=<id>:
+  # portcullis_agent_* and, with host care on there, portcullis_host_*,
+  # contract §21.10), from the same wg target as job wg (one process, ruling
+  # P25); each job keeps only its own families.
   - job_name: link
     file_sd_configs:
       - files: [/etc/portcullis/wg-targets.json]
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'wg_link_.*|portcullis_agent_.*'
+        regex: 'wg_link_.*|portcullis_agent_.*|portcullis_host_.*'
         action: keep
+      # Defence in depth: a worker's host series always carries wg's
+      # server=<id> (never empty, never primary: the primary's come from
+      # the textfile, job portcullis), so one without it, or naming primary,
+      # is dropped.
+      - source_labels: [__name__, server]
+        regex: 'portcullis_host_.*;(primary)?'
+        action: drop
 
   # The wired mail provider (contract §19.8, P7): the Hub writes
   # mail_slot/mail-targets.json (file_sd; [] while nothing is wired, so

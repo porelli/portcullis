@@ -19,8 +19,10 @@
 #   vm     ci.yml job e2e-hostcare-vm (workflow_dispatch, runner=builder):
 #          vm1 and vm2 of e2e-ha-vm's inventory, over e2e-ha-vm-setup.sh's
 #          ssh; vm3 and vm4 are never touched. vm1 runs a single Docker
-#          server at ~/portcullis (the install below); vm2 is frozen and
-#          put back only (plan 04 joins it as a worker).
+#          server at ~/portcullis (the install below); vm2 is frozen, joins
+#          vm1 as a Docker worker (phase join, plan 04) and is put back.
+#          Without a hc_worker_* scenario in E2E_SCENARIOS (empty = all)
+#          vm2 gets no Docker and doesn't join.
 #   local  ci.yml job e2e-hostcare-local (GitHub-hosted ubuntu-24.04): this
 #          runner itself, through sudo, no ssh; the checkout is this one.
 #          No marker (a hosted runner is thrown away) and no reboot: only
@@ -45,16 +47,31 @@
 #   install   ./portcullis init --runtime docker (vm1: this commit's files
 #             at ~/portcullis, Pebble as the ACME CA as e2e-ha-vm does, the
 #             test-hooks hostcare binary staged in ~/e2e-hostcare), then a
-#             healthy ./portcullis status
+#             healthy ./portcullis status. With the worker: the CI template
+#             echo seeded as the Hub's only source, COMPOSE_PROFILES
+#             monitoring in vm1's .env (Prometheus' link job), the CI relay
+#             image on vm1, the test-hooks hostcare staged on vm2 too
+#   join      vm only, with the worker (freeze installed Docker on vm2 before
+#             the pin, its packages recorded for putback): ./portcullis link
+#             init on vm1; this commit's files at vm2's ~/portcullis; the CI
+#             agent image; the agent's extra_hosts to vm1's private address;
+#             server vm2 added on vm1's Hub (e2e_hostcare.py add-worker: a
+#             fresh sign-in, the join code into a 0600 file of a 0700 dir);
+#             ./portcullis worker join on vm2 with the code on its STDIN
+#             (never argv, never printed: an output naming pcj1. fails);
+#             the agent and the Hub's server vm2 ready
 #   run       tests/e2e/e2e_hostcare.py (E2E_SCENARIOS picks a subset)
 #   putback   (always) per host: the harness's own extras gone, then
+#             0. (vm2, joined) ./portcullis worker leave --yes;
 #             1. ./portcullis host disable (hostcare disable and the
 #                carrier's step 6 when the CLI is gone, only after that
 #                hostcare disable succeeded: a failed one keeps every file
 #                and fails the host; ha: sudo nodeagent hostcare disable
 #                unless nodeagent reads off, and it must read off after);
 #             2. pc-hc-e2e purged, the fixture source, its key and the pin
-#                removed;
+#                removed; (vm2) exactly the packages freeze added for
+#                Docker purged, the docker group / membership and the
+#                engine's directories gone when freeze made them;
 #             3. every kernel package not in `before` purged;
 #             4. a reboot when the running kernel isn't `before`'s;
 #             5. docker compose --profile '*' down -v on the primary
@@ -102,7 +119,7 @@ MARKER=/var/lib/e2e-hostcare-dirty
 RUN="${GITHUB_RUN_ID:-manual}-${GITHUB_RUN_ATTEMPT:-1}"
 [[ "$RUN" =~ ^[A-Za-z0-9-]+$ ]] || { echo "FAIL: a bad run id" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
-redact() { sed -u -E 's#(https?://[^ ]*/invite/)[A-Za-z0-9_-]+#\1<redacted>#g'; }
+redact() { sed -u -E -e 's#(https?://[^ ]*/invite/)[A-Za-z0-9_-]+#\1<redacted>#g' -e 's#pcj1\.[A-Za-z0-9_-]+#pcj1.<redacted>#g'; }
 
 # on <host> <command> — a command on the host as the operator (stdin passed
 # through): a VM over e2e-ha-vm-setup.sh's ssh (inventory-checked), local
@@ -315,6 +332,44 @@ old_kernels_wanted() {
   [ -z "${s// /}" ] || [[ " $s " == *" hc_old_kernels "* ]]
 }
 
+# worker_wanted — (vm) E2E_SCENARIOS empty or naming a hc_worker_*
+# scenario: vm2 gets Docker (freeze), the install its extras, vm2 joins.
+worker_wanted() {
+  [ "$TARGET" = vm ] || return 1
+  local s="${E2E_SCENARIOS:-}"
+  s="${s//,/ }"
+  [ -z "${s// /}" ] || [[ " $s " == *" hc_worker_"* ]]
+}
+
+# Docker on vm2 for the worker (freeze, before the pin: the archive is
+# still a candidate), --no-install-recommends. Records under
+# ~/e2e-hostcare/worker-docker what putback removes: `added` (every
+# package new to the host, dependencies included), `group-new` (the docker
+# group didn't exist), `member-new` (the operator was put in it),
+# `dirs-new` (the engine's directories that didn't exist). A package the
+# host had whose version the install changed fails the freeze (putback
+# couldn't put it back).
+DOCKER_BODY='{
+exec </dev/null
+set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+w="$HOME/e2e-hostcare/worker-docker"; rm -rf "$w"; mkdir -p "$w"
+pk() { dpkg-query -W -f "\${Package} \${Version} \${db:Status-Abbrev}\n" | awk "\$3 ~ /^.i/ {print \$1, \$2}" | sort; }
+pre="$(pk)"
+getent group docker >/dev/null || : > "$w/group-new"
+: > "$w/dirs-new"
+for p in /var/lib/docker /var/lib/containerd /etc/docker; do [ -e "$p" ] || echo "$p" >> "$w/dirs-new"; done
+sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends docker.io docker-compose-v2 docker-buildx >/dev/null
+post="$(pk)"
+comm -13 <(printf "%s\n" "$pre" | cut -d" " -f1) <(printf "%s\n" "$post" | cut -d" " -f1) > "$w/added"
+changed="$(join <(printf "%s\n" "$pre") <(printf "%s\n" "$post") | awk "\$2 != \$3 {print \$1}" | xargs)"
+[ -z "$changed" ] || { echo "installing Docker changed packages the host had: $changed" >&2; exit 1; }
+if ! id -nG | tr " " "\n" | grep -qx docker; then sudo usermod -aG docker "$(id -un)"; : > "$w/member-new"; fi
+docker_v="$(sudo docker version --format "{{.Server.Version}}")"
+echo "Docker $docker_v for the worker: $(grep -c . "$w/added" || true) packages added"
+}'
+
 freeze_one() {
   local h="$1" code
   rm -f -- "$D/frozen-$h"
@@ -327,7 +382,19 @@ freeze_one() {
   # The harness's own scratch on the host, as the operator: a stdin body
   # (never an rm in the ssh string, like unmark).
   # shellcheck disable=SC2088  # ~ is expanded by the host's sh
-  printf '%s\n' 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence' 'mkdir -p ~/e2e-hostcare' | on "$h" "sh -s"
+  # The worker's record and join flag (vm target) go in the same body.
+  printf '%s\n' 'rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence' 'mkdir -p ~/e2e-hostcare' \
+    'rm -rf ~/e2e-hostcare/worker-docker ~/e2e-hostcare/worker-joining' | on "$h" "sh -s"
+  # vm2's Docker for the worker (its packages recorded for putback), while
+  # the archive is still a candidate; a new SSH master so the operator's
+  # docker group membership counts. The vm target's only (worker_wanted).
+  if [ "$h" = vm2 ] && worker_wanted; then
+    on "$h" "bash -s" <<<"$DOCKER_BODY" || fail "$h: Docker for the worker (its record in ~/e2e-hostcare/worker-docker)"
+    ssh -F "$D/ssh_config" -O exit "$h" >/dev/null 2>&1 || true
+    on "$h" 'docker info --format "{{.ServerVersion}}" >/dev/null' </dev/null || fail "$h: the operator can't reach Docker after the install"
+  elif [ "$TARGET" = vm ] && [ "$h" = vm2 ]; then
+    echo "$h: no hc_worker_* scenario selected (E2E_SCENARIOS): no Docker, no join"
+  fi
   # Only when hc_old_kernels runs (no other scenario needs its state):
   # without the .debs it fails closed (its dpkg -i finds none). The vm
   # target's only (e2e_hostcare.py); ha has no such scenario.
@@ -411,6 +478,7 @@ PY
   # so status can come out clean — the post-boot health check is its exit 0).
   on "$h" "cd $(ck) && bash -c 'source scripts/lib/common.sh && while IFS== read -r k v; do [ -n \"\$k\" ] && env_set \"\$k\" \"\$v\"; done < ~/e2e-hostcare/dotenv'" </dev/null \
     || fail "the CI keys into .env on $h"
+  if worker_wanted; then worker_extras "$h"; fi
   on "$h" "cd $(ck) && printf 'tls:\n  certificates:\n    - certFile: /certs/server.crt\n      keyFile: /certs/server.key\n' > traefik/dynamic/ci-certs.yml" </dev/null
   local t0; t0=$(date +%s)
   # --skip-dns: init writes the records before it starts the stack, and the
@@ -426,6 +494,22 @@ PY
   echo "init: $(( $(date +%s) - t0 )) s" | tee -a "$SUMMARY"
   status_wait "$h" 600
   echo "PASS: installed on $h (Docker, single server, ./portcullis status exit 0)"
+}
+
+# worker_extras <primary> — (with the worker, before the full init) the
+# Hub's only template source the CI template echo (tests/e2e/apps/echo,
+# a local source seeded into hub_data as e2e-servers-setup.sh does:
+# hc_worker_ops_block's app on vm2) and COMPOSE_PROFILES=monitoring in
+# .env alone (hc_worker_metrics' Prometheus; never in ~/e2e-hostcare/env:
+# the wrapper exports it, and an exported value would hide link init's wg).
+ALPINE="docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
+worker_extras() {
+  local h="$1"
+  tar -C tests/e2e/apps -cf - echo | on "$h" "cd $(ck) && docker volume create --label com.docker.compose.project=portcullis --label com.docker.compose.volume=hub_data portcullis_hub_data >/dev/null && docker run --rm -i --network none -v portcullis_hub_data:/data $ALPINE sh -c 'mkdir -p /data/repos/ci && tar -C /data/repos/ci -xf - && printf \"sources:\\n  - name: ci\\n    url: \\\"\\\"\\n    path: /data/repos/ci\\n\" > /data/state.yaml && chown -R 10001:10001 /data && chmod 600 /data/state.yaml'" \
+    || fail "$h: the CI template source in hub_data"
+  on "$h" "cd $(ck) && bash -c 'source scripts/lib/common.sh && env_set COMPOSE_PROFILES monitoring'" </dev/null \
+    || fail "$h: COMPOSE_PROFILES=monitoring into .env"
+  echo "PASS: $h: the CI template echo as the Hub's source, COMPOSE_PROFILES=monitoring (the worker's scenarios)"
 }
 
 # status_wait <host> <s> — ./portcullis status exits 0 within <s> (what
@@ -502,6 +586,9 @@ vm_images() {
   local imgs=() sum
   [ -z "${HUB_LOCAL:-}" ] || imgs+=("${HUB_IMAGE:?}")
   [ -z "${KEYCLOAK_LOCAL:-}" ] || imgs+=("${KEYCLOAK_IMAGE:?}")
+  # The worker's relays (the Hub runs one per routed app on a worker): the
+  # CI relay built with the Hub (the Hub takes only a digest or :edge).
+  if [ -n "${HUB_LOCAL:-}" ] && worker_wanted; then imgs+=("${RELAY_IMAGE:?}"); fi
   [ "${#imgs[@]}" -gt 0 ] || return 0
   mkdir -p "$D"
   docker save "${imgs[@]}" | gzip -1 > "$D/hc-images.tgz"
@@ -516,16 +603,21 @@ vm_images() {
 # binary for vm1's CPU staged at ~/e2e-hostcare/hostcare-test; the scenarios
 # swap it in after each ./portcullis host enable.
 vm_test_binary() {
-  local arch id sum
-  case "$(on vm1 'uname -m' </dev/null)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) fail "vm1: no hostcare binary for its CPU" ;; esac
+  local arch id sum h built=""
   docker build --build-arg HOSTCARE_TEST_BUILD=1 -t portcullis-hostcare:e2e-test -f hostcare/Dockerfile hostcare >/dev/null
-  id="$(docker create "portcullis-hostcare:e2e-test")"
-  docker cp "$id:/hostcare-linux-$arch" "$D/hostcare-test" >/dev/null
-  docker rm "$id" >/dev/null
-  sum="$(sha256sum "$D/hostcare-test" | cut -d' ' -f1)"
-  on vm1 "mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/hostcare-test.tmp && [ \"\$(sha256sum ~/e2e-hostcare/hostcare-test.tmp | cut -d' ' -f1)\" = $sum ] && chmod 0755 ~/e2e-hostcare/hostcare-test.tmp && mv ~/e2e-hostcare/hostcare-test.tmp ~/e2e-hostcare/hostcare-test" < "$D/hostcare-test"
-  rm -f -- "$D/hostcare-test"
-  echo "PASS: the test-hooks hostcare staged on vm1 ($sum)"
+  # vm1, and vm2 when it joins as the worker (its host care is swapped too).
+  for h in vm1 $(if worker_wanted; then echo vm2; fi); do
+    case "$(on "$h" 'uname -m' </dev/null)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) fail "$h: no hostcare binary for its CPU" ;; esac
+    id="$(docker create "portcullis-hostcare:e2e-test")"
+    docker cp "$id:/hostcare-linux-$arch" "$D/hostcare-test" >/dev/null
+    docker rm "$id" >/dev/null
+    sum="$(sha256sum "$D/hostcare-test" | cut -d' ' -f1)"
+    on "$h" "mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/hostcare-test.tmp && [ \"\$(sha256sum ~/e2e-hostcare/hostcare-test.tmp | cut -d' ' -f1)\" = $sum ] && chmod 0755 ~/e2e-hostcare/hostcare-test.tmp && mv ~/e2e-hostcare/hostcare-test.tmp ~/e2e-hostcare/hostcare-test" < "$D/hostcare-test" \
+      || fail "$h: the test-hooks hostcare wasn't staged"
+    rm -f -- "$D/hostcare-test"
+    built="$built $h"
+  done
+  echo "PASS: the test-hooks hostcare staged on$built ($sum)"
 }
 
 # The helpers on the primary, both targets: ~/e2e-hostcare/pc (./portcullis
@@ -563,6 +655,7 @@ vm_env() {
     printf '%s' "$DOTENV_COMMON"
     printf 'PORTCULLIS_PUBLIC_IPV4=%s\nPORTCULLIS_PUBLIC_IPV6=\nE2E_HA_VM_ACME_CA=https://%s:14443/dir\n' "$pub" "$priv"
     [ -z "${HUB_LOCAL:-}" ] || printf 'HUB_IMAGE=%s\n' "$HUB_IMAGE"
+    if [ -n "${HUB_LOCAL:-}" ] && worker_wanted; then printf 'RELAY_IMAGE=%s\n' "$RELAY_IMAGE"; fi
     [ -z "${KEYCLOAK_LOCAL:-}" ] || printf 'KEYCLOAK_IMAGE=%s\n' "$KEYCLOAK_IMAGE"
   } | on vm1 'umask 077; mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/dotenv && cp ~/e2e-hostcare/dotenv ~/e2e-hostcare/env
     printf "%s\n" "#!/bin/bash" "set -a; . ~/e2e-hostcare/env; set +a" "cd ~/portcullis && exec ./portcullis \"\$@\"" > ~/e2e-hostcare/pc && chmod 700 ~/e2e-hostcare/pc'
@@ -583,6 +676,91 @@ local_env() {
   printf '%s\n' "#!/bin/bash" "cd $(printf '%q' "$PWD") && exec ./portcullis \"\$@\"" > ~/e2e-hostcare/pc
   chmod 700 ~/e2e-hostcare/pc
   helpers local "$(printf '%q' "$PWD")"
+}
+
+# ── join (vm) ────────────────────────────────────────────
+# vm2 joins vm1 as a Docker worker (contract §17.7), as e2e-servers-worker.sh
+# joins its workers: the join code only ever in a 0600 file of a 0700 dir
+# under $D and on worker join's stdin.
+join() {
+  [ "$TARGET" = vm ] || fail "join: the VM pair only (vm2 joins vm1)"
+  if ! worker_wanted; then echo "join: no hc_worker_* scenario selected (E2E_SCENARIOS): vm2 doesn't join"; return 0; fi
+  local d priv i cdir jout jrc=0 py="${E2E_PY:-python3}"
+  d="$(jq -er .domain "$D/inventory.json")"; domain_ok "$d"
+  priv="$(jq -er '.vms[] | select(.vm == "vm1") | .private' "$D/inventory.json")"
+  [[ "$priv" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "vm1's private address isn't an IPv4 address"
+  on vm2 'docker info --format "{{.ServerVersion}}" >/dev/null' </dev/null || fail "vm2 has no Docker (freeze installs it with the worker)"
+  # 1. The link role on vm1 (the tunnel the agent dials, 51821/udp).
+  # shellcheck disable=SC2088  # the host's shell expands ~
+  { on vm1 "~/e2e-hostcare/pc link init" </dev/null 2>&1 | redact | tail -10; } || fail "link init on vm1"
+  for i in $(seq 1 40); do
+    # shellcheck disable=SC2088
+    on vm1 "~/e2e-hostcare/pc link status --json" </dev/null 2>/dev/null | jq -e '.up' >/dev/null && break
+    [ "$i" -lt 40 ] || fail "vm1's link isn't up after link init"
+    sleep 3
+  done
+  # 2. vm2's checkout (the flag first: putback leaves even a half join).
+  on vm2 'mkdir -p ~/e2e-hostcare && : > ~/e2e-hostcare/worker-joining' </dev/null
+  # The rm a stdin body (never in the ssh string).
+  # shellcheck disable=SC2088  # ~ is expanded by the host's sh
+  printf '%s\n' 'rm -rf ~/portcullis' 'mkdir ~/portcullis' | on vm2 "sh -s"
+  git archive --format=tar HEAD | on vm2 'tar -C ~/portcullis -xf -'
+  local agent_env=""
+  if [ -n "${AGENT_IMAGE:-}" ]; then
+    [[ "$AGENT_IMAGE" =~ ^[A-Za-z0-9./:@_-]+$ ]] || fail "AGENT_IMAGE isn't of the expected shape"
+    agent_env="AGENT_IMAGE=$AGENT_IMAGE"
+    if docker image inspect "$AGENT_IMAGE" >/dev/null 2>&1; then
+      local sum
+      docker save "$AGENT_IMAGE" | gzip -1 > "$D/hc-agent.tgz"
+      sum="$(sha256sum "$D/hc-agent.tgz" | cut -d' ' -f1)"
+      on vm2 "cat > /tmp/e2e-hc-agent.tgz && [ \"\$(sha256sum /tmp/e2e-hc-agent.tgz | cut -d' ' -f1)\" = $sum ] && gunzip -c /tmp/e2e-hc-agent.tgz | docker load -q" < "$D/hc-agent.tgz" \
+        || fail "the agent image into vm2's Docker"
+      printf '%s\n' 'rm -f /tmp/e2e-hc-agent.tgz' | on vm2 "sh -s" \
+        || fail "the agent image's archive removed on vm2"
+      rm -f -- "$D/hc-agent.tgz"
+      echo "PASS: $AGENT_IMAGE in vm2's Docker"
+    fi
+  fi
+  # The agent reaches the join code's host (the domain) at vm1's private
+  # address; ~/e2e-hostcare/pc: ./portcullis with the agent image.
+  printf 'services:\n  agent:\n    extra_hosts:\n      - "%s:%s"\n' "$d" "$priv" | on vm2 'cat > ~/portcullis/docker-compose.worker.override.yml'
+  printf '%s\n' "$agent_env" | on vm2 'umask 077; cat > ~/e2e-hostcare/env
+    printf "%s\n" "#!/bin/bash" "set -a; . ~/e2e-hostcare/env; set +a" "cd ~/portcullis && exec ./portcullis \"\$@\"" > ~/e2e-hostcare/pc && chmod 700 ~/e2e-hostcare/pc'
+  # 3. Server vm2 on vm1's Hub; the code into a 0600 file (O_EXCL) of a
+  # 0700 dir, never printed.
+  [ -x "$py" ] || command -v "$py" >/dev/null || py=python3
+  cdir="$(mktemp -d "$D/join.XXXXXX")"
+  local arc=0
+  { E2E_HOSTCARE_TARGET=vm PYTHONUNBUFFERED=1 "$py" -u tests/e2e/e2e_hostcare.py add-worker "$cdir/code" 2>&1 | redact; } || arc=$?
+  if [ "$arc" != 0 ] || [ ! -s "$cdir/code" ]; then
+    rm -rf -- "$cdir"; fail "server vm2 wasn't added on vm1's Hub"
+  fi
+  # 4. worker join on vm2, the code on its stdin.
+  # shellcheck disable=SC2088
+  jout="$(on vm2 "~/e2e-hostcare/pc worker join --runtime docker" < "$cdir/code" 2>&1)" || jrc=$?
+  rm -rf -- "$cdir"
+  case "$jout" in *pcj1.*) fail "the join code reached worker join's output (not printed)" ;; esac
+  printf '%s\n' "$jout" | redact | tail -30
+  [ "$jrc" = 0 ] || fail "worker join on vm2: exit $jrc"
+  # hostcare's own ./portcullis runs on vm2 (env -i: .env only) see the agent image too.
+  [ -z "$agent_env" ] || on vm2 "cd ~/portcullis && bash -c 'source scripts/lib/common.sh && env_set AGENT_IMAGE $AGENT_IMAGE'" </dev/null \
+    || fail "AGENT_IMAGE into vm2's .env"
+  # 5. Ready on both sides.
+  local srv
+  for _ in $(seq 1 60); do
+    # shellcheck disable=SC2088
+    srv="$(on vm1 '~/e2e-hostcare/hubapi GET /api/servers/vm2' </dev/null 2>/dev/null || true)"
+    # shellcheck disable=SC2088
+    if on vm2 "~/e2e-hostcare/pc worker status --json" </dev/null 2>/dev/null | jq -e '.agent.state == "ready" and .agent.server_id == "vm2"' >/dev/null \
+      && [ "${srv%%$'\n'*}" = 200 ] && printf '%s\n' "$srv" | sed 1d | jq -e '.state == "ready"' >/dev/null; then
+      echo "PASS: vm2 joined vm1 as a Docker worker (agent ready, the Hub's server vm2 ready)" | tee -a "$SUMMARY"
+      return 0
+    fi
+    sleep 5
+  done
+  # shellcheck disable=SC2088
+  on vm2 "~/e2e-hostcare/pc worker status" </dev/null 2>&1 | redact | tail -20 || true
+  fail "vm2's agent / the Hub's server vm2 not ready within 300 s"
 }
 
 # ── run ──────────────────────────────────────────────────
@@ -614,6 +792,8 @@ ev="$HOME/e2e-hostcare/evidence"; mkdir -p "$ev"
 for f in hostcare-data/host/status.json monitoring/textfile/host.prom; do
   [ -f "$ck/$f" ] && cp -- "$ck/$f" "$ev/${f##*/}" 2>/dev/null
 done
+# A worker'"'"'s status.json (the agent'"'"'s tree: root reads it).
+if sudo test -f "$ck/worker-data/hostcare/status.json"; then sudo cat -- "$ck/worker-data/hostcare/status.json" > "$ev/status.json" 2>/dev/null; fi
 # The harness extras (e2e_hostcare.py): the app container, the ready unit,
 # the clock hook, the CI override back to its base.
 if command -v docker >/dev/null 2>&1; then docker rm -f e2e-hc-app >/dev/null 2>&1 || true; fi
@@ -642,6 +822,11 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 sudo rm -rf /run/e2e-hostcare
 [ ! -f "$HOME/e2e-hostcare/override.base.yml" ] || [ ! -d "$ck" ] || cp -- "$HOME/e2e-hostcare/override.base.yml" "$ck/docker-compose.override.yml"
+# 0. a joined worker leaves (its apps down, the agent'"'"'s identity wiped,
+# worker-data removed), before host care goes.
+if [ -f "$ck/.env" ] && grep -qx "PORTCULLIS_ROLE=worker" "$ck/.env"; then
+  step "0. ./portcullis worker leave --yes" "$HOME/e2e-hostcare/pc" worker leave --yes
+fi
 # 1. host care off.
 na=/usr/local/lib/portcullis/nodeagent
 if [ "$carrier" = kubernetes ]; then
@@ -692,6 +877,25 @@ if dpkg -s pc-hc-e2e >/dev/null 2>&1; then step "2. pc-hc-e2e purged" sudo apt-g
 step "2. the fixture repo removed" sudo bash -c "$(cat "$HOME/e2e-hostcare/fixture-repo.sh")" fixture-repo.sh remove
 step "2. the pin removed" sudo rm -f "$apt/preferences.d/90-e2e-hostcare"
 step "2. the package lists refreshed" sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+# 2b. the worker'"'"'s Docker (freeze'"'"'s DOCKER_BODY record): exactly the
+# packages it added, the group and membership and directories it made.
+wd="$HOME/e2e-hostcare/worker-docker"
+if [ -f "$wd/added" ]; then
+  wrc=$rc
+  if command -v docker >/dev/null 2>&1; then
+    left="$(sudo docker ps -aq 2>/dev/null || true)"
+    [ -z "$left" ] || sudo docker rm -f $left >/dev/null 2>&1 || true
+  fi
+  if [ -f "$wd/member-new" ] && [ ! -f "$wd/group-new" ]; then step "2b. $(id -un) out of the docker group" sudo gpasswd -d "$(id -un)" docker; fi
+  pk="$(xargs < "$wd/added")"
+  if [ -n "$pk" ]; then step "2b. the worker'"'"'s Docker purged: $pk" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq $pk; fi
+  if [ -f "$wd/group-new" ] && getent group docker >/dev/null; then step "2b. the docker group removed" sudo groupdel docker; fi
+  while read -r p; do
+    case "$p" in /var/lib/docker|/var/lib/containerd|/etc/docker) ;; *) continue ;; esac
+    if sudo test -e "$p"; then step "2b. $p removed" sudo rm -rf --one-file-system -- "$p"; fi
+  done < "$wd/dirs-new"
+  [ "$rc" != "$wrc" ] || [ "$rc" != 0 ] || rm -rf -- "$wd"
+fi
 # 3. every kernel package not in before.
 b="$HOME/e2e-hostcare/before/packages"
 if [ -s "$b" ]; then
@@ -707,10 +911,17 @@ rm -rf "$HOME/e2e-hostcare/debs"
 [ "$rc" = 0 ] && echo putback-ok
 }'
 
-putback_one() { # putback_one <host> — steps 1–4; 0 when all succeeded
-  local h="$1" out k b
+putback_one() { # putback_one <host> — steps 0–4; 0 when all succeeded
+  local h="$1" out k b c
   on "$h" 'mkdir -p ~/e2e-hostcare && cat > ~/e2e-hostcare/fixture-repo.sh' < "$FIXTURE" || return 1
-  out="$(on "$h" "bash -s -- $(if [ "$h" = "$(primary)" ]; then ck; else printf '%s' '$HOME/no-checkout'; fi) $APT $(carrier)" <<<"$PUTBACK_BODY" 2>&1)" || true
+  # The checkout: the primary's; vm2's once join started there (its flag;
+  # the vm target's only), so a joined worker leaves and its host care goes
+  # with the CLI. ha: no checkout, nodeagent is the carrier.
+  # shellcheck disable=SC2016  # the host's $HOME
+  if [ "$h" = "$(primary)" ]; then c="$(ck)"
+  elif [ "$TARGET" = vm ] && [ "$h" = vm2 ] && on "$h" 'test -e ~/e2e-hostcare/worker-joining' </dev/null; then c='$HOME/portcullis'
+  else c='$HOME/no-checkout'; fi
+  out="$(on "$h" "bash -s -- $c $APT $(carrier)" <<<"$PUTBACK_BODY" 2>&1)" || true
   printf '%s\n' "$out" | sed "s/^/$h: /" | redact
   [ "${out##*$'\n'}" = putback-ok ] || return 1
   # 4. the kernel before's (a reboot on a VM; never on the runner).
@@ -863,6 +1074,10 @@ collect() {
     for f in status.json host.prom; do
       on "$h" "cat ~/e2e-hostcare/evidence/$f 2>/dev/null || cat $(ck)/$( [ $f = status.json ] && echo hostcare-data/host || echo monitoring/textfile )/$f 2>/dev/null" </dev/null > "$out/$f" 2>/dev/null || rm -f -- "$out/$f"
     done
+    # The worker's status.json is in the agent's tree (root reads it).
+    if [ "$h" = vm2 ] && [ ! -s "$out/status.json" ]; then
+      on "$h" "sudo cat $(ck)/worker-data/hostcare/status.json 2>/dev/null" </dev/null > "$out/status.json" 2>/dev/null || rm -f -- "$out/status.json"
+    fi
     for f in before frozen after_disable final; do
       on "$h" "for k in units packages kernel; do echo \"## $f/\$k\"; cat ~/e2e-hostcare/$f/\$k 2>/dev/null; done" </dev/null > "$out/snapshot-$f.txt" 2>/dev/null || true
     done
@@ -904,8 +1119,8 @@ case "${1:-}" in
     TARGET="$1"
     [ "$TARGET" != local ] || { local_guard; local_compose; }
     case "${2:-}" in
-      prep|snapshot|freeze|install|run|putback|golden|collect) "$2" ;;
-      *) echo "usage: $0 <vm|local> prep|snapshot|freeze|install|run|putback|golden|collect" >&2; exit 2 ;;
+      prep|snapshot|freeze|install|join|run|putback|golden|collect) "$2" ;;
+      *) echo "usage: $0 <vm|local> prep|snapshot|freeze|install|join|run|putback|golden|collect" >&2; exit 2 ;;
     esac ;;
   ha)
     TARGET=ha

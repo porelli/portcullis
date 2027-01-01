@@ -619,6 +619,10 @@ func TestBindAddr(t *testing.T) {
 // (the nonce file); a spent-ticket file that can't be written refuses.
 func TestTicketPostAndReplayAcrossRestart(t *testing.T) {
 	e := setup(t)
+	// New() loads the spent-ticket file on the real clock (an entry past its
+	// ticket's end is dropped): the ticket is made on it too, not on the env's
+	// fixed 2027-01-15.
+	e.now = time.Now().Truncate(time.Second)
 	tk := e.ticket("root", 50*time.Second)
 	// A GET is only the start page: it never reads a query ticket (no
 	// session, the ticket not echoed and not spent: the POST below opens).
