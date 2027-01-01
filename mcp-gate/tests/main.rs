@@ -571,12 +571,42 @@ async fn graceful_shutdown_drains() {
     assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 200 OK\r\n"));
     assert_eq!(server::SHUTDOWN_GRACE, Duration::from_secs(10));
     let t = std::time::Instant::now();
+    let accept_loop = srv.abort_handle();
     server::shutdown(&gate, srv).await;
     assert!(t.elapsed() < Duration::from_secs(5), "an idle gate waited");
-    assert!(
-        tokio::net::TcpStream::connect(addr).await.is_err(),
-        "still accepting"
-    );
+    // The accept loop has ended, so the gate dropped its listener.
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !accept_loop.is_finished() {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the accept loop still runs"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Nothing answers on the port any more, and it is refused soon. Not
+    // "refused at once": on macOS socket2 sets FD_CLOEXEC after socket()
+    // (no SOCK_CLOEXEC there), so a child a parallel test spawns in that
+    // window (Setup's keygen, `serve`: posix_spawn) inherits the listener
+    // and holds it until it exits. The kernel completes a handshake there
+    // that nobody accepts, then resets it. Seen as "still accepting" in
+    // ~1% of parallel runs of this binary, never alone or serial; an
+    // experiment binding through server::bind while spawning 200 sleeps
+    // left 5 of them holding a LISTEN socket (Task 22 report).
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Ok(mut c2) = tokio::net::TcpStream::connect(addr).await {
+        let _ = c2
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await;
+        let mut got = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), c2.read_to_end(&mut got)).await;
+        assert!(
+            got.is_empty(),
+            "still serving: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+        assert!(tokio::time::Instant::now() < until, "still accepting");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Task 22 round 5 `nofile_raised_like_go` (the forwarder's
