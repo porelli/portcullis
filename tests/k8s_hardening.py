@@ -1469,6 +1469,12 @@ def check_nodeadm():
                 F.add(f"nodeadm/{c['name']}: memory limit != request")
             if not re.search(r"@sha256:[0-9a-f]{64}$", c["image"]):
                 F.add(f"nodeadm/{c['name']}: image not by digest")
+        # Ready only once :8443 accepts (/readyz, flaky-tests row 6); alive
+        # while it waits for enroll (/healthz).
+        probes = {k: (mains[0].get(k, {}).get("httpGet", {}).get("path"), mains[0].get(k, {}).get("httpGet", {}).get("port"))
+                  for k in ("readinessProbe", "livenessProbe")}
+        if probes != {"readinessProbe": ("/readyz", 9105), "livenessProbe": ("/healthz", 9105)}:
+            F.add(f"nodeadm: probes {probes} (readiness /readyz, liveness /healthz, both :9105)")
         msc = mains[0]["securityContext"]
         if msc.get("runAsUser") != 10010 or msc.get("runAsNonRoot") is not True:
             F.add(f"nodeadm: runs as {msc.get('runAsUser')} (10010, non-root)")

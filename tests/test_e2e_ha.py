@@ -6,7 +6,9 @@ wait re-forwards after every refusal and treats 503 "standing by" as not
 serving (k3d run 46159195822, ha_n_minus_1). Run by CI unit-tests; stdlib
 only."""
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -265,6 +267,67 @@ class VaultSigningPod(unittest.TestCase):
     def test_leader_not_active_yet(self):
         with mock.patch("builtins.print"):
             self.assertEqual(self.run_with({"vault-0": self.S, "vault-1": self.A, "vault-2": self.S}, "vault-2"), "")
+
+
+class NodeadmSample(unittest.TestCase):
+    """Row 6's sampler line: the EndpointSlice flags (ready / serving /
+    terminating), the pods with their deleting mark, and node_net for the
+    front door's node and each nodeadm pod's node (DNAT targets, ipset
+    counts, policy chains); a part that can't be read says so."""
+
+    SLICES = {"items": [{"endpoints": [
+        {"addresses": ["10.42.3.69"], "nodeName": "s2", "targetRef": {"name": "old"},
+         "conditions": {"ready": False, "serving": False, "terminating": True}},
+        {"addresses": ["10.42.1.110"], "nodeName": "s1", "targetRef": {"name": "new"},
+         "conditions": {"ready": True, "serving": True, "terminating": False}}]}]}
+    PODS = {"items": [
+        {"metadata": {"name": "old", "deletionTimestamp": "x"}, "spec": {"nodeName": "s2"},
+         "status": {"phase": "Running", "podIP": "10.42.3.69", "conditions": [{"type": "Ready", "status": "False"}]}},
+        {"metadata": {"name": "new"}, "spec": {"nodeName": "s1"},
+         "status": {"phase": "Running", "podIP": "10.42.1.110", "conditions": [{"type": "Ready", "status": "True"}]}}]}
+
+    def test_line(self):
+        out = mock.Mock(returncode=0, stdout="to-destination 10.42.1.110:8443 |10.42.1.110=2 10.42.3.69=0 |nwplcy=2 podfw=1")
+        with mock.patch.object(m, "Kj", side_effect=[self.SLICES, self.PODS]), mock.patch.object(m.subprocess, "run", return_value=out) as run:
+            line = m.nodeadm_sample("s0")
+        self.assertIn("10.42.1.110@s1/new:rs- 10.42.3.69@s2/old:--t", line)
+        self.assertIn("old@s2/10.42.3.69:Running,ready=False,deleting", line)
+        self.assertIn("s0: dnat [to-destination 10.42.1.110:8443] ipsets [10.42.1.110=2 10.42.3.69=0] chains [nwplcy=2 podfw=1]", line)
+        # The front door's node first, then each nodeadm pod's node once.
+        self.assertEqual([c[0][0][4] for c in run.call_args_list], ["s0", "s2", "s1"])
+        self.assertEqual(run.call_args[0][0][3], "IPS=10.42.3.69 10.42.1.110")
+
+    def test_unreadable_parts_say_so(self):
+        with mock.patch.object(m, "Kj", side_effect=AssertionError("kubectl get: exit 1")):
+            line = m.nodeadm_sample("")
+        self.assertIn("slices ? (kubectl get: exit 1)", line)
+        self.assertIn("pods ? (kubectl get: exit 1)", line)
+
+    def test_node_net_unreadable(self):
+        out = mock.Mock(returncode=0, stdout="unreadable|unreadable|unreadable")
+        with mock.patch.object(m.subprocess, "run", return_value=out):
+            self.assertEqual(m.node_net("s0", []), "s0: dnat [unreadable] ipsets [unreadable] chains [unreadable]")
+        with mock.patch.object(m.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")):
+            self.assertEqual(m.node_net("s0", []), "s0: ? (docker exec: exit 1)")
+
+    def test_node_net_script(self):
+        """_NODE_NET_SH against stand-in iptables-save and ipset."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in {
+                "iptables-save": "if [ \"$2\" = nat ]; then echo '-A KUBE-SEP-X -m comment --comment \"portcullis-nodeadm/nodeadm:internal\" -j DNAT --to-destination 10.42.1.110:8443';"
+                                 " else printf ':KUBE-NWPLCY-A - [0:0]\\n:KUBE-POD-FW-B - [0:0]\\n'; fi",
+                "ipset": "printf 'Name: a\\n10.42.1.110 timeout 0\\n10.42.1.110\\n10.42.3.690\\n'",
+            }.items():
+                f = os.path.join(d, name)
+                with open(f, "w") as fh:
+                    fh.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(f, 0o755)
+            env = {"PATH": d + ":/usr/bin:/bin", "IPS": "10.42.1.110 10.42.3.69"}
+            r = subprocess.run(["sh", "-c", m._NODE_NET_SH], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.replace("\n", ""), "to-destination 10.42.1.110:8443 |10.42.1.110=2 10.42.3.69=0 |nwplcy=1 podfw=1")
+            env["PATH"] = "/nonexistent"
+            r = subprocess.run(["/bin/sh", "-c", m._NODE_NET_SH], env=env, capture_output=True, text=True)
+            self.assertEqual(r.stdout.replace("\n", ""), "unreadable|unreadable|unreadable")
 
 
 class CheckFailFast(unittest.TestCase):
