@@ -22,15 +22,17 @@ import (
 // affinity terms (empty: none). A claim missing from the map is unknown.
 type claimAffinity map[string][]corev1.NodeSelectorTerm
 
-func (s *Server) claimAffinities(ctx context.Context) (claimAffinity, error) {
+func (s *Server) claimAffinities(ctx context.Context, tr *snapTrace) (claimAffinity, error) {
 	pvcs, err := s.kube.CoreV1().PersistentVolumeClaims("").List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing the volume claims: %w", err)
 	}
+	tr.mark("claims")
 	pvs, err := s.kube.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing the volumes: %w", err)
 	}
+	tr.mark("volumes")
 	byName := map[string]*corev1.PersistentVolume{}
 	for i := range pvs.Items {
 		byName[pvs.Items[i].Name] = &pvs.Items[i]

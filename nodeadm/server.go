@@ -178,16 +178,18 @@ type Server struct {
 	nonces     map[string]nonceRec  // enrol nonces (single use, 60 s)
 	joinNonces map[string]time.Time // signed-request nonces (5 min)
 
-	snapMu     sync.Mutex
-	degraded   map[string]time.Time // Longhorn volume → first seen not healthy
-	lastPrim   string
-	addrMu     sync.Mutex
-	addrState  addrPublished
-	kickCh     chan struct{}
-	remHold    string // the remediation round's last hold (logged on change)
-	remMu      sync.Mutex
-	remStuck   []string // the last round's stuck remediations (snapshot errors)
-	remUnknown []string // the last round's unknown Nodes (snapshot errors)
+	snapMu sync.Mutex
+	// snapInflight: this server's snapshots running now (snaptrace.go).
+	snapInflight atomic.Int64
+	degraded     map[string]time.Time // Longhorn volume → first seen not healthy
+	lastPrim     string
+	addrMu       sync.Mutex
+	addrState    addrPublished
+	kickCh       chan struct{}
+	remHold      string // the remediation round's last hold (logged on change)
+	remMu        sync.Mutex
+	remStuck     []string // the last round's stuck remediations (snapshot errors)
+	remUnknown   []string // the last round's unknown Nodes (snapshot errors)
 	// upMu / upgraded: the nodes whose nodeagent this process saw take its
 	// binaries (node → their sums), so each is asked once per process.
 	// cutOffCheck replaces cutOffReasons (tests of other steps only: the
