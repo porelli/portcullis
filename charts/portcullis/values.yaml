@@ -222,7 +222,7 @@ memoryPeakMi:
   forward-auth: 18
   wg: 18.1
   enroll: 16.1
-  mcp-gate: 10.7
+  mcp-gate: 15.3  # the Rust gate: the test server's cgroup memory.peak over its two-day canary (plan 2026-12-25-mcp-gate-rust, Phase B)
   forward-auth-ext: 9.5
   sessions: 12
   lldap: 9.1

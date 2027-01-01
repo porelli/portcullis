@@ -85,7 +85,35 @@ type Pinned = (
     &'static str,
     &'static [&'static str],
 );
-const PINNED: Option<Pinned> = None;
+const PINNED: Option<Pinned> = Some((
+    "53096209121",
+    99,
+    546,
+    "441f14d5b435c4af10bf80138bae6abefaf71942677f175a437b0705cc18bf2d",
+    &[
+        "aggregate_list_changed_on_stream",
+        "companion_server_requests_declared",
+        "companion_server_requests_none",
+        "companion_streaming",
+        "companion_tool_unknown_id",
+        "g28_disk_full",
+        "logport_paging",
+        "mint_ok",
+        "mint_single_flight",
+        "mint_slow_write",
+        "pipeline_person_in_flight",
+        "pipeline_refusals",
+        "sdk_aggregate_20250618",
+        "sdk_aggregate_20251125",
+        "sdk_aggregate_20260728",
+        "sdk_companion_20250618",
+        "sdk_companion_20251125",
+        "sdk_companion_20260728",
+        "sdk_confirm_20250618",
+        "sdk_confirm_20251125",
+        "sdk_confirm_20260728",
+    ],
+));
 
 const EXPORT_VERSION: u64 = 2;
 const EXIT_WAIT: Duration = Duration::from_secs(20);
