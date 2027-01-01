@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
 # tests/test_rust_container_check.sh — .github/ci/rust-container-check.sh
-# passes group-gate's and wg's containers as compose runs them and fails each
-# misconfiguration on its own: one jq mutation of the good `docker inspect`
-# fixture per rule, each must fail naming the rule. No Docker needed (CI
+# passes group-gate's, wg's and mcp-gate's containers as compose runs them
+# and fails each misconfiguration on its own: one jq mutation of the good
+# `docker inspect` fixture per rule, each must fail naming the rule. Then
+# .github/ci/rust-image-check.sh's Entrypoint / Cmd rule (RUST_IMAGE_ENTRYPOINT,
+# RUST_IMAGE_ARGS, the default) against a fake docker. No Docker needed (CI
 # unit-tests).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -204,6 +206,108 @@ host network|network mode|.HostConfig.NetworkMode = "host"
 privileged|privileged|.HostConfig.Privileged = true
 memory raised|memory limit|.HostConfig.Memory = 268435456
 tmpfs|tmpfs|.HostConfig.Tmpfs = {"/tmp": ""}
+CASES
+
+# mcp-gate (container-specs/mcp-gate.json, mcp-gate-rust plan Task 23) as
+# `docker compose up -d mcp-gate` runs it (build-and-test): portcullis-mcp
+# + portcullis-proxy, 10005:10005 + group 10001 only, tmpfs /tmp, hub_data
+# ro, mcp_gate_data rw, the age key and the Hub secret ro, 1g / 256 pids,
+# no ports.
+mgspec="$root/.github/ci/container-specs/mcp-gate.json"
+jq '.[0] |= (.Config.User = "10005:10005"
+  | .HostConfig.GroupAdd = ["10001"] | .HostConfig.Memory = 1073741824 | .HostConfig.PidsLimit = 256
+  | .HostConfig.NetworkMode = "portcullis-mcp"
+  | .NetworkSettings.Networks = {"portcullis-mcp": {}, "portcullis-proxy": {}}
+  | .Mounts = [
+      {"Type": "volume", "Name": "portcullis_hub_data", "Source": "/var/lib/docker/volumes/portcullis_hub_data/_data", "Destination": "/hub-data", "RW": false},
+      {"Type": "volume", "Name": "portcullis_mcp_gate_data", "Source": "/var/lib/docker/volumes/portcullis_mcp_gate_data/_data", "Destination": "/data", "RW": true},
+      {"Type": "bind", "Source": "/w/secrets/mcp-gate/age.key", "Destination": "/run/portcullis/mcp-gate/age.key", "RW": false},
+      {"Type": "bind", "Source": "/w/secrets/mcp-gate/hub-secret", "Destination": "/run/portcullis/mcp-gate/hub-secret", "RW": false}])' \
+  "$tmp/good.json" > "$tmp/mg.json"
+jq '[.[0].Mounts[] | select(.Type == "volume")
+     | {Name, Driver: "local", Mountpoint: .Source, Labels: {"com.docker.compose.project": "portcullis"},
+        Options: null, Scope: "local"}]' "$tmp/mg.json" > "$tmp/mgvols.json"
+if [ ! -f "$mgspec" ]; then
+  echo "FAIL: no $mgspec"; fails=1
+elif bash "$check" "$mgspec" "$tmp/mg.json" "$tmp/mgvols.json" /w >/dev/null; then
+  echo "ok: the good mcp-gate container passes"
+  while IFS='|' read -r name want mut; do
+    [ -n "$name" ] || continue
+    jq ".[0] |= ($mut)" "$tmp/mg.json" > "$tmp/mgbad.json"
+    if out="$(bash "$check" "$mgspec" "$tmp/mgbad.json" "$tmp/mgvols.json" /w 2>&1)"; then
+      echo "FAIL: mcp-gate $name passed the check"; fails=1
+    elif ! grep -qF -- "$want" <<<"$out"; then
+      echo "FAIL: mcp-gate $name refused without '$want': $out"; fails=1
+    else
+      echo "ok: mcp-gate $name refused"
+    fi
+  done <<'CASES'
+on portcullis|networks|.NetworkSettings.Networks["portcullis"] = {}
+proxy only|networks|.NetworkSettings.Networks |= {"portcullis-proxy": {}}
+published port|published ports|.HostConfig.PortBindings["8080/tcp"] = [{"HostIp": "", "HostPort": "8080"}]
+engine socket|engine socket|.Mounts += [{"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock", "RW": false}]
+hub_data writable|mount /hub-data read-write=true|.Mounts |= map(if .Destination == "/hub-data" then .RW = true else . end)
+age.key writable|mount /run/portcullis/mcp-gate/age.key read-write=true|.Mounts |= map(if .Destination == "/run/portcullis/mcp-gate/age.key" then .RW = true else . end)
+another age.key|mount /run/portcullis/mcp-gate/age.key source|.Mounts |= map(if .Destination == "/run/portcullis/mcp-gate/age.key" then .Source = "/w/secrets/hub/age.key" else . end)
+extra mount|mount destinations|.Mounts += [{"Type": "volume", "Name": "portcullis_hub_secrets", "Source": "/var/lib/docker/volumes/portcullis_hub_secrets/_data", "Destination": "/hub-secrets", "RW": false}]
+no tmpfs|tmpfs|.HostConfig.Tmpfs = null
+another group|extra groups|.HostConfig.GroupAdd += ["10007"]
+root|runs as root|.Config.User = "0:0"
+rootfs writable|root filesystem is writable|.HostConfig.ReadonlyRootfs = false
+memory raised|memory limit|.HostConfig.Memory = 2147483648
+pids raised|pids limit|.HostConfig.PidsLimit = 1024
+cap added|capabilities added|.HostConfig.CapAdd = ["NET_BIND_SERVICE"]
+device|devices|.HostConfig.Devices = [{"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/fuse", "CgroupPermissions": "rwm"}]
+CASES
+else
+  echo "FAIL: the good mcp-gate container is refused"; bash "$check" "$mgspec" "$tmp/mg.json" "$tmp/mgvols.json" /w || true; fails=1
+fi
+
+# rust-image-check.sh's Entrypoint / Cmd rule (parked from mcp-gate Task 1):
+# a fake docker answers `image inspect`; a passing rule reaches `docker save`
+# (the fake then fails, before rust-image-files.py), a refused one never does.
+fake="$tmp/fakebin"; mkdir -p "$fake"
+cat > "$fake/docker" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "image inspect")
+    case "$*" in
+      *Config.User*) echo "10005:10005" ;;
+      *Entrypoint*) printf '%s %s\n' "$FAKE_ENTRYPOINT" "$FAKE_CMD" ;;
+    esac ;;
+  "save "*) echo save >> "$FAKE_LOG"; exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$fake/docker"
+imgcheck="$root/.github/ci/rust-image-check.sh"
+# <name>|<FAKE_ENTRYPOINT>|<FAKE_CMD>|<RUST_IMAGE_ENTRYPOINT>|<RUST_IMAGE_ARGS>|<pass|the refusal's text>
+while IFS='|' read -r name ep cmd want_ep want_args want; do
+  [ -n "$name" ] || continue
+  : > "$tmp/fake.log"
+  out="$(PATH="$fake:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_ENTRYPOINT="$ep" FAKE_CMD="$cmd" \
+    RUST_IMAGE_ENTRYPOINT="$want_ep" RUST_IMAGE_ARGS="$want_args" \
+    bash "$imgcheck" img:test 10005:10005 /usr/local/bin/mcp-gate /data 2>&1)" && rc=0 || rc=$?
+  if [ "$want" = pass ]; then
+    if [ "$rc" != 0 ] && grep -qx save "$tmp/fake.log" && ! grep -q 'entrypoint/cmd\|both set' <<<"$out"; then
+      echo "ok: rust-image-check $name: the Entrypoint / Cmd rule passes"
+    else
+      echo "FAIL: rust-image-check $name: want the Entrypoint / Cmd rule to pass (rc=$rc): $out"; fails=1
+    fi
+  elif [ "$rc" != 0 ] && grep -qF -- "$want" <<<"$out" && ! grep -q save "$tmp/fake.log"; then
+    echo "ok: rust-image-check $name refused"
+  else
+    echo "FAIL: rust-image-check $name: want '$want' before docker save (rc=$rc): $out"; fails=1
+  fi
+done <<'CASES'
+entrypoint exact|["mcp-gate"]|null|["mcp-gate"]||pass
+entrypoint plus a Cmd|["mcp-gate"]|["serve"]|["mcp-gate"]||entrypoint/cmd ["mcp-gate"] ["serve"], want ["mcp-gate"] null
+entrypoint by path|["/usr/local/bin/mcp-gate"]|null|["mcp-gate"]||entrypoint/cmd
+Cmd only where an entrypoint is wanted|null|["/usr/local/bin/mcp-gate"]|["mcp-gate"]||entrypoint/cmd
+a shell entrypoint|["/bin/sh","-c"]|["mcp-gate"]|["mcp-gate"]||entrypoint/cmd
+both variables|["mcp-gate"]|null|["mcp-gate"]|["run"]|RUST_IMAGE_ARGS and RUST_IMAGE_ENTRYPOINT are both set
+default: Cmd = the binary|null|["/usr/local/bin/mcp-gate"]|||pass
+default refuses an entrypoint|["mcp-gate"]|null|||entrypoint/cmd
 CASES
 
 [ "$fails" -eq 0 ] && echo "PASS: rust-container-check.sh"

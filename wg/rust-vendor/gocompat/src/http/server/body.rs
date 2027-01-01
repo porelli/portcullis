@@ -541,6 +541,29 @@ pub(crate) struct Exchange {
     pub(crate) resp: super::response::RespState,
     /// The handler hijacked the connection ([`Body::hijack`]).
     pub(crate) hijack: Option<Hijack>,
+    /// A read deadline the server loop's background read hasn't picked up
+    /// yet (Some(new deadline), None = the zero time): the handler's
+    /// `SetReadDeadline` and `startBackgroundRead`'s clear, which reach a
+    /// pending background read in Go (it reads the socket's deadline).
+    pub(crate) bg_deadline: BgDeadline,
+    /// The body's last read failed with an error whose Go `Timeout()` is
+    /// true ([`Body::read_timed_out`]).
+    pub(crate) last_read_timeout: bool,
+    /// [`Body::set_body`]: the bytes the handler's reads return instead
+    /// of the request's, and how many were read.
+    pub(crate) replaced: Option<(Zeroizing<Vec<u8>>, usize)>,
+}
+
+/// See [`Exchange::bg_deadline`].
+pub(crate) type BgDeadline = Arc<std::sync::Mutex<Option<Option<tokio::time::Instant>>>>;
+
+/// Hands `d` (the socket's new read deadline) to the background read.
+pub(crate) fn post_bg_deadline(cell: &BgDeadline, d: Option<tokio::time::Instant>) {
+    let mut g = match cell.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    *g = Some(d);
 }
 
 /// A recorded hijack.
@@ -569,10 +592,109 @@ impl Body<'_> {
     /// Go `Request.Body.Read(p)`.
     pub async fn read(&mut self, p: &mut [u8]) -> (usize, Option<ReadError>) {
         let (n, err) = self.read_err(p).await;
+        self.ex.last_read_timeout = matches!(err, Some(Err::Net { timeout: true, .. }));
         (n, err.map(|e| e.read_error()))
     }
 
+    /// Whether the last [`Body::read`] failed with an error whose Go
+    /// `Timeout()` is true: `errors.As(err, &netErr) && netErr.Timeout()`
+    /// on the error a read past the handler's read deadline returns
+    /// (`ResponseController.SetReadDeadline`, main.go's 408), or a socket
+    /// errno EAGAIN / ETIMEDOUT. Read it right after the read whose error
+    /// it classifies (an `io.LimitReader` / `io.ReadAll` around the body
+    /// hands that read's error on).
+    pub fn read_timed_out(&self) -> bool {
+        self.ex.last_read_timeout
+    }
+
+    /// [`super::ResponseWriter::write_timed_out`] once the handler's writer
+    /// is dropped: a write of this connection stalled past
+    /// [`super::ServerOptions::write_stall`] (not a Go API).
+    pub fn write_timed_out(&self) -> bool {
+        self.io.wtimeout
+    }
+
+    /// Go `r.Body = io.NopCloser(bytes.NewReader(b))` in a handler that
+    /// read the body itself and hands the request on: every later
+    /// [`Body::read`] returns `b` (then `io.EOF`), never the connection's
+    /// bytes. The server's own handling of the request body (what it
+    /// drains or refuses after the handler) is unchanged, as Go's is: it
+    /// keeps the original body.
+    pub fn set_body(&mut self, b: Zeroizing<Vec<u8>>) {
+        self.ex.replaced = Some((b, 0));
+    }
+
+    /// `io.ReadAll(http.MaxBytesReader(w, r.Body, max))` on a body
+    /// [`Body::set_body`] replaced and nothing has read yet, when it holds
+    /// at most `max` bytes: the same bytes (that read hits neither the
+    /// limit nor an error), handed over instead of copied; later reads
+    /// return `io.EOF` as after that read. None otherwise (the caller
+    /// reads as usual): no replaced body, one already read from, one past
+    /// `max`, or after the handler's panic.
+    pub fn take_replaced_within(&mut self, max: u64) -> Option<Zeroizing<Vec<u8>>> {
+        if self.ex.resp.panicked.is_some() {
+            return None;
+        }
+        let (b, off) = self.ex.replaced.as_mut()?;
+        if *off != 0 || u64::try_from(b.len()).ok().is_none_or(|n| n > max) {
+            return None;
+        }
+        Some(std::mem::take(b))
+    }
+
+    /// The status a Go `statusWriter` wrapping this request's
+    /// `http.ResponseWriter` records: the first `WriteHeader` code, or
+    /// 200 at the first `Write` before any, else 0. Only calls made
+    /// through [`Body::writer`] count; the handler's [`super::Reply`] is
+    /// not written yet.
+    pub fn writer_status(&self) -> u16 {
+        self.ex.resp.sw_status
+    }
+
+    /// Go `http.NewResponseController(w).SetReadDeadline(t)` before the
+    /// handler writes anything: [`super::ResponseWriter::set_read_deadline`]
+    /// without taking the writer, so the handler's [`super::Reply`] is
+    /// still applied as a whole answer.
+    pub fn set_read_deadline(&mut self, t: Option<tokio::time::Instant>) {
+        if self.ex.resp.panicked.is_some() {
+            return;
+        }
+        self.io.set_read_deadline(t);
+        post_bg_deadline(&self.ex.bg_deadline, self.io.cr.deadline);
+    }
+
+    /// The handler's `http.ResponseWriter` for an answer it writes as it
+    /// goes (Go's `Write`, `Flush`, `ResponseController.SetReadDeadline`).
+    /// Once taken, the handler's [`super::Reply`] is the rest of its
+    /// answer: its status is a `WriteHeader` call (superfluous once a
+    /// header went out), its header entries are set into `w.Header()`
+    /// (which only trailers still read), its body more writes;
+    /// `whole_body` is ignored.
+    pub fn writer(&mut self) -> super::ResponseWriter<'_> {
+        self.ex.resp.streamed = true;
+        self.io.keep_bufw_flushes();
+        super::ResponseWriter::new(&mut *self.io, &mut *self.ex)
+    }
+
     async fn read_err(&mut self, p: &mut [u8]) -> (usize, Option<Err>) {
+        // After Go's panic (an invalid WriteHeader code) the handler never
+        // runs on in Go: nothing is read, and no 100 Continue goes out.
+        if self.ex.resp.panicked.is_some() {
+            return (0, Some(Err::Text("http: handler panicked".to_string())));
+        }
+        // r.Body = io.NopCloser(bytes.NewReader(b)): bytes.Reader.Read.
+        if let Some((b, off)) = self.ex.replaced.as_mut() {
+            let rest = b.get(*off..).unwrap_or_default();
+            if rest.is_empty() {
+                return (0, Some(Err::Eof));
+            }
+            let n = rest.len().min(p.len());
+            if let (Some(dst), Some(src)) = (p.get_mut(..n), rest.get(..n)) {
+                dst.copy_from_slice(src);
+            }
+            *off = off.saturating_add(n);
+            return (n, None);
+        }
         // expectContinueReader.Read (server.go:990)
         if let Some(closed) = self.ex.ec {
             if closed {
@@ -626,8 +748,10 @@ impl Body<'_> {
 }
 
 /// `onHitEOF` = `connReader.startBackgroundRead` (server.go:727): only
-/// when no background byte is pending; it runs in the server loop.
-pub(crate) fn start_background_read(io: &ConnIo, ex: &mut Exchange) {
+/// when no background byte is pending; it runs in the server loop, after
+/// `cr.rwc.SetReadDeadline(time.Time{})` (the request's read deadline
+/// never ends a background read; one the handler sets later does).
+pub(crate) fn start_background_read(io: &mut ConnIo, ex: &mut Exchange) {
     if let Some(st) = ex.body.as_mut() {
         if !st.on_hit_eof {
             return;
@@ -635,6 +759,8 @@ pub(crate) fn start_background_read(io: &ConnIo, ex: &mut Exchange) {
         st.on_hit_eof = false;
     }
     if io.cr.has_byte.is_none() {
+        io.set_read_deadline(None);
+        post_bg_deadline(&ex.bg_deadline, io.cr.deadline);
         ex.bg_start.store(true, Ordering::SeqCst);
     }
 }

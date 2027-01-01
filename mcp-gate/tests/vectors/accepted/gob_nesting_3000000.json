@@ -1,0 +1,17 @@
+{
+  "class": "R6",
+  "what": "the same shape nested 3,000,000 slices deep (~3 MB, under the 8 MiB request cap once base64url-encoded)",
+  "recipe": {"gen": "deep_value", "k": 3000000, "m": 0},
+  "gob_len": 3000057,
+  "gob_fnv64a": "1721ca44c96011e8",
+  "go": {
+    "outcome": "crash",
+    "detail": "measured by the reviewer on go1.27.5: fatal error: stack overflow, the process dies (also at 6,000,000; 1,000,000 levels are accepted with 474 MB RSS). Not in the oracle vector: the generator would die with it"
+  },
+  "rust": {
+    "kind": "budget",
+    "text": "gob: gocompat: value nesting too deep",
+    "effect": "refused at level 10,001, in well under a second"
+  },
+  "test": "rust-shared/gocompat/tests/gob.rs gob_accepted_pins, gob_value_nesting_edge"
+}

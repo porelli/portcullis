@@ -1,0 +1,67 @@
+{
+  "class": "R12",
+  "what": "A companion's tools/call result that asks for input (an inputRequests map, even empty, or a requestState: go-sdk server's annotateResultType would label it input_required) while its own resultType says something else (complete, or none). Go's callTool reads res.NeedsInput() (the resultType) and relays the result whole: to a 2025-11-25 client as it came, to a 2026-07-28 (sessionless) client relabelled input_required by the gate's own go-sdk server, so its input requests reach the person's client unscreened (no form-only / 8-request / roots / sampling screen), and go-sdk's client acts on them. The Rust bridge refuses it outright before anything reaches the person, on both client versions and from a 2025-11-25 or a 2026-07-28 companion: -32603 with the text below, decision deny:input (set explicitly), status 200 (the companion answered). A correctly labelled result keeps Go's screen. Go's answers for the five shapes, both client versions, are recorded in oracle/bridge_transcripts.json (results with r12 true: decision allow, status 200)",
+  "test": "mcp-gate/tests/bridge_confirm.rs r12_mislabelled_input_refused (the first case, a 2026-07-28 companion, both client versions); mcp-gate/tests/bridge_transcripts.rs bridge_transcripts_results (every case, a 2025-11-25 companion, both client versions, against Go's recorded allow)",
+  "cases": [
+    {
+      "name": "tools/call answer labelled complete with an elicitation request",
+      "go_allows": true,
+      "upstream_result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}},\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "go": "the result relayed to the person's client as it came (decision allow, status 200)",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea asked for input here, which Portcullis doesn't pass on",
+        "decision": "deny:input",
+        "upstream_status": 200
+      }
+    },
+    {
+      "name": "an elicitation request with no resultType",
+      "go_allows": true,
+      "upstream_result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}",
+      "go": "relayed (allow, 200); a 2026-07-28 client gets it labelled input_required",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea asked for input here, which Portcullis doesn't pass on",
+        "decision": "deny:input",
+        "upstream_status": 200
+      }
+    },
+    {
+      "name": "an empty inputRequests map labelled complete",
+      "go_allows": true,
+      "upstream_result": "{\"content\":[],\"inputRequests\":{},\"resultType\":\"complete\"}",
+      "go": "relayed (allow, 200); a 2026-07-28 client gets it labelled input_required",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea asked for input here, which Portcullis doesn't pass on",
+        "decision": "deny:input",
+        "upstream_status": 200
+      }
+    },
+    {
+      "name": "a requestState alone labelled complete",
+      "go_allows": true,
+      "upstream_result": "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "go": "relayed (allow, 200); a 2026-07-28 client gets it labelled input_required",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea asked for input here, which Portcullis doesn't pass on",
+        "decision": "deny:input",
+        "upstream_status": 200
+      }
+    },
+    {
+      "name": "a requestState alone with no resultType",
+      "go_allows": true,
+      "upstream_result": "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\"}",
+      "go": "relayed (allow, 200); a 2026-07-28 client gets it labelled input_required",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea asked for input here, which Portcullis doesn't pass on",
+        "decision": "deny:input",
+        "upstream_status": 200
+      }
+    }
+  ]
+}

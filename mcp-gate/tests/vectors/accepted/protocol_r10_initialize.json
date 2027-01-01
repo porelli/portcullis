@@ -1,0 +1,175 @@
+{
+  "class": "R10",
+  "what": "initialize's params (InitializeVersion: encoding/json into mcp.InitializeParams) and every object inside it that encoding/json matches by field name: a key that folds onto a field (ASCII case or the long s, ſ) without being spelled so, or an exact duplicate, is refused; the exact spelling is Go's outcome. Full-width letters and the Kelvin sign fold onto no field (no decoded field holds a k)",
+  "vector": "mcp-gate/tests/vectors/oracle/protocol.json.gz cases[headers = level.headers, body = level.before + case.member + level.after]",
+  "levels": [
+    {
+      "level": "mcp.InitializeParams",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{",
+      "after": "\"protocolVersion\":\"2025-06-18\"}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"_meta\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"_META\":{},", "version": "2025-06-18", "decoy": true, "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"capabilities\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"CAPABILITIES\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"capabilitieſ\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"clientInfo\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"clientinfo\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"PROTOCOLVERSION\":\"2025-06-18\",", "version": "2025-06-18", "decoy": true, "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"protocolVerſion\":\"2025-06-18\",", "version": "2025-06-18", "decoy": true, "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"capabilities\":{},\"capabilities\":{},", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"},
+        {"member": "\"protocolVersion\":\"2025-06-18\",", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.ClientCapabilities (capabilities)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{",
+      "after": "\"zz\":0}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"experimental\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"EXPERIMENTAL\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"extensions\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"extenſions\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"roots\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"Roots\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"sampling\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"ſampling\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"elicitation\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"ELICITATION\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"roots\":{},\"roots\":{},", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "capabilities.roots (anonymous struct)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"roots\":{",
+      "after": "\"zz\":0}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"listChanged\":true,", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"liſtChanged\":true,", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"LISTCHANGED\":true,", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"listChanged\":true,\"listChanged\":false,", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.SamplingCapabilities (capabilities.sampling)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"sampling\":{",
+      "after": "\"zz\":0}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"context\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"CONTEXT\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"tools\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"toolſ\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"tools\":{},\"tools\":{},", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.SamplingContextCapabilities (capabilities.sampling.context, no fields)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"sampling\":{\"context\":{",
+      "after": "\"zz\":0}}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"zz\":0,", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.SamplingToolsCapabilities (capabilities.sampling.tools, no fields)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"sampling\":{\"tools\":{",
+      "after": "\"zz\":0}}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"zz\":0,", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.ElicitationCapabilities (capabilities.elicitation)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"elicitation\":{",
+      "after": "\"zz\":0}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"form\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"FORM\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"url\":{},", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"URL\":{},", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"url\":{},\"url\":{},", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.FormElicitationCapabilities (capabilities.elicitation.form, no fields)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"elicitation\":{\"form\":{",
+      "after": "\"zz\":0}}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"zz\":0,", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.URLElicitationCapabilities (capabilities.elicitation.url, no fields)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"elicitation\":{\"url\":{",
+      "after": "\"zz\":0}}}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"zz\":0,", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.Implementation (clientInfo)",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"clientInfo\":{",
+      "after": "\"zz\":0}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"name\":\"c\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"NAME\":\"c\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"title\":\"t\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"Title\":\"t\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"description\":\"d\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"deſcription\":\"d\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"version\":\"1\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"verſion\":\"1\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"websiteUrl\":\"u\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"webſiteUrl\":\"u\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"icons\":[],", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"iconſ\":[],", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"ｎａｍｅ\":\"c\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"na\u212ae\":\"c\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"name\":\"c\",\"name\":\"c\",", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.Icon (clientInfo.icons[])",
+      "headers": [],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"clientInfo\":{\"icons\":[{",
+      "after": "\"zz\":0}]}}}",
+      "cases": [
+        {"member": "", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"src\":\"a\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"ſrc\":\"a\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"mimeType\":\"m\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"MIMETYPE\":\"m\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"sizes\":[],", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"sizeſ\":[],", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"theme\":\"light\",", "version": "2025-06-18", "rust": "accepted"},
+        {"member": "\"THEME\":\"light\",", "version": "2025-06-18", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"src\":\"a\",\"src\":\"a\",", "version": "2025-06-18", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    }
+  ],
+  "rust": {
+    "decoy_key": {"status": 400, "code": -32600, "message": "request params hold a key that differs from a checked field only in letter case", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params hold a key that differs from a checked field only in letter case\"}}"},
+    "duplicate_key": {"status": 400, "code": -32600, "message": "request params repeat a key", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params repeat a key\"}}"}
+  },
+  "test": "mcp-gate/tests/protocol.rs r10_pins, protocol_vectors"
+}

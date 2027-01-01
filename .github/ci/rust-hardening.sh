@@ -2,8 +2,9 @@
 #
 # rust-hardening.sh — the Rust hardening checks, shared by every Rust crate
 # of this repo (group-gate and wg today; enroll, mcp-gate when ported). CI job
-# gate-rust runs them (one step), gate-fuzz the fuzzing, build-and-test
-# `container`; group-gate/SECURITY.md documents them.
+# gate-rust runs them (one step), mcp-gate-rust clippy / lints / deny /
+# locks for mcp-gate, gate-fuzz the fuzzing, build-and-test `container`;
+# group-gate/SECURITY.md documents them.
 #
 #   install-deny            cargo-deny (rust-tools.env's version), sha256-checked
 #   install-fuzz            the pinned nightly (rustup) + cargo-fuzz, sha256-checked
@@ -26,6 +27,8 @@
 #                           run each for <secs> seconds from its seed corpus;
 #                           a crash fails, its input is kept under
 #                           $FUZZ_ARTIFACTS (default <crate-dir>/fuzz/artifacts);
+#                           the grown corpus is kept in $FUZZ_CORPUS/<target>
+#                           when set (else deleted with the scratch dir);
 #                           dependencies fetched --locked first, then the
 #                           build and runs are offline
 #
@@ -178,7 +181,8 @@ seeds() {
   SEEDS_OUT="$(mktemp -d)"
   trap 'rm -rf -- "$SEEDS_OUT"' EXIT
   python3 -I "$crate/fuzz/make_seeds.py" "$SEEDS_OUT" >/dev/null
-  diff -r "$SEEDS_OUT" "$crate/fuzz/seeds" || rc=1
+  # -q: file names only, never a seed's bytes (seeds hold fixture tokens).
+  diff -rq "$SEEDS_OUT" "$crate/fuzz/seeds" || rc=1
   [ "$rc" -eq 0 ] || { echo "::error::$crate/fuzz/seeds differs from make_seeds.py's output (re-run it and commit)" >&2; exit 1; }
   echo "$crate/fuzz/seeds = make_seeds.py's output"
 }
@@ -207,7 +211,9 @@ fuzz() {
   art="${FUZZ_ARTIFACTS:-$crate/fuzz/artifacts}"
   # Global, not local: the EXIT trap runs after this function returned.
   FUZZ_SCRATCH="$(mktemp -d)"
-  corpus="$FUZZ_SCRATCH/corpus"
+  # $FUZZ_CORPUS: keep the grown corpus there (to look at it after the
+  # run); else it goes with the scratch directory.
+  corpus="${FUZZ_CORPUS:-$FUZZ_SCRATCH/corpus}"
   # The harness's fixture directories (one per process, never removed by
   # the process: its State is a static) land here and go with the run.
   export TMPDIR="$FUZZ_SCRATCH/tmp"

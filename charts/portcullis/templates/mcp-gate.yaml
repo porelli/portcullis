@@ -13,6 +13,7 @@ StatefulSet, one access log per replica, served to the Hub on :8092
 {{- $s := dict
   "name" "mcp-gate" "uid" .Values.uids.mcpGate "gid" .Values.uids.mcpGate "groups" (list .Values.uids.hub) "pin" true
   "memory" "1Gi" "nets" (list "portcullis-mcp" "portcullis-proxy") "egress" true
+  "grace" 15
   "dnsSearches" (list (printf "%s.svc.cluster.local" .Values.appsNamespace))
   "hashes" (list "secrets-mcp-gate")
   "health" (dict "test" (list "mcp-gate" "healthcheck") "interval" 60 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2)
@@ -24,8 +25,7 @@ StatefulSet, one access log per replica, served to the Hub on :8092
     (dict "name" "MCP_GATE_AGE_KEY_FILE" "value" "/run/portcullis/mcp-gate/age.key")
     (dict "name" "MCP_GATE_HUB_SECRET_FILE" "value" "/run/portcullis/mcp-gate/hub-secret")
     (dict "name" "MCP_GATE_JWKS_URL" "value" (printf "%s/realms/portcullis/protocol/openid-connect/certs" (include "portcullis.keycloakInternal" .)))
-    (dict "name" "MCP_GATE_HUB_URL" "value" (printf "http://%s:8890" (include "portcullis.svcHost" (list . "hub"))))
-    (dict "name" "GOMEMLIMIT" "value" "900MiB"))
+    (dict "name" "MCP_GATE_HUB_URL" "value" (printf "http://%s:8890" (include "portcullis.svcHost" (list . "hub")))))
   "mounts" (list
     (dict "name" "hub-data" "mountPath" "/hub-data" "readOnly" true)
     (dict "name" "data" "mountPath" "/data")

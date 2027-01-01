@@ -1108,7 +1108,7 @@ async fn dial_url(addr: &str) -> R<Conn> {
     } else {
         format!("{h}:{port}")
     };
-    let s = crate::goclient::dial_tcp(
+    let s = gocompat::http::client::dial_tcp(
         h.as_bytes(),
         port.as_bytes(),
         key.as_bytes(),
@@ -1118,8 +1118,8 @@ async fn dial_url(addr: &str) -> R<Conn> {
     )
     .await
     .map_err(|e| match e {
-        crate::goclient::Error::Text(t) => net_err(&t),
-        crate::goclient::Error::Deadline => net_err(b"context deadline exceeded"),
+        gocompat::http::client::ClientError::Text(t) => net_err(&t),
+        gocompat::http::client::ClientError::Deadline => net_err(b"context deadline exceeded"),
     })?;
     let at = |a: std::io::Result<std::net::SocketAddr>| {
         a.map(|a| gocompat::net::tcp_addr_string(Some(a.ip()), a.port()))
@@ -1166,20 +1166,20 @@ fn bind_request(id: i64, dn: &[u8], password: &[u8]) -> Zeroizing<Vec<u8>> {
     let version = Packet::integer(ber::TAG_INTEGER, 3).bytes();
     let name = Packet::string(ber::CLASS_UNIVERSAL, ber::TAG_OCTET_STRING, dn).bytes();
     let mut pw: Zeroizing<Vec<u8>> = Zeroizing::new(header(0x80, password.len()));
-    crate::goclient::push_secret(&mut pw, password);
+    gocompat::http::client::push_secret(&mut pw, password);
     let op_len = version
         .len()
         .saturating_add(name.len())
         .saturating_add(pw.len());
     let mut op: Zeroizing<Vec<u8>> = Zeroizing::new(header(0x60, op_len));
-    crate::goclient::push_secret(&mut op, &version);
-    crate::goclient::push_secret(&mut op, &name);
-    crate::goclient::push_secret(&mut op, &pw);
+    gocompat::http::client::push_secret(&mut op, &version);
+    gocompat::http::client::push_secret(&mut op, &name);
+    gocompat::http::client::push_secret(&mut op, &pw);
     let idb = Packet::integer(ber::TAG_INTEGER, id).bytes();
     let mut out: Zeroizing<Vec<u8>> =
         Zeroizing::new(header(0x30, idb.len().saturating_add(op.len())));
-    crate::goclient::push_secret(&mut out, &idb);
-    crate::goclient::push_secret(&mut out, &op);
+    gocompat::http::client::push_secret(&mut out, &idb);
+    gocompat::http::client::push_secret(&mut out, &op);
     out
 }
 

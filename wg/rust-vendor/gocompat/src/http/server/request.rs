@@ -57,6 +57,18 @@ impl Drop for Request {
 impl zeroize::ZeroizeOnDrop for Request {}
 
 impl Request {
+    /// Go `<-r.Context().Done()` inside the handler: ready once the
+    /// connection is dead. The server's background read (running once the
+    /// body was read to its end, or from the start for a request without
+    /// one) saw EOF or an error, or its read deadline passed (one the
+    /// handler set with [`super::ResponseWriter::set_read_deadline`] after
+    /// it started: starting clears the request's), or a write to the
+    /// socket failed. A pipelined request's byte doesn't count; a body the
+    /// handler didn't read to its end means no background read, as in Go.
+    pub fn client_gone(&self) -> impl std::future::Future<Output = ()> + Send + '_ {
+        self.ctx.done()
+    }
+
     /// Go `Request.ProtoAtLeast` (request.go:422).
     pub fn proto_at_least(&self, major: u64, minor: u64) -> bool {
         self.proto_major > major || (self.proto_major == major && self.proto_minor >= minor)

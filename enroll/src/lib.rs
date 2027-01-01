@@ -18,7 +18,6 @@ pub mod certapi;
 pub mod cli;
 pub mod config;
 pub mod csr;
-pub mod goclient;
 pub mod invite;
 pub mod keycloak;
 pub mod ldap;

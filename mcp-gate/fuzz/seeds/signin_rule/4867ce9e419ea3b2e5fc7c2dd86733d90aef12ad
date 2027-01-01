@@ -1,0 +1,9 @@
+{ "items":[{	"op":	"all",	"items":[{ "items":["hwk",{	"items":[{"op":"all","items":["passkey_device"]},"yubikey_cert",{"op":"all","items":["totp","totp","totp"]}],"op":"none"	},"passkey_device",{
+  "items":[{
+  "op":
+  "any",
+  "items":["totp",
+  "totp",
+  "password"]
+  }],"op":"all"
+  }],"op":"all" },	{ "items":["security_key","totp",{"items":[{"items":[],"op":"any"},"security_key","totp","browser_cert"],"op":"all"},{	"op":	"any",	"items":[{	"items":["passkey_synced"],"op":"all"	}]	}],"op":"any" },	{	"op":	"any",	"items":[{"items":[{	"items":["password","security_key","passkey_synced","security_key"],"op":"all"	},{	"op":	"any",	"items":["passkey_synced",	"yubikey_cert"]	},"passkey_device",{	"op":	"all",	"items":["passkey_device",	"password",	"family:passkey",	"yubikey_cert",	"totp",	"security_key",	"totp",	"browser_cert"]	}],"op":"any"}]	}]	}],"op":"all" }

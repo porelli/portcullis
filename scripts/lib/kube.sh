@@ -662,36 +662,38 @@ _rtk_up_service() {
 # _kube_keygen <svc> <uid> — `<svc> keygen` (an age identity, offline) in a
 # one-shot pod of the service's image: no network label, its uid, the key in
 # a memory emptyDir read by exec (never through the container log).
+# mcp-gate (scratch, Q5): an init container runs `keygen --out /k/key` (atomic,
+# 0600), the pinned pyhelper idles in the pod (`reader`) and serves the cat.
 _kube_keygen() {
-  local svc="$1" u="$2" img name ns out rc=0
+  local svc="$1" u="$2" img rd="" cn=keygen name ns out rc=0
   kube_images_ready
   img="$(printf '%s' "$_K_IMAGES" | jq -r --arg s "$svc" '.[$s] // empty')"
   [ -n "$img" ] || fail "no image for $svc"
+  set -- sh -c 'i=0; while [ ! -s /k/key ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; cat /k/key' # Ready ≠ written yet: ≤ 30 s
+  if [ "$svc" = mcp-gate ]; then rd="$(_kube_image_of pyhelper)" || return 1; cn=reader; set -- cat /k/key; fi # init container done
   ns="$(kube_ns)"
   name="keygen-$svc-$(openssl rand -hex 3)"
-  # Created, waited for, read, deleted (not `kubectl run -i`: a pod that
-  # never starts must say why — _kube_pod_diag). The key never reaches the
-  # container log (the node's /var/log/pods, any log shipper): keygen writes
-  # it into a memory emptyDir, the pod then idles, and the CLI reads it with
-  # exec cat before deleting the pod.
-  N="$name" NS="$ns" IMG="$img" U="$u" S="$svc" jq -n '
-    {apiVersion: "v1", kind: "Pod", metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": "keygen"}},
+  # Created, waited for, read, deleted (not `kubectl run -i`: a pod that never
+  # starts must say why — _kube_pod_diag). The key never reaches the container
+  # log (the node's /var/log/pods, any log shipper): keygen writes it into a
+  # memory emptyDir, the pod idles, and the CLI reads it with exec cat.
+  N="$name" NS="$ns" IMG="$img" RD="$rd" U="$u" S="$svc" jq -n '
+    {volumeMounts: [{name: "k", mountPath: "/k"}], resources: {limits: {memory: "64Mi"}, requests: {memory: "64Mi"}},
+     securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}} as $c
+    | {apiVersion: "v1", kind: "Pod", metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": "keygen"}},
      spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false, terminationGracePeriodSeconds: 1,
        securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.U | tonumber), seccompProfile: {type: "RuntimeDefault"}},
        volumes: [{name: "k", emptyDir: {medium: "Memory", sizeLimit: "1Mi"}}],
-       containers: [{name: "keygen", image: env.IMG,
-         command: ["sh", "-c", "umask 077; \"$0\" keygen > /k/key.tmp && mv /k/key.tmp /k/key && exec sleep 600", env.S],
-         volumeMounts: [{name: "k", mountPath: "/k"}],
-         resources: {limits: {memory: "64Mi"}, requests: {memory: "64Mi"}},
-         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}}]}}' \
+       initContainers: (if env.RD == "" then [] else [$c + {name: "keygen", image: env.IMG, command: [env.S, "keygen", "--out", "/k/key"]}] end),
+       containers: [$c + if env.RD == "" then {name: "keygen", image: env.IMG, command: ["sh", "-c", "umask 077; \"$0\" keygen > /k/key.tmp && mv /k/key.tmp /k/key && exec sleep 600", env.S]}
+         else {name: "reader", image: env.RD, command: ["sleep", "600"]} end]}}' \
     | kube_ctl create -f - >/dev/null || { warn "the $svc keygen pod was refused (see above)"; return 1; }
   if ! kube_ctl -n "$ns" wait --for=condition=Ready "pod/$name" --timeout="${KUBE_POD_WAIT:-180}s" >/dev/null 2>&1; then
     _kube_pod_diag "$name"
     kube_ctl -n "$ns" delete pod "$name" --wait=false >/dev/null 2>&1 || true
     return 1
   fi
-  # Ready = keygen may still be writing: wait (≤ 30 s) for the renamed file.
-  out="$(kube_ctl -n "$ns" exec "$name" -c keygen -- sh -c 'i=0; while [ ! -s /k/key ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; cat /k/key' 2>/dev/null)" || rc=$?
+  out="$(kube_ctl -n "$ns" exec "$name" -c "$cn" -- "$@" 2>/dev/null)" || rc=$?
   kube_ctl -n "$ns" delete pod "$name" --wait=false >/dev/null 2>&1 || true
   [ "$rc" = 0 ] && [ -n "$out" ] || { warn "could not read the $svc keygen pod's key"; return 1; }
   printf '%s\n' "$out"

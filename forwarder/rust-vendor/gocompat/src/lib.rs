@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod base64;
+pub mod gob;
 pub mod gotime;
 pub mod html;
 pub mod http;
@@ -19,6 +20,7 @@ pub mod netip;
 pub mod pem;
 pub mod proxyproto;
 pub mod proxyproto_read;
+pub mod rand_text;
 pub mod regexp;
 #[cfg(feature = "ssh")]
 pub mod ssh;

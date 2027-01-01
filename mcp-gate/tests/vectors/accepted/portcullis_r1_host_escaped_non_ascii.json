@@ -1,0 +1,17 @@
+{
+  "class": "R1",
+  "what": "the Portcullis proxy's Hub URL with a %-escaped non-ASCII host: Go's url.Parse unescapes it to hüb and portcullis.New accepts it",
+  "vector": "mcp-gate/tests/vectors/oracle/portcullis_proxy.json.gz cases[name=new 37 http://h%C3%BCb:8890]",
+  "input": "http://h%C3%BCb:8890",
+  "go": {
+    "outcome": "accepted",
+    "base": "http://h%C3%BCb:8890",
+    "effect": "the proxy starts; every forwarded call dials the non-ASCII name through the resolver"
+  },
+  "rust": {
+    "kind": "start_refused",
+    "text": "portcullis: MCP_GATE_HUB_URL must name an ASCII host (a non-ASCII host is not supported)",
+    "effect": "portcullis::Hub::new refuses: the gate does not start (unreachable in the gate: hubapi::Client::new refuses the same URL first)"
+  },
+  "test": "mcp-gate/tests/portcullis.rs portcullis_accepted_pins, portcullis_proxy_vectors"
+}

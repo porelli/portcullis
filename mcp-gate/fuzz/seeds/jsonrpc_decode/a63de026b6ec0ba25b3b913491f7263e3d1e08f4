@@ -1,0 +1,5 @@
+Mcp-Name: a
+Mcp-Name: a
+
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"c","version":"1"},"_meta":null}}

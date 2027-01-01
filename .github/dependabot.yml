@@ -88,14 +88,12 @@ updates:
       - dependency-name: "python"
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
 
-  # Every Go module. mcp-gate and the e2e-ai job's MCP client
-  # (tests/e2e/mcpclient) pin the same go-sdk; one group moves them together.
-  # The e2e jobs' WireGuard client (tests/e2e/vpn-client) pins wireguard-go /
-  # gVisor netstack pseudo-versions that can break on a new Go release: its
-  # unit tests, wg-rust's replay stage and e2e-vpn gate the merge.
-  # /mcp-gate is left out on purpose: the Go gate is frozen while it is ported
-  # to Rust (docs/superpowers/plans/2026-12-25-mcp-gate-rust.md, Task 0) and is
-  # deleted at the cut-over; its Go dependencies get no updates until then.
+  # Every Go module. The e2e jobs' WireGuard client (tests/e2e/vpn-client)
+  # pins wireguard-go / gVisor netstack pseudo-versions that can break on a
+  # new Go release: its unit tests, wg-rust's replay stage and e2e-vpn gate
+  # the merge. mcp-gate is Rust (its Go code is deleted, plan
+  # 2026-12-25-mcp-gate-rust Task 26): the e2e-ai job's MCP client
+  # (tests/e2e/mcpclient) is the one go-sdk module left.
   - package-ecosystem: gomod
     directories:
       - /domains
@@ -141,16 +139,17 @@ updates:
         versions: [">= 1.66.1"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
-  # group-gate, forwarder, enroll, wg, hostcare. Not rust-shared/gocompat:
+  # group-gate, forwarder, enroll, wg, hostcare, mcp-gate. Not rust-shared/gocompat:
   # it has runtime dependencies too (regex, zeroize, tokio, socket2, the
   # x509 feature's RustCrypto set), but every crate holds a byte copy
   # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh) whose
   # dependencies resolve in that crate's own Cargo.lock, which this entry
   # covers; a bump of gocompat's own manifest pins is a hand re-vendor
   # (rust-shared/gocompat/README.md).
-  # group-gate/fuzz and wg/fuzz are their own workspaces with their own
-  # Cargo.lock, which must hold every <crate>/Cargo.lock version
-  # (`rust-hardening.sh locks`, gate-rust / wg-rust): each is in the group,
+  # group-gate/fuzz, wg/fuzz and mcp-gate/fuzz are their own workspaces with
+  # their own Cargo.lock, which must hold every <crate>/Cargo.lock version
+  # (`rust-hardening.sh locks`, gate-rust / wg-rust / mcp-gate-rust): each
+  # is in the group,
   # so one PR bumps both locks (#194 bumped tokio in group-gate alone and
   # failed that check). In a fuzz workspace the crate's dependencies
   # (tokio, hyper, ...) are lockfile-only (its path dependency's manifest is
@@ -167,6 +166,8 @@ updates:
       - /hostcare
       - /wg
       - /wg/fuzz
+      - /mcp-gate
+      - /mcp-gate/fuzz
     allow:
       - dependency-type: "all"
     schedule:

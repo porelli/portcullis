@@ -1,0 +1,149 @@
+{
+  "class": "R15",
+  "what": "The tools cache past its cap (100 pages, or MAX_TOOLS_CACHE_BYTES of results and keys). go-sdk keeps every page, so a call to a tool on the oldest page still carries its Mcp-Param-* headers and a list of that page is answered from the cache. The Rust client drops the oldest page, which makes the session diverged (fix round 6): for the rest of the ClientSession, whatever list_changed or a -32020 refresh does to the cache, it refuses (Kind::ToolsCache, `more tools than Portcullis can keep track of`; the bridge logs deny:tools_cache and names the companion) every header-dependent tools/call and every tools/list, a page it still holds included (v2_tools_cache_lost_list_hit: c100, which both caches hold and go-sdk answers from its cache): it never sends a call without its headers and never refetches a dropped page. Only a new ClientSession resets it. The refusal leaves the cache as it is, so the person's retry is refused the same way with nothing sent. While lost, the list refusal also covers lists go-sdk sends (deny-side, fix round 5): a page never fetched (v2_tools_cache_lost_list_next: c101 after the 101 pages) and a page go-sdk's cache no longer answers, an expired TTL or no ttlMs at all, the common case (v2_tools_cache_lost_list_ttl0: go-sdk's get drops page \"\" and lists it again); refusing them is what keeps a dropped page from being refetched, since Rust can't tell a dropped key from a new one. Through the bridge a loss in the middle of annotation()'s listing refuses its next page, so the link's annLoaded is never set and every call on it fails until the link's upstream session is replaced (Task 17 pins it). list_changed and a -32020 refresh empty the cache but don't end the divergence: after a Rust refusal go-sdk may have listed again, so a Rust cache hit could answer from pages go-sdk no longer holds",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name].<field>[<field>_from:]",
+  "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors, tools_cache_over_cap, tools_cache_lost_lists, tools_cache_byte_cap_refuses_call",
+  "cases": [
+    {
+      "name": "v2_tools_cache_lost_list_next",
+      "ops_from": 101,
+      "go_allows": true,
+      "go": [
+        {
+          "cursor": "c101",
+          "op": "list_tools",
+          "result": "{\"ttlMs\":0,\"cacheScope\":\"\",\"tools\":[]}"
+        }
+      ],
+      "rust": [
+        {
+          "cursor": "c101",
+          "err": "more tools than Portcullis can keep track of",
+          "op": "list_tools"
+        }
+      ]
+    },
+    {
+      "name": "v2_tools_cache_lost_list_next",
+      "posts_from": 102,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 304\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"cursor\":\"c101\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "v2_tools_cache_lost_list_ttl0",
+      "ops_from": 101,
+      "go_allows": true,
+      "go": [
+        {
+          "op": "list_tools",
+          "result": "{\"ttlMs\":0,\"cacheScope\":\"\",\"tools\":[]}"
+        }
+      ],
+      "rust": [
+        {
+          "err": "more tools than Portcullis can keep track of",
+          "op": "list_tools"
+        }
+      ]
+    },
+    {
+      "name": "v2_tools_cache_lost_list_ttl0",
+      "posts_from": 102,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 288\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "v2_tools_cache_lost_list_hit",
+      "ops_from": 101,
+      "go_allows": true,
+      "go": [
+        {
+          "cursor": "c100",
+          "op": "list_tools",
+          "result": "{\"ttlMs\":60000,\"cacheScope\":\"\",\"nextCursor\":\"c101\",\"tools\":[{\"inputSchema\":{\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"A\"}},\"type\":\"object\"},\"name\":\"t100\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "cursor": "c100",
+          "err": "more tools than Portcullis can keep track of",
+          "op": "list_tools"
+        }
+      ]
+    },
+    {
+      "name": "v2_tools_cache_over_cap_call",
+      "ops_from": 101,
+      "go_allows": true,
+      "go": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "t0",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "t0",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "err": "more tools than Portcullis can keep track of",
+          "name": "t0",
+          "op": "call_tool"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "err": "more tools than Portcullis can keep track of",
+          "name": "t0",
+          "op": "call_tool"
+        }
+      ]
+    },
+    {
+      "name": "v2_tools_cache_over_cap_call",
+      "posts_from": 102,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 322\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: t0\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"t0\",\"arguments\":{\"a\":\"v\"}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 322\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: t0\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"t0\",\"arguments\":{\"a\":\"v\"}}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "v2_tools_cache_over_cap_list",
+      "ops_from": 101,
+      "go_allows": true,
+      "go": [
+        {
+          "op": "list_tools",
+          "result": "{\"ttlMs\":60000,\"cacheScope\":\"\",\"nextCursor\":\"c1\",\"tools\":[{\"inputSchema\":{\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"A\"}},\"type\":\"object\"},\"name\":\"t0\"}]}"
+        },
+        {
+          "op": "list_tools",
+          "result": "{\"ttlMs\":60000,\"cacheScope\":\"\",\"nextCursor\":\"c1\",\"tools\":[{\"inputSchema\":{\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"A\"}},\"type\":\"object\"},\"name\":\"t0\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "err": "more tools than Portcullis can keep track of",
+          "op": "list_tools"
+        },
+        {
+          "err": "more tools than Portcullis can keep track of",
+          "op": "list_tools"
+        }
+      ]
+    }
+  ]
+}

@@ -2,10 +2,11 @@
 #
 # gocompat-vector-owners.sh — every file in rust-shared/gocompat/tests/vectors
 # (OWNERS aside) has exactly one OWNERS line naming its oracle (forwarder,
-# enroll or wg), and every OWNERS line names an existing file. Every file
-# is a fixed expectation (the three Go oracles are deleted); a new file
+# enroll, wg or mcp-gate), and every OWNERS line names an existing file.
+# Every file is a fixed expectation: all four Go oracles are deleted
+# (mcp-gate's last, plan 2026-12-25-mcp-gate-rust Task 26). A new file
 # still needs its owner line. Called by gocompat-copies.sh (CI
-# forwarder-rust, enroll-rust and wg-rust). Fail closed.
+# forwarder-rust, enroll-rust, mcp-gate-rust and wg-rust). Fail closed.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -22,7 +23,7 @@ awk -v owners="$owners" -v dir="$dir" '
     m = 0; for (i = 1; i <= n; i++) if (f[i] != "") g[++m] = f[i]
     if (m == 0) next
     if (m < 2 || m > 3 || (m == 3 && g[3] !~ /^host=[^\/]+\/[^\/]+$/)) { printf "%s:%d: want \"<file> <owner> [host=<goos>/<goarch>]\": %s\n", owners, FNR, $0; bad = 1; next }
-    if (g[2] != "forwarder" && g[2] != "enroll" && g[2] != "wg") { printf "%s:%d: unknown owner %s\n", owners, FNR, g[2]; bad = 1 }
+    if (g[2] != "forwarder" && g[2] != "enroll" && g[2] != "wg" && g[2] != "mcp-gate") { printf "%s:%d: unknown owner %s\n", owners, FNR, g[2]; bad = 1 }
     if (g[1] in own) { printf "%s:%d: %s listed twice\n", owners, FNR, g[1]; bad = 1 }
     own[g[1]] = g[2]
     next

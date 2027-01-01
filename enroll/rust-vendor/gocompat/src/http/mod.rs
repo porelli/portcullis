@@ -18,9 +18,12 @@ use std::fmt;
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+#[cfg(feature = "http-client")]
+pub mod client;
 pub mod cookie;
 pub mod cop;
 pub mod form;
+pub mod header;
 pub mod io;
 pub mod limits;
 pub mod mux;

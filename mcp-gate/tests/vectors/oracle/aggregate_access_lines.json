@@ -1,0 +1,136 @@
+{
+  "cases": [
+    {
+      "name": "two_apps",
+      "steps": [
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp prompts/list  allow 200",
+            "aggregate https://gitea.example.com/mcp resources/list  allow 200",
+            "aggregate https://gitea.example.com/mcp tools/list  allow 200",
+            "aggregate https://grafana.example.com/mcp prompts/list  allow 200",
+            "aggregate https://grafana.example.com/mcp resources/list  allow 200",
+            "aggregate https://grafana.example.com/mcp tools/list  allow 200",
+            "aggregate https://people.example.com/mcp tools/list  allow 200"
+          ],
+          "step": "initialize"
+        },
+        {
+          "lines": null,
+          "step": "tools/list"
+        },
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp tools/call list_issues allow 200"
+          ],
+          "step": "tools/call gitea__list_issues"
+        },
+        {
+          "lines": [
+            "aggregate https://mcp.example.com/mcp tools/call nope deny:unknown 0"
+          ],
+          "step": "tools/call nope"
+        }
+      ],
+      "version": "2025-11-25"
+    },
+    {
+      "name": "two_apps",
+      "steps": [
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp prompts/list  allow 200",
+            "aggregate https://gitea.example.com/mcp resources/list  allow 200",
+            "aggregate https://gitea.example.com/mcp tools/list  allow 200",
+            "aggregate https://grafana.example.com/mcp prompts/list  allow 200",
+            "aggregate https://grafana.example.com/mcp resources/list  allow 200",
+            "aggregate https://grafana.example.com/mcp tools/list  allow 200",
+            "aggregate https://people.example.com/mcp tools/list  allow 200"
+          ],
+          "step": "initialize"
+        },
+        {
+          "lines": null,
+          "step": "tools/list"
+        },
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp tools/call list_issues allow 200"
+          ],
+          "step": "tools/call gitea__list_issues"
+        },
+        {
+          "lines": [
+            "aggregate https://mcp.example.com/mcp tools/call nope deny:unknown 0"
+          ],
+          "step": "tools/call nope"
+        }
+      ],
+      "version": "2026-07-28"
+    },
+    {
+      "name": "grafana_down",
+      "steps": [
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp prompts/list  allow 200",
+            "aggregate https://gitea.example.com/mcp resources/list  allow 200",
+            "aggregate https://gitea.example.com/mcp tools/list  allow 200",
+            "aggregate https://grafana.example.com/mcp tools/list  allow 0",
+            "aggregate https://people.example.com/mcp tools/list  allow 200"
+          ],
+          "step": "initialize"
+        },
+        {
+          "lines": null,
+          "step": "tools/list"
+        },
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp tools/call list_issues allow 200"
+          ],
+          "step": "tools/call gitea__list_issues"
+        },
+        {
+          "lines": [
+            "aggregate https://mcp.example.com/mcp tools/call nope deny:unknown 0"
+          ],
+          "step": "tools/call nope"
+        }
+      ],
+      "version": "2025-11-25"
+    },
+    {
+      "name": "grafana_down",
+      "steps": [
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp prompts/list  allow 200",
+            "aggregate https://gitea.example.com/mcp resources/list  allow 200",
+            "aggregate https://gitea.example.com/mcp tools/list  allow 200",
+            "aggregate https://grafana.example.com/mcp tools/list  allow 0",
+            "aggregate https://people.example.com/mcp tools/list  allow 200"
+          ],
+          "step": "initialize"
+        },
+        {
+          "lines": null,
+          "step": "tools/list"
+        },
+        {
+          "lines": [
+            "aggregate https://gitea.example.com/mcp tools/call list_issues allow 200"
+          ],
+          "step": "tools/call gitea__list_issues"
+        },
+        {
+          "lines": [
+            "aggregate https://mcp.example.com/mcp tools/call nope deny:unknown 0"
+          ],
+          "step": "tools/call nope"
+        }
+      ],
+      "version": "2026-07-28"
+    }
+  ]
+}

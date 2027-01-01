@@ -1,0 +1,3 @@
+GET /v1/log?&&from=0001-01-01T00:00:00Z&limit= 1 HTTP/1.1
+Host: x
+

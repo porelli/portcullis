@@ -1,0 +1,15 @@
+{
+  "class": "R13",
+  "what": "An elicitation/create request from a companion whose requestedSchema has an array property without items: go-sdk's client refuses it (validateElicitArrayProperty, missing items) and the Rust client refuses it with the R13 text (elicit_schema.rs does not port arrays). Both answer -32602 and the bridge's handler never runs; only the text differs. The schemas go-sdk accepts and Rust refuses (a well-formed array, pattern, unknown keywords) are pinned in client_elicit_r13_go_accepts.json",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name].posts[post]",
+  "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors",
+  "cases": [
+    {
+      "name": "elicit_bad_params",
+      "post": 8,
+      "go_allows": false,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 129\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32602,\"message\":\"elicit schema property \\\"a\\\" is array but missing 'items' definition\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 160\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): properties/\\\"a\\\" is an array (not ported)\"}}"
+    }
+  ]
+}

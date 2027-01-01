@@ -1,0 +1,1 @@
+{"message": "m", "requestedSchema": {"description": "Schema for login confirmation elicitation.", "properties": {"acknowledged": {"default": false, "description": "Check this box after completing login at the provided URL", "title": "Acknowledged", "type": "boolean"}}, "title": "LoginConfirmation", "type": "object"}}

@@ -6,7 +6,7 @@
 # rust-shared/gocompat: rust-crate-check.sh rust-shared/gocompat). The
 # canonical source is rust-shared/gocompat/; each consuming crate vendored
 # it so the build context stays per-component. This runs in the CI
-# forwarder-rust and enroll-rust jobs. It first runs
+# forwarder-rust, enroll-rust and mcp-gate-rust jobs. It first runs
 # gocompat-vector-owners.sh (every shared vector file has an owning
 # oracle).
 set -euo pipefail

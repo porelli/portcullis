@@ -100,6 +100,148 @@ pub(crate) fn escape_ascii(c: u8) -> bool {
     c < 0x20 || matches!(c, b'"' | b'&' | b'<' | b'>' | b'\\')
 }
 
+/// 0x01 in every byte of a word.
+const LO: u64 = 0x0101_0101_0101_0101;
+/// 0x80 in every byte of a word.
+const HI: u64 = 0x8080_8080_8080_8080;
+
+/// The high bit set in each byte of `x` below `n` (`n` <= 0x80), and
+/// maybe in bytes above such a byte (the borrow runs upwards), never in
+/// a byte below the first one under `n`: its lowest set bit marks the
+/// first byte below `n`.
+#[inline(always)]
+fn below(x: u64, n: u8) -> u64 {
+    x.wrapping_sub(LO.wrapping_mul(u64::from(n))) & !x & HI
+}
+
+/// The bytes that end a run for [`plain_run`]: those equal to one of
+/// `EQ`, the controls (< 0x20) when `CONTROLS`, the bytes >= 0x80 when
+/// `HIGH`. Constants, so each set's word test is unrolled.
+pub(crate) trait Stops {
+    const EQ: &'static [u8];
+    const CONTROLS: bool;
+    const HIGH: bool;
+
+    /// The byte ends a run. (A fold, not `contains`: that is a memchr
+    /// call per byte; this unrolls over the constant set.)
+    #[inline(always)]
+    fn hit(c: u8) -> bool {
+        Self::EQ.iter().fold(false, |a, &e| a | (e == c))
+            || (Self::CONTROLS && c < 0x20)
+            || (Self::HIGH && c >= 0x80)
+    }
+
+    /// The high bit of each of the eight bytes of `x` (little-endian)
+    /// that ends a run, maybe of bytes above one; the lowest set bit is
+    /// the first such byte, 0 when there is none.
+    #[inline(always)]
+    fn mask(x: u64) -> u64 {
+        let mut m = 0u64;
+        for &e in Self::EQ {
+            m |= below(x ^ LO.wrapping_mul(u64::from(e)), 1);
+        }
+        if Self::CONTROLS {
+            m |= below(x, 0x20);
+        }
+        if Self::HIGH {
+            m |= x & HI;
+        }
+        m
+    }
+}
+
+/// [`append_quote`] / [`quote_len`]'s bytes written one for one end at
+/// these (HTML-safe).
+pub(crate) struct QuoteHtml;
+impl Stops for QuoteHtml {
+    const EQ: &'static [u8] = b"\"\\<>&";
+    const CONTROLS: bool = true;
+    const HIGH: bool = true;
+}
+
+/// The same with `SetEscapeHTML(false)`.
+pub(crate) struct QuoteNoHtml;
+impl Stops for QuoteNoHtml {
+    const EQ: &'static [u8] = b"\"\\";
+    const CONTROLS: bool = true;
+    const HIGH: bool = true;
+}
+
+/// The bytes inside a string that encode.rs's `compact_raw` doesn't copy
+/// without a look: the quote, the backslash, `<` `>` `&` and 0xe2
+/// (U+2028 / U+2029 start with it).
+pub(crate) struct RawHtml;
+impl Stops for RawHtml {
+    const EQ: &'static [u8] = b"\"\\<>&\xe2";
+    const CONTROLS: bool = false;
+    const HIGH: bool = false;
+}
+
+/// The same with `SetEscapeHTML(false)`.
+pub(crate) struct RawNoHtml;
+impl Stops for RawNoHtml {
+    const EQ: &'static [u8] = b"\"\\\xe2";
+    const CONTROLS: bool = false;
+    const HIGH: bool = false;
+}
+
+/// The bytes seg.rs's `parse_string` loop acts on: a quote, a backslash,
+/// a control (every other byte, 0x7f and up included, passes it as it
+/// is).
+pub(crate) struct SegString;
+impl Stops for SegString {
+    const EQ: &'static [u8] = b"\"\\";
+    const CONTROLS: bool = true;
+    const HIGH: bool = false;
+}
+
+/// A quote alone.
+pub(crate) struct Quote;
+impl Stops for Quote {
+    const EQ: &'static [u8] = b"\"";
+    const CONTROLS: bool = false;
+    const HIGH: bool = false;
+}
+
+/// The index of the first byte at or after `from` that ends a run (see
+/// [`Stops`]), `b.len()` (or `from` past it) when none does: the first
+/// eight bytes one by one (a short run, as in dense escaped text, ends
+/// there), then eight bytes a step, the stop's place in its word from
+/// the word's mask, the last bytes one by one.
+#[inline]
+pub(crate) fn plain_run<S: Stops>(b: &[u8], from: usize) -> usize {
+    let rest = tail(b, from);
+    let (head, rest) = rest.split_at_checked(8).unwrap_or((rest, &[]));
+    if let Some(p) = head.iter().position(|&c| S::hit(c)) {
+        return add(from, p);
+    }
+    let mut off = add(from, head.len());
+    for w in rest.as_chunks::<8>().0 {
+        let m = S::mask(u64::from_le_bytes(*w));
+        if m != 0 {
+            match usize::try_from(m.trailing_zeros() / 8) {
+                Ok(k) => return add(off, k),
+                Err(_) => break,
+            }
+        }
+        off = add(off, 8);
+    }
+    tail(b, off)
+        .iter()
+        .position(|&c| S::hit(c))
+        .map_or(b.len().max(from), |p| add(off, p))
+}
+
+/// [`plain_run`] over the quoting stops of `html`.
+#[inline]
+fn quote_run(src: &[u8], from: usize, html: bool) -> usize {
+    if html {
+        plain_run::<QuoteHtml>(src, from)
+    } else {
+        plain_run::<QuoteNoHtml>(src, from)
+    }
+}
+
 /// Go `ConsumeWhitespace` (decode.go:33).
 pub(crate) fn consume_whitespace(b: &[u8]) -> usize {
     b.iter()
@@ -575,16 +717,22 @@ pub(crate) fn parse_uint(b: &[u8]) -> (u64, bool) {
     (v, true)
 }
 
-/// Go `AppendQuote` (encode.go:65) with v1's flags: EscapeForHTML,
-/// EscapeForJS, AllowInvalidUTF8 (each invalid byte becomes U+FFFD).
-pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8]) {
+/// Go `AppendQuote` (encode.go:65) with v1's flags: EscapeForHTML (when
+/// `html`; `Encoder.SetEscapeHTML(false)` turns only it off), EscapeForJS,
+/// AllowInvalidUTF8 (each invalid byte becomes U+FFFD).
+pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8], html: bool) {
     dst.reserve(add(src.len(), 2));
     dst.push(b'"');
     let (mut i, mut n) = (0usize, 0usize);
-    while let Some(c) = at(src, n) {
+    loop {
+        // The bytes the loop below would pass over one by one.
+        n = quote_run(src, n, html);
+        let Some(c) = at(src, n) else {
+            break;
+        };
         if c < utf8::RUNE_SELF {
             n = add(n, 1);
-            if !escape_ascii(c) {
+            if !escape_ascii(c) || (!html && matches!(c, b'&' | b'<' | b'>')) {
                 continue;
             }
             dst.extend_from_slice(src.get(i..n.saturating_sub(1)).unwrap_or_default());
@@ -609,6 +757,121 @@ pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8]) {
     }
     dst.extend_from_slice(src.get(i..n).unwrap_or_default());
     dst.push(b'"');
+}
+
+/// [`append_quote`] byte by byte, as it was before [`plain_run`]: the
+/// oracle of the equivalence tests.
+#[cfg(test)]
+pub(crate) fn append_quote_bytewise(dst: &mut Vec<u8>, src: &[u8], html: bool) {
+    dst.reserve(add(src.len(), 2));
+    dst.push(b'"');
+    let (mut i, mut n) = (0usize, 0usize);
+    while let Some(c) = at(src, n) {
+        if c < utf8::RUNE_SELF {
+            n = add(n, 1);
+            if !escape_ascii(c) || (!html && matches!(c, b'&' | b'<' | b'>')) {
+                continue;
+            }
+            dst.extend_from_slice(src.get(i..n.saturating_sub(1)).unwrap_or_default());
+            append_escaped_ascii(dst, c);
+            i = n;
+            continue;
+        }
+        let (r, rn) = utf8::decode_rune(tail(src, n));
+        n = add(n, rn);
+        if r != utf8::RUNE_ERROR && r != '\u{2028}' && r != '\u{2029}' {
+            continue;
+        }
+        if r == utf8::RUNE_ERROR && rn == 1 {
+            dst.extend_from_slice(src.get(i..n.saturating_sub(rn)).unwrap_or_default());
+            dst.extend_from_slice("\u{FFFD}".as_bytes());
+            i = n;
+        } else if r == '\u{2028}' || r == '\u{2029}' {
+            dst.extend_from_slice(src.get(i..n.saturating_sub(rn)).unwrap_or_default());
+            append_escaped_utf16(dst, u32::from(r));
+            i = n;
+        }
+    }
+    dst.extend_from_slice(src.get(i..n).unwrap_or_default());
+    dst.push(b'"');
+}
+
+/// The length [`append_quote`] appends for `src` (the quotes included),
+/// so a buffer can grow once by exactly that.
+pub(crate) fn quote_len(src: &[u8], html: bool) -> usize {
+    let mut out = 2usize;
+    let mut n = 0usize;
+    loop {
+        // The bytes written one for one.
+        let r = quote_run(src, n, html);
+        out = add(out, r.saturating_sub(n));
+        n = r;
+        let Some(c) = at(src, n) else {
+            break;
+        };
+        if c < utf8::RUNE_SELF {
+            n = add(n, 1);
+            if !escape_ascii(c) || (!html && matches!(c, b'&' | b'<' | b'>')) {
+                out = add(out, 1);
+                continue;
+            }
+            let w = match c {
+                b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+                _ => 6,
+            };
+            out = add(out, w);
+            continue;
+        }
+        let (r, rn) = utf8::decode_rune(tail(src, n));
+        n = add(n, rn);
+        out = add(
+            out,
+            if r == utf8::RUNE_ERROR && rn == 1 {
+                "\u{FFFD}".len()
+            } else if r == '\u{2028}' || r == '\u{2029}' {
+                6
+            } else {
+                rn
+            },
+        );
+    }
+    out
+}
+
+/// [`quote_len`] byte by byte, as it was before [`plain_run`]: the oracle
+/// of the equivalence tests.
+#[cfg(test)]
+pub(crate) fn quote_len_bytewise(src: &[u8], html: bool) -> usize {
+    let mut out = 2usize;
+    let mut n = 0usize;
+    while let Some(c) = at(src, n) {
+        if c < utf8::RUNE_SELF {
+            n = add(n, 1);
+            if !escape_ascii(c) || (!html && matches!(c, b'&' | b'<' | b'>')) {
+                out = add(out, 1);
+                continue;
+            }
+            let w = match c {
+                b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+                _ => 6,
+            };
+            out = add(out, w);
+            continue;
+        }
+        let (r, rn) = utf8::decode_rune(tail(src, n));
+        n = add(n, rn);
+        out = add(
+            out,
+            if r == utf8::RUNE_ERROR && rn == 1 {
+                "\u{FFFD}".len()
+            } else if r == '\u{2028}' || r == '\u{2029}' {
+                6
+            } else {
+                rn
+            },
+        );
+    }
+    out
 }
 
 /// Go `appendEscapedASCII` (encode.go:112).
@@ -683,4 +946,254 @@ pub(crate) fn v1_message(msg: &str) -> String {
         rest = chars.as_str();
     }
     out
+}
+
+/// The inputs of the [`plain_run`] equivalence tests (here, in
+/// encode.rs and seg.rs): every helper that skips runs against its
+/// byte-by-byte original on the same bytes. Fixed seed, no dependency.
+#[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::indexing_slicing
+)]
+pub(crate) mod equiv {
+    /// The bytes some helper treats apart: quote, backslash, `<` `>` `&`,
+    /// the controls' edges and the escapes' letters, 0x7e / 0x7f, the
+    /// U+2028 / U+2029 bytes, other UTF-8 and invalid bytes.
+    pub(crate) const SPECIALS: &[u8] = &[
+        b'"', b'\\', b'<', b'>', b'&', 0x00, 0x08, 0x0c, b'\n', b'\r', b'\t', 0x1f, 0x20, 0x7e,
+        0x7f, 0x80, 0xa8, 0xa9, 0xc3, 0xe2, 0xf0, 0xff, b'/', b'u', b'n', b'0', b'd', b'8',
+    ];
+
+    /// xorshift64 (Marsaglia), a fixed seed.
+    pub(crate) struct Rng(u64);
+
+    impl Rng {
+        pub(crate) fn new() -> Self {
+            Rng(0x9e37_79b9_7f4a_7c15)
+        }
+        pub(crate) fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        /// 0..n.
+        pub(crate) fn below(&mut self, n: usize) -> usize {
+            (self.next() % (n.max(1) as u64)) as usize
+        }
+    }
+
+    /// Every input: calls `f` on each.
+    pub(crate) fn inputs(mut f: impl FnMut(&[u8])) {
+        // Lengths 0..=64: plain bytes with one special at every offset
+        // (every run boundary mod 8 and at each word's end), and with the
+        // U+2028 / U+2029 sequences, whole or cut short, at every offset
+        // (cut at the input's end too).
+        let seqs: [&[u8]; 6] = [
+            &[0xe2],
+            &[0xe2, 0x80],
+            &[0xe2, 0x80, 0xa8],
+            &[0xe2, 0x80, 0xa9],
+            &[0xe2, 0x80, 0x41],
+            &[0xe2, 0x81, 0xa8],
+        ];
+        for len in 0..=64usize {
+            let base = vec![b'a'; len];
+            f(&base);
+            for p in 0..len {
+                for &s in SPECIALS {
+                    let mut v = base.clone();
+                    v[p] = s;
+                    f(&v);
+                }
+                for seq in seqs {
+                    let mut v = base.clone();
+                    for (k, &c) in seq.iter().enumerate() {
+                        if let Some(b) = v.get_mut(p + k) {
+                            *b = c;
+                        }
+                    }
+                    f(&v);
+                }
+            }
+            // Two specials: a quote or backslash then another special at
+            // every later offset.
+            for p in 0..len.min(17) {
+                for q in p + 1..len {
+                    for (a, b) in [b'\\', b'"', 0xe2].into_iter().zip([b'"', b'\\', 0x80]) {
+                        let mut v = base.clone();
+                        v[p] = a;
+                        v[q] = b;
+                        f(&v);
+                    }
+                }
+            }
+        }
+        // Every string over small alphabets.
+        for (alpha, max) in [
+            (&b"a\"\\"[..], 9usize),
+            (&b"a\\u0"[..], 7),
+            (&[b'a', 0xe2, 0x80, 0xa8, b'"'][..], 6),
+            (&[b'<', 0x01, 0xff, b'"', b'\\'][..], 6),
+        ] {
+            for len in 0..=max {
+                let mut idx = vec![0usize; len];
+                loop {
+                    let v: Vec<u8> = idx.iter().map(|&k| alpha[k]).collect();
+                    f(&v);
+                    let mut k = 0;
+                    loop {
+                        if k == len {
+                            break;
+                        }
+                        idx[k] += 1;
+                        if idx[k] < alpha.len() {
+                            break;
+                        }
+                        idx[k] = 0;
+                        k += 1;
+                    }
+                    if k == len {
+                        break;
+                    }
+                }
+            }
+        }
+        // Long random strings: long plain runs (ASCII and multi-byte)
+        // with rare specials, and dense ones.
+        let mut rng = Rng::new();
+        for n in 0..3000usize {
+            let len = rng.below(if n % 10 == 0 { 20_000 } else { 600 });
+            let dense = n % 3 == 0;
+            let mut v = Vec::with_capacity(len);
+            while v.len() < len {
+                match rng.below(if dense { 4 } else { 60 }) {
+                    0 => v.push(SPECIALS[rng.below(SPECIALS.len())]),
+                    1 => v.extend_from_slice("\u{2028}".as_bytes()),
+                    2 => v.extend_from_slice("\u{e9}\u{2029}".as_bytes()),
+                    3 => v.extend_from_slice(b"\\u00e9"),
+                    _ => v.push(b'a' + (rng.below(26) as u8)),
+                }
+            }
+            f(&v);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::as_conversions
+)]
+mod tests {
+    use super::*;
+
+    /// No stop at all.
+    struct NoStops;
+    impl Stops for NoStops {
+        const EQ: &'static [u8] = b"";
+        const CONTROLS: bool = false;
+        const HIGH: bool = false;
+    }
+
+    /// `S::hit` as written out per set, independent of the trait's code.
+    fn spelled<S: Stops>(c: u8) -> bool {
+        S::EQ.contains(&c) || (S::CONTROLS && c <= 0x1f) || (S::HIGH && c > 0x7f)
+    }
+
+    fn first_stop<S: Stops>(s: &[u8], from: usize) -> usize {
+        s.iter()
+            .enumerate()
+            .skip(from)
+            .find(|&(_, &c)| spelled::<S>(c))
+            .map_or(s.len().max(from), |(k, _)| k)
+    }
+
+    fn run_case<S: Stops>(s: &[u8], froms: &[usize]) {
+        for &from in froms {
+            assert_eq!(
+                plain_run::<S>(s, from),
+                first_stop::<S>(s, from),
+                "{s:?} {from} {:?}",
+                S::EQ
+            );
+        }
+    }
+
+    /// `plain_run` = the first stop found byte by byte, for every stop
+    /// set, from every offset mod 8 (and two words in), the input's end
+    /// and past it.
+    #[test]
+    fn plain_run_is_the_first_stop() {
+        let mut count = 0usize;
+        equiv::inputs(|s| {
+            let mut froms: Vec<usize> = (0..=17).collect();
+            froms.extend([s.len() / 2, s.len().saturating_sub(1), s.len(), s.len() + 1]);
+            run_case::<QuoteHtml>(s, &froms);
+            run_case::<QuoteNoHtml>(s, &froms);
+            run_case::<RawHtml>(s, &froms);
+            run_case::<RawNoHtml>(s, &froms);
+            run_case::<SegString>(s, &froms);
+            run_case::<Quote>(s, &froms);
+            run_case::<NoStops>(s, &froms);
+            count += 1;
+        });
+        assert!(count > 200_000, "{count}");
+    }
+
+    fn word_case<S: Stops>() {
+        for c in 0..=255u8 {
+            assert_eq!(S::hit(c), spelled::<S>(c), "{c} {:?}", S::EQ);
+            for lane in 0..8 {
+                for fill in 0..=255u8 {
+                    let mut w = [fill; 8];
+                    w[lane] = c;
+                    let m = S::mask(u64::from_le_bytes(w));
+                    let first = w.iter().position(|&b| spelled::<S>(b));
+                    match first {
+                        None => assert_eq!(m, 0, "{w:?} {:?}", S::EQ),
+                        Some(k) => {
+                            assert_eq!(m.trailing_zeros() / 8, k as u32, "{w:?} {:?}", S::EQ)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A word's mask: 0 exactly when no byte stops, else its lowest bit
+    /// in the first stop's byte, for every byte value at every lane next
+    /// to every other value (the borrow).
+    #[test]
+    fn word_mask_every_byte_and_lane() {
+        word_case::<QuoteHtml>();
+        word_case::<QuoteNoHtml>();
+        word_case::<RawHtml>();
+        word_case::<RawNoHtml>();
+        word_case::<SegString>();
+        word_case::<Quote>();
+        word_case::<NoStops>();
+    }
+
+    /// `quote_len` / `append_quote` = their byte-by-byte originals, both
+    /// modes, every input.
+    #[test]
+    fn quote_matches_bytewise() {
+        equiv::inputs(|s| {
+            for html in [true, false] {
+                let mut want = b"prefix".to_vec();
+                append_quote_bytewise(&mut want, s, html);
+                let mut got = b"prefix".to_vec();
+                append_quote(&mut got, s, html);
+                assert_eq!(got, want, "{s:?} {html}");
+                assert_eq!(quote_len(s, html), quote_len_bytewise(s, html), "{s:?}");
+                assert_eq!(quote_len(s, html), want.len() - 6, "{s:?} {html}");
+            }
+        });
+    }
 }

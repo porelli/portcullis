@@ -1,0 +1,3 @@
+
+
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"NAME":"decoy","name":"x","arguments":{},"inputResponses":{"k":{"role":"assistant","model":"m","content":{"type":"image","data":[null]}}}}}

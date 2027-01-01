@@ -233,6 +233,29 @@ pub(crate) fn parse_ecdsa(curve: Curve, data: &[u8]) -> Result<PublicKey, String
     })
 }
 
+/// [`parse_ecdsa`] for callers outside x509: `ecdsa.ParseUncompressedPublicKey`,
+/// which is also `elliptic.Curve.IsOnCurve` of the NIST curves for an
+/// `04 ‖ x ‖ y` of the curve's element length (x, y < p, on the curve).
+/// mcp-gate: go-jose's EC JWK check.
+pub fn parse_uncompressed_ecdsa(curve: Curve, data: &[u8]) -> Result<PublicKey, String> {
+    parse_ecdsa(curve, data)
+}
+
+/// `ed25519.NewKeyFromSeed(seed).Public()`: the public key of a 32-byte
+/// seed. mcp-gate: go-jose's Ed25519 private JWK check (`x` must match
+/// `d`).
+pub fn ed25519_public_from_seed(seed: &[u8; 32]) -> [u8; 32] {
+    ed25519_dalek::SigningKey::from_bytes(seed)
+        .verifying_key()
+        .to_bytes()
+}
+
+/// `sha1.Sum`. mcp-gate: go-jose's `x5t` thumbprint check.
+pub fn sha1_sum(data: &[u8]) -> [u8; 20] {
+    use sha2::Digest;
+    sha1::Sha1::digest(data).into()
+}
+
 /// `parsePublicKey` (parser.go:309): `params` is the AlgorithmIdentifier
 /// parameters' full bytes (empty when absent), `data` the right-aligned
 /// subjectPublicKey.

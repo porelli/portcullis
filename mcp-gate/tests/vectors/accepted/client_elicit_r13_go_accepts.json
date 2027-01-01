@@ -1,0 +1,95 @@
+{
+  "class": "R13",
+  "what": "An elicitation/create request from a companion whose requestedSchema is outside the subset elicit_schema.rs ports but passes go-sdk's client precheck (validateElicitSchema): an array property with items (an enum, an anyOf of consts), a string with pattern, an unknown keyword on a property, an unknown keyword on the root. go-sdk runs the bridge's handler (which declines here) and answers its result; the Rust client refuses before the handler with -32602 and the R13 text, so the handler never sees the request. A $ref property (elicit_r13_ref_both_refuse) is refused by both: go-sdk sees no type, Rust refuses the root's $defs first; only the text differs",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name].posts[post] / cases[name][field]",
+  "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors",
+  "cases": [
+    {
+      "name": "elicit_r13_go_accepts_items_enum",
+      "post": 3,
+      "go_allows": true,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 57\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"result\":{\"action\":\"decline\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 164\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): properties/\\\"a\\\" has the keyword \\\"items\\\"\"}}"
+    },
+    {
+      "name": "elicit_r13_go_accepts_items_enum",
+      "field": "elicitations",
+      "go_allows": true,
+      "go": [
+        "{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"a\":{\"items\":{\"enum\":[\"x\",\"y\"],\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "elicit_r13_go_accepts_items_anyof",
+      "post": 3,
+      "go_allows": true,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 57\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"result\":{\"action\":\"decline\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 164\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): properties/\\\"a\\\" has the keyword \\\"items\\\"\"}}"
+    },
+    {
+      "name": "elicit_r13_go_accepts_items_anyof",
+      "field": "elicitations",
+      "go_allows": true,
+      "go": [
+        "{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"a\":{\"items\":{\"anyOf\":[{\"const\":\"x\",\"title\":\"X\"}]},\"type\":\"array\"}},\"type\":\"object\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "elicit_r13_go_accepts_pattern",
+      "post": 3,
+      "go_allows": true,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 57\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"result\":{\"action\":\"decline\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 166\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): properties/\\\"a\\\" has the keyword \\\"pattern\\\"\"}}"
+    },
+    {
+      "name": "elicit_r13_go_accepts_pattern",
+      "field": "elicitations",
+      "go_allows": true,
+      "go": [
+        "{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"a\":{\"pattern\":\"^x\",\"type\":\"string\"}},\"type\":\"object\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "elicit_r13_go_accepts_unknown_keyword",
+      "post": 3,
+      "go_allows": true,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 57\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"result\":{\"action\":\"decline\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 168\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): properties/\\\"a\\\" has the keyword \\\"x-unknown\\\"\"}}"
+    },
+    {
+      "name": "elicit_r13_go_accepts_unknown_keyword",
+      "field": "elicitations",
+      "go_allows": true,
+      "go": [
+        "{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"a\":{\"type\":\"string\",\"x-unknown\":1}},\"type\":\"object\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "elicit_r13_go_accepts_root_keyword",
+      "post": 3,
+      "go_allows": true,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 57\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"result\":{\"action\":\"decline\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 171\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): the root has the keyword \\\"additionalProperties\\\"\"}}"
+    },
+    {
+      "name": "elicit_r13_go_accepts_root_keyword",
+      "field": "elicitations",
+      "go_allows": true,
+      "go": [
+        "{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"string\"}},\"type\":\"object\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "elicit_r13_ref_both_refuse",
+      "post": 3,
+      "go_allows": false,
+      "go": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 180\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema property \\\"a\\\" has unsupported type \\\"\\\", only string, number, integer, boolean, and array are allowed\"}}",
+      "rust": "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 156\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32602,\"message\":\"elicit schema outside the subset Portcullis checks (R13): the root has the keyword \\\"$defs\\\"\"}}"
+    }
+  ]
+}

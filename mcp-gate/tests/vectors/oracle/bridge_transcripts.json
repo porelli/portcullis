@@ -1,0 +1,571 @@
+{
+  "elicit": [
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "string",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"name\":{\"type\":\"string\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}"
+    },
+    {
+      "answer": "{\"name\":\"Al\"}",
+      "companion": "accept:{\"name\":\"Al\"}",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "string accepted",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"name\":{\"type\":\"string\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"accept:{\\\"name\\\":\\\"Al\\\"}\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "numbers",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"n\":{\"default\":0.000001,\"maximum\":1000,\"minimum\":1,\"type\":\"number\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"number\",\"minimum\":1.0,\"maximum\":1e3,\"default\":0.000001}}}"
+    },
+    {
+      "answer": "{\"n\":5}",
+      "companion": "accept:{\"n\":5}",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "numbers accepted",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"n\":{\"default\":0.000001,\"maximum\":1000,\"minimum\":1,\"type\":\"number\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"accept:{\\\"n\\\":5}\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"number\",\"minimum\":1.0,\"maximum\":1e3,\"default\":0.000001}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "big integers",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"n\":{\"default\":3,\"maximum\":12345678901234567000,\"minimum\":-9007199254740992,\"type\":\"integer\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"maximum\":12345678901234567890,\"minimum\":-9007199254740993,\"default\":3}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "exponents",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"n\":{\"default\":1e+21,\"maximum\":1.5e-7,\"minimum\":-0,\"type\":\"number\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"number\",\"default\":1e21,\"maximum\":1.5e-7,\"minimum\":-0.0}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "escapes",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"description\":\"q \\\"x\\\" \\\\ / é 😀 \\u001f\",\"properties\":{\"name\":{\"description\":\"a\u0026b\",\"title\":\"\u003ci\u003e\",\"type\":\"string\"}},\"title\":\"\u003cb\u003e\u0026amp;\\u2028\\u2029\u003c/b\u003e\",\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"title\":\"\u003cb\u003e\u0026amp;\\u2028\\u2029\u003c/b\u003e\",\"description\":\"q \\\"x\\\" \\\\ / \\u00e9 \\ud83d\\ude00 \\u001f\",\"properties\":{\"name\":{\"type\":\"string\",\"title\":\"\u003ci\u003e\",\"description\":\"a\u0026b\"}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "enum",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"c\":{\"enum\":[\"a\",\"\u003cb\u003e\"],\"enumNames\":[\"A\",\"B\"],\"type\":\"string\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"c\":{\"type\":\"string\",\"enum\":[\"a\",\"\u003cb\u003e\"],\"enumNames\":[\"A\",\"B\"]}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "key order and defaults",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"a\":{\"format\":\"email\",\"maxLength\":64,\"minLength\":1,\"type\":\"string\"},\"z\":{\"default\":true,\"type\":\"boolean\"}},\"required\":[\"a\"],\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"properties\":{\"z\":{\"type\":\"boolean\",\"default\":true},\"a\":{\"type\":\"string\",\"format\":\"email\",\"minLength\":1,\"maxLength\":64}},\"type\":\"object\",\"required\":[\"a\"]}"
+    },
+    {
+      "answer": "{\"a\":\"a@b.example\"}",
+      "companion": "accept:{\"a\":\"a@b.example\",\"z\":true}",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "key order and defaults accepted",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"a\":{\"format\":\"email\",\"maxLength\":64,\"minLength\":1,\"type\":\"string\"},\"z\":{\"default\":true,\"type\":\"boolean\"}},\"required\":[\"a\"],\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"accept:{\\\"a\\\":\\\"a@b.example\\\",\\\"z\\\":true}\"}]}}"
+        ]
+      ],
+      "schema": "{\"properties\":{\"z\":{\"type\":\"boolean\",\"default\":true},\"a\":{\"type\":\"string\",\"format\":\"email\",\"minLength\":1,\"maxLength\":64}},\"type\":\"object\",\"required\":[\"a\"]}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "bare object",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\"}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "oneOf titles",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"o\":{\"oneOf\":[{\"const\":\"x\",\"title\":\"X\"},{\"const\":\"y\",\"title\":\"Y\u003c\"}],\"type\":\"string\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"o\":{\"type\":\"string\",\"oneOf\":[{\"const\":\"x\",\"title\":\"X\"},{\"const\":\"y\",\"title\":\"Y\u003c\"}]}}}"
+    },
+    {
+      "answer": "decline",
+      "companion": "decline:null",
+      "events": [
+        "tools/call ask allow 200"
+      ],
+      "name": "date-time default",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{\"properties\":{\"d\":{\"default\":\"2026-01-01T00:00:00Z\",\"format\":\"date-time\",\"type\":\"string\"}},\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"decline:null\"}]}}"
+        ]
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"d\":{\"type\":\"string\",\"format\":\"date-time\",\"default\":\"2026-01-01T00:00:00Z\"}}}"
+    }
+  ],
+  "results": [
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled complete",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"requestState\":\"s\",\"resultType\":\"complete\",\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}},\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled complete",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[],\"requestState\":\"s\",\"resultType\":\"input_required\",\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}},\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled no resultType",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled no resultType",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[],\"resultType\":\"input_required\",\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled empty inputRequests",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"resultType\":\"complete\",\"inputRequests\":{}}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[],\"inputRequests\":{},\"resultType\":\"complete\"}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled empty inputRequests",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[],\"resultType\":\"input_required\",\"inputRequests\":{}}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[],\"inputRequests\":{},\"resultType\":\"complete\"}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled requestState only",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\",\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled requestState only",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\",\"resultType\":\"input_required\"}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\",\"resultType\":\"complete\"}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled requestState no resultType",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\"}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\"}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "mislabelled requestState no resultType",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\",\"resultType\":\"input_required\"}}"
+        ]
+      ],
+      "r12": true,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"requestState\":\"s\"}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "text",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello \\u003c\\u0026\\u003e \\u2028\"}]}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"hello \u003c\u0026\u003e \\u2028\"}]}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "text",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[{\"type\":\"text\",\"text\":\"hello \\u003c\\u0026\\u003e \\u2028\"}],\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"hello \u003c\u0026\u003e \\u2028\"}]}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "structured and meta",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"k\":[1,2.5,\"\\u003c\"]},\"content\":[{\"type\":\"text\",\"text\":\"{}\"}],\"structuredContent\":{\"a\":[true,{}],\"m\":12345678901234567890,\"n\":1.5e300,\"s\":\"\\u003c\\u0026\\u003e\",\"z\":null}}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"_meta\":{\"k\":[1,2.50,\"\u003c\"]},\"content\":[{\"type\":\"text\",\"text\":\"{}\"}],\"structuredContent\":{\"n\":1.5e300,\"m\":12345678901234567890,\"s\":\"\u003c\u0026\u003e\",\"z\":null,\"a\":[true,{}]}}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "structured and meta",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"},\"k\":[1,2.5,\"\\u003c\"]},\"content\":[{\"type\":\"text\",\"text\":\"{}\"}],\"structuredContent\":{\"a\":[true,{}],\"m\":12345678901234567890,\"n\":1.5e300,\"s\":\"\\u003c\\u0026\\u003e\",\"z\":null},\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"_meta\":{\"k\":[1,2.50,\"\u003c\"]},\"content\":[{\"type\":\"text\",\"text\":\"{}\"}],\"structuredContent\":{\"n\":1.5e300,\"m\":12345678901234567890,\"s\":\"\u003c\u0026\u003e\",\"z\":null,\"a\":[true,{}]}}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "is error",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"boom\"}],\"isError\":true}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"boom\"}],\"isError\":true}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "is error",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[{\"type\":\"text\",\"text\":\"boom\"}],\"isError\":true,\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"boom\"}],\"isError\":true}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "other contents",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"aGk=\"},{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"aGk=\",\"annotations\":{\"audience\":[\"user\"],\"priority\":0.5}},{\"type\":\"resource_link\",\"uri\":\"https://gitea.example.com/x\",\"name\":\"x\",\"title\":\"X\",\"size\":3},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///a\",\"mimeType\":\"text/plain\",\"text\":\"a\"}}]}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"},{\"type\":\"audio\",\"data\":\"aGk=\",\"mimeType\":\"audio/wav\",\"annotations\":{\"audience\":[\"user\"],\"priority\":0.5}},{\"type\":\"resource_link\",\"uri\":\"https://gitea.example.com/x\",\"name\":\"x\",\"title\":\"X\",\"size\":3},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///a\",\"mimeType\":\"text/plain\",\"text\":\"a\"}}]}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "other contents",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"aGk=\"},{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"aGk=\",\"annotations\":{\"audience\":[\"user\"],\"priority\":0.5}},{\"type\":\"resource_link\",\"uri\":\"https://gitea.example.com/x\",\"name\":\"x\",\"title\":\"X\",\"size\":3},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///a\",\"mimeType\":\"text/plain\",\"text\":\"a\"}}],\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"},{\"type\":\"audio\",\"data\":\"aGk=\",\"mimeType\":\"audio/wav\",\"annotations\":{\"audience\":[\"user\"],\"priority\":0.5}},{\"type\":\"resource_link\",\"uri\":\"https://gitea.example.com/x\",\"name\":\"x\",\"title\":\"X\",\"size\":3},{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///a\",\"mimeType\":\"text/plain\",\"text\":\"a\"}}]}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "unknown fields",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"t\"}],\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"t\",\"extra\":1}],\"extra\":{\"deep\":[1]},\"resultType\":\"complete\"}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "unknown fields",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[{\"type\":\"text\",\"text\":\"t\"}],\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[{\"type\":\"text\",\"text\":\"t\",\"extra\":1}],\"extra\":{\"deep\":[1]},\"resultType\":\"complete\"}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "empty content",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[]}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[]}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "empty content",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[],\"resultType\":\"complete\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[]}",
+      "version": "2026-07-28"
+    },
+    {
+      "client": "error",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "input_required labelled",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}",
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32603,\"message\":\"Gitea asked for input too many times\"}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}},\"requestState\":\"s\",\"resultType\":\"input_required\"}",
+      "version": "2025-11-25"
+    },
+    {
+      "client": "ok",
+      "events": [
+        "tools/call t allow 200"
+      ],
+      "name": "input_required labelled",
+      "person_saw": [
+        [
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"portcullis-mcp-gate\",\"title\":\"Gitea on Portcullis\",\"version\":\"1\"}},\"content\":[],\"requestState\":\"s\",\"resultType\":\"input_required\",\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}}}}"
+        ]
+      ],
+      "r12": false,
+      "result": "{\"content\":[],\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"q\",\"requestedSchema\":{\"type\":\"object\"}}}},\"requestState\":\"s\",\"resultType\":\"input_required\"}",
+      "version": "2026-07-28"
+    }
+  ]
+}

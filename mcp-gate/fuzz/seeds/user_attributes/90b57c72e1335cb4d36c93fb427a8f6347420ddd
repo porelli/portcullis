@@ -1,0 +1,1 @@
+{"version":2,"fields":{"cost_center":"TEAM","Bad":"Cost-Center"},"users":{"carol":{}},"hosts":{"gitea.example.com":{"Bad_H":{"bob":"v"}},"gitea.example.com":{"X":{"Alice":"v"},"Bad_H":{"alice":"a,b"}}}}

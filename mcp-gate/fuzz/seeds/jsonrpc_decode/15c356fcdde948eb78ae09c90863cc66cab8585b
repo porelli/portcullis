@@ -1,0 +1,6 @@
+mcp-protocol-version: 2026-07-28
+Mcp-Method: tools/list
+Mcp-Name: a
+
+
+{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"x"}}

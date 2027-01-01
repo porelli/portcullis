@@ -1,0 +1,75 @@
+{
+  "class": "R15",
+  "what": "An SSE stream (a call's, or the standalone GET stream) that a companion keeps ending after a new event id: go-sdk reconnects with Last-Event-ID for ever (its max_retries counts only reconnects without progress), bounded only by the call's context or the session. The Rust client counts every reconnect of one stream and, past 100 (streamable_client::MAX_SSE_RECONNECTS), fails the connection with go-sdk's reconnect-exhausted format (`<summary>: exceeded 100 retries without progress (session ID: <sid>)`; the count and the condition are Rust's: go-sdk prints it only past its own max_retries, 5 for the gate, and never for a stream that made progress): reconnect_progress_over_cap's call fails where go-sdk's 101st reconnect delivers its result; standalone_progress_over_cap's next tools/list fails before it is sent where go-sdk answers it, with either text of jsonrpc2's readIncoming-against-the-writer race (D3, `race_closed`: the bare `calling \"tools/list\": …` when the writer sees the failure first, `connection closed: ` + it when the reader does)",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name][field] / cases[name].<field>[<field>_from:]",
+  "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors, reconnect_progress_over_cap, standalone_progress_over_cap",
+  "cases": [
+    {
+      "name": "reconnect_progress_over_cap",
+      "field": "ops",
+      "go_allows": true,
+      "go": [
+        {
+          "name": "t",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "err": "connection closed: calling \"tools/call\": sending \"tools/call\": exceeded 100 retries without progress (session ID: s1)",
+          "name": "t",
+          "op": "call_tool"
+        }
+      ]
+    },
+    {
+      "name": "reconnect_progress_over_cap",
+      "gets_from": 101,
+      "go_allows": true,
+      "go": [
+        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nAccept: text/event-stream\r\nLast-Event-Id: e100\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n"
+      ],
+      "rust": []
+    },
+    {
+      "name": "standalone_progress_over_cap",
+      "ops_from": 2,
+      "race_closed": ["ops.2"],
+      "go_allows": true,
+      "go": [
+        {
+          "op": "list_tools",
+          "result": "{\"ttlMs\":0,\"cacheScope\":\"\",\"tools\":[]}"
+        }
+      ],
+      "rust": [
+        {
+          "err": "calling \"tools/list\": standalone SSE stream: exceeded 100 retries without progress (session ID: s1)",
+          "op": "list_tools"
+        }
+      ]
+    },
+    {
+      "name": "standalone_progress_over_cap",
+      "posts_from": 2,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 58\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
+        "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n"
+      ],
+      "rust": [
+        "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n"
+      ]
+    },
+    {
+      "name": "standalone_progress_over_cap",
+      "gets_from": 101,
+      "go_allows": true,
+      "go": [
+        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nAccept: text/event-stream\r\nLast-Event-Id: g100\r\nMcp-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: s1\r\n\r\n"
+      ],
+      "rust": []
+    }
+  ]
+}

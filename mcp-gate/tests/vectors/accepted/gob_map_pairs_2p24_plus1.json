@@ -1,0 +1,19 @@
+{
+  "class": "R6",
+  "what": "a list cursor whose ignored field M = map[E]E (E an empty struct) has the count 2^24 + 1 as its last bytes: every pair reads nothing, one pair past Rust's budget",
+  "recipe": {"gen": "map_spin", "k": 16777217, "m": 0},
+  "gob_len": 77,
+  "gob_fnv64a": "fde309cfa2595f85",
+  "go": {
+    "outcome": "accepted",
+    "last_uid": "",
+    "cost": "0.14 s of Go CPU (spinning through the count)"
+  },
+  "rust": {
+    "kind": "budget",
+    "text": "gob: gocompat: empty map pairs budget exceeded",
+    "effect": "past 2^24 such pairs per cursor (their own counter); the list request is refused as invalid params (Task 13)"
+  },
+  "vector": "rust-shared/gocompat/tests/vectors/gob_page_token.json.gz generated[gen=map_spin, k=16777217]",
+  "test": "rust-shared/gocompat/tests/gob.rs gob_accepted_pins, gob_map_pairs_edge"
+}

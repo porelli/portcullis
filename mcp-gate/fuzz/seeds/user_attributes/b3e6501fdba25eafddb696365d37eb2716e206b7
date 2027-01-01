@@ -1,0 +1,1 @@
+{"version":2,"fields":{"role":"Z-1","team":"Z-1"},"users":{"Kim":{"team":["\u0001","v"]},"Alice":{"cost_center":["v",""],"team":["\u0001","v"]},"Kim":{"team":["é","é"]}},"hosts":{"x.example.com":{"X":{"carol":"a,b"},"Role":{" bob":"é"}}}}

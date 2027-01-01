@@ -558,6 +558,8 @@ pub fn server_options() -> gocompat::http::server::ServerOptions {
         disable_keep_alives: false,
         error_log: gocompat::http::server::ErrorLog::Discard,
         per_conn_deadline: None,
+        shutdown: None,
+        write_stall: None,
     }
 }
 

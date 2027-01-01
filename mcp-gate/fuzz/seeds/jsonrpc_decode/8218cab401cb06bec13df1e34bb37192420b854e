@@ -1,0 +1,3 @@
+
+
+{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"InputResponses":"decoy","name":"x","arguments":{},"inputResponses":{"k":{"role":"assistant","model":"m","content":[5]}}}}

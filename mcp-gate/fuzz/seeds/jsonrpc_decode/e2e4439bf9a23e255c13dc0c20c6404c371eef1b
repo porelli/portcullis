@@ -1,0 +1,6 @@
+Mcp-Method: initialize
+Mcp-Method: initialize
+Mcp-Name: a
+
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"ProtocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"c","version":"1"},"_meta":{"IO.modelcontextprotocol/protocolVersion":"bogus"}}}

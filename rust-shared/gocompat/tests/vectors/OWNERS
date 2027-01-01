@@ -1,7 +1,10 @@
 # Which Go oracle writes each vector file here: "<file> <owner> [host=<goos>/<goarch>]".
 # forwarder = the forwarder's Go oracle, enroll = enroll's Go oracle, wg =
-# wg's Go oracle (wg/oracle_test.go). All three are deleted: every file here
-# is a fixed expectation, never regenerated.
+# wg's Go oracle (wg/oracle_test.go). All three are deleted: their files are
+# fixed expectations, never regenerated. mcp-gate = mcp-gate's oracle frame
+# (mcp-gate/**/oracle_frame_test.go: its writeVectors refuses a
+# "gocompat/<x>" not listed here as mcp-gate's), whose CHECK fails on a file
+# it writes that isn't listed as its own.
 # .github/ci/gocompat-vector-owners.sh fails on a file without a line.
 log_format.json forwarder
 net_parseip.json forwarder
@@ -38,3 +41,14 @@ json_token.json wg
 netip_wg.json wg
 duration_string.json wg
 proxyproto_read.json wg
+json_segmentio.json.gz mcp-gate
+json_jose16.json.gz mcp-gate
+json_stdlib_mcp.json.gz mcp-gate
+gob_page_token.json.gz mcp-gate
+strconv_float.json.gz mcp-gate
+quote.json.gz mcp-gate
+base64_mcp.json.gz mcp-gate
+fold.json.gz mcp-gate
+time_mcp.json.gz mcp-gate
+http_client_mcp.json.gz mcp-gate
+http_server_stream.json.gz mcp-gate

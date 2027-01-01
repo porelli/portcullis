@@ -4,7 +4,9 @@
 //! `parse`, `format.go:1051`, for what the fast path refuses) and `Format`
 //! in UTC with the layouts enroll formats (`RFC3339`, `RFC3339Nano`,
 //! `"20060102"`, `"2006-01-02 15:04 MST"`), over the whole int64 second
-//! range with Go's wrapping arithmetic (`time.go`).
+//! range with Go's wrapping arithmetic (`time.go`); and `IsZero` (mcp-gate's
+//! log port, pinned with its parse / round-up / format chain by the
+//! `time_mcp` vector).
 
 use std::fmt;
 
@@ -16,6 +18,9 @@ const ABSOLUTE_YEARS: u64 = 292_277_022_400;
 const ABSOLUTE_TO_UNIX: i64 = -9_223_372_028_741_760_000;
 /// Go `unixToAbsolute` (time.go:564), evaluated by Go 1.27.4.
 const UNIX_TO_ABSOLUTE: i64 = 9_223_372_028_741_760_000;
+/// Go's zero `Time` (0001-01-01T00:00:00Z) in Unix seconds:
+/// `-unixToInternal` (Go 1.27.5 time.go:560).
+const ZERO_TIME_UNIX: i64 = -62_135_596_800;
 
 /// A Go `time.Time` reduced to what enroll reads: the instant (Unix
 /// seconds and nanoseconds) and the zone offset `Zone()` reports.
@@ -64,6 +69,45 @@ impl Time {
                     0i64.saturating_sub(i64::from(d.subsec_nanos())),
                 )
             }
+        }
+    }
+
+    /// Go `t.IsZero()` (Go 1.27.5 time.go:262): the instant is January 1, year 1,
+    /// 00:00:00 UTC, whatever the zone (mcp-gate's log port refuses such a
+    /// `from`). Pinned by mcp-gate's `time_mcp` vector.
+    pub fn is_zero(self) -> bool {
+        self.unix == ZERO_TIME_UNIX && self.nsec == 0
+    }
+
+    /// Go's zero `Time` (`time.Time{}`, 0001-01-01T00:00:00Z).
+    pub const ZERO: Time = Time {
+        unix: ZERO_TIME_UNIX,
+        nsec: 0,
+        offset: 0,
+    };
+
+    /// Go `t.UnixNano()` (time.go:1250): Unix seconds × 1e9 + the
+    /// nanoseconds, wrapping outside the int64 range as Go's does.
+    pub fn unix_nano(self) -> i64 {
+        self.unix
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(i64::from(self.nsec))
+    }
+
+    /// mcp-gate's accesslog.Read rounding of a `from` up to the next whole
+    /// second: `if t.Nanosecond() != 0 { t = t.Truncate(time.Second).
+    /// Add(time.Second) }` (read.go:226). `Truncate(time.Second)` clears
+    /// the nanoseconds (Go's zero time is a whole second, so the absolute
+    /// rounding is the Unix one), `Add` moves one second on; the zone stays.
+    /// Pinned by mcp-gate's `time_mcp` vector.
+    pub fn round_up_to_second(self) -> Time {
+        if self.nsec == 0 {
+            return self;
+        }
+        Time {
+            unix: self.unix.wrapping_add(1),
+            nsec: 0,
+            offset: self.offset,
         }
     }
 

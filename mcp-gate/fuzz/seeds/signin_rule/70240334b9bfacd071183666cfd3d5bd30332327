@@ -1,0 +1,39 @@
+{	"op":	"all",	"items":["browser_cert",	{"op":"any","items":["security_key",{
+  "items":[],"op":"all"
+  },{
+  "op":
+  "any",
+  "items":["security_key",
+  {	"op":	"all",	"items":["browser_cert"]	},
+  {	"items":[{ "items":["passkey_synced","browser_cert","totp","passkey_synced"],"op":"all" }],"op":"any"	},
+  {"items":[{ "op": "all", "items":["browser_cert", "passkey_synced", "password", "browser_cert", "yubikey_cert", "browser_cert", "security_key", "passkey_device"] },{"op":"any","items":["passkey_device"]}],"op":"all"},
+  { "op": "any", "items":[{"op":"any","items":["security_key"]}, {
+  "op":
+  "all",
+  "items":["security_key"]
+  }, "passkey_synced"] },
+  "passkey_device",
+  {"items":["yubikey_cert",{ "op": "all", "items":["password"] },"passkey_synced",{"op":"all","items":["security_key","security_key","","passkey_device"]},"passkey_synced",{"items":["security_key"],"op":"any"},"passkey_device",{"op":"any","items":[]},{
+  "op":
+  "all",
+  "items":["totp",
+  "yubikey_cert",
+  "yubikey_cert",
+  "totp",
+  "passkey_device",
+  "browser_cert",
+  "totp",
+  "passkey_synced",
+  "password",
+  "passkey_device"]
+  },"totp"],"op":"any"},
+  "security_key"]
+  },{	"items":[{ "items":["browser_cert",{"items":["passkey_device"],"op":"any"},"password",{"items":["Password","totp","yubikey_cert"],"op":"any"}],"op":"all" },{	"op":	"all",	"items":[{"op":"all","items":["security_key","family:passkey","security_key","totp","browser_cert","browser_cert","passkey_synced","passkey_device"]},	"security_key",	"totp"]	},{"op":"all","items":["password",{ "items":["passkey_synced","passkey_device"],"op":"all" },"browser_cert",{"op":"all","items":[]},"passkey_synced",{ "items":["security_key","passkey_synced","yubikey_cert"],"op":"none" },{
+  "items":["passkey_device","security_key","yubikey_cert","passkey_synced","passkey_synced","totp","passkey_synced","totp"],"op":"all"
+  },{	"items":[],"op":"any"	},{
+  "op":
+  "all",
+  "items":["yubikey_cert",
+  "password",
+  "passkey_device"]
+  },"passkey_synced"]}],"op":"any"	}]}]	}

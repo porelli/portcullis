@@ -1,0 +1,5 @@
+MCP-Protocol-Version: 2025-06-18
+Mcp-Method: tools/list
+
+
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}

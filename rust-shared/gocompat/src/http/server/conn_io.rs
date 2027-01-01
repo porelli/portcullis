@@ -15,7 +15,7 @@
 //! deadline is clamped to (wg's status port `slotConn.clamp`,
 //! statusport.go:101).
 
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,6 +46,45 @@ impl Shared {
     }
 }
 
+/// What a closed connection's stream is ([`ConnIo::close_stream`]): Go's
+/// `net.ErrClosed` for every operation.
+struct ClosedIo;
+
+fn closed_err() -> io::Error {
+    io::Error::other("use of closed network connection")
+}
+
+impl tokio::io::AsyncRead for ClosedIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(closed_err()))
+    }
+}
+
+impl tokio::io::AsyncWrite for ClosedIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Err(closed_err()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(closed_err()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(closed_err()))
+    }
+}
+
 /// The stream, whatever a panic elsewhere left in the mutex.
 pub(crate) fn lock_stream(s: &Shared) -> MutexGuard<'_, Box<dyn Io>> {
     match s.0.lock() {
@@ -59,6 +98,19 @@ pub(crate) const BUF_SIZE: usize = 4096;
 
 /// Go `maxConsecutiveEmptyReads` (bufio.go:45).
 const MAX_CONSECUTIVE_EMPTY_READS: usize = 100;
+
+/// The size of `conn.bufw` (server.go:2060, `4<<10`).
+const BUFW_SIZE: usize = 4096;
+
+/// Go `syscall.Errno.Timeout` (syscall_unix.go:138): EAGAIN (=
+/// EWOULDBLOCK) and ETIMEDOUT.
+fn errno_timeout(e: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    const T: [i32; 2] = [11, 110];
+    #[cfg(not(target_os = "linux"))]
+    const T: [i32; 2] = [35, 60];
+    T.contains(&e)
+}
 
 /// An error from the connection or from the request parser, as the Go
 /// value it stands for (the serve loop tells them apart like Go does:
@@ -75,7 +127,8 @@ pub enum Err {
     /// `io.ErrNoProgress`.
     NoProgress,
     /// A socket read's `*net.OpError` (Op "read"): its text, and whether
-    /// it is a timeout (the read deadline).
+    /// it is a timeout (`Timeout()`: the read deadline, or an errno whose
+    /// `Errno.Timeout` is true).
     Net { text: String, timeout: bool },
     /// textproto's `errMessageTooLarge` ("message too large").
     MessageTooLarge,
@@ -249,7 +302,7 @@ impl ConnReader {
             // os.NewSyscallError("read", errno) inside the OpError.
             Some(errno) => self.net_err(
                 &format!("read: {}", crate::syscall::errno_text(errno)),
-                false,
+                errno_timeout(errno),
             ),
             None => self.net_err(&e.to_string(), false),
         }
@@ -338,10 +391,26 @@ pub(crate) struct ConnIo {
     last_byte: Option<u8>,
     // conn.bufw: zeroed after every flush (answer bodies can be secrets).
     out: Zeroizing<Vec<u8>>,
+    /// `conn.bufw`'s 4 KiB flushes kept (a handler that streams,
+    /// [`super::ResponseWriter`]): `out` holds what Go's buffer holds plus
+    /// the first `due` bytes, which Go's `bufio.Writer` has already handed
+    /// to the socket; [`ConnIo::flush_due`] writes them. Off (a replayed
+    /// answer), everything goes out at the next flush, as before.
+    pub(crate) bufw: bool,
+    /// The bytes Go's 4 KiB buffer holds now (`bufw.Buffered()`).
+    vb: usize,
+    /// How many leading bytes of `out` Go would have written already.
+    due: usize,
     /// `conn.werr != nil`: a write to the socket failed.
     pub(crate) werr: bool,
     /// The socket's write deadline (`SetWriteDeadline`; None = zero time).
     write_deadline: Option<Instant>,
+    /// [`super::ServerOptions::write_stall`]: how long one write may make
+    /// no progress (None = no limit).
+    pub(crate) write_stall: Option<std::time::Duration>,
+    /// A write to the socket failed because it made no progress for
+    /// `write_stall` (then `werr` is set too).
+    pub(crate) wtimeout: bool,
     /// The per-connection end every deadline is clamped to (None = no
     /// clamp).
     end: Option<Instant>,
@@ -376,8 +445,13 @@ impl ConnIo {
             err: None,
             last_byte: None,
             out: Zeroizing::new(Vec::with_capacity(BUF_SIZE)),
+            bufw: false,
+            vb: 0,
+            due: 0,
             werr: false,
             write_deadline: end,
+            write_stall: None,
+            wtimeout: false,
             end,
             log,
         }
@@ -439,6 +513,21 @@ impl ConnIo {
     pub(crate) async fn shutdown_write(&mut self) {
         let s = self.cr.stream.clone();
         let _ = poll_fn(|cx| Pin::new(&mut **lock_stream(&s)).poll_shutdown(cx)).await;
+    }
+
+    /// `cw.res.conn.rwc.Close()` (chunkWriter.Write's error path,
+    /// server.go:388): the socket is closed at once, while the handler may
+    /// still run, and every later read or write on it (the background
+    /// read's included) fails with `use of closed network connection`.
+    /// Dropping the stream also drops what it carries: the listener's
+    /// connection permit ([`super::Config::max_conns`]), as the gate's
+    /// `slotConn.Close` releases its slot.
+    pub(crate) fn close_stream(&mut self) {
+        let old = {
+            let mut g = lock_stream(&self.cr.stream);
+            std::mem::replace(&mut *g, Box::new(ClosedIo))
+        };
+        drop(old);
     }
 
     /// Go `Reader.Buffered` (bufio.go:336).
@@ -680,12 +769,90 @@ impl ConnIo {
         (line, false, None)
     }
 
-    /// `conn.bufw.Write` / `WriteString`: buffered until the next flush
-    /// (dropped once a write failed: bufio's sticky error).
+    /// `conn.bufw.WriteString` (and the short `Write`s of the head):
+    /// buffered until the next flush (dropped once a write failed: bufio's
+    /// sticky error). With [`ConnIo::bufw`], Go's `Writer.WriteString`
+    /// (bufio.go:745; `checkConnErrorWriter` is no `StringWriter`): the
+    /// buffer is filled and flushed 4 KiB at a time.
     pub(crate) fn out_write(&mut self, p: &[u8]) {
-        if !self.werr {
-            zeroizing_extend(&mut self.out, p);
+        if self.werr {
+            return;
         }
+        let start = self.out.len();
+        zeroizing_extend(&mut self.out, p);
+        if self.bufw {
+            self.note(start, p.len(), false);
+        }
+    }
+
+    /// `conn.bufw.Write(p)` of body bytes: as [`ConnIo::out_write`], but
+    /// with [`ConnIo::bufw`] Go's `Writer.Write` (bufio.go:665): a write
+    /// larger than what is left goes to the socket straight from `p` once
+    /// the buffer is empty.
+    pub(crate) fn out_write_bytes(&mut self, p: &[u8]) {
+        if self.werr {
+            return;
+        }
+        let start = self.out.len();
+        zeroizing_extend(&mut self.out, p);
+        if self.bufw {
+            self.note(start, p.len(), true);
+        }
+    }
+
+    /// Where Go's 4 KiB `bufio.Writer` flushes for a write of `n` bytes
+    /// that now sits at `out[start..]`.
+    fn note(&mut self, start: usize, n: usize, direct: bool) {
+        let mut pos = start;
+        let mut rem = n;
+        while rem > BUFW_SIZE.saturating_sub(self.vb) {
+            let k = if direct && self.vb == 0 {
+                rem
+            } else {
+                BUFW_SIZE.saturating_sub(self.vb)
+            };
+            pos = pos.saturating_add(k);
+            rem = rem.saturating_sub(k);
+            self.vb = 0;
+            self.due = pos;
+        }
+        self.vb = self.vb.saturating_add(rem);
+    }
+
+    /// Turns on Go's 4 KiB flushes ([`ConnIo::bufw`]).
+    pub(crate) fn keep_bufw_flushes(&mut self) {
+        if !self.bufw {
+            self.bufw = true;
+            self.vb = self.out.len().min(BUFW_SIZE);
+            self.due = 0;
+        }
+    }
+
+    /// Writes the bytes Go's `bufio.Writer` would have handed to the
+    /// socket by now (with [`ConnIo::bufw`]; a no-op otherwise), keeping
+    /// the rest buffered. Errors as [`ConnIo::flush`].
+    pub(crate) async fn flush_due(&mut self) {
+        let due = self.due.min(self.out.len());
+        self.due = 0;
+        if due == 0 {
+            return;
+        }
+        if !self.werr {
+            let head = self.out.get(..due).unwrap_or_default();
+            let res = write_all(&self.cr.stream, head, self.write_deadline, self.write_stall).await;
+            self.write_failed(res);
+        }
+        if self.werr {
+            self.out.zeroize();
+            self.out.clear();
+            self.vb = 0;
+            return;
+        }
+        let tail = self.out.get(due..).unwrap_or_default();
+        let mut rest = Zeroizing::new(Vec::with_capacity(BUF_SIZE.max(tail.len())));
+        rest.extend_from_slice(tail);
+        // The old buffer, written bytes included, is zeroed as it drops.
+        self.out = rest;
     }
 
     /// `conn.bufw.Flush()` through `checkConnErrorWriter` (server.go:4282):
@@ -693,30 +860,55 @@ impl ConnIo {
     /// The buffer is zeroed after the write either way.
     pub(crate) async fn flush(&mut self) {
         if !self.werr && !self.out.is_empty() {
-            let res = write_all(&self.cr.stream, &self.out, self.write_deadline).await;
-            if res.is_err() {
-                self.werr = true;
-                self.cr.ctx.cancel();
-            }
+            let res = write_all(
+                &self.cr.stream,
+                &self.out,
+                self.write_deadline,
+                self.write_stall,
+            )
+            .await;
+            self.write_failed(res);
         }
         self.out.zeroize();
         self.out.clear();
+        self.vb = 0;
+        self.due = 0;
+    }
+
+    /// A buffered write's outcome: the first error is kept and cancels
+    /// the connection's context; a stall ([`WriteFail::Stalled`]) is also
+    /// kept as `wtimeout`.
+    fn write_failed(&mut self, res: Result<(), WriteFail>) {
+        if let Err(e) = res {
+            self.werr = true;
+            self.wtimeout = matches!(e, WriteFail::Stalled);
+            self.cr.ctx.cancel();
+        }
     }
 
     /// `fmt.Fprintf(c.rwc, …)`: straight to the socket, the error ignored.
     pub(crate) async fn write_direct(&mut self, p: &[u8]) {
-        let _ = write_all(&self.cr.stream, p, self.write_deadline).await;
+        let _ = write_all(&self.cr.stream, p, self.write_deadline, self.write_stall).await;
     }
 }
 
 /// `b.extend_from_slice(p)` that never leaves a copy behind: a growth
 /// moves the bytes into a new zeroizing buffer and the old one is zeroed
-/// as it drops.
+/// as it drops. The buffer doubles; a write past the doubling (a whole
+/// large body or event at once) gets its room and [`BUF_SIZE`] more, so
+/// the short write after it (a chunk's end, an event's blank line) fits
+/// instead of copying it all into a buffer twice its size (mcp-gate Task
+/// 22 round 5: a 16 MiB result held 16 + 32 MiB there).
 pub(crate) fn zeroizing_extend(b: &mut Zeroizing<Vec<u8>>, p: &[u8]) {
     let need = b.len().saturating_add(p.len());
     if need > b.capacity() {
-        let mut grown =
-            Zeroizing::new(Vec::with_capacity(need.max(b.capacity().saturating_mul(2))));
+        let doubled = b.capacity().saturating_mul(2);
+        let cap = if need > doubled {
+            need.saturating_add(BUF_SIZE)
+        } else {
+            doubled
+        };
+        let mut grown = Zeroizing::new(Vec::with_capacity(cap));
         grown.extend_from_slice(b);
         grown.extend_from_slice(p);
         *b = grown;
@@ -725,36 +917,100 @@ pub(crate) fn zeroizing_extend(b: &mut Zeroizing<Vec<u8>>, p: &[u8]) {
     }
 }
 
+/// Why [`write_all`] failed.
+#[derive(Debug)]
+pub(crate) enum WriteFail {
+    /// The socket's error, or its write deadline passed.
+    Io(io::Error),
+    /// One step (a write or the flush) made no progress for the stall
+    /// limit ([`super::ServerOptions::write_stall`]).
+    Stalled,
+}
+
 /// Every byte of `p` to the socket (Go's `netFD.Write` loops on short
 /// writes), then the stream flushed; past `deadline` (the socket's write
-/// deadline) it fails with a timeout.
+/// deadline) it fails with a timeout, and with `stall` set any one step
+/// that accepts no byte (or doesn't finish the flush) for that long fails
+/// as [`WriteFail::Stalled`]: each byte accepted starts the wait again.
 pub(crate) async fn write_all(
     stream: &Shared,
     p: &[u8],
     deadline: Option<Instant>,
-) -> io::Result<()> {
-    let timeout = || io::Error::from(io::ErrorKind::TimedOut);
+    stall: Option<std::time::Duration>,
+) -> Result<(), WriteFail> {
+    let timeout = || WriteFail::Io(io::Error::from(io::ErrorKind::TimedOut));
     // Go's prepareWrite: a passed deadline fails before any byte.
     if deadline.is_some_and(|d| Instant::now() >= d) {
         return Err(timeout());
     }
+    async fn step<T>(
+        stall: Option<std::time::Duration>,
+        f: impl Future<Output = io::Result<T>>,
+    ) -> Result<T, WriteFail> {
+        match stall {
+            Some(s) => match tokio::time::timeout(s, f).await {
+                Ok(r) => r.map_err(WriteFail::Io),
+                Err(_) => Err(WriteFail::Stalled),
+            },
+            None => f.await.map_err(WriteFail::Io),
+        }
+    }
     let all = async {
         let mut p = p;
         while !p.is_empty() {
-            let n = poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_write(cx, p)).await;
+            let n = step(
+                stall,
+                poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_write(cx, p)),
+            )
+            .await;
             match n {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Ok(0) => return Err(WriteFail::Io(io::Error::from(io::ErrorKind::WriteZero))),
                 Ok(n) => p = p.get(n..).unwrap_or_default(),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(WriteFail::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
-        poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_flush(cx)).await
+        step(
+            stall,
+            poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_flush(cx)),
+        )
+        .await
     };
     match deadline {
         Some(d) => tokio::time::timeout_at(d, all)
             .await
             .unwrap_or_else(|_| Err(timeout())),
         None => all.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A large write gets its room and a buffer's worth more, so the short
+    /// write after it doesn't grow the buffer again; small writes still
+    /// double. The bytes are the plain concatenation either way.
+    #[test]
+    fn zeroizing_extend_room_after_a_large_write() {
+        let big = vec![b'x'; 1 << 20];
+        let mut b = Zeroizing::new(Vec::with_capacity(BUF_SIZE));
+        zeroizing_extend(&mut b, b"HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(b.capacity(), BUF_SIZE);
+        zeroizing_extend(&mut b, &big);
+        let after_big = b.capacity();
+        assert_eq!(after_big, 19 + big.len() + BUF_SIZE);
+        zeroizing_extend(&mut b, b"\r\n0\r\n\r\n");
+        assert_eq!(b.capacity(), after_big, "the trailer fits");
+        let mut want = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        want.extend_from_slice(&big);
+        want.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(b.as_slice(), want.as_slice());
+
+        let mut s = Zeroizing::new(Vec::with_capacity(8));
+        zeroizing_extend(&mut s, b"12345678");
+        zeroizing_extend(&mut s, b"9");
+        assert_eq!(s.capacity(), 16, "a small write doubles");
+        assert_eq!(s.as_slice(), b"123456789");
     }
 }

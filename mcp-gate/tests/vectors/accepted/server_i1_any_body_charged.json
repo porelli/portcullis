@@ -1,0 +1,23 @@
+{
+  "class": "I1",
+  "go_allows": true,
+  "approved": "main ruling 2026-12-27 (Task 19 fix round 1, review I1), user to confirm",
+  "what": "Go admits and charges only POSTs (main.go's `if r.Method == http.MethodPost` around limits.InFlight.Admit): a PUT, a DELETE or a GET with a body (a Content-Length, or chunked) is read up to the 8 MiB cap outside the pool, and a GET's stream runs uncharged. Rust admits and charges every request with a body whatever its method (server.rs stage_inflight: POST, or Content-Length != 0, -1 = chunked), before the body is read and for the request's life (a GET's stream included), so the gate's memory bound holds for them too. Allowed answers are unchanged while the pool has room; without room within the wait the request is refused as a POST is: 503 `the gate is busy; try again later` (Retry-After: 1), `deny:busy`, its body unread, nothing forwarded; the person's sixth request in flight 429 `rate_limited`.",
+  "test": "mcp-gate/tests/gate.rs any_body_admitted_and_charged, body_get_refused_when_pool_full",
+  "cases": [
+    {
+      "name": "PUT / GET / DELETE with an 8 MiB body on an idle gate",
+      "methods": ["PUT", "GET", "DELETE"],
+      "go_allows": true,
+      "go": "read outside the pool, forwarded",
+      "rust": {"status": 200, "charge": "Charge(8 MiB) as the person's from before the read to the answer's end"}
+    },
+    {
+      "name": "GET with an 8 MiB body while the pool is full",
+      "methods": ["GET"],
+      "go_allows": true,
+      "go": "read outside the pool, its stream opened",
+      "rust": {"status": 503, "body": "the gate is busy; try again later\n", "decision": "deny:busy"}
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+MCP-Protocol-Version: 2026-07-28
+Mcp-Name: ax
+
+
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"Name":"a","inputResponses":{"k":{"action":"accept"}}}}

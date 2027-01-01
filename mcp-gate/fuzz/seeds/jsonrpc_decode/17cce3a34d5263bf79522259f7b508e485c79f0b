@@ -1,0 +1,6 @@
+Mcp-Method: prompts/get
+Mcp-Method: prompts/get
+Mcp-Name: ax
+
+
+{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"nAme":"a","_Meta":{}}}

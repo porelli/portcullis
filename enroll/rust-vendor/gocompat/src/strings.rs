@@ -1,7 +1,9 @@
 //! strings — the Go 1.27.4 `strings` functions enroll calls
 //! (`src/strings/strings.go`), on bytes: a Go string may hold invalid
 //! UTF-8, which decodes as `RuneError` of width 1 (`crate::utf8`). The
-//! `_str` forms are for callers that hold a `&str`.
+//! `_str` forms are for callers that hold a `&str`. Case folding
+//! ([`to_lower_simple`], [`to_lower`], [`to_lower_str`], [`equal_fold`]) is
+//! Go's rune-by-rune simple mapping, mcp-gate's only fold path (M26).
 //!
 //! `HasPrefix`, `HasSuffix`, `TrimPrefix`, `Join` and `TrimRight(s, "/")`
 //! (a one-ASCII-byte cutset, `trimRightByte`) are byte operations that
@@ -93,9 +95,21 @@ fn trim_func(s: &[u8], f: impl Fn(char) -> bool + Copy) -> &[u8] {
     trim_right_func(trim_left_func(s, f), f)
 }
 
+/// Go `unicode.ToLower(r)` (letter.go:279): the rune's simple lower-case
+/// mapping over Go's tables (`AΣ` → `aσ` rune by rune), never Rust's
+/// `char::to_lowercase`, whose full mapping can yield several chars
+/// (`İ` → `i̇`) and whose Unicode version differs. The one rune-level
+/// lower-case of the fold sites (mcp-gate's clippy.toml refuses Rust's).
+pub fn to_lower_simple(r: char) -> char {
+    unicode::to_lower(r)
+}
+
 /// Go `strings.ToLower` (strings.go:708): ASCII-only input lowers bytes;
 /// otherwise `Map(unicode.ToLower, s)`, which writes every invalid byte as
-/// U+FFFD.
+/// U+FFFD. Rune by rune with [`to_lower_simple`]: no context (a final
+/// `Σ` is `σ`, not `ς`) and never a longer expansion (`İ` → `i`), unlike
+/// Rust's `str::to_lowercase`. Pinned over every rune with a mapping by
+/// mcp-gate's `fold` vector.
 pub fn to_lower(s: &[u8]) -> Vec<u8> {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
@@ -103,7 +117,9 @@ pub fn to_lower(s: &[u8]) -> Vec<u8> {
     map(unicode::to_lower, s)
 }
 
-/// Go `strings.ToLower` for a `&str`.
+/// Go `strings.ToLower` for a `&str`: [`to_lower`]'s rune-by-rune simple
+/// mapping (`"AΣ"` → `"aσ"`), which is what every Go fold site computes;
+/// never `str::to_lowercase` (full, context-sensitive mapping: `"aς"`).
 pub fn to_lower_str(s: &str) -> String {
     let out = to_lower(s.as_bytes());
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
@@ -162,8 +178,11 @@ pub fn fields_func(s: &[u8], f: impl Fn(char) -> bool) -> Vec<&[u8]> {
 }
 
 /// Go `strings.EqualFold` (strings.go:1185): equal under simple Unicode
-/// case folding. Two invalid bytes both decode as `RuneError`, so they are
-/// equal to each other and to U+FFFD, as in Go.
+/// case folding (`unicode.SimpleFold` orbits, rune by rune: `K` = `k` =
+/// U+212A, `σ` = `ς` = `Σ`, but `ß` ≠ `ss`). Two invalid bytes both decode
+/// as `RuneError`, so they are equal to each other and to U+FFFD, as in Go.
+/// Audited line by line against Go 1.27.5's source and pinned by
+/// mcp-gate's `fold` vector (every orbit pair, seeded strings).
 pub fn equal_fold(s: &[u8], t: &[u8]) -> bool {
     // ASCII fast path
     let n = s.len().min(t.len());

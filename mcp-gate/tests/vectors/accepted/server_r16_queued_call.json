@@ -1,0 +1,23 @@
+{
+  "class": "R16",
+  "what": "A call queued in the session's handler queue when Close begins (a DELETE, the 17th-session eviction, a leaver or config cut, the idle timeout), with no write refused before it is dequeued: go-sdk's jsonrpc2 runs it (its answer is then refused and dropped), so a tools/call is still forwarded upstream after the close began; Rust never starts it and answers it with ErrConnClosing, which is refused unsent the same way. Nothing reaches the client in either; Rust only refuses (the queued call's handler, an upstream request, never runs)",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_server.json.gz cases[name].steps[step].data",
+  "test": "mcp-gate/tests/mcpsdk_server.rs streamable_server_vectors",
+  "cases": [
+    {
+      "name": "close with a call queued (R16)",
+      "step": 9,
+      "go_allows": true,
+      "go": "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"structuredContent\":{\"cancelled\":0,\"done\":1}}}\n\n",
+      "rust": "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"structuredContent\":{\"cancelled\":0,\"done\":0}}}\n\n"
+    },
+    {
+      "name": "close with a call running and one queued (R16 ordering)",
+      "step": 11,
+      "go_allows": true,
+      "what": "mid (450 ms) runs, Close begins, slow is queued until ~345 ms. Go starts slow unwritten; mid ends first, uncancelled, its refused answer cancels slow (done 2: mid whole, slow cancelled). Rust refuses slow at dequeue, and that refused answer is the first refused write: mid is cancelled mid-call (its upstream would get notifications/cancelled) and slow never runs (done 1: mid cancelled). Rust cancels more, never less",
+      "go": "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"structuredContent\":{\"cancelled\":1,\"done\":2}}}\n\n",
+      "rust": "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[],\"structuredContent\":{\"cancelled\":1,\"done\":1}}}\n\n"
+    }
+  ]
+}

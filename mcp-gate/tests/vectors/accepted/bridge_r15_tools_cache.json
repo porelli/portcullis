@@ -1,0 +1,18 @@
+{
+  "class": "R15",
+  "what": "Through the bridge, the client's tools-cache refusal (client_tools_cache_r15.json: Kind::ToolsCache, past MAX_TOOLS_CACHE_PAGES pages or MAX_TOOLS_CACHE_BYTES = 3 MiB of results and keys) while the link lists a companion's tools (the annotation lookup) or sends a header-dependent call. go-sdk keeps every page and the call goes upstream. Rust answers -32603 with the text below, decision deny:tools_cache, status 0, and keeps the upstream session (no broken(): a new session would refetch what the cap dropped); the retry is refused the same way with nothing sent",
+  "test": "mcp-gate/tests/bridge_confirm.rs r15_tools_cache_refused",
+  "cases": [
+    {
+      "name": "one cached tools page of 3 MiB, then the call and its retry",
+      "go_allows": true,
+      "go": "the tools page cached; the call sent upstream with Mcp-Param-A, its answer relayed (allow, 200)",
+      "rust": {
+        "code": -32603,
+        "message": "Gitea offers more tools than Portcullis can keep track of. Ask your admin about it.",
+        "decision": "deny:tools_cache",
+        "upstream_status": 0
+      }
+    }
+  ]
+}

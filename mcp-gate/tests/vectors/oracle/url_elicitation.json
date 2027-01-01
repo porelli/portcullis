@@ -1,0 +1,7024 @@
+{
+  "cases": [
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://git.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.com/confirm",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com#f",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com?x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://Gitea.Example.Com:443",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://git.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.com/confirm",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com#f",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com?x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://Gitea.Example.Com:443",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://git.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.com/confirm",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:/x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com#f",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com?x",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://Gitea.Example.Com:443",
+      "want": true
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://people.example.com/confirm",
+      "want": true
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": true
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://people.example.com/confirm",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://people.example.com/confirm",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://people.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.com/confirm",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.com/confirm",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.com/confirm",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://1.2.3.4/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.com/confirm",
+      "want": true
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://1.2.3.4/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.com/confirm",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://people.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://1.2.3.4/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://GITEA.example.com/x?y=1",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://git.example.org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.com/confirm",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://auth.example.com/realms/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://hub.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://mcp.example.com/mcp",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://evil.example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:8443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://user@gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com.evil.io/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com./x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "javascript:alert(1)",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "//gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\\@evil/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "HTTPS://gitea.example.com/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:0443/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com#f",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https:gitea.example.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https:///x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea%2eexample.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://[::1]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://[::1]:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com /x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\t/x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\n",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gïtea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://xn--gtea-yqa.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://:@gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:443:443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com/%zz",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com?x",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://PEOPLE.EXAMPLE.COM/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.com./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://people.example.org/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com\u0000/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "url_hex": "68747470733a2f2f67697465612e6578616d706c652e636f6d2fff",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://Gitea.Example.Com:443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea.example.com:+443/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://1.2.3.4/",
+      "want": true
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "ftp://gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea_x.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://-gitea.example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://gitea..example.com/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "@http://.com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "example#.Gorg:orghttp://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "comorg]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": ":443?gitea#/gitea@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "%2e443@:people.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "Ghttps://%2ehttps://example",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://]people.orggitea/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "443%2e%2e.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "/people./@https://:com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "[comGgiteaexample443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "comexamplehttp://%2e@G443people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "/]gitea",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "people.org]https://.http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://443#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "org/https://example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "[:%2epeople.example?%2e%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "orgG",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "comGhttp://:?https://443@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "443giteaorghttps://[#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": ".[?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "examplepeople.people.#people./",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "443?/]com:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "443%2egiteagiteapeople.https://].",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "]#https://examplecompeople.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": ":443%2e%2e@examplegiteahttp://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": ":?people.?@]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "orggitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "%2eexample?exampleexample443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "443http://example@examplepeople.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://:@[]443]%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://?orgpeople.?org",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "@%2epeople.people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "%2e@:G]/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "http://.%2e?http://people.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "people.%2ehttps://gitea@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "#]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "@443example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "giteaorgG.org:::",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "comexamplehttps://.[example.:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "Ghttp://:com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://?http:///",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "[https://443http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": ".[443?http://#gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "]Ggiteaorg",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "[com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "giteaGcom/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "[https://443people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "people.http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": ".http://example/@]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "#]G]example443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": ":com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": ".giteaGexample443example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "G?Gexamplecom.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "GGorg:GGorg?",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "]#443",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "gitea]#people.]giteahttp://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": ".gitea%2eGgitea:comgitea",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "org#http://:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "@]%2e",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "443]G",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "?com:.#:https://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "/http:///:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "http://http://orgcomcom443com%2e",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "giteahttps://http://people.]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "org/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "443?[./",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "orgexample?exampleexample@",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "443G%2eexample:people.:https://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "orggitea:[com#comhttps://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "]:]",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "?[]]",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "org/Gexample[",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "http://comorg443.443%2e443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "??443G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "https://%2e@?@.:443",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": ".?%2e:orggiteahttps://gitea",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "?].",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": ".[https://%2e[.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "http://]G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "org@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "/http://http://com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "people.giteaorgexample%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "org",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": ":?",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "?examplehttps://exampleorg%2e443example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "#?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "people.?http://#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "examplepeople.gitea/http://gitea",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "people.https://people.%2e%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "/people.]]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": ".443org]http://http://443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "/?com443[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://http://%2ehttp://com@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "people.people.people.comexamplecomcom",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "]gitea[G/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": ":com/G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "]?comhttp://https://:.:",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "]",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "http://?.[?https://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": ".https://http://@com",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "comhttps://.?giteaexample",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "people.:people.org.:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "https://.#.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "gitea443people.]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "G/G443..",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "#:G[443http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "com[/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": ".example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "G#443[",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https:///http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "@#?@.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": ":people.%2e:G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "443gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "443http:///%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "#",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "https://#.comorg]]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "@giteaexample",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://443",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "@:?.@#%2e:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://http://.org443G%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "@giteapeople.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "exampleexamplehttp://]@",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "[Gpeople.443people.G?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "%2egitea%2e[G443#",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "people./443?http://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "https://[http://[com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "GG./443giteagitea.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "http://@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "com/]https://http://:]",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "giteahttp://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "example]https://gitea]orgcom",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "[/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "443@com::",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "people.:/]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "]orggiteaexample",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "/giteaorgpeople.people.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "http://exampleGexampleexampleorgorg?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "%2e%2e]gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "orgpeople.Ggiteapeople.org#@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "#G[comgiteagiteahttp://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "443G%2e",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "[..:example/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "/[:",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "com?443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "http://@https:///",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "comcom]:?%2e#",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "443https://@https:///[",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "/people.examplehttp://org",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "gitea?#.#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "comhttp://:https://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "GGexample@?example?people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "@G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "people.giteaexampleexample[comgitea:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "org:",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "?org?people.?%2e]@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "]gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "com]@http://http://??",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "[#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "#./?",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "Ghttp://example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "::gitea443443G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "https://https://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "[GgiteaG@giteaexample",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "people.[.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": ":com/%2egitea]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "??",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "/https://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "??@examplehttp://com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "org#443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://#",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "[https://org[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "http://G#http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": ".https://example#:com%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "[example.http://people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "%2e:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "443443example:?http://people.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "https://[gitea@%2e?/.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "people.gitea443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "giteaexampleexample[:http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://@",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "com",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": ":G/443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://:G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "com@:@?%2e?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "%2e:]people.%2e?/[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "?people.:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "example?https://443http://https://G[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "people.gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://]com.example[G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": ":/]com%2e.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "http://443[gitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "].org]gitea@/people.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "people.G/",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "Gorgpeople.%2ecompeople.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "example%2e?people..example[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "?people.example.?/]com",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "]]]people.",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "/",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "exampleorgexample",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "?compeople.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "/?exampleexample//[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "comhttp:///[examplehttps://]443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "example/G",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "/]http://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "com?orggitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "443Gexample?G[@org",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "[?",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "%2e?G[",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "?/https://#",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": ".https://]]#443giteaG",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": ":G::",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "https://http://:@people.?G",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "[%2e]443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "example",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "http://[example#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "examplehttps://giteaorg?",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "G]http://%2epeople.]people.443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "people.#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "http://443http://%2e][",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "example443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "",
+      "url": "[examplecomexample443#%2e",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": ".org.]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "giteahttp:///@/examplehttps://http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "example%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "?example#@[orggiteaorg",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "http:///%2e[example/http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "https://443https://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "",
+      "url": "org",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "G:https://]?example",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "Gexample?@#",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "",
+      "url": "",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "?comhttp://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "https://%2egiteagitea%2egitea",
+      "want": false
+    },
+    {
+      "hosts": [
+        "people.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "%2e.#:",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "org?@/examplepeople.gitea]",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "G.giteaorggiteahttps://[443",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.com",
+      "url": "%2e/example/443%2egiteahttp://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.org",
+      "url": "#.org",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "example#http://http://",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.org",
+      "url": "]%2e",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "G:GG",
+      "want": false
+    },
+    {
+      "hosts": [
+        "gitea.example.com",
+        "git.example.org"
+      ],
+      "main_domain": "example.org",
+      "url": "giteagiteacom443?]http://",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "G/]comorgexample",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": ":",
+      "want": false
+    },
+    {
+      "hosts": [],
+      "main_domain": "example.com",
+      "url": "example[#%2e.",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "",
+      "url": "%2e",
+      "want": false
+    },
+    {
+      "hosts": [
+        "1.2.3.4",
+        "gitea_x.example.com"
+      ],
+      "main_domain": "example.com",
+      "url": "comcom.443https://.com[",
+      "want": false
+    }
+  ]
+}

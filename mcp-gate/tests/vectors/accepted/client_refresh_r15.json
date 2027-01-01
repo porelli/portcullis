@@ -1,0 +1,179 @@
+{
+  "class": "R15",
+  "what": "The -32020 refresh (ClientSession.refreshTool): go-sdk invalidates the tools cache and pages tools/list (cs.Tools → paginate) until an empty nextCursor, with no page cap, no repeated-cursor check and, on a cached page (ttlMs > 0), no cancellation check, so a companion can keep it paging (or spinning on a cached repeating cursor) for ever. The Rust client stops after 100 pages (MAX_TOOL_PAGES, the gate's own maxToolPages in internal/bridge/upstream.go) or at a cursor it already asked for, checks the context every round, and answers the call's -32020 error: v2_refresh_over_cap's 101st page would have found the tool and retried the call (Go answers its result; Rust the error, one page and the retry fewer), v2_refresh_cursor_repeats stops at the second \"a\" (both answer the error; Rust sends two pages fewer). A refresh that stops on the page cap or a repeated cursor with pages left marks the tools cache lost (fix round 5): go-sdk would have cached the pages Rust never fetched, so a later call to a tool not in Rust's cache is refused (Kind::ToolsCache, `more tools than Portcullis can keep track of`) with nothing sent, never sent without the Mcp-Param-* headers go-sdk has: v2_refresh_over_cap's second call to h is refused where go-sdk sends it with Mcp-Param-A. The tools cache is capped too (100 pages, 3 MiB of results plus keys; Go's put is unbounded). Fix round 6 (C3): the divergence lasts for the rest of the ClientSession; nothing in it vouches for the cache again, because go-sdk's refresh may still be paging and caching pages Rust never fetched. A list_changed (v2_refresh_cut_list_changed: the notification lands while go-sdk asks for page 101, so go-sdk invalidates and then caches page 101 and its later call carries Mcp-Param-A; the server answers in request order, so Rust's list_prompts after its cut gets that stream and the notification reaches both) and a later -32020 refresh (v2_refresh_cut_second_refresh: a call to g, cached on page \"\", answered -32020, whose refresh finds g again) no longer clear it: every later call (and list) is refused with nothing sent where go-sdk sends it. In the sequential oracle go-sdk's last call to h in v2_refresh_cut_second_refresh carries no header (its second refresh emptied page 101); with go-sdk's first refresh still paging when the second one invalidates, the call carries Mcp-Param-A. Rust refuses either way",
+  "vector": "mcp-gate/tests/vectors/oracle/streamable_client.json.gz cases[name][field] / cases[name].posts[posts_from:]",
+  "test": "mcp-gate/tests/mcpsdk_client.rs streamable_client_vectors, refresh_over_cap, refresh_cut_stays_cut, refresh_stops_on_cached_repeating_cursor, cut_state_survives_list_changed, cut_state_survives_second_refresh, tools_cache_send_invariant",
+  "cases": [
+    {
+      "name": "v2_refresh_over_cap",
+      "field": "ops",
+      "go_allows": true,
+      "go": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "h",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "h",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "code": -32020,
+          "err": "calling \"tools/call\": header mismatch",
+          "name": "h",
+          "op": "call_tool"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "err": "more tools than Portcullis can keep track of",
+          "name": "h",
+          "op": "call_tool"
+        }
+      ]
+    },
+    {
+      "name": "v2_refresh_over_cap",
+      "posts_from": 102,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 304\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"cursor\":\"c100\"}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 321\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: h\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"h\",\"arguments\":{\"a\":\"v\"}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 321\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: h\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"h\",\"arguments\":{\"a\":\"v\"}}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "v2_refresh_cursor_repeats",
+      "posts_from": 4,
+      "go_allows": false,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 299\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"cursor\":\"a\"}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 299\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"cursor\":\"a\"}}"
+      ],
+      "rust": []
+    },
+    {
+      "name": "v2_refresh_cut_list_changed",
+      "field": "ops",
+      "go_allows": true,
+      "go": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "h",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        },
+        {
+          "op": "list_prompts",
+          "result": "{\"ttlMs\":0,\"cacheScope\":\"\",\"prompts\":[]}"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "h",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "code": -32020,
+          "err": "calling \"tools/call\": header mismatch",
+          "name": "h",
+          "op": "call_tool"
+        },
+        {
+          "op": "list_prompts",
+          "result": "{\"ttlMs\":0,\"cacheScope\":\"\",\"prompts\":[]}"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "err": "more tools than Portcullis can keep track of",
+          "name": "h",
+          "op": "call_tool"
+        }
+      ]
+    },
+    {
+      "name": "v2_refresh_cut_list_changed",
+      "posts_from": 102,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 304\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"cursor\":\"c100\"}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 321\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: h\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"h\",\"arguments\":{\"a\":\"v\"}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 290\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: prompts/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"prompts/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 321\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: h\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":106,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"h\",\"arguments\":{\"a\":\"v\"}}}"
+      ],
+      "rust": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 290\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: prompts/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"prompts/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}"
+      ]
+    },
+    {
+      "name": "v2_refresh_cut_second_refresh",
+      "field": "ops",
+      "go_allows": true,
+      "go": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "h",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        },
+        {
+          "args": "{}",
+          "code": -32020,
+          "err": "calling \"tools/call\": header mismatch",
+          "name": "g",
+          "op": "call_tool"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "name": "h",
+          "op": "call_tool",
+          "result": "{\"content\":[{\"type\":\"text\",\"text\":\"ok \\u003c\\u0026\\u003e\"}]}"
+        }
+      ],
+      "rust": [
+        {
+          "args": "{\"a\":\"v\"}",
+          "code": -32020,
+          "err": "calling \"tools/call\": header mismatch",
+          "name": "h",
+          "op": "call_tool"
+        },
+        {
+          "args": "{}",
+          "err": "more tools than Portcullis can keep track of",
+          "name": "g",
+          "op": "call_tool"
+        },
+        {
+          "args": "{\"a\":\"v\"}",
+          "err": "more tools than Portcullis can keep track of",
+          "name": "h",
+          "op": "call_tool"
+        }
+      ]
+    },
+    {
+      "name": "v2_refresh_cut_second_refresh",
+      "posts_from": 102,
+      "go_allows": true,
+      "go": [
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 304\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"cursor\":\"c100\"}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 321\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: h\r\nMcp-Param-A: v\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"h\",\"arguments\":{\"a\":\"v\"}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 314\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: g\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"g\",\"arguments\":{}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 288\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/list\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":106,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 321\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMcp-Method: tools/call\r\nMcp-Name: h\r\nMcp-Protocol-Version: 2026-07-28\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":107,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{\"form\":{},\"url\":{}}},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"portcullis-mcp-gate\",\"version\":\"1\"},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"name\":\"h\",\"arguments\":{\"a\":\"v\"}}}"
+      ],
+      "rust": []
+    }
+  ]
+}

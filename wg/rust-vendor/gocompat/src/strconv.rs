@@ -1,5 +1,6 @@
 //! strconv — Go's `strconv` (Go 1.27.4): `Quote` (used by the error texts of
-//! `net/netip` that quote their input, and `NumError`), `ParseInt`, `ParseUint`, `Atoi`.
+//! `net/netip` that quote their input, and `NumError`), `ParseInt`, `ParseUint`, `Atoi`,
+//! and `FormatFloat` (mcp-gate: JCS numbers, `jcs.NumberToJSON`).
 
 mod tables {
     include!("strconv_isprint.rs");
@@ -435,4 +436,405 @@ fn underscore_ok(s: &[u8]) -> bool {
         saw = b'!';
     }
     saw != b'_'
+}
+
+// ------------------------------------------------------------ FormatFloat
+
+const UPPERHEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Go `strconv.FormatFloat(f, fmt, prec, bitSize)`
+/// (`src/internal/strconv/ftoa.go:59`, `ftoa64` / `ftoa32`, `fmtEFG`
+/// :358, `fmtB`, `fmtX`): every format Go has (`'b'`, `'e'`, `'E'`,
+/// `'f'`, `'g'`, `'G'`, `'x'`, `'X'`; any other byte is Go's `%<fmt>`),
+/// any precision (-1 = the shortest digits that read back as `f`).
+///
+/// `bits` 32 formats `float32(f)` (rounded to nearest even, as Go's
+/// conversion); every other value formats the float64, where Go panics
+/// on anything but 64 (callers pass the constant). A non-ASCII `fmt` is a
+/// raw byte in Go's string, which a `String` can't hold: callers pass an
+/// ASCII constant.
+///
+/// The decimal digits come from Rust's float formatting, which is exact:
+/// `{:e}` gives the shortest digits closest to the value (Go's
+/// `shortFloat`), `{:.N}` / `{:.Ne}` the correctly rounded digits, ties
+/// to even (Go's `fixedWidthFloat` and `decimal.Round`); the layout is
+/// Go's `fmtEFG` verbatim. Pinned on every format by
+/// `tests/vectors/strconv_float.json.gz`.
+pub fn format_float(f: f64, fmt: u8, prec: i32, bits: u32) -> String {
+    let prec = i64::from(prec);
+    if f.is_nan() {
+        return "NaN".to_owned();
+    }
+    let (b, exp_bits, mant_bits, bias, short_f32) = if bits == 32 {
+        let g = to_f32(f);
+        (u64::from(g.to_bits()), 8u32, 23u32, -127i64, Some(g))
+    } else {
+        (f.to_bits(), 11u32, 52u32, -1023i64, None)
+    };
+    let neg = b >> exp_bits.saturating_add(mant_bits) != 0;
+    let exp_mask = (1u64 << exp_bits).wrapping_sub(1);
+    let mut exp = (b >> mant_bits) & exp_mask;
+    let mut mant = b & (1u64 << mant_bits).wrapping_sub(1);
+    if exp == exp_mask {
+        if mant != 0 {
+            return "NaN".to_owned();
+        }
+        return if neg { "-Inf" } else { "+Inf" }.to_owned();
+    }
+    if exp == 0 {
+        exp = 1;
+    } else {
+        mant |= 1u64 << mant_bits;
+    }
+    let exp = i64::try_from(exp).unwrap_or(0).saturating_add(bias);
+
+    // Pick off easy binary, hex formats.
+    if fmt == b'b' {
+        return fmt_b(neg, mant, exp.saturating_sub(i64::from(mant_bits)));
+    }
+    if fmt == b'x' || fmt == b'X' {
+        return fmt_x(prec, fmt, neg, mant, exp, mant_bits);
+    }
+
+    // Pick off zero.
+    if mant == 0 {
+        return fmt_efg(neg, &[], 0, prec, fmt, prec < 0);
+    }
+
+    // The magnitude, as the float type Go formats.
+    let mag = |spec: FloatText| -> String {
+        match short_f32 {
+            Some(g) => spec.render_f32(g.abs()),
+            None => spec.render_f64(f.abs()),
+        }
+    };
+
+    // Negative precision means "only as much as needed to be exact."
+    if prec < 0 {
+        // Rust's shortest digits break a tie between two candidates
+        // upwards (1424953923781206.25 → …206.3), Go's to the closest,
+        // then even (…206.2, RFC 8785 Appendix B). The correctly rounded
+        // value at the same length is Go's choice whenever it reads back
+        // as f; else (an asymmetric interval at a power of two) the
+        // shortest candidate is the only one.
+        let shortest = mag(FloatText::Shortest);
+        let (short_digits, _) = sci_digits(&shortest);
+        let rounded = mag(FloatText::Exp(len_i64(&short_digits).saturating_sub(1)));
+        let reads_back = match short_f32 {
+            Some(g) => rounded.parse::<f32>().ok() == Some(g.abs()),
+            None => rounded.parse::<f64>().ok() == Some(f.abs()),
+        };
+        let (digits, dp) = sci_digits(if reads_back { &rounded } else { &shortest });
+        let nd = len_i64(&digits);
+        // Precision for shortest representation mode.
+        let prec = match fmt {
+            b'e' | b'E' => nd.saturating_sub(1).max(0),
+            b'f' => nd.saturating_sub(dp).max(0),
+            b'g' | b'G' => nd,
+            _ => prec,
+        };
+        return fmt_efg(neg, &digits, dp, prec, fmt, true);
+    }
+
+    let (digits, dp, prec) = match fmt {
+        b'e' | b'E' => {
+            let (d, dp) = sci_digits(&mag(FloatText::Exp(prec)));
+            (d, dp, prec)
+        }
+        b'f' => {
+            let (d, dp) = fixed_digits(&mag(FloatText::Fixed(prec)));
+            (d, dp, prec)
+        }
+        b'g' | b'G' => {
+            let prec = if prec == 0 { 1 } else { prec };
+            let (d, dp) = sci_digits(&mag(FloatText::Exp(prec.saturating_sub(1))));
+            (d, dp, prec)
+        }
+        // Invalid mode: fmtEFG's "%<fmt>".
+        _ => return unknown_format(fmt),
+    };
+    fmt_efg(neg, &digits, dp, prec, fmt, false)
+}
+
+/// Go `float32(f)` for a finite or infinite `f` (round to nearest even,
+/// overflow to ±Inf). `{:.767e}` is `f`'s exact decimal value (a float64
+/// has at most 767 significant digits), and Rust's parse rounds an exact
+/// decimal correctly, so this is the IEEE conversion without an `as`.
+fn to_f32(f: f64) -> f32 {
+    format!("{f:.767e}").parse::<f32>().unwrap_or(f32::NAN)
+}
+
+/// Which of Rust's (exact) float texts gives the digits.
+#[derive(Clone, Copy)]
+enum FloatText {
+    /// `{:e}`: the shortest digits that parse back to the value.
+    Shortest,
+    /// `{:.Ne}`: N + 1 significant digits, correctly rounded.
+    Exp(i64),
+    /// `{:.N}`: N digits after the point, correctly rounded.
+    Fixed(i64),
+}
+
+impl FloatText {
+    fn render_f64(self, v: f64) -> String {
+        match self {
+            FloatText::Shortest => format!("{v:e}"),
+            FloatText::Exp(p) => format!("{v:.*e}", usize::try_from(p).unwrap_or(0)),
+            FloatText::Fixed(p) => format!("{v:.*}", usize::try_from(p).unwrap_or(0)),
+        }
+    }
+
+    fn render_f32(self, v: f32) -> String {
+        match self {
+            FloatText::Shortest => format!("{v:e}"),
+            FloatText::Exp(p) => format!("{v:.*e}", usize::try_from(p).unwrap_or(0)),
+            FloatText::Fixed(p) => format!("{v:.*}", usize::try_from(p).unwrap_or(0)),
+        }
+    }
+}
+
+fn len_i64<T>(s: &[T]) -> i64 {
+    i64::try_from(s.len()).unwrap_or(i64::MAX)
+}
+
+/// Go's decimal digits without trailing zeros (`decimal.trim`), and an
+/// empty list for zero (dp 0), as `setDigits` / `decimal` hold them.
+fn trimmed(mut d: Vec<u8>, dp: i64) -> (Vec<u8>, i64) {
+    while d.last() == Some(&b'0') {
+        d.pop();
+    }
+    if d.is_empty() {
+        return (d, 0);
+    }
+    (d, dp)
+}
+
+/// The digits and decimal point of Rust's `d.ddde±x` text: value =
+/// 0.digits × 10^dp.
+fn sci_digits(s: &str) -> (Vec<u8>, i64) {
+    let (m, e) = s.split_once('e').unwrap_or((s, "0"));
+    let exp: i64 = e.parse().unwrap_or(0);
+    let d: Vec<u8> = m.bytes().filter(u8::is_ascii_digit).collect();
+    trimmed(d, exp.saturating_add(1))
+}
+
+/// The digits and decimal point of Rust's `ddd.ddd` text.
+fn fixed_digits(s: &str) -> (Vec<u8>, i64) {
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    let all: Vec<u8> = int.bytes().chain(frac.bytes()).collect();
+    let lead = all.iter().take_while(|&&c| c == b'0').count();
+    let dp = len_i64(int.as_bytes()).saturating_sub(i64::try_from(lead).unwrap_or(0));
+    trimmed(all.get(lead..).unwrap_or_default().to_vec(), dp)
+}
+
+fn unknown_format(fmt: u8) -> String {
+    let mut out = String::with_capacity(2);
+    out.push('%');
+    out.push(char::from(fmt));
+    out
+}
+
+fn push_zeros(dst: &mut String, n: i64) {
+    for _ in 0..n.max(0) {
+        dst.push('0');
+    }
+}
+
+fn push_digits(dst: &mut String, s: &[u8], from: i64, to: i64) {
+    let (Ok(a), Ok(b)) = (usize::try_from(from), usize::try_from(to)) else {
+        return;
+    };
+    for &c in s.get(a..b).unwrap_or_default() {
+        dst.push(char::from(c));
+    }
+}
+
+/// Go `fmtEFG` (ftoa.go:358): `s` holds the digits (nd = its length),
+/// value = 0.s × 10^dp.
+fn fmt_efg(neg: bool, s: &[u8], dp: i64, mut prec: i64, mut fmt: u8, shortest: bool) -> String {
+    let nd = len_i64(s);
+    if fmt == b'g' || fmt == b'G' {
+        // trailing fractional zeros in 'e' form will be trimmed.
+        let mut eprec = prec;
+        if eprec > nd && nd >= dp {
+            eprec = nd;
+        }
+        // %e is used if the exponent from the conversion
+        // is less than -4 or greater than or equal to the precision.
+        // if precision was the shortest possible, use precision 6 for this decision.
+        if shortest {
+            eprec = 6;
+        }
+        let exp = dp.saturating_sub(1);
+        if exp < -4 || exp >= eprec {
+            if prec > nd {
+                prec = nd;
+            }
+            prec = prec.saturating_sub(1);
+            fmt = if fmt == b'g' { b'e' } else { b'E' };
+        } else {
+            if prec > dp {
+                prec = nd;
+            }
+            prec = prec.saturating_sub(dp).max(0);
+            fmt = b'f';
+        }
+    }
+
+    let mut dst = String::new();
+    match fmt {
+        b'e' | b'E' => {
+            // %e: -d.ddddde±dd
+            if neg {
+                dst.push('-');
+            }
+            // first digit
+            dst.push(char::from(s.first().copied().unwrap_or(b'0')));
+            // .moredigits
+            if prec > 0 {
+                dst.push('.');
+                let mut i = 1i64;
+                let m = nd.min(prec.saturating_add(1));
+                if i < m {
+                    push_digits(&mut dst, s, i, m);
+                    i = m;
+                }
+                push_zeros(&mut dst, prec.saturating_add(1).saturating_sub(i));
+            }
+            // e±
+            dst.push(char::from(fmt));
+            let mut exp = dp.saturating_sub(1);
+            if nd == 0 {
+                // special case: 0 has exponent 0
+                exp = 0;
+            }
+            if exp < 0 {
+                dst.push('-');
+                exp = exp.saturating_neg();
+            } else {
+                dst.push('+');
+            }
+            // dd or ddd
+            if exp < 10 {
+                dst.push('0');
+            }
+            dst.push_str(&exp.to_string());
+            dst
+        }
+        b'f' => {
+            // %f: -ddddddd.ddddd
+            if neg {
+                dst.push('-');
+            }
+            // integer, padded with zeros as needed.
+            if dp > 0 {
+                let m = nd.min(dp);
+                push_digits(&mut dst, s, 0, m);
+                push_zeros(&mut dst, dp.saturating_sub(m));
+            } else {
+                dst.push('0');
+            }
+            // fraction
+            if prec > 0 {
+                dst.push('.');
+                let lz = prec.min(dp.saturating_neg().max(0)); // leading zeros
+                let off = dp.saturating_add(lz);
+                let m = prec.saturating_sub(lz).min(nd.saturating_sub(off).max(0)); // middle digits
+                let tz = prec.saturating_sub(lz).saturating_sub(m).max(0); // trailing zeros
+                push_zeros(&mut dst, lz);
+                push_digits(&mut dst, s, off, off.saturating_add(m));
+                push_zeros(&mut dst, tz);
+            }
+            dst
+        }
+        // unknown format
+        _ => unknown_format(fmt),
+    }
+}
+
+/// Go `fmtB` (ftoa.go:478): -ddddddddp±ddd.
+fn fmt_b(neg: bool, mant: u64, exp: i64) -> String {
+    let sign = if neg { "-" } else { "" };
+    let esign = if exp >= 0 { "+" } else { "" };
+    format!("{sign}{mant}p{esign}{exp}")
+}
+
+/// Go `fmtX` (ftoa.go:491): -0x1.yyyyyyyyp±ddd or -0x0p+0.
+fn fmt_x(prec: i64, fmt: u8, neg: bool, mut mant: u64, mut exp: i64, mant_bits: u32) -> String {
+    if mant == 0 {
+        exp = 0;
+    }
+
+    // Shift digits so leading 1 (if any) is at bit 1<<60.
+    mant <<= 60u32.saturating_sub(mant_bits);
+    while mant != 0 && mant & (1u64 << 60) == 0 {
+        mant <<= 1;
+        exp = exp.saturating_sub(1);
+    }
+
+    // Round if requested.
+    if (0..15).contains(&prec) {
+        let shift = u32::try_from(prec.saturating_mul(4)).unwrap_or(0);
+        let extra = (mant << shift) & ((1u64 << 60).wrapping_sub(1));
+        mant >>= 60u32.saturating_sub(shift);
+        if extra | (mant & 1) > 1u64 << 59 {
+            mant = mant.wrapping_add(1);
+        }
+        mant <<= 60u32.saturating_sub(shift);
+        if mant & (1u64 << 61) != 0 {
+            // Wrapped around.
+            mant >>= 1;
+            exp = exp.saturating_add(1);
+        }
+    }
+
+    let hex = if fmt == b'X' { UPPERHEX } else { LOWERHEX };
+    let hexdigit = |m: u64| -> char {
+        char::from(
+            hex.get(usize::try_from((m >> 60) & 15).unwrap_or(0))
+                .copied()
+                .unwrap_or(b'0'),
+        )
+    };
+
+    // sign, 0x, leading digit
+    let mut dst = String::new();
+    if neg {
+        dst.push('-');
+    }
+    dst.push('0');
+    dst.push(char::from(fmt));
+    dst.push(if (mant >> 60) & 1 == 1 { '1' } else { '0' });
+
+    // .fraction
+    mant <<= 4; // remove leading 0 or 1
+    if prec < 0 && mant != 0 {
+        dst.push('.');
+        while mant != 0 {
+            dst.push(hexdigit(mant));
+            mant <<= 4;
+        }
+    } else if prec > 0 {
+        dst.push('.');
+        for _ in 0..prec {
+            dst.push(hexdigit(mant));
+            mant <<= 4;
+        }
+    }
+
+    // p±
+    dst.push(if fmt == b'X' { 'P' } else { 'p' });
+    if exp < 0 {
+        dst.push('-');
+        exp = exp.saturating_neg();
+    } else {
+        dst.push('+');
+    }
+
+    // dd or ddd or dddd
+    if exp < 10 {
+        dst.push('0');
+    }
+    dst.push_str(&exp.to_string());
+    dst
 }

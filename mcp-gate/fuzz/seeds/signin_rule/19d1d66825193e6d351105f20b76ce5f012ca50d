@@ -1,0 +1,37 @@
+{	"op":	"any",	"items":["totp",	{"op":"any","items":[{ "op": "all", "items":["browser_cert", "totp", {
+  "items":["password","totp",{	"items":["password","passkey_device","totp","password","yubikey_cert","passkey_synced","totp","totp","password"],"op":"any"	},"totp"],"op":"all"
+  }, {	"op":	"any",	"items":[{ "items":[],"op":"any" },	{
+  "op":
+  "all",
+  "items":[]
+  },	"passkey_device",	{
+  "op":
+  "all",
+  "items":["passkey_device",
+  "passkey_device",
+  "security_key",
+  "security_key"]
+  },	{	"items":["password","passkey_synced","totp","password"],"op":"any"	},	"security_key",	{"items":["passkey_device"],"op":"any"},	{ "items":["passkey_device","passkey_device","browser_cert"],"op":"any" }]	}, "password", { "op": "any", "items":[] }, "browser_cert", "passkey_synced", { "items":[],"op":"all" }] },{"op":"all","items":[{"items":[{	"items":["browser_cert","totp"],"op":"all"	},{"op":"all","items":["totp","password"]}],"op":"any"},{
+  "items":[{	"op":	"all",	"items":["browser_cert",	"browser_cert"]	},{
+  "op":
+  "any",
+  "items":["browser_cert"]
+  },{"items":["browser_cert","security_key","yubikey_cert","totp"],"op":"all"}],"op":"any"
+  },{
+  "op":
+  "all",
+  "items":[{"op":"any","items":["security_key","yubikey_cert","totp"]},
+  "password",
+  {"op":"all","items":["security_key","security_key","passkey_device","security_key"]}]
+  },{"op":"any","items":[{
+  "items":["password"],"op":"any"
+  },{	"items":["family:passkey","password","passkey_synced","browser_cert"],"op":"all"	},{	"op":	"any",	"items":["browser_cert",	"password",	"password",	"passkey_device",	"password",	"yubikey_cert",	"browser_cert",	"passkey_device"]	},"browser_cert"]},{	"items":["yubikey_cert"],"op":"any"	},"yubikey_cert",{"items":["passkey_device"],"op":"any"},{ "op": "all", "items":[{ "op": "any", "items":["security_key", "family:passkey", "yubikey_cert", "browser_cert", "passkey_synced", "browser_cert", "password", "hwk"] }, {
+  "op":
+  "all",
+  "items":["passkey_device",
+  "yubikey_cert"]
+  }, "totp", "hwk"] }]},{ "op": "any", "items":["browser_cert", {
+  "op":
+  "all",
+  "items":[]
+  }, "hwk", "password"] }]},	{	"items":[],"op":"any"	}]	}

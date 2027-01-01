@@ -541,7 +541,7 @@ fn options_are_go_new_status_server() {
             "ServerOptions {{ config: Config {{ read_header_timeout: Some(5s), idle_timeout: None, \
              max_conns: Some(4) }}, max_header_bytes: Some(16384), read_timeout: Some(10s), \
              write_timeout: Some(30s), disable_keep_alives: true, error_log: Default, \
-             per_conn_deadline: Some({d}) }}"
+             per_conn_deadline: Some({d}), shutdown: None, write_stall: None }}"
         )
     };
     assert_eq!(

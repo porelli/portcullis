@@ -36,11 +36,24 @@
 //! [`serve_conn`] serves one connection of any [`Io`] stream (wg's
 //! tunnel streams); [`serve`] is the accept loop over TCP.
 //!
-//! Not ported (wg's and enroll's servers use none of them): TLS, HTTP/2,
-//! `Flush` during the handler, `Shutdown`, `ConnState` hooks. A handler
-//! panic that escapes is logged as `http: panic serving <addr>` without
-//! Go's message and stack, and the connection is closed with no answer,
-//! as Go closes it.
+//! mcp-gate's handlers stream (Task 5): [`Body::writer`] is the handler's
+//! [`ResponseWriter`] (`Write`, `Flush`, `ResponseController.
+//! SetReadDeadline`, response.rs), [`Body::read_timed_out`] the
+//! `net.Error.Timeout()` of a body read, [`Request::client_gone`] its
+//! `Context().Done()`; `conn.bufw`'s 4 KiB flushes are kept for them
+//! (conn_io.rs). The background read clears the socket's read deadline
+//! when it starts (`startBackgroundRead`, server.go:737) and follows one
+//! the handler sets later. A failed write of the answer's body closes the
+//! socket at once (chunkWriter's `rwc.Close()`), the handler still
+//! running. [`Config::max_conns`] is also mcp-gate's E6 cap: `Some(8192)`
+//! on the main listener is the plan's `max_connections` (Go has none).
+//!
+//! Not ported (no server here uses them): TLS, HTTP/2, `Shutdown`,
+//! `ConnState` hooks, `ResponseController.SetWriteDeadline` /
+//! `EnableFullDuplex`. A handler panic that escapes is logged as `http:
+//! panic serving <addr>` without Go's message and stack, and the connection
+//! is closed after what Go's `finalFlush` sends (what a streaming handler
+//! had written), as Go closes it.
 
 pub mod body;
 mod conn_io;
@@ -66,6 +79,7 @@ pub use body::{
 };
 pub use conn_io::Ctx;
 pub use request::Request;
+pub use response::{ResponseWriter, WriteError};
 
 use body::Exchange;
 use conn_io::{lock_stream, ConnIo, Err, Shared};
@@ -120,6 +134,27 @@ pub struct ServerOptions {
     /// of the connection is clamped to this long after its start, and the
     /// wrapped connection has no `CloseWrite` (None = a plain connection).
     pub per_conn_deadline: Option<Duration>,
+    /// `Server.Shutdown`'s `inShutdown` (server.go:3093) as a context:
+    /// once it is cancelled no connection starts another request (one
+    /// still being read, or idle between requests, is closed without an
+    /// answer: `closeIdleConns`), and the answer being written carries
+    /// `Connection: close` (`doKeepAlives` is false while shutting down).
+    /// A handler already running goes on. None = never shut down.
+    pub shutdown: Option<Ctx>,
+    /// Not a Go field (Go has no such rule; mcp-gate's Task 17W): a write
+    /// to the socket that makes no progress for this long fails as a
+    /// timeout, like a passed write deadline: the connection's context is
+    /// cancelled, the connection closed, and
+    /// [`ResponseWriter::write_timed_out`] / [`Body::write_timed_out`] say
+    /// so. Progress is a write step completing at the socket (a
+    /// `poll_write` accepting bytes, a flush step done), not a byte the
+    /// peer read: over TCP the kernel reports the socket writable only
+    /// after a large part of its send buffer drained (Linux, default
+    /// buffers: about 930 KiB, measured), so a reader slower than about
+    /// that step per stall is cut although it reads (at 60 s about
+    /// 15.5 KiB/s; Go would serve it). None = no such rule (Go's
+    /// behaviour).
+    pub write_stall: Option<Duration>,
 }
 
 impl From<Config> for ServerOptions {
@@ -149,6 +184,27 @@ impl ServerOptions {
     /// Go `Server.idleTimeout` (server.go:3772).
     fn idle_timeout(&self) -> Option<Duration> {
         self.config.idle_timeout.or(self.read_timeout)
+    }
+
+    /// Go `Server.shuttingDown` (server.go:3647).
+    fn shutting_down(&self) -> bool {
+        self.shutdown.as_ref().is_some_and(Ctx::is_done)
+    }
+
+    /// `f`, or None once the server shuts down first (`closeIdleConns`
+    /// closing a connection that is between requests).
+    async fn unless_shutdown<F: Future>(&self, f: F) -> Option<F::Output> {
+        let Some(sd) = self.shutdown.as_ref() else {
+            return Some(f.await);
+        };
+        if sd.is_done() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = sd.done() => None,
+            r = f => Some(r),
+        }
     }
 }
 
@@ -225,7 +281,14 @@ pub struct Config {
     /// `IdleTimeout` (None = 0: Go falls back to `ReadTimeout`, which
     /// is 0: none).
     pub idle_timeout: Option<Duration>,
-    /// Connections open at once (`netutil.LimitListener`; None = no cap).
+    /// Connections open at once (`netutil.LimitListener`; None = no cap):
+    /// a permit is taken before each Accept, so a connection over the cap
+    /// waits in the listen backlog until one closes; the permit is
+    /// released when the socket closes (see `TcpIo`). enroll's D12 (1024),
+    /// wg's status port (4), mcp-gate's E6: `max_conns: Some(8192)` on the
+    /// main listener is the mcp-gate plan's `max_connections` (ruled: this
+    /// field, no second one), a cap Go doesn't have; the gate's server
+    /// task wires it.
     pub max_conns: Option<usize>,
 }
 
@@ -293,13 +356,19 @@ pub async fn serve(
     let mut temp_delay = Duration::ZERO;
     loop {
         let permit = match &sem {
-            Some(s) => match s.clone().acquire_owned().await {
-                Ok(p) => Some(p),
-                Err(_) => return io::Error::other("connection limit closed"),
+            Some(s) => match cfg.unless_shutdown(s.clone().acquire_owned()).await {
+                None => return server_closed(),
+                Some(Ok(p)) => Some(p),
+                Some(Err(_)) => return io::Error::other("connection limit closed"),
             },
             None => None,
         };
-        let (stream, _) = match listener.accept().await {
+        // Shutdown closes the listeners (server.go:3093): Serve returns
+        // ErrServerClosed and the listener is dropped.
+        let Some(accepted) = cfg.unless_shutdown(listener.accept()).await else {
+            return server_closed();
+        };
+        let (stream, _) = match accepted {
             Ok(c) => c,
             Err(e) => {
                 let errno = e.raw_os_error().unwrap_or(0);
@@ -335,10 +404,33 @@ pub async fn serve(
         let handler = handler.clone();
         let cfg = cfg.clone();
         tokio::spawn(async move {
-            serve_tcp(stream, handler, &cfg).await;
-            drop(permit);
+            // The permit goes with the socket (TcpIo): released when it
+            // closes.
+            serve_tcp(stream, permit, handler, &cfg).await;
         });
     }
+}
+
+/// Go `ErrServerClosed` (server.go:3198): what [`serve`] returns once
+/// [`ServerOptions::shutdown`] is cancelled ([`is_server_closed`]).
+#[derive(Debug)]
+pub struct ServerClosed;
+
+impl std::fmt::Display for ServerClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("http: Server closed")
+    }
+}
+
+impl std::error::Error for ServerClosed {}
+
+fn server_closed() -> io::Error {
+    io::Error::other(ServerClosed)
+}
+
+/// `errors.Is(err, http.ErrServerClosed)`.
+pub fn is_server_closed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|x| x.is::<ServerClosed>())
 }
 
 /// Go `numLeadingCRorLF` (server.go:2240).
@@ -407,13 +499,15 @@ async fn run_handler(
     conn_ctx: &Ctx,
 ) -> (Option<Reply>, Option<Bg>) {
     let stream = io.cr.stream.clone();
-    // The socket's read deadline holds for the background read too (it
-    // is not changed while the handler runs): past it the read fails and
-    // cancels the context (server.go:752).
+    // The socket's read deadline holds for the background read too: past
+    // it the read fails and cancels the context (server.go:752). Starting
+    // the read clears it (startBackgroundRead); the handler's
+    // SetReadDeadline moves it; both come through `bg_cell`.
     let mut bg_deadline = io
         .cr
         .deadline
         .map(|d| Box::pin(tokio::time::sleep_until(d)));
+    let bg_cell = ex.bg_deadline.clone();
     let bg_flag: Arc<AtomicBool> = ex.bg_start.clone();
     let mut bg: Option<Bg> = None;
     let mut body = Body { io, ex };
@@ -427,16 +521,33 @@ async fn run_handler(
         // connReader.backgroundRead (server.go:745) runs before the
         // handler in every round: Go starts its goroutine before
         // ServeHTTP.
-        poll_background_read(cx, &stream, &mut bg_deadline, &bg_flag, &mut bg, conn_ctx);
+        let mut bgr = BgRead {
+            stream: &stream,
+            deadline: &mut bg_deadline,
+            cell: &bg_cell,
+            flag: &bg_flag,
+            bg: &mut bg,
+            ctx: conn_ctx,
+        };
+        bgr.poll(cx);
         match std::panic::catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
             Ok(Poll::Ready(r)) => return Poll::Ready(Some(r)),
             Ok(Poll::Pending) => {}
             Err(_) => return Poll::Ready(None),
         }
         // And again after it: a handler that read its body to the end
-        // in this round (onHitEOF set the flag) and is now waiting must
-        // still get the read-readiness wake (a no-op once bg is set).
-        poll_background_read(cx, &stream, &mut bg_deadline, &bg_flag, &mut bg, conn_ctx);
+        // in this round (onHitEOF set the flag), or moved the read
+        // deadline, and is now waiting must still get the read-readiness
+        // and deadline wakes (a no-op once bg is set).
+        let mut bgr = BgRead {
+            stream: &stream,
+            deadline: &mut bg_deadline,
+            cell: &bg_cell,
+            flag: &bg_flag,
+            bg: &mut bg,
+            ctx: conn_ctx,
+        };
+        bgr.poll(cx);
         Poll::Pending
     })
     .await;
@@ -444,44 +555,60 @@ async fn run_handler(
     (reply, bg)
 }
 
-/// One round of the background read once it has started (`bg_flag`) and
-/// until it has seen something (`bg`): one byte; EOF or any error cancels
-/// the connection's context, and so does the read deadline passing.
-/// Pending registers the read waker (and the deadline's).
-fn poll_background_read(
-    cx: &mut std::task::Context<'_>,
-    stream: &Shared,
-    deadline: &mut Option<Pin<Box<tokio::time::Sleep>>>,
-    bg_flag: &AtomicBool,
-    bg: &mut Option<Bg>,
-    conn_ctx: &Ctx,
-) {
-    if bg.is_some() || !bg_flag.load(Ordering::SeqCst) {
-        return;
-    }
-    let mut b = [0u8; 1];
-    loop {
-        let mut rb = ReadBuf::new(&mut b);
-        let r = Pin::new(&mut **lock_stream(stream)).poll_read(cx, &mut rb);
-        match r {
-            Poll::Pending => break,
-            Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Poll::Ready(Ok(())) if !rb.filled().is_empty() => {
-                *bg = Some(Bg::Byte(b[0]));
-                return;
-            }
-            // EOF or an error.
-            Poll::Ready(_) => {
-                conn_ctx.cancel();
-                *bg = Some(Bg::Gone);
-                return;
+/// The background read's state, borrowed for one round.
+struct BgRead<'r> {
+    stream: &'r Shared,
+    /// The socket's read deadline as the read sees it.
+    deadline: &'r mut Option<Pin<Box<tokio::time::Sleep>>>,
+    /// A new deadline (see `Exchange::bg_deadline`).
+    cell: &'r body::BgDeadline,
+    /// Started (`startBackgroundRead`).
+    flag: &'r AtomicBool,
+    /// What it saw.
+    bg: &'r mut Option<Bg>,
+    ctx: &'r Ctx,
+}
+
+impl BgRead<'_> {
+    /// One round of the background read once it has started and until it
+    /// has seen something: one byte; EOF or any error cancels the
+    /// connection's context, and so does the read deadline passing.
+    /// Pending registers the read waker (and the deadline's).
+    fn poll(&mut self, cx: &mut std::task::Context<'_>) {
+        let moved = match self.cell.lock() {
+            Ok(mut g) => g.take(),
+            Err(p) => p.into_inner().take(),
+        };
+        if let Some(d) = moved {
+            *self.deadline = d.map(|d| Box::pin(tokio::time::sleep_until(d)));
+        }
+        if self.bg.is_some() || !self.flag.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut b = [0u8; 1];
+        loop {
+            let mut rb = ReadBuf::new(&mut b);
+            let r = Pin::new(&mut **lock_stream(self.stream)).poll_read(cx, &mut rb);
+            match r {
+                Poll::Pending => break,
+                Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Poll::Ready(Ok(())) if !rb.filled().is_empty() => {
+                    *self.bg = Some(Bg::Byte(b[0]));
+                    return;
+                }
+                // EOF or an error.
+                Poll::Ready(_) => {
+                    self.ctx.cancel();
+                    *self.bg = Some(Bg::Gone);
+                    return;
+                }
             }
         }
-    }
-    if let Some(d) = deadline.as_mut() {
-        if d.as_mut().poll(cx).is_ready() {
-            conn_ctx.cancel();
-            *bg = Some(Bg::Gone);
+        if let Some(d) = self.deadline.as_mut() {
+            if d.as_mut().poll(cx).is_ready() {
+                self.ctx.cancel();
+                *self.bg = Some(Bg::Gone);
+            }
         }
     }
 }
@@ -509,7 +636,12 @@ fn segments<'b>(body: &'b [u8], writes: Option<&[usize]>) -> Vec<&'b [u8]> {
 
 /// Go `conn.serve` (server.go:1953) on one connection.
 /// One accepted TCP connection (`Server.Serve`'s `go c.serve(ctx)`).
-async fn serve_tcp(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &ServerOptions) {
+async fn serve_tcp(
+    stream: TcpStream,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    handler: Arc<dyn Handler>,
+    cfg: &ServerOptions,
+) {
     // newTCPConn (net/tcpsock.go:400): TCP_NODELAY, and the listener's
     // default keep-alive (KeepAliveConfig: 15 s idle, 15 s interval, 9
     // probes; tcpsock.go:213). Errors are ignored, as Go ignores them.
@@ -522,7 +654,10 @@ async fn serve_tcp(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &ServerOpt
     let laddr = addr_text(stream.local_addr());
     let raddr = addr_text(stream.peer_addr());
     serve_io(
-        Box::new(TcpIo(stream)),
+        Box::new(TcpIo {
+            stream,
+            _permit: permit,
+        }),
         laddr,
         raddr,
         handler,
@@ -536,7 +671,15 @@ async fn serve_tcp(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &ServerOpt
 /// `read(2)` loop: tokio's own `poll_read` clears the readiness after a
 /// short read, so a FIN that arrived with the request's last bytes would
 /// not wake the background read (Go's goroutine sees it at once).
-struct TcpIo(TcpStream);
+///
+/// It carries the connection's [`Config::max_conns`] permit, released when
+/// the socket is closed (dropped): at the connection's end, at
+/// chunkWriter's `rwc.Close()` while the handler still runs, or by a
+/// hijacker (x/net's `limitListenerConn.Close`, the gate's `slotConn.Close`).
+struct TcpIo {
+    stream: TcpStream,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
 
 impl AsyncRead for TcpIo {
     fn poll_read(
@@ -545,13 +688,13 @@ impl AsyncRead for TcpIo {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         loop {
-            match self.0.try_read(buf.initialize_unfilled()) {
+            match self.stream.try_read(buf.initialize_unfilled()) {
                 Ok(n) => {
                     buf.advance(n);
                     return Poll::Ready(Ok(()));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    match self.0.poll_read_ready(cx) {
+                    match self.stream.poll_read_ready(cx) {
                         Poll::Ready(Ok(())) => continue,
                         Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                         Poll::Pending => return Poll::Pending,
@@ -569,14 +712,14 @@ impl AsyncWrite for TcpIo {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
+        Pin::new(&mut self.stream).poll_write(cx, buf)
     }
 
     fn poll_flush(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
 
     /// `Shutdown(Write)`.
@@ -584,7 +727,7 @@ impl AsyncWrite for TcpIo {
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -629,6 +772,7 @@ async fn serve_io(
         end,
         cfg.error_log,
     );
+    io.write_stall = cfg.write_stall;
     if let Some(d) = cfg.read_header_timeout() {
         io.set_read_deadline(Instant::now().checked_add(d));
     }
@@ -639,12 +783,25 @@ async fn serve_io(
         io.cr.set_read_limit(cfg.initial_read_limit());
         if last_method == b"POST" {
             // RFC 7230 section 3 tolerance for old buggy clients.
-            let (k, _) = io.peek(4).await;
+            let Some((k, _)) = cfg.unless_shutdown(io.peek(4)).await else {
+                return;
+            };
             let n = num_leading_cr_or_lf(io.window(k));
             let _ = io.discard(n).await;
         }
         let max_headers = i64::try_from(DEFAULT_MAX_HEADER_VALUE_COUNT).unwrap_or(i64::MAX);
-        let read = match io.read_request_limit(max_headers).await {
+        // The connection is StateIdle until its request is read
+        // (server.go:2049): a shutdown closes it without an answer.
+        let Some(read) = cfg
+            .unless_shutdown(io.read_request_limit(max_headers))
+            .await
+        else {
+            return;
+        };
+        if cfg.shutting_down() {
+            return;
+        }
+        let read = match read {
             Ok(rr) => {
                 if !request::http1_server_supports_request(&rr.req) {
                     Err(Err::Status(505, "unsupported protocol version"))
@@ -721,8 +878,12 @@ async fn serve_io(
             bg_start: Arc::new(AtomicBool::new(false)),
             resp: RespState::new(&req, rr.h2_upgrade),
             hijack: None,
+            bg_deadline: Arc::new(std::sync::Mutex::new(None)),
+            last_read_timeout: false,
+            replaced: None,
         };
         ex.resp.keep_alives = !cfg.disable_keep_alives;
+        ex.resp.shutdown = cfg.shutdown.clone();
 
         // Expect 100 Continue support
         if req.expects_continue() {
@@ -751,6 +912,8 @@ async fn serve_io(
             Some(b) if b.body_remains() => b.on_hit_eof = true,
             _ => {
                 if io.cr.has_byte.is_none() {
+                    // startBackgroundRead's SetReadDeadline(time.Time{}).
+                    io.set_read_deadline(None);
                     ex.bg_start.store(true, Ordering::SeqCst);
                 }
             }
@@ -790,19 +953,41 @@ async fn serve_io(
         }
         // w.cancelCtx()
         req.ctx.cancel();
+        let streamed = ex.resp.streamed;
+        // Every panic path below ends with c.close()'s finalFlush: what
+        // conn.bufw holds goes out (for a replayed answer nothing is
+        // buffered at those points: a no-op).
         let Some(reply) = reply else {
             io.logf(&format!("http: panic serving {raddr}"));
+            io.flush().await;
             return;
         };
+        if let Some(msg) = ex.resp.panicked.take() {
+            // A Go panic through the ResponseWriter (an invalid
+            // WriteHeader code): the rest of the handler never ran in Go.
+            drop(reply);
+            io.logf(&format!("http: panic serving {raddr}: {msg}"));
+            io.flush().await;
+            return;
+        }
 
         let mut w = W {
             io: &mut io,
             ex: &mut ex,
         };
-        // The handler set its headers before WriteHeader; a status of 0
-        // is the implicit WriteHeader(200) at the first Write or the end.
-        w.ex.resp.handler_header = reply.answer.header.clone();
-        w.ex.resp.whole_body = reply.whole_body;
+        if streamed {
+            // The rest of a streaming handler: its header entries set into
+            // w.Header() (only trailers still count once the header went
+            // out), then WriteHeader and the writes as below.
+            for (k, vv) in reply.answer.header.iter() {
+                w.ex.resp.handler_header.insert_raw(k.clone(), vv.clone());
+            }
+        } else {
+            // The handler set its headers before WriteHeader; a status of 0
+            // is the implicit WriteHeader(200) at the first Write or the end.
+            w.ex.resp.handler_header = reply.answer.header.clone();
+            w.ex.resp.whole_body = reply.whole_body;
+        }
         let mut outcome = Ok(());
         if reply.answer.status != 0 {
             outcome = w.write_header(reply.answer.status).await;
@@ -818,10 +1003,12 @@ async fn serve_io(
         drop(reply);
         if let Err(msg) = outcome {
             w.io.logf(&format!("http: panic serving {raddr}: {msg}"));
+            w.io.flush().await;
             return;
         }
         if let Err(msg) = w.finish_request().await {
             w.io.logf(&format!("http: panic serving {raddr}: {msg}"));
+            w.io.flush().await;
             return;
         }
         // c.rwc.SetWriteDeadline(time.Time{}) (server.go:2167).
@@ -832,7 +1019,7 @@ async fn serve_io(
             }
             return;
         }
-        if cfg.disable_keep_alives {
+        if cfg.disable_keep_alives || cfg.shutting_down() {
             // !doKeepAlives() (server.go:2179).
             return;
         }
@@ -842,7 +1029,9 @@ async fn serve_io(
         // to read the next request. This prevents a ReadHeaderTimeout
         // from starting until the first bytes of the next request have
         // been received.
-        let (_, err) = io.peek(4).await;
+        let Some((_, err)) = cfg.unless_shutdown(io.peek(4)).await else {
+            return;
+        };
         if err.is_some() {
             return;
         }

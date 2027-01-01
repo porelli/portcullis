@@ -1,0 +1,6 @@
+mcp-protocol-version: 2026-07-28
+Mcp-Method: ping
+Mcp-Name: ax
+
+
+{"jsonrpc":"2.0","id":1,"method":"ping","params":{"NAME":"b","name":"a"}}

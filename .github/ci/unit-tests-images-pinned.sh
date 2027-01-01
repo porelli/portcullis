@@ -24,14 +24,14 @@ for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Do
   if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
 done
 # One Go builder (tag and digest) for every locally built Go service.
-GO_DFS="domains/Dockerfile mcp-gate/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+GO_DFS="domains/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086
   echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
 fi
-# One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, enroll/Dockerfile, wg/Dockerfile, hostcare/Dockerfile).
-RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile enroll/Dockerfile wg/Dockerfile hostcare/Dockerfile"
+# One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, enroll/Dockerfile, wg/Dockerfile, hostcare/Dockerfile, mcp-gate/Dockerfile).
+RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile enroll/Dockerfile wg/Dockerfile hostcare/Dockerfile mcp-gate/Dockerfile"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086

@@ -1,0 +1,1 @@
+{"Version":2,"FIELDS":{"a":"A"},"Users":{"alice":{"a":["x"]}},"HOSTS":{"gitea.example.com":{"X":{"alice":"1"}}}}

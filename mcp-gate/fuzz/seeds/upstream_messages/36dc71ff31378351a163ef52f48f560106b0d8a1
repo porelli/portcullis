@@ -1,0 +1,1 @@
+{"message": "m", "requestedSchema": {"type": "object", "properties": {"a": {"type": "string", "minLength": -1}, "b": {"type": "string"}}}}

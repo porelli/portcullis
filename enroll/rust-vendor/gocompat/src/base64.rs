@@ -1,8 +1,10 @@
 //! base64 — Go's `encoding/base64` (Go 1.27.4,
 //! `src/encoding/base64/base64.go`): `EncodeToString` and `DecodeString`
 //! for the standard and URL alphabets, padded or raw, and `Strict()`.
-//! Decoding skips CR and LF anywhere, strict mode included
-//! (`decodeQuantum`), and an error is Go's `CorruptInputError` offset.
+//! Decoding skips CR and LF anywhere, on every encoding, strict mode
+//! included (`decodeQuantum`), and an error is Go's `CorruptInputError`
+//! offset. The eight encodings (four forms, each also strict) are pinned by
+//! enroll's `base64` vector and mcp-gate's `base64_mcp` vector.
 
 use std::fmt;
 
@@ -244,7 +246,19 @@ impl Encoding {
     }
 }
 
-/// Go `base64.StdEncoding.EncodeToString` (json's `[]byte`, the `.p12`).
+/// Go `base64.RawURLEncoding` named for what go-jose and go-oidc rely on:
+/// not `Strict()`, so non-zero trailing bits in the last symbol are
+/// accepted (`"QR"` decodes as `"QQ"` does). `RAW_URL_LENIENT.strict()`
+/// is `RawURLEncoding.Strict()` (the access-log cursor). Pinned by
+/// mcp-gate's `base64_mcp` vector.
+pub const RAW_URL_LENIENT: Encoding = Encoding::RAW_URL;
+
+/// Go `base64.URLEncoding` (padded): go-sdk's pagination cursor
+/// (`mcp/server.go:2508`). Pinned by mcp-gate's `base64_mcp` vector.
+pub const URL_PADDED: Encoding = Encoding::URL;
+
+/// Go `base64.StdEncoding.EncodeToString` (json's `[]byte`, the `.p12`,
+/// mcp-gate's Basic auth).
 pub fn std_encode(src: &[u8]) -> String {
     Encoding::STD.encode_to_string(src)
 }

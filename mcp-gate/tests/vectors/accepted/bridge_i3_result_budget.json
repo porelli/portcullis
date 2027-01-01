@@ -1,0 +1,49 @@
+{
+  "class": "I3",
+  "what": "The gate-wide 896 MiB pool (limits::POOL_BYTES) that the downstream bodies (3x) and the decoded upstream results (28x, per JSON body or per SSE event, charged as the bytes arrive, never waiting) share, and one person's share of it (limits::PER_PERSON_CAP, 472 MiB = one maximal body charge + one maximal result charge). Go has no result budget and no share: it decodes any answer within the result cap, and admits a body while the person has fewer than 6 in flight and the 512 MiB body budget has room. A call's response that finds no room, in the pool or the person's share, is that call cancelled on go-sdk's cancel path (what the companion then receives: bridge_i3_budget_cancel.json), never a partial result; a tools/call answers an isError result, any other method -32603; decision deny:result_budget. A body past the person's share is Go's own person-busy refusal (main.go:298: 429, Retry-After 1, 'too many requests in flight; try again later', rate_limited), returned by limits::InFlight::admit as InFlightRefusal::PersonBusy and written by the gate's handler",
+  "test": "mcp-gate/tests/bridge_pool.rs result_budget_refusal_through_bridge",
+  "cases": [
+    {
+      "name": "tools/call result over the pool",
+      "go_allows": true,
+      "go": "the 200 KiB result relayed (allow, 200)",
+      "rust": {
+        "text": "Portcullis is busy with other large answers; try again in a moment",
+        "is_error": true,
+        "decision": "deny:result_budget",
+        "access_log_line": "{\"time\":\"2026-12-31T00:00:00Z\",\"user\":\"alice\",\"client\":\"portcullis-ai-claude\",\"resource\":\"https://gitea.example.com/mcp\",\"instance\":\"gitea\",\"companion\":\"gitea\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"big\",\"args_sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"decision\":\"deny:result_budget\",\"upstream_status\":200,\"duration_ms\":0}\n"
+      }
+    },
+    {
+      "name": "tools/list result over the pool",
+      "go_allows": true,
+      "go": "the tools list (a 200 KiB description) relayed (allow, 200)",
+      "rust": {
+        "code": -32603,
+        "message": "Portcullis is busy with other large answers; try again in a moment",
+        "decision": "deny:result_budget"
+      }
+    },
+    {
+      "name": "one person past the share",
+      "go_allows": true,
+      "go": "no share: the result relayed (allow, 200); the body admitted (fewer than 6 in flight, room in the 512 MiB budget)",
+      "rust": {
+        "cap_bytes": 494927872,
+        "result": {
+          "text": "Portcullis is busy with other large answers; try again in a moment",
+          "is_error": true,
+          "decision": "deny:result_budget"
+        },
+        "body": {
+          "refusal": "PersonBusy",
+          "status": 429,
+          "retry_after": "1",
+          "text": "too many requests in flight; try again later",
+          "decision": "rate_limited"
+        }
+      },
+      "test": "mcp-gate/tests/bridge_pool.rs per_person_cap_is_one_max_body_and_one_max_result, per_person_share, result_past_the_share_through_bridge"
+    }
+  ]
+}
