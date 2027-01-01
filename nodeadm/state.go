@@ -94,6 +94,9 @@ type nodeRecord struct {
 	// Forward: the forwarded public UDP endpoint its code named (a NATed
 	// node's way in from the other sites; the Hub plans and confirms it).
 	Forward string `json:"forward,omitempty"`
+	// AgentSums: the nodeagent sums (amd64 then arm64) the node was last
+	// seen running (upgradeAgents); "" = unknown.
+	AgentSums string `json:"agent_sums,omitempty"`
 }
 
 type nodeadmState struct {
@@ -152,6 +155,10 @@ type nodeadmState struct {
 	// (dbhold.go): taken and released by `./portcullis db upgrade`, ends on
 	// its own at Until.
 	DBHold *dbHold `json:"db_hold,omitempty"`
+	// HostCare: the cluster's host-care settings, off orders, last offs,
+	// pinned zones, last grants and window log (hostcare.go; the reports,
+	// the Hub's running ops and the requests are memory only).
+	HostCare *hostCareState `json:"hostcare,omitempty"`
 }
 
 type nodeNet struct {

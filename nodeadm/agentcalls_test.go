@@ -24,7 +24,7 @@ type seenCall struct{ method, path, body, clientCN string }
 // test CA), requiring a client certificate.
 func agentServer(t *testing.T, h *harness, id string) (*httptest.Server, *x509.Certificate, *[]seenCall) {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	der, leaf := h.ca.sign(id+"."+clusterDomain, &k.PublicKey, []string{id + "." + clusterDomain})
+	der, leaf := h.ca.signLive(id+"."+clusterDomain, &k.PublicKey, []string{id + "." + clusterDomain})
 	var mu sync.Mutex
 	seen := &[]seenCall{}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +54,7 @@ func agentServer(t *testing.T, h *harness, id string) (*httptest.Server, *x509.C
 	t.Cleanup(srv.Close)
 	// nodeadm's own node-nodeadm certificate.
 	ok, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	oder, oleaf := h.ca.sign(clientNodeadm, &ok.PublicKey, []string{"nodeadm.portcullis-nodeadm.svc"})
+	oder, oleaf := h.ca.signLive(clientNodeadm, &ok.PublicKey, []string{"nodeadm.portcullis-nodeadm.svc"})
 	h.s.pki.mu.Lock()
 	h.s.pki.own = &tls.Certificate{Certificate: [][]byte{oder}, PrivateKey: ok, Leaf: oleaf}
 	h.s.pki.mu.Unlock()
@@ -73,12 +73,13 @@ func TestNodeagentCallVectors(t *testing.T) {
 		Calls []struct {
 			Name, Call, Via, ViaMesh, Node, NodeMesh, Token, Step, Method, Path, Body string
 			AMD64, ARM64                                                              string
+			HostcareAMD64, HostcareARM64                                              string
 			MeshPub, PodCIDR                                                          string
 			Target, Challenge                                                         string
 		} `json:"calls"`
 	}
 	dec := json.NewDecoder(strings.NewReader(strings.NewReplacer(`"via_mesh"`, `"viamesh"`, `"node_mesh"`, `"nodemesh"`,
-		`"mesh_pub"`, `"meshpub"`, `"pod_cidr"`, `"podcidr"`).Replace(string(b))))
+		`"mesh_pub"`, `"meshpub"`, `"pod_cidr"`, `"podcidr"`, `"hostcare_amd64"`, `"hostcareamd64"`, `"hostcare_arm64"`, `"hostcarearm64"`).Replace(string(b))))
 	if err := dec.Decode(&f); err != nil || len(f.Calls) == 0 {
 		t.Fatalf("vectors: %v", err)
 	}
@@ -102,7 +103,7 @@ func TestNodeagentCallVectors(t *testing.T) {
 					pc := c.PodCIDR
 					return a.MeshRevoke(ctx, c.Via, c.ViaMesh, MeshRevoke{Node: c.Node, MeshIP: c.NodeMesh, MeshPub: c.MeshPub, PodCIDR: &pc})
 				case "agent_upgrade":
-					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64})
+					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64, "hostcare_amd64": c.HostcareAMD64, "hostcare_arm64": c.HostcareARM64})
 					return err
 				case "mesh_probe":
 					ans, err := a.MeshProbe(ctx, c.Via, c.ViaMesh, MeshProbe{Target: c.Target, Challenge: c.Challenge})
@@ -122,8 +123,12 @@ func TestNodeagentCallVectors(t *testing.T) {
 				t.Fatalf("%d requests", len(*seen))
 			}
 			got := (*seen)[0]
-			if got.method != c.Method || got.path != c.Path || got.body != c.Body || got.clientCN != clientNodeadm {
-				t.Fatalf("sent %+v, want %s %s %s as %s", got, c.Method, c.Path, c.Body, clientNodeadm)
+			want := c.Body
+			if c.Call == "agent_upgrade" && (c.HostcareAMD64 == "" || c.HostcareARM64 == "") {
+				t.Fatal("the upgrade vector has no hostcare sums (§20.4)")
+			}
+			if got.method != c.Method || got.path != c.Path || got.body != want || got.clientCN != clientNodeadm {
+				t.Fatalf("sent %+v, want %s %s %s as %s", got, c.Method, c.Path, want, clientNodeadm)
 			}
 			// Another serial recorded (a re-enrolment): refused before any request.
 			h.putState(t, func(st *nodeadmState) { st.Nodes[c.Via].Serial = "de:ad" })

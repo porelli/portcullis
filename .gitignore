@@ -36,6 +36,10 @@ monitoring/textfile/*
 # Hub-written settings data files (see hub volumes in docker-compose.yml)
 appfiles/
 .hub/
+# Host care's files (./portcullis host enable; only while host care is on)
+hostcare-data/
+# The CLI's scratch (host enable's build files and its staged install)
+/tmp/
 # A worker server's agent data and generated folder-root binds (./portcullis worker)
 /worker-data/
 /docker-compose.worker.roots.yml
@@ -63,4 +67,6 @@ __pycache__/
 /enroll/enroll
 # A local `go build` in nodeadm/.
 /nodeadm/nodeadm
+# A local `cargo build` in hostcare/.
+hostcare/target/
 /.portcullis-db-pin.yml

@@ -6,9 +6,16 @@
 #
 # restart: always: after a reboot the user's podman-restart.service starts
 # only containers with restart-policy=always.
+#
+# healthcheck: start_interval reset, the old cadence kept (compose refuses
+# start_interval below Engine API 1.44; see docker-compose.podman.yml).
 
 services:
   agent:
     restart: always
   socket-proxy-agent:
     restart: always
+    healthcheck:
+      start_interval: !reset null
+      interval: 10s
+      retries: 5

@@ -108,7 +108,7 @@ func Eligible(proberSite, targetSite string) bool { return proberSite != targetS
 // rules switches a rule off, only in the tests that prove the vectors
 // pin each rule (the zero value is the contract's).
 type rules struct {
-	noBlind, noSpan, tieReadds, noFresh, noGapReset, keepOrphans, oneOwner, verdictFailStatic, noObservationHealthy bool
+	noBlind, noSpan, tieReadds, noFresh, gapResets, gapCountsAsPassing, noExpiry, staleAdvances, keepOrphans, oneOwner, verdictFailStatic, noObservationHealthy bool
 }
 
 // Judgement is a node's verdict in a round and how it was reached.
@@ -165,15 +165,31 @@ func judge(r rules, id string, n Node, ready bool, probes []ProbeRound) Judgemen
 // nodeagents probe every 10 s).
 const ProbeFresh = 15 * time.Second
 
-// maxGap: rounds further apart than this aren't consecutive; every count
-// starts again.
+// maxGap: a node's observations further apart than this aren't
+// consecutive: the rounds in between (missed: no snapshot or no provider
+// read; or stale: its judging probers sent only rounds already counted or
+// too old) are no information (user rulings 2026-12-31, "pause, don't
+// reset" and "expire old streaks"): its counts pause over them, neither
+// advancing nor starting again, up to ExpireAfter.
 const maxGap = Round * 3 / 2
+
+// ExpireAfter: a gap between a node's observations longer than this
+// starts its counts over (user ruling 2026-12-31, "expire old streaks").
+// It equals AddAfter: past one whole clean window without an observation
+// the rounds before the gap are older than any addition may rest on, and a
+// removal's first rounds would be minutes old. A slow nodeadm that misses
+// one round in three makes gaps of 20 s, and nodeadm's own failover (the
+// front door blind from its node's NotReady until it is Ready elsewhere)
+// is usually under it, so both still only pause.
+const ExpireAfter = AddAfter
 
 // nodeState is a node's hysteresis.
 type nodeState struct {
-	streak         int       // unhealthy rounds in a row
-	unhealthySince time.Time // first round of the streak (zero: none)
-	healthySince   time.Time // first Healthy round in a row (zero: none)
+	streak         int           // unhealthy rounds in a row
+	unhealthySince time.Time     // first round of the streak (zero: none), moved later by the rounds without information since
+	healthySince   time.Time     // first Healthy round in a row (zero: none), moved later by the rounds without information since
+	lastObs        time.Time     // the last round that observed it (zero: none yet)
+	paused         time.Duration // how far healthySince / unhealthySince already moved since lastObs (reset on each observation)
 }
 
 // Engine decides the changes, round by round. Not safe for concurrent
@@ -185,7 +201,6 @@ type Engine struct {
 	attempted map[string]time.Time // the last change emitted per name
 	applied   map[string]time.Time // the last change written per name
 	seen      map[string]time.Time // the newest probe round counted per prober
-	lastStep  time.Time
 	view      View
 }
 
@@ -231,6 +246,8 @@ func (e *Engine) Applied(name string, t time.Time) {
 type Pending struct {
 	Op    string
 	Value string
+	// Since: an addition's is when its 2 min of passing began, moved later
+	// by the rounds missed since (it is due at Since + 2 min).
 	Since time.Time
 }
 
@@ -255,17 +272,12 @@ func (e *Engine) View() View { return e.view }
 // at most one per name per 60 s, never the last address of a type of a
 // name, none when every ingress node is unhealthy or every counted probe
 // failed (fail static), and none without the Lease (the hysteresis still
-// runs). Only consecutive rounds (at most 15 s apart) and each prober's
-// fresh rounds, each counted once, are observations.
+// runs). Each prober's fresh rounds, each counted once, are observations;
+// a node's rounds without information (missed, or stale only) pause its
+// counts over that time, up to ExpireAfter, past which they start over.
 func (e *Engine) Step(now time.Time, in Inputs) []Change {
 	v := View{At: now, Judgements: map[string]Judgement{}, BlindProbers: map[string]bool{},
 		UnhealthySince: map[string]time.Time{}, Pending: map[string]*Pending{}, LastChange: map[string]time.Time{}}
-	if !e.rules.noGapReset && !e.lastStep.IsZero() && now.Sub(e.lastStep) > maxGap {
-		// A gap (a round that couldn't read the cluster or the provider):
-		// the rounds before it aren't consecutive with this one.
-		e.nodes = map[string]*nodeState{}
-	}
-	e.lastStep = now
 	var probes, dropped []ProbeRound
 	for _, p := range in.Probes {
 		if last, ok := e.seen[p.Prober]; !e.rules.noFresh && ((ok && !p.T.After(last)) || now.Sub(p.T) > ProbeFresh || p.T.Sub(now) > ProbeFresh) {
@@ -321,12 +333,49 @@ func (e *Engine) Step(now time.Time, in Inputs) []Change {
 			s = &nodeState{}
 			e.nodes[id] = s
 		}
+		if gap := now.Sub(s.lastObs); !s.lastObs.IsZero() && gap > maxGap {
+			// Rounds without information since its last observation
+			// (missed, or stale only): the counts pause over them — an
+			// unhealthy streak keeps its observed rounds (only those count
+			// towards the 3), and healthySince / unhealthySince move later
+			// by the time without information (the interval up to the
+			// first such round still counts, as between any two
+			// consecutive rounds), so the 2 min of passing and the
+			// unhealthy-published gauge count observed time only. They
+			// move on every round, a stale-only one included, so the views
+			// (pending since, the gauge) and an owner's due addition never
+			// count the pause. Once the last observation is more than
+			// ExpireAfter old (on any round) the counts start over. A slow
+			// nodeadm delays a change, never blocks it; only an
+			// observation, fail static or an expiry resets a count.
+			switch {
+			case e.rules.gapResets, gap > ExpireAfter && !e.rules.noExpiry:
+				*s = nodeState{}
+			case e.rules.gapCountsAsPassing:
+			default:
+				d := gap - Round - s.paused
+				if !s.healthySince.IsZero() {
+					s.healthySince = s.healthySince.Add(d)
+				}
+				if !s.unhealthySince.IsZero() {
+					s.unhealthySince = s.unhealthySince.Add(d)
+				}
+				s.paused += d
+			}
+		}
 		if v.FailStatic || j.NoObservation {
+			// No information (a stale-only round): the counts stay, paused
+			// above until its next observation.
+			if j.NoObservation && e.rules.staleAdvances {
+				s.lastObs, s.paused = now, 0
+			}
 			if s.streak > 0 {
 				v.UnhealthySince[id] = s.unhealthySince
 			}
 			continue
 		}
+		s.paused = 0
+		s.lastObs = now
 		if j.Verdict == Unhealthy {
 			if s.streak == 0 {
 				s.unhealthySince = now

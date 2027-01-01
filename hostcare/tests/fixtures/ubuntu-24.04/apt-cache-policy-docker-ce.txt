@@ -1,0 +1,165 @@
+docker-ce:
+  Installed: 5:29.10.0-1~ubuntu.24.04~noble
+  Candidate: 5:29.10.2-1~ubuntu.24.04~noble
+  Version table:
+     5:29.10.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.10.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+ *** 5:29.10.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+        100 /var/lib/dpkg/status
+     5:29.9.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.9.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.9.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.9.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.8.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.8.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.8.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.7.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.7.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.7.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.6.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.6.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.6.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.5.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.5.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.5.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.5.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.4.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.4.2-2~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.4.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.4.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.4.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.3.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.3.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.2.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.2.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.1.5-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.1.4-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.1.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.1.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.1.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.1.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.0.4-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.0.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.0.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.0.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:29.0.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.5.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.5.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.5.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.4.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.3.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.3.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.3.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.3.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.2.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.2.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.2.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.1.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.1.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.0.4-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.0.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.0.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.0.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:28.0.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.5.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.5.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.4.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.4.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.3.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.3.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.2.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.2.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.1.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.1.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.1.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.0.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.0.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:27.0.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.1.4-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.1.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.1.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.1.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.1.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.0.2-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.0.1-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages
+     5:26.0.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable arm64 Packages

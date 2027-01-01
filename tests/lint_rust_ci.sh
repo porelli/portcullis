@@ -5,10 +5,10 @@
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
 # image checks), enroll-rust (enroll's crate, lints, deny, image), wg-rust
 # (the same for wg, plus its buildah image), mcp-gate-rust (the same for
-# mcp-gate, its image on BuildKit and buildah), gate-fuzz and wg-fuzz (every
+# mcp-gate, its image on BuildKit and buildah), hostcare-rust (hostcare's crate,
+# lints, deny, image, the e2e owner checks as root), gate-fuzz and wg-fuzz (every
 # target), mcp-gate-fuzz (every target), build-and-test (the running
-# container). A step merged away
-# or dropped while trimming ci.yml fails
+# container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -128,6 +128,15 @@ need mcp-gate-rust "mcp-gate-image.sh portcullis-mcp-gate:buildah"
 need mcp-gate-rust "rust-image-check.sh portcullis-mcp-gate:test 10005:10005 /usr/local/bin/mcp-gate /data"
 need mcp-gate-rust "rust-image-check.sh portcullis-mcp-gate:buildah 10005:10005 /usr/local/bin/mcp-gate /data"
 need mcp-gate-rust "rust-hardening.sh seeds mcp-gate"
+need hostcare-rust "rust-crate-check.sh hostcare"
+need hostcare-rust "cargo clippy --locked --release --lib --bins -- -D warnings"
+need hostcare-rust "rust-hardening.sh lints hostcare"
+need hostcare-rust "rust-hardening.sh install-deny"
+need hostcare-rust "rust-hardening.sh deny hostcare"
+need hostcare-rust "docker build -t portcullis-hostcare:test ."
+need hostcare-rust "hostcare-image.sh portcullis-hostcare:test"
+need hostcare-rust 'sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"'
+need hostcare-rust "cargo test --offline --locked --features test-hooks --test run_e2e"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need mcp-gate-fuzz "rust-hardening.sh install-fuzz"

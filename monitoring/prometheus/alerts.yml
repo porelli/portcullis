@@ -481,3 +481,171 @@ groups:
             gauges are absent, so the other HA alerts can't fire. etcd without quorum looks
             like this. Run ./portcullis ha status and check nodeadm's log
             (kubectl -n portcullis-nodeadm logs deploy/nodeadm).
+
+      # Host care (contract §21.10): the portcullis_host_* families, one set
+      # per server (the primary's textfile, the workers' agents, nodeadm). A
+      # server with host care off exports nothing, so nothing here fires.
+      # Notes (severity 1, segfault notes) never alert. The kernel series carry
+      # their own severity label, which the alert's replaces.
+      - alert: PortcullisHostFilesystemReadOnly
+        expr: time() - portcullis_host_kernel_error_last_timestamp_seconds{category="fs_readonly",severity="critical"} < 7*86400
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }}: a filesystem has errors or is read-only"
+          description: >-
+            The kernel on {{ $labels.server }} reported a filesystem error or remounted one
+            read-only in the last 7 days. On {{ $labels.server }}, run ./portcullis host status
+            (as root or with sudo on a worker) or see the Hub's Host care section, then run
+            e2fsck on that filesystem there and check the disk.
+
+      - alert: PortcullisHostHardwareError
+        expr: time() - portcullis_host_kernel_error_last_timestamp_seconds{category="machine_check",severity="critical"} < 7*86400
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }}: the kernel reported a hardware error"
+          description: >-
+            {{ $labels.server }} logged a machine check (processor, memory or board) in the
+            last 7 days. On {{ $labels.server }}, run ./portcullis host status (as root or with
+            sudo on a worker) or see the Hub's Host care section, then test or replace that
+            server's hardware.
+
+      - alert: PortcullisHostRebootSoon
+        expr: >-
+          portcullis_host_reboot_scheduled_timestamp_seconds{kind="auto"} - time() < 86400
+          and portcullis_host_reboot_scheduled_timestamp_seconds{kind="auto"} - time() > 0
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }} reboots within 24 hours"
+          description: >-
+            Host care has scheduled an automatic reboot of {{ $labels.server }} within 24 hours.
+            Plan for the downtime; on {{ $labels.server }}, ./portcullis host status (as root
+            or with sudo on a worker) shows the time and the reboot policy (so does the Hub's
+            Host care section).
+
+      - alert: PortcullisHostRebootPostponed
+        expr: portcullis_host_reboot_postponed == 1
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }}'s reboot is postponed"
+          description: >-
+            The reboot of {{ $labels.server }} is postponed, reason {{ $labels.reason }}. On
+            {{ $labels.server }}, run ./portcullis host status (as root or with sudo on a
+            worker), or see the Hub's Host care section.
+
+      - alert: PortcullisHostRebootHold
+        expr: portcullis_host_reboot_hold == 1
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }}: automatic reboots are on hold"
+          description: >-
+            {{ $labels.server }} came back unhealthy after a host-care reboot; no more automatic
+            reboots until you run ./portcullis host clear-hold on {{ $labels.server }} (a
+            Kubernetes node: sudo /usr/local/lib/portcullis/hostcare clear-hold --actor <you>
+            on that node).
+
+      - alert: PortcullisHostBootSpaceLow
+        expr: portcullis_host_check_severity{check="boot_space"} == 3
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }}: the boot partition is almost full"
+          description: >-
+            Kernel updates on {{ $labels.server }} can fail. On {{ $labels.server }}, remove old
+            kernels with the distribution's package manager, then run ./portcullis host status
+            there (as root or with sudo on a worker).
+
+      - alert: PortcullisHostOSPastEndOfLife
+        expr: portcullis_host_check_severity{check="os_eol"} == 3
+        for: 1h
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.server }}: the operating system is past its end of life"
+          description: >-
+            {{ $labels.server }}'s OS release gets no more security updates. Upgrade
+            {{ $labels.server }} to a supported release; ./portcullis host status on
+            {{ $labels.server }} (as root or with sudo on a worker) shows the current one.
+
+      - alert: PortcullisHostRebootOverdue
+        expr: portcullis_host_check_severity{check="reboot_pending"} == 2
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}: a reboot is overdue"
+          description: >-
+            {{ $labels.server }} has needed a reboot for longer than the grace period, so
+            installed updates aren't in effect. Run ./portcullis host reboot on
+            {{ $labels.server }}, or see the Hub's Host care section.
+
+      - alert: PortcullisHostDiskLow
+        expr: portcullis_host_check_severity{check=~"disk_root|disk_data"} >= 2
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}: low disk space"
+          description: >-
+            The {{ $labels.check }} check on {{ $labels.server }} reports low space. Free space
+            or grow that disk on {{ $labels.server }}; ./portcullis host status there (as root
+            or with sudo on a worker) shows the figures.
+
+      - alert: PortcullisHostClockNotSynced
+        expr: portcullis_host_check_severity{check="time_sync"} == 2
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}'s clock is not synchronised"
+          description: >-
+            Certificates and sign-in codes depend on the time. On {{ $labels.server }}, check
+            the time service (timedatectl status).
+
+      - alert: PortcullisHostFailedUnits
+        expr: portcullis_host_check_severity{check="failed_units"} == 2
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}: system services have failed"
+          description: >-
+            {{ $labels.server }} has failed systemd units. On {{ $labels.server }}, run
+            systemctl --failed and check their logs with journalctl -u <unit>.
+
+      # Any severity of io_error, the newest of them: dropped from the series,
+      # or two of them would collide under the alert's own severity label.
+      - alert: PortcullisHostDiskErrors
+        expr: time() - max without (severity) (portcullis_host_kernel_error_last_timestamp_seconds{category="io_error"}) < 86400
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}: disk I/O errors"
+          description: >-
+            The kernel on {{ $labels.server }} reported I/O errors in the last day: a disk may
+            be failing. Check that you have a current backup, then run ./portcullis host status
+            on {{ $labels.server }} (as root or with sudo on a worker) for the device and check
+            it there (smartctl -a).
+
+      - alert: PortcullisHostCareStale
+        expr: time() - portcullis_host_status_timestamp_seconds > 3*3600
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}: host care stopped reporting"
+          description: >-
+            No host care status from {{ $labels.server }} for over 3 hours: its updates,
+            reboots and checks are unknown. On {{ $labels.server }}, run ./portcullis host run
+            and check journalctl -u portcullis-host.service.
+
+      # The ext4 first reading: errors recorded earlier, not one happening now.
+      - alert: PortcullisHostFilesystemErrorsRecorded
+        expr: time() - portcullis_host_kernel_error_last_timestamp_seconds{category="fs_readonly",severity="warning"} < 7*86400
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }}: a filesystem has recorded errors"
+          description: >-
+            A filesystem on {{ $labels.server }} has recorded errors since its last check. At
+            the next maintenance on {{ $labels.server }}, run e2fsck on it; ./portcullis host
+            status there (as root or with sudo on a worker) or the Hub's Host care section
+            names the device.

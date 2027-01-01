@@ -3,6 +3,7 @@
 #
 #   curl -fsSL https://<domain>/node/join.sh | sudo sh
 #   sudo sh join.sh --code-file <file>     (a regular file, mode 0600, owned by root)
+#   … | sudo sh -s -- --hostcare          (also turn host care on for this node)
 #
 # The join code is a secret: it is read from the terminal with echo off
 # (or from the --code-file), never from the command line, and it never
@@ -10,7 +11,10 @@
 # Steps: the script checks its own sha256 against the code's
 # script_sha256, downloads nodeagent-<arch> from the code's endpoint and
 # checks it against agent_sha256, then runs `nodeagent join` with the code
-# on stdin. The sha256 checks catch corruption only (whoever serves this
+# on stdin. With --hostcare it also downloads hostcare-<arch>, checks it
+# against hostcare_sha256 before anything is installed, and after the join
+# has `nodeagent hostcare enable --binary-file` install it (this script
+# never does). The sha256 checks catch corruption only (whoever serves this
 # script controls them too); the trust root is TLS to the domain and the
 # nodeagent's check of the cluster's CA against the code's ca_sha256.
 set -eu
@@ -21,13 +25,15 @@ die() { printf 'join.sh: %s\n' "$1" >&2; exit "${2:-1}"; }
 AGENT_DIR=/usr/local/lib/portcullis
 code_file=""
 parent_work=""
+hostcare=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --code-file) [ $# -ge 2 ] || die "--code-file needs a path" 2; code_file="$2"; shift 2 ;;
     --code-file=*) code_file="${1#--code-file=}"; shift ;;
+    --hostcare) hostcare=1; shift ;;
     # Internal: the verified copy run by a piped one (its work dir goes too).
     --parent-work) [ $# -ge 2 ] || die "--parent-work needs a path" 2; parent_work="$2"; shift 2 ;;
-    -h|--help) sed -n '2,7p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "unknown argument (the join code is a secret: paste it when asked, or use --code-file)" 2 ;;
   esac
 done
@@ -79,8 +85,10 @@ field() { printf '%s' "$json" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 endpoint="$(field endpoint)"
 script_sha="$(field script_sha256)"
 agents="$(printf '%s' "$json" | sed -n 's/.*"agent_sha256":{\([^}]*\)}.*/\1/p')"
+hostsums="$(printf '%s' "$json" | sed -n 's/.*"hostcare_sha256":{\([^}]*\)}.*/\1/p')"
 unset json b64 code
 case "$endpoint" in https://*/node) ;; *) die "the join code's endpoint isn't https://<domain>/node" ;; esac
+[ -n "$hostsums" ] || die "this join code predates host care: make a new one with ./portcullis node add"
 
 # This script's own sha256. Run from a file, that file is checked. Piped
 # into sh it has no file: the served copy is fetched, checked, and that
@@ -93,7 +101,7 @@ if [ -z "$self" ]; then
   curl -fsSL --proto '=https' --tlsv1.2 -o "$work/join.sh" "$endpoint/join.sh" || die "could not download $endpoint/join.sh"
   [ "$(sha256sum "$work/join.sh" | cut -d' ' -f1)" = "$script_sha" ] || die "join.sh doesn't match the join code's script_sha256: nothing was installed"
   trap - EXIT
-  exec sh "$work/join.sh" --code-file "$work/code" --parent-work "$work"
+  exec sh "$work/join.sh" --code-file "$work/code" --parent-work "$work" ${hostcare:+--hostcare}
 fi
 [ "$(sha256sum "$self" | cut -d' ' -f1)" = "$script_sha" ] || die "join.sh doesn't match the join code's script_sha256: nothing was installed (download it again from $endpoint/join.sh)"
 
@@ -107,8 +115,28 @@ want="$(printf '%s' "$agents" | sed -n "s/.*\"$arch\":\"\([0-9a-f]\{64\}\)\".*/\
 curl -fsSL --proto '=https' --tlsv1.2 -o "$work/nodeagent" "$endpoint/nodeagent-$arch" || die "could not download nodeagent-$arch"
 [ "$(sha256sum "$work/nodeagent" | cut -d' ' -f1)" = "$want" ] || die "nodeagent-$arch doesn't match the join code's agent_sha256: nothing was installed"
 
+# --hostcare: checked before anything is installed, and staged in a 0600
+# file of the root-only work directory. `nodeagent hostcare enable` checks
+# it again and installs it: this script never puts it in $AGENT_DIR (a
+# binary there before the enable reads as an unfinished one, and is refused).
+staged=""
+if [ -n "$hostcare" ]; then
+  hwant="$(printf '%s' "$hostsums" | sed -n "s/.*\"$arch\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+  [ -n "$hwant" ] || die "the join code has no hostcare_sha256 for $arch"
+  staged="$(mktemp "$work/hostcare.XXXXXX")"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$staged" "$endpoint/hostcare-$arch" || die "could not download hostcare-$arch"
+  [ "$(sha256sum "$staged" | cut -d' ' -f1)" = "$hwant" ] || die "hostcare-$arch doesn't match the join code's hostcare_sha256: nothing was installed"
+fi
+
 mkdir -p "$AGENT_DIR"
 chmod 0755 "$AGENT_DIR"
 install -m 0755 -o root -g root "$work/nodeagent" "$AGENT_DIR/nodeagent"
 echo "Joining the cluster (nodeagent join)..."
 "$AGENT_DIR/nodeagent" join < "$work/code"
+
+if [ -n "$staged" ]; then
+  echo "Turning host care on (nodeagent hostcare enable)..."
+  "$AGENT_DIR/nodeagent" hostcare enable --binary-file "$staged" \
+    || { rc=$?; die "the node joined, but host care wasn't turned on: run 'sudo $AGENT_DIR/nodeagent hostcare enable' here" "$rc"; }
+  rm -f "$staged"
+fi

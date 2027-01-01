@@ -1,0 +1,37 @@
+containerd.io:
+  Installed: 2.4.2-3~ubuntu.26.04~resolute
+  Candidate: 2.4.3-1~ubuntu.26.04~resolute
+  Version table:
+     2.4.3-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.4.2-4~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+ *** 2.4.2-3~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+        100 /var/lib/dpkg/status
+     2.4.2-2~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.4.2-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.4.1-2~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.3.6-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.3.5-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.3.4-2~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.3.4-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.3.3-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.2.6-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.2.5-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.2.4-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.2.3-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages
+     2.2.2-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable arm64 Packages

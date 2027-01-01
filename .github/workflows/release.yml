@@ -101,6 +101,10 @@ jobs:
 
   ci:
     needs: preflight
+    # ci.yml's jobs log in to ghcr.io for their pulls (packages: read).
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/ci.yml
 
   # The VPN forwarder image (contract §16) at the release's version.

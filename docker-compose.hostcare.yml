@@ -1,0 +1,10 @@
+# The Hub's host-care bind (contract §21.1): ./portcullis adds this file to
+# COMPOSE_FILE only while host care is on (hostcare-data/hub is a directory
+# and portcullis-host.timer is enabled; scripts/lib/runtime.sh
+# runtime_export). Never by hand. `./portcullis host enable` makes the
+# directory; create_host_path: false makes a missing one fail `up` instead of
+# the engine creating it as root.
+services:
+  hub:
+    volumes:
+      - {type: bind, source: ./hostcare-data/hub, target: /project/hostcare-data/hub, read_only: false, bind: {create_host_path: false}}

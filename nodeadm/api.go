@@ -207,6 +207,14 @@ func (s *Server) InternalHandler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{id}/maintenance", s.internal(true, false, s.handleMaintenance))
 	mux.HandleFunc("POST /v1/holds/db-upgrade", s.internal(true, false, s.handleDBHold))
 	mux.HandleFunc("DELETE /v1/nodes/{id}", s.internal(true, false, s.handleRemove))
+	// Host care (hostcare.go): hub.control only, and the leader for all
+	// five, the GET included: the reports and the Hub's running ops are
+	// the leader's memory, so a follower's answer would read every node off.
+	mux.HandleFunc("GET /v1/hostcare", s.internal(true, false, s.handleHostCareGet))
+	mux.HandleFunc("PUT /v1/hostcare", s.internal(true, false, s.handleHostCarePut))
+	mux.HandleFunc("POST /v1/hostcare/off", s.internal(true, false, s.handleHostCareOff))
+	mux.HandleFunc("POST /v1/hostcare/requests", s.internal(true, false, s.handleHostCareRequest))
+	mux.HandleFunc("PUT /v1/hostcare/running-ops", s.internal(true, false, s.handleHostCareRunningOps))
 	return mux
 }
 
@@ -221,6 +229,13 @@ func (s *Server) PublicHandler() http.Handler {
 	mux.HandleFunc("POST /node/v1/renew", s.public(true, s.handleRenew))
 	mux.HandleFunc("POST /node/v1/renew/confirm", s.public(true, s.handleRenewConfirm))
 	mux.HandleFunc("GET /node/v1/cut-list", s.public(true, s.handleCutList))
+	// Host care (hostcare_node.go): signed by the node, rate-limited before
+	// any work, the leader for all four (the GET marks an off order read,
+	// and the reports live in the leader's memory).
+	mux.HandleFunc("GET /node/v1/hostcare", s.public(true, s.handleNodeHostCareGet))
+	mux.HandleFunc("POST /node/v1/hostcare/status", s.public(true, s.handleNodeHostCareStatus))
+	mux.HandleFunc("POST /node/v1/hostcare/maintenance", s.public(true, s.handleNodeHostCareMaintenance))
+	mux.HandleFunc("POST /node/v1/hostcare/off", s.public(true, s.handleNodeHostCareOff))
 	return mux
 }
 

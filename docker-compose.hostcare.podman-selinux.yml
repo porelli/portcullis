@@ -1,0 +1,13 @@
+# Rootless Podman on an SELinux-enforcing host, while host care is on:
+# ./portcullis adds this file after docker-compose.hostcare.yml
+# (scripts/lib/runtime.sh runtime_export). Never by hand.
+#
+# The same Hub bind, and hostcare-data/host read-only, both labelled `Z`
+# (only the Hub mounts them): the Hub's /project is a tmpfs here
+# (docker-compose.podman-selinux.yml), elsewhere it reads that directory
+# through `.:/project:ro`. `./portcullis host enable` makes both.
+services:
+  hub:
+    volumes:
+      - {type: bind, source: ./hostcare-data/hub, target: /project/hostcare-data/hub, read_only: false, bind: {selinux: Z, create_host_path: false}}
+      - {type: bind, source: ./hostcare-data/host, target: /project/hostcare-data/host, read_only: true, bind: {selinux: Z, create_host_path: false}}

@@ -212,7 +212,7 @@ fn random_seed() -> Result<u64, NetError> {
         return Err(NetError::NoRandomness);
     }
     let mut seed = [0u8; 8];
-    getrandom::getrandom(&mut seed).map_err(|_| NetError::NoRandomness)?;
+    getrandom::fill(&mut seed).map_err(|_| NetError::NoRandomness)?;
     Ok(u64::from_le_bytes(seed))
 }
 

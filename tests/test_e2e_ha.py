@@ -6,7 +6,9 @@ wait re-forwards after every refusal and treats 503 "standing by" as not
 serving (k3d run 46159195822, ha_n_minus_1). Run by CI unit-tests; stdlib
 only."""
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -108,6 +110,23 @@ class CnpgSettled(unittest.TestCase):
                         ({"spec": {"instances": 3}}, "None/3")):
             why = m.cnpg_unsettled(c)
             self.assertTrue(why and word in why, (c, why))
+
+
+class PgRecloneWanted(unittest.TestCase):
+    """settle()'s runbook step: only the Postgres instances status names for
+    a re-clone on their own live node (core #255 run 52798072733)."""
+
+    def test_names_crashloop_and_rewind_failed(self):
+        st = {"stuck_replicas": [{"kind": "cnpg", "reason": "rewind_failed", "pod": "pg-2"},
+                                 {"kind": "cnpg", "reason": "crashloop", "pod": "pg-3"},
+                                 {"kind": "cnpg", "pod": "pg-4"},
+                                 {"kind": "set", "reason": "crashloop", "pod": "vault-1"}]}
+        self.assertEqual(m.pg_reclone_wanted(st), ["pg-2", "pg-3"])
+
+    def test_nothing_or_unreadable(self):
+        for st in ({}, {"stuck_replicas": None}, {"stuck_replicas": []}, {"stuck_replicas": ["x"]}):
+            self.assertEqual(m.pg_reclone_wanted(st), [], st)
+
 
 class SentinelSettled(unittest.TestCase):
     """Task 36 ruling R36-6 (k3d 46890274408 ha_sentinel_promotion): the
@@ -248,6 +267,67 @@ class VaultSigningPod(unittest.TestCase):
     def test_leader_not_active_yet(self):
         with mock.patch("builtins.print"):
             self.assertEqual(self.run_with({"vault-0": self.S, "vault-1": self.A, "vault-2": self.S}, "vault-2"), "")
+
+
+class NodeadmSample(unittest.TestCase):
+    """Row 6's sampler line: the EndpointSlice flags (ready / serving /
+    terminating), the pods with their deleting mark, and node_net for the
+    front door's node and each nodeadm pod's node (DNAT targets, ipset
+    counts, policy chains); a part that can't be read says so."""
+
+    SLICES = {"items": [{"endpoints": [
+        {"addresses": ["10.42.3.69"], "nodeName": "s2", "targetRef": {"name": "old"},
+         "conditions": {"ready": False, "serving": False, "terminating": True}},
+        {"addresses": ["10.42.1.110"], "nodeName": "s1", "targetRef": {"name": "new"},
+         "conditions": {"ready": True, "serving": True, "terminating": False}}]}]}
+    PODS = {"items": [
+        {"metadata": {"name": "old", "deletionTimestamp": "x"}, "spec": {"nodeName": "s2"},
+         "status": {"phase": "Running", "podIP": "10.42.3.69", "conditions": [{"type": "Ready", "status": "False"}]}},
+        {"metadata": {"name": "new"}, "spec": {"nodeName": "s1"},
+         "status": {"phase": "Running", "podIP": "10.42.1.110", "conditions": [{"type": "Ready", "status": "True"}]}}]}
+
+    def test_line(self):
+        out = mock.Mock(returncode=0, stdout="to-destination 10.42.1.110:8443 |10.42.1.110=2 10.42.3.69=0 |nwplcy=2 podfw=1")
+        with mock.patch.object(m, "Kj", side_effect=[self.SLICES, self.PODS]), mock.patch.object(m.subprocess, "run", return_value=out) as run:
+            line = m.nodeadm_sample("s0")
+        self.assertIn("10.42.1.110@s1/new:rs- 10.42.3.69@s2/old:--t", line)
+        self.assertIn("old@s2/10.42.3.69:Running,ready=False,deleting", line)
+        self.assertIn("s0: dnat [to-destination 10.42.1.110:8443] ipsets [10.42.1.110=2 10.42.3.69=0] chains [nwplcy=2 podfw=1]", line)
+        # The front door's node first, then each nodeadm pod's node once.
+        self.assertEqual([c[0][0][4] for c in run.call_args_list], ["s0", "s2", "s1"])
+        self.assertEqual(run.call_args[0][0][3], "IPS=10.42.3.69 10.42.1.110")
+
+    def test_unreadable_parts_say_so(self):
+        with mock.patch.object(m, "Kj", side_effect=AssertionError("kubectl get: exit 1")):
+            line = m.nodeadm_sample("")
+        self.assertIn("slices ? (kubectl get: exit 1)", line)
+        self.assertIn("pods ? (kubectl get: exit 1)", line)
+
+    def test_node_net_unreadable(self):
+        out = mock.Mock(returncode=0, stdout="unreadable|unreadable|unreadable")
+        with mock.patch.object(m.subprocess, "run", return_value=out):
+            self.assertEqual(m.node_net("s0", []), "s0: dnat [unreadable] ipsets [unreadable] chains [unreadable]")
+        with mock.patch.object(m.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")):
+            self.assertEqual(m.node_net("s0", []), "s0: ? (docker exec: exit 1)")
+
+    def test_node_net_script(self):
+        """_NODE_NET_SH against stand-in iptables-save and ipset."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in {
+                "iptables-save": "if [ \"$2\" = nat ]; then echo '-A KUBE-SEP-X -m comment --comment \"portcullis-nodeadm/nodeadm:internal\" -j DNAT --to-destination 10.42.1.110:8443';"
+                                 " else printf ':KUBE-NWPLCY-A - [0:0]\\n:KUBE-POD-FW-B - [0:0]\\n'; fi",
+                "ipset": "printf 'Name: a\\n10.42.1.110 timeout 0\\n10.42.1.110\\n10.42.3.690\\n'",
+            }.items():
+                f = os.path.join(d, name)
+                with open(f, "w") as fh:
+                    fh.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(f, 0o755)
+            env = {"PATH": d + ":/usr/bin:/bin", "IPS": "10.42.1.110 10.42.3.69"}
+            r = subprocess.run(["sh", "-c", m._NODE_NET_SH], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.replace("\n", ""), "to-destination 10.42.1.110:8443 |10.42.1.110=2 10.42.3.69=0 |nwplcy=1 podfw=1")
+            env["PATH"] = "/nonexistent"
+            r = subprocess.run(["/bin/sh", "-c", m._NODE_NET_SH], env=env, capture_output=True, text=True)
+            self.assertEqual(r.stdout.replace("\n", ""), "unreadable|unreadable|unreadable")
 
 
 class CheckFailFast(unittest.TestCase):
@@ -484,6 +564,46 @@ class MtlsProbeVerdict(unittest.TestCase):
     def test_closed_port_isnt_a_refusal(self):
         self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException: Connection refused\n", "nocert"))
         self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException\n", "plain"))
+
+
+class HostCareHelpers(unittest.TestCase):
+    """ha_hostcare_settings_roundtrip's readers of nodeadm's GET /v1/hostcare
+    (plan 05 Task 7A)."""
+
+    ANS = {"v": 1, "settings": None, "windows": [], "nodes": [
+        {"node": "k3d-ha-agent-0", "enabled": False, "reported_at": None, "status": None, "zone": None, "last_off": None},
+        {"node": "k3d-ha-server-0", "enabled": False, "reported_at": None, "status": None, "zone": None,
+         "last_off": {"actor": "admin", "at": "2026-12-30T10:00:00Z"}}]}
+
+    def test_time(self):
+        self.assertEqual(m.hc_time("1970-01-01T00:01:00Z"), 60)
+        for bad in ("2026-12-30T10:00:00.5Z", "2026-12-30T10:00:00+00:00", "", None):
+            with self.assertRaises(AssertionError):
+                m.hc_time(bad)
+
+    def test_node(self):
+        self.assertEqual(m.hc_node(self.ANS, "k3d-ha-server-0")["last_off"]["actor"], "admin")
+        with self.assertRaises(AssertionError):
+            m.hc_node(self.ANS, "k3d-ha-server-9")
+
+    def test_all_off(self):
+        m.hc_all_off(self.ANS, "t")
+        import copy
+        on = copy.deepcopy(self.ANS)
+        on["nodes"][0]["enabled"] = True
+        with self.assertRaises(AssertionError):
+            m.hc_all_off(on, "t")
+        rep = copy.deepcopy(self.ANS)
+        rep["nodes"][1]["status"] = {"v": 1}
+        with self.assertRaises(AssertionError):
+            m.hc_all_off(rep, "t")
+
+    def test_registered_and_sharded(self):
+        import scenarios
+        self.assertIn("ha_hostcare_settings_roundtrip", scenarios.known([HERE / "e2e" / "e2e_ha.py"])["e2e_ha.py"])
+        import json
+        shards = json.loads((HERE.parent / ".github/ci/e2e-ha-k3d-shards.json").read_text())["shards"]
+        self.assertEqual(sum(s.count("ha_hostcare_settings_roundtrip") for s in shards), 1)
 
 
 if __name__ == "__main__":

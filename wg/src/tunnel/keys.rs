@@ -32,7 +32,7 @@ impl fmt::Display for KeyError {
 /// Go `GenerateKey`: 32 random bytes, clamped as WireGuard (and Go) do.
 pub fn generate_key() -> Result<Zeroizing<[u8; 32]>, RngError> {
     let mut k = Zeroizing::new([0u8; 32]);
-    getrandom::getrandom(k.as_mut_slice()).map_err(|_| RngError)?;
+    getrandom::fill(k.as_mut_slice()).map_err(|_| RngError)?;
     clamp(&mut k);
     Ok(k)
 }

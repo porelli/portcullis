@@ -1403,6 +1403,29 @@ ADMISSION_RESOURCES = {"validatingadmissionpolicies", "validatingadmissionpolicy
                        "validatingwebhookconfigurations", "mutatingadmissionpolicies", "mutatingadmissionpolicybindings"}
 
 
+# Router portcullis-node's public paths (contract §20.2): exactly these
+# fifteen (user rulings 2026-12-27 / 28). Any other path needs the user.
+PUBLIC_NODE_PATHS = (
+    "/node/join.sh", "/node/nodeagent-amd64", "/node/nodeagent-arm64", "/node/v1/nonce", "/node/v1/enrol",
+    "/node/v1/join", "/node/v1/renew", "/node/v1/renew/confirm", "/node/v1/cut-list",
+    "/node/hostcare-amd64", "/node/hostcare-arm64", "/node/v1/hostcare", "/node/v1/hostcare/status",
+    "/node/v1/hostcare/maintenance", "/node/v1/hostcare/off")
+
+
+def portcullis_node_paths_fifteen(docs, label):
+    """The one IngressRoute portcullis-node has one route: Host(...) && the
+    fifteen exact Path()s (no prefix or regexp matcher)."""
+    irs = [d for d in K.by_kind(docs, "IngressRoute") if d["metadata"]["name"] == "portcullis-node"]
+    if len(irs) != 1 or len(irs[0]["spec"]["routes"]) != 1:
+        F.add(f"{label}router portcullis-node: {len(irs)} rendered, want one with one route")
+        return
+    match = irs[0]["spec"]["routes"][0]["match"]
+    paths = re.findall(r"Path\(`([^`]*)`\)", match)
+    rest = re.sub(r"Path\(`[^`]*`\)", "", match)
+    if sorted(paths) != sorted(PUBLIC_NODE_PATHS) or len(paths) != 15 or not re.fullmatch(r"Host\(`[^`]*`\) && \((\s*\|\|\s*)*\)", rest):
+        F.add(f"{label}router portcullis-node: {match} (exactly the fifteen public node paths)")
+
+
 def check_nodeadm():
     """nodeadm (contract §20.2, ruling R-ADM), rendered with nodeadm.enabled
     only: one pod in portcullis-nodeadm on a server node; one container,
@@ -1415,6 +1438,7 @@ def check_nodeadm():
     for ha in (False, True):
         vals = dict(NODEADM_VALUES, ha={"enabled": ha})
         docs = K.render(vals)
+        portcullis_node_paths_fifteen(docs, f"ha={ha}: ")
         pods = [p for p in K.pod_specs(docs) if p[0] == "nodeadm"]
         if len(pods) != 1 or pods[0][1] != NODEADM_NS:
             F.add(f"nodeadm: {len(pods)} pods (want one in {NODEADM_NS})")
@@ -1445,6 +1469,12 @@ def check_nodeadm():
                 F.add(f"nodeadm/{c['name']}: memory limit != request")
             if not re.search(r"@sha256:[0-9a-f]{64}$", c["image"]):
                 F.add(f"nodeadm/{c['name']}: image not by digest")
+        # Ready only once :8443 accepts (/readyz, flaky-tests row 6); alive
+        # while it waits for enroll (/healthz).
+        probes = {k: (mains[0].get(k, {}).get("httpGet", {}).get("path"), mains[0].get(k, {}).get("httpGet", {}).get("port"))
+                  for k in ("readinessProbe", "livenessProbe")}
+        if probes != {"readinessProbe": ("/readyz", 9105), "livenessProbe": ("/healthz", 9105)}:
+            F.add(f"nodeadm: probes {probes} (readiness /readyz, liveness /healthz, both :9105)")
         msc = mains[0]["securityContext"]
         if msc.get("runAsUser") != 10010 or msc.get("runAsNonRoot") is not True:
             F.add(f"nodeadm: runs as {msc.get('runAsUser')} (10010, non-root)")

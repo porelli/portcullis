@@ -176,13 +176,17 @@ func TestFrontdoorVectorsShape(t *testing.T) {
 				t.Errorf("%s: %s left with no address", v.Name, c.Name)
 			}
 		}
-		// Every removal of an ingress node's address follows 3 consecutive
-		// unhealthy rounds of every node behind it (§20.8: S6 eligibility,
+		// Every removal of an ingress node's address follows 3 observed
+		// unhealthy rounds in a row of every node behind it (§20.8: S6 eligibility,
 		// R10 blind probers and span, a STRICT failing majority: a tie keeps
-		// the address); an address of no ingress node goes at once. A gap
-		// (rounds more than 10 s apart) and a fail-static round (every node
-		// unhealthy, or every counted prober reaching nothing) restart the
-		// count; a probe round seen before, or over 15 s old, isn't counted.
+		// the address); an address of no ingress node goes at once. A
+		// fail-static round (every node unhealthy, or every counted prober
+		// reaching nothing) restarts the count; a gap (a node's observations
+		// more than 15 s apart: rounds missed, or rounds in which its judging
+		// probers sent only stale rounds) pauses it, only the observed rounds
+		// count, and a gap of more than 2 min starts it over (user ruling
+		// 2026-12-31, "expire old streaks"); a probe round seen before, or
+		// over 15 s old, isn't counted.
 		streak, owners := map[string]int{}, map[string][]string{}
 		for id, n := range v.Nodes {
 			for _, a := range n.Public {
@@ -197,20 +201,18 @@ func TestFrontdoorVectorsShape(t *testing.T) {
 				removedAt[c.T] = append(removedAt[c.T], c.Value)
 			}
 		}
-		seen := map[string]time.Time{}
-		for i, r := range v.Rounds {
-			if i > 0 && r.T.Sub(v.Rounds[i-1].T) > 10*time.Second {
-				streak = map[string]int{}
-			}
-			var probes []fdProbeRound
+		seen, lastObs := map[string]time.Time{}, map[string]time.Time{}
+		for _, r := range v.Rounds {
+			var probes, stale []fdProbeRound
 			for _, p := range r.Probes {
 				if l, ok := seen[p.Prober]; (ok && !p.T.After(l)) || r.T.Sub(p.T) > 15*time.Second {
+					stale = append(stale, p)
 					continue
 				}
 				seen[p.Prober] = p.T
 				probes = append(probes, p)
 			}
-			health, anyOK, reached := map[string]bool{}, false, false
+			health, anyOK, reached, noObs := map[string]bool{}, false, false, map[string]bool{}
 			for _, p := range probes {
 				reached = reached || p.ReachedAny
 			}
@@ -234,18 +236,32 @@ func TestFrontdoorVectorsShape(t *testing.T) {
 				if elig > 0 && 2*failing == elig {
 					ties++
 				}
+				if r.Ready[id] && elig == 0 {
+					for _, p := range stale {
+						if _, ok := p.Results[id]; ok && p.Site != n.Site && (p.ReachedAny || p.EgressOK) {
+							noObs[id] = true
+						}
+					}
+				}
 				bad := 2*failing > elig && !(len(sites) >= 2 && len(failSites) < 2)
 				health[id] = r.Ready[id] && !bad
 				anyOK = anyOK || health[id]
 			}
 			if !anyOK || (len(probes) > 0 && !reached) {
-				streak = map[string]int{}
+				streak, lastObs = map[string]int{}, map[string]time.Time{}
 				if len(removedAt[r.T]) > 0 {
 					t.Errorf("%s: a removal in a fail-static round (%s)", v.Name, r.T.Format(time.TimeOnly))
 				}
 				continue
 			}
 			for id, h := range health {
+				if noObs[id] {
+					continue
+				}
+				if l, ok := lastObs[id]; ok && r.T.Sub(l) > 2*time.Minute {
+					streak[id] = 0
+				}
+				lastObs[id] = r.T
 				if h {
 					streak[id] = 0
 				} else {

@@ -55,6 +55,29 @@ wexec() {
   fi
 }
 
+# hand_pinned <name> — the worker compose's pinned images (socket-proxy-agent:
+# the primary's socket-proxy pin, already on the runner) loaded into the dind
+# worker like the agent's, so its compose finds them by digest instead of
+# pulling: three e2e-servers runs (jobs 161408533900, 161579815551,
+# 162186970138) failed on ghcr's "error from registry: retry-after …,
+# allowed: 44000/minute" at that pull. docker save of a digest reference
+# carries no name: the load is tagged <repo>:<tag> on the loaded index
+# digest (containerd image store: the image id IS the index digest, so the
+# pin still decides). Anything missing or another store: a note, and
+# compose pulls as before.
+hand_pinned() {
+  local n="$1" ref repo dig
+  while read -r ref; do
+    repo="${ref%@*}" dig="${ref#*@}"
+    if docker image inspect "$ref" >/dev/null 2>&1 && docker save "$ref" | docker exec -i "e2e-$n" docker load -q >/dev/null \
+      && docker exec "e2e-$n" docker tag "$dig" "$repo" 2>/dev/null; then
+      echo "$n: $repo handed over by digest"
+    else
+      echo "$n: $repo not handed over (the worker's compose pulls it)"
+    fi
+  done < <(sed -n 's/^ *image: *\([^$ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' docker-compose.worker.yml)
+}
+
 override() {  # <extra_hosts value>
   printf 'services:\n  agent:\n    extra_hosts:\n      - "%s:%s"\n' "$E2E_DOMAIN" "$1"
 }
@@ -81,6 +104,7 @@ case "$kind" in
     docker exec "e2e-$name" apk add --no-cache -q bash jq curl openssl coreutils util-linux >/dev/null
     docker exec "e2e-$name" sh -c 'cp -a /src /opt/portcullis && cd /opt/portcullis && rm -rf .env secrets/* certs/* worker-data docker-compose.ci.yml'
     docker save "$AGENT_IMAGE" | docker exec -i "e2e-$name" docker load -q
+    hand_pinned "$name"
     override "$RUNNER_IP" | docker exec -i "e2e-$name" sh -c 'cat > /opt/portcullis/docker-compose.worker.override.yml'
     rt=docker ;;
   podman)

@@ -74,6 +74,7 @@ from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_login as base  # noqa: E402  (passkey_flow, Authenticator, shot)
+import netsettle  # noqa: E402  (the runner's network quiet before a browser step)
 import pagecheck  # noqa: E402  (check_page: the VPN only page)
 import scenarios  # noqa: E402  (E2E_SCENARIOS: single-scenario reruns)
 
@@ -178,8 +179,31 @@ def hub_ok(method: str, path: str, body=None):
     return out
 
 
+def last_op_id(inst: str) -> str | None:
+    """The op_id of instance inst's current op record (None: no op yet)."""
+    code, rec = hub("GET", f"/api/instances/{inst}/op")
+    return rec.get("op_id") if code == 200 and isinstance(rec, dict) else None
+
+
 def set_reach(via: list) -> None:
+    """PUT …/reach, then wait for what it owes. The Hub answers 204 at
+    once and queues a restart that recreates echo-vpn (its compose
+    network destroyed and made again, the containers attached anew):
+    the restart's op record ended ok, then the runner's network quiet,
+    so no later step (a browser navigation above all) runs while the
+    app's network is being rebuilt."""
+    before = last_op_id("echo-vpn")
     hub_ok("PUT", "/api/instances/echo-vpn/reach", {"mode": "vpn", "via": via, "public_links": False})
+
+    def restarted():
+        code, rec = hub("GET", "/api/instances/echo-vpn/op")
+        if code == 200 and isinstance(rec, dict) and rec.get("op_id") not in (None, before) and not rec.get("running"):
+            return rec
+        return None
+    rec = until(f"echo-vpn's restart after reach via {via}", restarted, 300, every=1)
+    assert rec.get("op") == "restart" and rec.get("ok") is True, \
+        f"echo-vpn after reach via {via}: op {rec.get('op')} ok={rec.get('ok')} {str(rec.get('error'))[:300]}"
+    netsettle.network_settled(what=f"echo-vpn's restart after reach via {via}")
 
 
 def provider(pid: str) -> dict:

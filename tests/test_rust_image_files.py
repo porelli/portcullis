@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/test_rust_image_files.py: .github/ci/rust-image-files.py passes a
 group-gate-shaped `docker save` archive and fails each bad one, one rule at
-a time (a synthetic ELF and synthetic layers: no Docker). Stdlib unittest;
+a time; and the same for runtime `none` (hostcare's two-binary image)
+(a synthetic ELF and synthetic layers: no Docker). Stdlib unittest;
 CI unit-tests.
 """
 
@@ -18,6 +19,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHECK = ROOT / ".github" / "ci" / "rust-image-files.py"
 BIN = "usr/local/bin/group-gate"
+NONE_BINS = ("hostcare-linux-amd64", "hostcare-linux-arm64")
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_GNU_STACK, PT_GNU_RELRO = 1, 2, 3, 0x6474E551, 0x6474E552
 
@@ -225,6 +227,69 @@ class ImageFiles(unittest.TestCase):
 
     def test_no_dynamic(self):
         self.check_fails("no dynamic section", replace(good_files(), BIN, data=elf(dynamic=False)))
+
+
+def hostcare_files():
+    """hostcare's shape: two static binaries at the root, 0:0 0555."""
+    return [entry(n, elf(), mode=0o555) for n in NONE_BINS]
+
+
+def run_none(tmp, *layer_files, args=("--also", "/" + NONE_BINS[1])):
+    p = pathlib.Path(tmp) / "image.tar"
+    save(p, *layer_files)
+    return subprocess.run(
+        [sys.executable, "-I", str(CHECK), str(p), "/" + NONE_BINS[0], "none", *args],
+        capture_output=True, text=True,
+    )
+
+
+class NoneRuntime(unittest.TestCase):
+    """runtime `none`: an image that is only `docker create`d and copied from."""
+
+    def check_fails(self, want, *layer_files, args=("--also", "/" + NONE_BINS[1])):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_none(tmp, *layer_files, args=args)
+        self.assertNotEqual(r.returncode, 0, f"passed: {r.stdout}")
+        self.assertIn(want, r.stderr)
+
+    def test_none_runtime_two_binaries_ok(self):
+        files = hostcare_files()
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_none(tmp, files[:1], files[1:])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in NONE_BINS:
+            self.assertIn(n, r.stdout)
+
+    def test_none_runtime_extra_file_fails(self):
+        self.check_fails("unexpected file", hostcare_files() + [entry("etc/passwd", b"root:x:0:0")])
+
+    def test_none_runtime_data_dir_fails(self):
+        self.check_fails("unexpected file", hostcare_files() + [entry("data/", kind=tarfile.DIRTYPE)])
+
+    def test_none_runtime_second_binary_missing(self):
+        self.check_fails("missing", hostcare_files()[:1])
+
+    def test_none_runtime_mode_not_0555(self):
+        for name in NONE_BINS:
+            for mode in (0o755, 0o500):
+                self.check_fails("want 0:0 555", replace(hostcare_files(), name, mode=mode))
+
+    def test_none_runtime_not_root(self):
+        for name in NONE_BINS:
+            self.check_fails("want 0:0 555", replace(hostcare_files(), name, uid=1000))
+            self.check_fails("want 0:0 555", replace(hostcare_files(), name, gid=1000))
+
+    def test_none_runtime_each_elf_checked(self):
+        for name in NONE_BINS:
+            self.check_fails("interpreter", replace(hostcare_files(), name, data=elf(interp=True)))
+            self.check_fails("partial RELRO", replace(hostcare_files(), name, data=elf(flags=((30, 0x10),))))
+
+    def test_none_runtime_binary_is_a_directory(self):
+        self.check_fails("not a regular file", replace(hostcare_files(), NONE_BINS[1], kind=tarfile.DIRTYPE, data=b""))
+
+    def test_none_runtime_bad_args(self):
+        for args in (("--also",), ("/" + NONE_BINS[1],), ("--also", "/data=2750")):
+            self.check_fails("usage", hostcare_files(), args=args)
 
 
 if __name__ == "__main__":

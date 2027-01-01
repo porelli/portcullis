@@ -55,6 +55,7 @@ updates:
       - /mcp-gate
       - /wg
       - /forwarder
+      - /hostcare
       - /mailctl
       - /nodeadm
       - /group-gate
@@ -138,7 +139,7 @@ updates:
         versions: [">= 1.66.1"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
-  # group-gate, forwarder, enroll, wg, mcp-gate. Not rust-shared/gocompat:
+  # group-gate, forwarder, enroll, wg, hostcare, mcp-gate. Not rust-shared/gocompat:
   # it has runtime dependencies too (regex, zeroize, tokio, socket2, the
   # x509 feature's RustCrypto set), but every crate holds a byte copy
   # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh) whose
@@ -162,6 +163,7 @@ updates:
       - /group-gate/fuzz
       - /forwarder
       - /enroll
+      - /hostcare
       - /wg
       - /wg/fuzz
       - /mcp-gate
@@ -183,3 +185,11 @@ updates:
       - dependency-name: "asn1"
       - dependency-name: "asn1_derive"
       - dependency-name: "pem"
+      # wg/fuzz pins windows-link =0.100.0 (on no target) only to keep the
+      # version jni 0.22 (hickory-proto, a wg dev-dependency) locks in
+      # wg/Cargo.lock: `rust-hardening.sh locks wg` needs it in the fuzz
+      # lock too. A 0.101 bump of that pin drops it and fails the check
+      # (#231); the pin moves when jni's requirement does. Minor and patch
+      # updates (inside one 0.x range) still come.
+      - dependency-name: "windows-link"
+        update-types: ["version-update:semver-major"]

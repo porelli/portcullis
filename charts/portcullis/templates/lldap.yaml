@@ -37,8 +37,8 @@ so a pod whose Postgres pool is stuck after a failover answers nothing
 within 3 s (seen live: 000 after 3 s while its database traffic was
 dropped, 401 in ms again once it came back) and leaves the Service; any
 other answer — a 5xx, 200 — is unready too. Readiness only: liveness and
-startup stay `lldap healthcheck` (no database), so a database blip never
-restarts LLDAP. Each probe logs one ERROR line ("Authentication error for
+startup stay the compose test (HTTP /health and an anonymous root DSE search
+on the LDAP port, no database), so a database blip never restarts LLDAP. Each probe logs one ERROR line ("Authentication error for
 user") and writes no row. */ -}}
 {{- $ready := "[ \"$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Content-Type: application/json' -d '{\"username\":\"portcullis-readiness-none\",\"password\":\"portcullis-readiness-none\"}' http://127.0.0.1:17170/auth/simple/login)\" = 401 ]" -}}
 {{- $s := dict
@@ -47,7 +47,7 @@ user") and writes no row. */ -}}
   "hashes" (list "portcullis-env" "secrets-lldap")
   "command" (list "tini" "--" "/app/lldap")
   "args" (list "run" "--config-file" "/dev/null")
-  "health" (dict "test" (list "/app/lldap" "healthcheck" "--config-file" "/dev/null") "interval" 5 "timeout" 3 "retries" 5
+  "health" (dict "test" (list "sh" "-c" `wget -q -T 2 -O /dev/null http://127.0.0.1:17170/health && r=$(printf "\060\062\002\001\001\143\055\004\000\012\001\000\012\001\000\002\001\000\002\001\000\001\001\000\207\013objectClass\060\015\004\013objectClass\060\005\002\001\002\102\000" | nc -w 2 127.0.0.1 3890) && case "$r" in *objectClass1???top*) ;; *) exit 1 ;; esac`) "interval" 30 "timeout" 5 "retries" 3 "startPeriod" 60 "startInterval" 2
     "ready" (dict "command" (list "sh" "-c" $ready) "period" 5 "timeout" 3 "failures" 2))
   "ports" (list (dict "name" "http" "port" 17170) (dict "name" "ldap" "port" 3890))
   "env" (list

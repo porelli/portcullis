@@ -214,8 +214,79 @@ class VmJobGroup(unittest.TestCase):
         self.assertIs(cc.get("cancel-in-progress"), False)
 
     def test_vm_only_on_the_builder_by_dispatch(self):
+        for name in ("e2e-ha-vm", "e2e-hostcare-vm"):
+            job = CI["jobs"][name]
+            self.assertTrue(job["if"].startswith("github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'"), name)
+
+    def test_both_vm_jobs_share_the_group(self):
+        """e2e-ha-vm and e2e-hostcare-vm use the same VMs: one group, both
+        evaluating to the same constant, never cancelled."""
+        groups = set()
+        for name in ("e2e-ha-vm", "e2e-hostcare-vm"):
+            cc = CI["jobs"][name].get("concurrency")
+            self.assertIsInstance(cc, dict, f"{name} needs a job-level concurrency group")
+            self.assertIs(cc.get("cancel-in-progress"), False, name)
+            for c in (dispatch(name), dispatch("all", ref="refs/heads/main"), dispatch("e2e-ha-vm,e2e-hostcare-vm", ref="refs/heads/x")):
+                groups.add(interpolate(cc["group"], c))
+        self.assertEqual(groups, {"e2e-ha-vm-test-vms"})
+
+    def test_hostcare_vm_job_shape(self):
+        job = CI["jobs"]["e2e-hostcare-vm"]
+        self.assertEqual(job["timeout-minutes"], 210)
+        self.assertEqual(job["permissions"].get("id-token"), "write")
+        steps = [s.get("run", "") for s in job["steps"]]
+        order = ["e2e-ha-vm-setup.sh access", "e2e-ha-vm-setup.sh reset vm1 vm2", "e2e-ha-vm-setup.sh prep vm1 vm2",
+                 "e2e-hostcare-vm.sh vm snapshot", "e2e-hostcare-vm.sh vm freeze", "e2e-hostcare-vm.sh vm install",
+                 "e2e-hostcare-vm.sh vm join", "e2e-hostcare-vm.sh vm run", "e2e-hostcare-vm.sh vm putback", "e2e-hostcare-vm.sh vm collect"]
+        at = [next(i for i, r in enumerate(steps) if want in r) for want in order]
+        self.assertEqual(at, sorted(at), "the host-care VM job's steps out of order")
+        by_run = {s.get("run", ""): s for s in job["steps"]}
+        for phase in ("putback", "collect"):
+            s = next(v for k, v in by_run.items() if f"e2e-hostcare-vm.sh vm {phase}" in k)
+            self.assertTrue(str(s.get("if", "")).startswith("always()"), phase)
+        # The OIDC token is used by the golden fallback alone.
+        aws = [s for s in job["steps"] if "configure-aws-credentials" in str(s.get("uses", ""))]
+        self.assertEqual(len(aws), 1)
+        self.assertIn("steps.putback.outputs.golden == 'needed'", aws[0]["if"])
+
+    def test_ha_vm_hostcare_step(self):
+        # Ruling R39 (plan 05 Task 7B): the ha_vm_hostcare_* scenarios run
+        # as their own step after the drills (180 min; the drills keep 270),
+        # the job's timeout raised by those 180; the always() put-back after.
         job = CI["jobs"]["e2e-ha-vm"]
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'", job["if"])
+        self.assertEqual(job["timeout-minutes"], 390 + 180)
+        steps = job["steps"]
+        runs = [s.get("run", "") for s in steps]
+        drills = next(i for i, r in enumerate(runs) if "e2e-ha-vm-chaos.sh scenarios drills" in r)
+        hc = next(i for i, r in enumerate(runs) if "e2e-ha-vm-chaos.sh scenarios hostcare" in r)
+        end = next(i for i, r in enumerate(runs) if "e2e-ha-vm-setup.sh hostcare-end" in r)
+        self.assertLess(drills, hc)
+        self.assertLess(hc, end)
+        self.assertEqual(steps[drills]["timeout-minutes"], 270)
+        self.assertEqual(steps[drills].get("id"), "drills")
+        self.assertEqual(steps[hc]["timeout-minutes"], 180)
+        cond = " ".join(str(steps[hc]["if"]).split())
+        self.assertTrue(cond.startswith("!cancelled()"), cond)
+        self.assertIn("steps.drills.outcome == 'success'", cond)
+        self.assertIn("steps.drills.outcome == 'failure' && env.E2E_FAIL_FAST != 'true'", cond)
+        self.assertTrue(str(steps[end]["if"]).startswith("always()"))
+        # Exactly one run of each part; the bare `scenarios` (no part) is
+        # refused by the script, so no step may use it.
+        self.assertEqual(sum("chaos.sh scenarios" in r for r in runs), 2)
+        self.assertNotIn("e2e_ha_vm.py", " ".join(r for r in runs if "chaos.sh" not in r))
+
+    def test_hostcare_local_never_on_the_builder(self):
+        # It preps, pins and enables host care on its own machine (prep isn't
+        # put back): a throwaway GitHub-hosted runner only, whatever the inputs.
+        job = CI["jobs"]["e2e-hostcare-local"]
+        ro = job["runs-on"]
+        self.assertEqual(ro, "ubuntu-24.04", f"e2e-hostcare-local runs-on {ro!r}")
+        for word in ("pc-builder", "self-hosted", "inputs.runner"):
+            self.assertNotIn(word, str(ro))
+        for c in (dispatch("all", runner="builder"), dispatch("e2e-hostcare-local", runner="builder")):
+            self.assertEqual(interpolate(str(ro), c), "ubuntu-24.04")
+        steps = " ".join(s.get("run", "") for s in job["steps"])
+        self.assertIn("e2e-hostcare-vm.sh local prep", steps)
 
 
 class KeepInputs(unittest.TestCase):

@@ -3685,7 +3685,7 @@ SJ="$( (require_cmd() { :; }; dc() { :; }; rt_health() { echo healthy; }; kc_log
         dns_status_json() { cat "$DNSR"; }; dns_traefik_account_uri() { echo https://acme/acct/1; }; dns_main_env_uri() { echo https://acme/acct/1; }
         status_run true 2>/dev/null) || true)"
 expect_eq "status --json: dns.main / dns.domains" "$(printf '%s' "$SJ" | jq -c '[.dns.main.name, (.dns.domains | keys), .ok]')" '["ci.example.org",["team-b.test"],false]'
-expect_eq "status --json has runtime{}" "$(printf '%s' "$SJ" | jq -c '[.runtime.name, .runtime.version, .runtime.rootless, .runtime.checks, (.problems | type)]')" '["docker","29.0.0",false,[],"number"]'
+expect_eq "status --json has runtime{}" "$(printf '%s' "$SJ" | jq -c '[.runtime.name, .runtime.version, .runtime.rootless, [.runtime.checks[].status], (.problems | type)]')" '["docker","29.0.0",false,["ok"],"number"]'
 
 # ══ HA: the CAA account flip to the front door (Task 29, spec §11.2) ═══
 # dns_flip_main_account <uri>: relax → settle → issue → re-pin, with the
@@ -3931,6 +3931,9 @@ if [ "$1" = version ] && [ "$3" = "{{json .Server.Components}}" ]; then
   case "$e" in
     down) exit 1 ;;
     "Podman Engine") echo '[{"Name":"Podman Engine","Version":"5.4.2"}]' ;;
+    old24) echo '[{"Name":"Engine","Version":"24.0.9","Details":{"ApiVersion":"1.43"}}]' ;;
+    old24-noapi) echo '[{"Name":"Engine","Version":"24.0.7"}]' ;;
+    new25) echo '[{"Name":"Engine","Version":"25.0.3+dfsg1","Details":{"ApiVersion":"1.44"}}]' ;;
     *) echo '[{"Name":"Engine","Version":"29.0.0"}]' ;;
   esac
   exit 0
@@ -4129,11 +4132,19 @@ case "$OUT" in *"fail	Podman's network pool isn't pinned (no probe network could
 expect_eq "runtime_host_checks: docker → nothing" "$(rt 'CONTAINER_RUNTIME=docker runtime_host_checks')" "rc=0"
 OUT="$(rt "$RT_HOST; loginctl() { echo no; }; RT_PROC_PORT_START='$WORK/rt/port1024'; runtime_require_host")"
 case "$OUT" in *"isn't prepared for rootless Podman"*"  - linger is off"*"  - net.ipv4.ip_unprivileged_port_start = 1024"*"rc=1") t_pass "runtime_require_host: lists every failed item, refuses" ;; *) t_fail "runtime_require_host: $OUT" ;; esac
-expect_eq "runtime_require_host: docker → no-op" "$(rt 'CONTAINER_RUNTIME=docker runtime_require_host')" "rc=0"
+expect_eq "runtime_require_host: docker 29 → ok" "$(rt 'CONTAINER_RUNTIME=docker runtime_require_host')" "rc=0"
+expect_eq "runtime_require_host: docker 25 (API 1.44, distribution build) → ok" "$(rt 'export STUB_DOCKER_SOCK_ENGINE=new25; CONTAINER_RUNTIME=docker runtime_require_host')" "rc=0"
+for e in old24 old24-noapi; do
+  OUT="$(rt "export STUB_DOCKER_SOCK_ENGINE=$e; CONTAINER_RUNTIME=docker runtime_require_host; echo after")"
+  case "$OUT" in *"is too old: Portcullis needs Docker Engine 25 or later"*"rc=1") case "$OUT" in *after*) t_fail "runtime_require_host: docker $e went on: $OUT" ;; *) t_pass "runtime_require_host: docker $e → refused" ;; esac ;; *) t_fail "runtime_require_host: docker $e: $OUT" ;; esac
+done
+expect_eq "runtime_require_host: every caller (init, up, upgrade, restore, worker join) runs it before pulling" \
+  "$(grep -c '^  runtime_require_host$' "$HERE/../scripts/lib/stack.sh"):$(grep -c '^  runtime_require_host$' "$HERE/../scripts/lib/backup.sh"):$(grep -c '^  runtime_require_host$' "$HERE/../scripts/lib/worker.sh")" "3:1:1"
 OUT="$(rt "$RT_HOST; export STUB_PODMAN_SOCK_ENGINE='Podman Engine'; runtime_export; runtime_status_json")"
 expect_eq "runtime_status_json: podman" "$(printf '%s\n' "$OUT" | head -n1 | jq -c '[.name, .version, .rootless, .subuid_start, .subuid_count, .subgid_count, .port_start, (.checks | length > 5), ([.checks[] | select(.status == "fail")] | length)]')" \
   '["podman","5.4.2",true,100000,65536,65536,80,true,0]'
-expect_eq "runtime_status_json: docker" "$(rt 'CONTAINER_RUNTIME=docker runtime_status_json' | head -n1 | jq -c '[.name, .version, .rootless, .checks]')" '["docker","29.0.0",false,[]]'
+expect_eq "runtime_status_json: docker" "$(rt 'CONTAINER_RUNTIME=docker runtime_status_json' | head -n1 | jq -c '[.name, .version, .rootless, [.checks[].status]]')" '["docker","29.0.0",false,["ok"]]'
+expect_eq "runtime_status_json: docker 24 → a failed check (status counts it as a problem)" "$(rt 'export STUB_DOCKER_SOCK_ENGINE=old24; CONTAINER_RUNTIME=docker runtime_status_json' | head -n1 | jq -c '[.api_version, [.checks[].status], (.checks[0].text | test("Docker Engine 25 or later"))]')" '["1.43",["fail"],true]'
 
 # Local images: podman build from the merged config, never the compat /build.
 cat > "$STUB_DIR/rt-config.json" <<'JSON'
@@ -4375,6 +4386,124 @@ done < <(sed -n 's/.*type: bind, source: *\([^,}]*\).*/\1/p' "$HERE/../docker-co
 expect_eq "every SELinux-overlay bind source is in git or made by stack_prepare (or init: the LLDAP key seed)" "$SPX_MISSING" ""
 expect_eq "the overlay has bind sources to check" "$(grep -c 'type: bind, source:' "$HERE/../docker-compose.podman-selinux.yml" | awk '{print ($1 >= 45)}')" 1
 
+# ── host care's compose overlay (contract §21.1): added only while host care
+# is on (hostcare-data/hub a directory AND portcullis-host.timer enabled) ──
+expect_eq "stack_prepare_never_makes_hostcare_data" "$SPX_RC:$([ -e "$SPX/hostcare-data" ] && echo made)" "0:"
+# systemctl: only `is-enabled portcullis-host.timer` answers, with STUB_TIMER /
+# STUB_TIMER_RC; anything else fails.
+mkdir -p "$WORK/hcbin"
+cat > "$WORK/hcbin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = "is-enabled portcullis-host.timer" ] || exit 64
+printf '%s\n' "${STUB_TIMER-enabled}"
+exit "${STUB_TIMER_RC:-0}"
+STUB
+chmod +x "$WORK/hcbin/systemctl"
+HCR="$WORK/hc-root"; mkdir -p "$HCR"; : > "$HCR/docker-compose.yml"
+HCO="$RH/docker-compose.hostcare.yml" HCS="$RH/docker-compose.hostcare.podman-selinux.yml"
+HC_PIN="$HCR/.portcullis-db-pin.yml"
+# hc <shell code> — rt with the host-care root and the systemctl stub.
+hc() { rt "export PATH=\"$WORK/hcbin:\$PATH\" PORTCULLIS_ROOT='$HCR'; . '$HERE/../scripts/lib/db.sh'; . '$HERE/../scripts/lib/worker.sh'; DB_PIN_FILE='$HC_PIN'; getenforce() { echo Permissive; }; $1"; }
+# The hostcare files in COMPOSE_FILE after runtime_export (basenames).
+hc_files='runtime_export; printf %s "${COMPOSE_FILE:-}" | tr : "\n" | sed "s|.*/||" | sed -n /hostcare/p | paste -sd" " -'
+hc_on() { hc "CONTAINER_RUNTIME=docker; $hc_files"; }
+
+expect_eq "runtime_export_config_without_dir_no_overlay" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; echo "[${COMPOSE_FILE:-}]"')" "[]
+rc=0"
+mkdir -p "$HCR/hostcare-data/hub"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: dir present → added (absolute, after the base)" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; runtime_export; echo "$COMPOSE_FILE"')" "$HCR/docker-compose.yml:$HCO
+rc=0"
+: > "$HCR/docker-compose.override.yml"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: Docker keeps docker-compose.override.yml" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; echo "$COMPOSE_FILE"')" "$HCR/docker-compose.yml:$HCR/docker-compose.override.yml:$HCO
+rc=0"
+rm -f "$HCR/docker-compose.override.yml"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: Podman + SELinux → both, after the Podman overlays" \
+  "$(hc 'CONTAINER_RUNTIME=podman; getenforce() { echo Enforcing; }; runtime_export; runtime_export; echo "$COMPOSE_FILE"')" \
+  "$HCR/docker-compose.yml:$RH/docker-compose.podman.yml:$RH/docker-compose.podman-selinux.yml:$HCO:$HCS
+rc=0"
+(. "$HERE/../scripts/lib/db.sh"; _db_pin_text "docker.io/library/postgres:18.1@sha256:$(printf 'a%.0s' {1..64})" 18; echo) > "$HC_PIN"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: before the database pin, which stays last" \
+  "$(hc 'CONTAINER_RUNTIME=docker; runtime_export; runtime_export; echo "$COMPOSE_FILE"')" "$HCR/docker-compose.yml:$HCO:$HC_PIN
+rc=0"
+rm -f "$HC_PIN"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: worker role → absent" \
+  "$(hc "PORTCULLIS_ROLE=worker CONTAINER_RUNTIME=docker; $hc_files")" "
+rc=0"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: kubernetes → absent" \
+  "$(hc "CONTAINER_RUNTIME=kubernetes; $hc_files")" "
+rc=0"
+mv "$HCR/hostcare-data/hub" "$HCR/hostcare-data/real"; ln -s real "$HCR/hostcare-data/hub"
+expect_eq "runtime_export_adds_hostcare_overlay_only_when_dir_exists: a symlink → absent" "$(hc_on)" "
+rc=0"
+rm -f "$HCR/hostcare-data/hub"; mv "$HCR/hostcare-data/real" "$HCR/hostcare-data/hub"
+
+for state in "disabled 1" "static 0" "masked 1" "enabled 1" "enabled-runtime 0" "linked 1" " 1"; do
+  expect_eq "runtime_export_overlay_needs_timer_enabled: '${state% *}' exit ${state#* } → absent" \
+    "$(STUB_TIMER="${state% *}" STUB_TIMER_RC="${state#* }" hc_on)" "
+rc=0"
+done
+expect_eq "runtime_export_overlay_needs_timer_enabled: no systemctl → absent" \
+  "$(hc "timeout() { return 127; }; CONTAINER_RUNTIME=docker; $hc_files")" "
+rc=0"
+expect_eq "runtime_export_overlay_needs_timer_enabled: enabled → present" "$(STUB_TIMER=enabled hc_on)" "docker-compose.hostcare.yml
+rc=0"
+
+expect_eq "runtime_export_overlay_off_skips_overlay" \
+  "$(hc "CONTAINER_RUNTIME=docker; runtime_export --hostcare-overlay off; echo \"[\${COMPOSE_FILE:-}]\"")" "[]
+rc=0"
+expect_eq "runtime_export_overlay_off_skips_overlay: an earlier export's overlays are taken out again (Podman + SELinux)" \
+  "$(hc 'CONTAINER_RUNTIME=podman; getenforce() { echo Enforcing; }; runtime_export; runtime_export --hostcare-overlay off; echo "$COMPOSE_FILE"')" \
+  "$HCR/docker-compose.yml:$RH/docker-compose.podman.yml:$RH/docker-compose.podman-selinux.yml
+rc=0"
+expect_eq "runtime_export: an overlay named in COMPOSE_FILE is dropped while host care is off" \
+  "$(STUB_TIMER=disabled hc 'CONTAINER_RUNTIME=docker COMPOSE_FILE=docker-compose.yml:docker-compose.hostcare.yml:ci.yml:/x/docker-compose.hostcare.podman-selinux.yml; runtime_export; echo "$COMPOSE_FILE"')" \
+  "docker-compose.yml:ci.yml
+rc=0"
+for args in "--hostcare-overlay on" "--hostcare-overlay" "--bogus" "--hostcare-overlay off extra"; do
+  OUT="$(hc "CONTAINER_RUNTIME=docker; runtime_export $args; echo REACHED")"
+  case "$OUT" in *REACHED*) t_fail "runtime_export refuses '$args': $OUT" ;; *"runtime_export: unknown arguments"*"rc=1") t_pass "runtime_export refuses '$args'" ;; *) t_fail "runtime_export refuses '$args': $OUT" ;; esac
+done
+printf 'PORTCULLIS_HOSTCARE_OVERLAY=off\n' > "$HCR/.env"
+expect_eq "runtime_export_ignores_stray_overlay_env" \
+  "$(hc "export PORTCULLIS_HOSTCARE_OVERLAY=off; env_load '$HCR/.env'; CONTAINER_RUNTIME=docker; runtime_export; echo \"\$COMPOSE_FILE [\${PORTCULLIS_HOSTCARE_OVERLAY-unset}]\"")" "$HCR/docker-compose.yml:$HCO [unset]
+rc=0"
+rm -f "$HCR/.env"
+
+# `host disable --hub-only` leaves the tree and a disabled timer: a plain `up`
+# (the real stack_up and runtime_check, every other step stubbed) stays
+# overlay-free. With the timer enabled the same run has it (the check bites).
+hc_up() {
+  hc "CONTAINER_RUNTIME=docker PORTCULLIS_DOMAIN=ci.example.org; . '$HERE/../scripts/lib/stack.sh'
+    for f in env_require require_cmd lldap_key_seed_require runtime_require_host rt_network_check stack_prepare config_apply \
+      sessions_restart_if_changed mail_up_steps runtime_proxies_refresh domains_restart_if_renewed monitoring_reload signin_ca_reload \
+      pki_files_reload config_reload wait_healthy link_cert_renew dns_tighten_main lldap_service_account; do eval \"\$f() { :; }\"; done
+    mail_slot_open() { return 1; }
+    rt_up() { echo \"up [\${COMPOSE_FILE:-}]\" > '$HCR/up.out'; }
+    VAULT_INIT_FILE='$HCR/vault-init.json'; echo x > \"\$VAULT_INIT_FILE\"
+    stack_up >/dev/null; cat '$HCR/up.out'"
+}
+expect_eq "up_after_hub_only_stays_overlay_free" "$(STUB_TIMER=disabled STUB_TIMER_RC=1 hc_up)" "up []
+rc=0"
+expect_eq "up with the timer enabled has the overlay" "$(STUB_TIMER=enabled hc_up)" "up [$HCR/docker-compose.yml:$HCO]
+rc=0"
+
+# Static: no bind of the overlays can be created by the engine, the base names
+# no host-care path, and `host enable` (never stack_prepare, never git) makes
+# every source.
+HC_BINDS="$(cat "$HERE/../docker-compose.hostcare.yml" "$HERE/../docker-compose.hostcare.podman-selinux.yml" 2>/dev/null | grep -v '^[[:space:]]*#' | grep 'type: bind')"
+expect_eq "hostcare_overlay_never_auto_creates: every bind has create_host_path: false" \
+  "$(printf '%s\n' "$HC_BINDS" | grep -c 'type: bind'):$(printf '%s\n' "$HC_BINDS" | grep -c 'create_host_path: false')" "3:3"
+expect_eq "hostcare_overlay_never_auto_creates: no short-syntax volume in the overlays" \
+  "$(cat "$HERE/../docker-compose.hostcare.yml" "$HERE/../docker-compose.hostcare.podman-selinux.yml" 2>/dev/null | grep -E '^[[:space:]]*- ' | grep -vc '{type: bind, ' || true)" 0
+expect_eq "hostcare_overlay_never_auto_creates: the base docker-compose.yml names no hostcare-data path" \
+  "$(grep -c 'hostcare-data' "$HERE/../docker-compose.yml" || true)" 0
+expect_eq "the host-care overlay's sources are host enable's two directories, none in git" \
+  "$(printf '%s\n' "$HC_BINDS" | sed -n 's/.*source: *\([^,}]*\).*/\1/p' | sort -u | paste -sd' ' -):$(git -C "$HERE/.." ls-files -- hostcare-data | head -n1)" \
+  "./hostcare-data/host ./hostcare-data/hub:"
+
 # ── vexec: VAULT_TOKEN by name only while it is in the environment (Podman's
 # compat exec refuses a bare name: 400 "badly formed, must be key=value") ──
 mkdir -p "$WORK/vxbin"
@@ -4518,13 +4647,16 @@ case "$OUT" in
   *) t_fail "stack_compose_up never healthy: $OUT" ;;
 esac
 expect_eq "stack_compose_up never healthy: one up only" "$(printf '%s\n' "$OUT" | grep -c '^compose up ')" "1"
-# Keycloak's healthcheck budget: start_period 300 s, interval / retries kept.
-expect_eq "keycloak healthcheck: start_period 300s, interval 10s, retries 12, CMD-SHELL" \
-  "$(awk '/^  keycloak:/{k=1} k && /^  [a-z]/ && !/^  keycloak:/{k=0} k' "$HERE/../docker-compose.yml" | grep -E '^      (test|interval|retries|start_period):' | sed -E 's/^ +//; s/^(test: \["CMD-SHELL").*/\1/')" \
+# Keycloak's healthcheck budget: start_period 300 s at a 2 s start cadence,
+# then every 30 s, retries 5 (K8s liveness stays 240 s: the chart's own
+# liveFailures, a kube-live delta).
+expect_eq "keycloak healthcheck: start_period 300s, start_interval 2s, interval 30s, retries 5, CMD-SHELL" \
+  "$(awk '/^  keycloak:/{k=1} k && /^  [a-z]/ && !/^  keycloak:/{k=0} k' "$HERE/../docker-compose.yml" | grep -E '^      (test|interval|retries|start_period|start_interval):' | sed -E 's/^ +//; s/^(test: \["CMD-SHELL").*/\1/')" \
   'test: ["CMD-SHELL"
-interval: 10s
-retries: 12
-start_period: 300s'
+interval: 30s
+retries: 5
+start_period: 300s
+start_interval: 2s'
 
 # ── network_state under rootless Podman: its compat inspect has no IPRange
 # (Podman keeps the range as a lease range: first+1 .. last); the range is
@@ -8423,8 +8555,8 @@ expect_eq "init: a seed that was already there → no probe" "$KS_OLD_OUT" no-pr
 # compose / chart / overlay: one mechanism everywhere (LLDAP_KEY_SEED_FILE).
 CY="$HERE/../docker-compose.yml"
 expect_eq "compose lldap: the seed by file, no key file, no plain seed, no image entrypoint, no config file" \
-  "$(yq -o=json '.services.lldap' "$CY" | jq -c '[.environment.LLDAP_KEY_SEED_FILE, .environment.LLDAP_KEY_FILE, (.environment | has("LLDAP_KEY_SEED")), .entrypoint, .command, (.volumes | index("./secrets/lldap/key-seed:/run/portcullis/lldap/key-seed:ro") != null), .healthcheck.test[-1]]')" \
-  '["/run/portcullis/lldap/key-seed","",false,["tini","--","/app/lldap"],["run","--config-file","/dev/null"],true,"/dev/null"]'
+  "$(yq -o=json '.services.lldap' "$CY" | jq -c '[.environment.LLDAP_KEY_SEED_FILE, .environment.LLDAP_KEY_FILE, (.environment | has("LLDAP_KEY_SEED")), .entrypoint, .command, (.volumes | index("./secrets/lldap/key-seed:/run/portcullis/lldap/key-seed:ro") != null), .healthcheck.test[0], (.healthcheck.test[-1] | test("^wget -q -T 2 -O /dev/null http://127\\.0\\.0\\.1:17170/health && r=\\$\\$\\(printf .* \\| nc -w 2 127\\.0\\.0\\.1 3890\\) && case \"\\$\\$r\" in \\*objectClass1\\?\\?\\?top\\*\\) ;; \\*\\) exit 1 ;; esac$"))]')" \
+  '["/run/portcullis/lldap/key-seed","",false,["tini","--","/app/lldap"],["run","--config-file","/dev/null"],true,"CMD-SHELL",true]'
 expect_eq "the SELinux overlay labels the seed for LLDAP alone (Z)" \
   "$(grep -c 'source: ./secrets/lldap/key-seed, target: /run/portcullis/lldap/key-seed, read_only: true, bind: {selinux: Z}' "$HERE/../docker-compose.podman-selinux.yml")" 1
 expect_eq "nothing else mounts LLDAP's seed" "$(grep -c '^ *- \./secrets/lldap' "$CY")" 1
@@ -8895,8 +9027,8 @@ n=$(( $(cat "$ND/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ND/n"
 printf '%s\n' "$*" >> "$ND/calls"
 case "$*" in *" exec -i "*) cat > "$ND/stdin.$n" ;; esac
 case "$*" in
-  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
-  "--context ci -n portcullis get pod hub-abc -o name") echo pod/hub-abc ;;
+  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity} --request-timeout=10s") printf 'hub-abc' ;;
+  "--context ci -n portcullis get pod hub-abc -o name --request-timeout=10s") echo pod/hub-abc ;;
   "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers add-cluster-node")
     [ -f "$ND/refuse" ] && { echo "server n4 already exists" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
     echo '{"op_id":"op1","role":"agent","class":"cloud","site":"edge","expires_at":"2026-11-22T10:15:00Z","warnings":["w1"],"command":"curl -fsSL https://ex.org/node/join.sh | sudo sh"}' >&2
@@ -8947,6 +9079,8 @@ expect_eq "node add: no argument of the Hub call names the id, a flag or the cod
 expect_eq "node add: the join code alone on stdout" "$OUT" "pcj2.SECRETCODE"
 case "$ERR" in *"Node n4: join code made (role agent, class cloud, site edge"*"Warning: w1"*"curl -fsSL https://ex.org/node/join.sh | sudo sh"*"paste the join code"*)
   t_pass "node add: the one-liner, the role and the warnings on stderr" ;; *) t_fail "node add stderr: $ERR" ;; esac
+expect_eq "node_add_prints_hostcare_option: under the join command" \
+  "$(printf '%s\n' "$ERR" | grep -A1 'node/join.sh | sudo sh$' | tail -n1 | grep -c 'add --hostcare to turn host care on for that node.*| sudo sh -s -- --hostcare')" 1
 expect_eq "node add: the code never on stderr" "$(printf '%s' "$ERR" | grep -c SECRETCODE)" 0
 nodecli "" add n4
 expect_eq "node add: no flags → only the id in the request" "$(cat "$ND"/stdin.* | jq -c .)" '{"id":"n4"}'
@@ -9276,6 +9410,33 @@ OUT="$(fnode)"
 expect_eq "first node: not init's k3s server host → nothing (no cluster call)" "$OUT:$(cat "$FN/calls" 2>/dev/null)" "rc=0:"
 OUT="$(fnode PORTCULLIS_NODEADM_IMAGE=)"
 expect_eq "first node: no nodeadm → nothing" "$OUT" "rc=0"
+# Host care (P5, contract §20.3): `up` / `kube check` never install hostcare
+# on the install host; a binary that is there (host care on) is upgraded
+# with the nodeagent's.
+mkdir -p "$FP/var/lib/rancher/k3s/server"
+printf 'hostcare-v2\n' > "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
+FN_HC="$FP/usr/local/lib/portcullis/hostcare"
+rm -f "$FP/var/lib/portcullis/nodeagent/state.json" "$FN/calls"
+OUT="$(fnode)"
+expect_eq "kube_first_nodeagent_no_hostcare: adopted, no hostcare binary on the install host, the image mounted once" \
+  "$(printf '%s' "$OUT" | tail -n1):$([ -e "$FN_HC" ] && echo present || echo absent):$(grep -c 'images mount ' "$FN/calls"):$(grep -c '^agent hostcare' "$FN/calls")" "rc=0:absent:1:0"
+printf 'hostcare-v1\n' > "$FN_HC"; chmod 755 "$FN_HC"; rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: a hostcare binary there is replaced with the image's (0755), the nodeagent not adopted again" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(file_mode "$FN_HC"):$(grep -c '^agent ' "$FN/calls"):$([ -e "$FN_HC.new" ] && echo staged || echo clean)" "rc=0:hostcare-v2:755:0:clean"
+rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: the hostcare binary current → unchanged" "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'First node' <<<"$OUT")" "rc=0:hostcare-v2:0"
+printf 'hostcare-v1\n' > "$FN_HC"; touch "$FP/var/lib/portcullis/nodeagent/hostcare-disabling"
+OUT="$(fnode)"
+expect_eq "first node: host care being turned off (hostcare-disabling) → the binary left alone, and said" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cat "$FN_HC"):$(grep -c 'host care is being turned off here' <<<"$OUT"):$([ -e "$FN_HC.new" ] && echo staged || echo clean)" "rc=0:hostcare-v1:1:clean"
+rm -f "$FP/var/lib/portcullis/nodeagent/hostcare-disabling"
+printf 'hostcare-v1\n' > "$FN_HC"; rm -f "$FN/rootfs/usr/local/lib/portcullis/hostcare-amd64"
+OUT="$(fnode)"
+expect_eq "first node: the image's hostcare unreadable → warned, the old binary kept" \
+  "$(grep -c "hostcare-amd64 couldn't be read" <<<"$OUT"):$(cat "$FN_HC")" "1:hostcare-v1"
+rm -f "$FN_HC"; rm -rf "$FP/var/lib/rancher/k3s/server"
 expect_eq "up adopts the first node after a waited release; kube check too" \
   "$(grep -c '^  kube_cluster_check; \[ "\${#wait\[@\]}" -eq 0 \] || kube_first_nodeagent || true  #\|; ( kube_first_nodeagent ) || true$' "$HERE/../scripts/lib/kube.sh")" 2
 # Found live (Task 30): a background port-forward inherited the CLI lock
@@ -9335,8 +9496,8 @@ printf '%s\n' "$*" >> "$HE/calls"
 a="$*"; a="${a#--context ci }"; a="${a#-n portcullis }"
 set -f; set -- $a
 case "$a" in
-  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
-  "get pod hub-abc -o name") echo pod/hub-abc ;;
+  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity} --request-timeout=10s") printf 'hub-abc' ;;
+  "get pod hub-abc -o name --request-timeout=10s") echo pod/hub-abc ;;
   "exec pod/hub-abc -c hub -- hub ha checklist")
     [ -s "$HE/view.json" ] || { echo "the Hub isn't running" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
     cat "$HE/view.json" ;;
@@ -10172,6 +10333,8 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
         if [ "$m" = primaryonly-vanish ] && [ -f "'"$RP"'/logread" ]; then echo "no previous container" >&2; return 1; fi
         touch "'"$RP"'/logread"
         if [ -f "'"$RP"'/log-$4" ]; then cat "'"$RP"'/log-$4"; else echo "previous terminated container \"postgres\" in pod \"$4\" not found" >&2; return 1; fi ;;
+      "-n cnpg-system logs "*" -c postgres --tail="*)
+        if [ -f "'"$RP"'/runlog-$4" ]; then cat "'"$RP"'/runlog-$4"; else echo "no log for $4" >&2; return 1; fi ;;
       "-n cnpg-system delete pvc "*) echo "delete pvc $5" >> "$o" ;;
       "-n cnpg-system delete pod "*) echo "delete pod $5" >> "$o" ;;
       "delete pv "*) echo "delete pv $3" >> "$o" ;;
@@ -10404,6 +10567,111 @@ rm -f "$RP/log-portcullis-pg-6"
 rpc_run primaryonly
 case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-3: Postgres has 1 ready instance(s)"*"refused: postgres/portcullis-pg-6: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas: without a failed recovery both still refused" ;; *) t_fail "both refused: $RC $OUT $ERR" ;; esac
 expect_eq "ha repair-replicas both refused: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# ── A former primary whose pg_rewind can never succeed (core #255 run
+# 52798072733, e2e-ha-k3d: portcullis-pg-2's node restarted at 1% of its
+# pg_rewind; every later one failed "could not find common ancestor", the
+# pod Running and never Ready, CNPG 2/3 for good, no restart counted). The
+# fixture's pg-1 / pg-2 plus pg-8 Running on the live vm2, its postgres
+# container running and not ready, its local-path claim there.
+RPW="$RP/rewind.json"
+jq '.pg_pods |= ([.[] | select(.metadata.name == "portcullis-pg-1" or .metadata.name == "portcullis-pg-2")]
+      + [ {metadata: {name: "portcullis-pg-8", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceRole": "replica"}, ownerReferences: [{kind: "Cluster", name: "portcullis-pg"}]},
+           spec: {nodeName: "vm2"}, status: {phase: "Running", conditions: [{type: "Ready", status: "False"}],
+             containerStatuses: [{name: "postgres", restartCount: 1, ready: false, state: {running: {startedAt: "2026-12-30T18:46:29Z"}}}]}} ])
+    | .pg_pvcs += [ {metadata: {name: "portcullis-pg-8", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceName": "portcullis-pg-8"}}, spec: {volumeName: "pv-pg8"}} ]
+    | .pvs += [ {metadata: {name: "pv-pg8", annotations: {"pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"}},
+                 spec: {storageClassName: "portcullis-core", hostPath: {path: "/var/lib/w"}, nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: "kubernetes.io/hostname", operator: "In", values: ["vm2"]}]}]}}}} ]' \
+  "$RPFX" > "$RPW"
+rpw_setup="${rp_setup//$RPFX/$RPW}"
+# rwl <first minute> <failures> [<minutes between>] [done] — a CNPG
+# instance log: "Failed to execute pg_rewind" lines from 18:<first> on,
+# one every <between> minutes (default 1), then a last record a minute
+# after the last failure (or a pg_rewind "Done!" when $4 = done).
+rwl() { local m="$1" k i gap="${3:-1}"
+  printf '%s\n' '{"level":"info","ts":"2026-12-30T18:46:14.43Z","logger":"instance-manager","msg":"Starting up pg_rewind"}'
+  for i in $(seq 1 "$2"); do
+    k=$(( m + (i - 1) * gap ))
+    printf '%s\n' '{"level":"info","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':20.17Z","logger":"pg_rewind","msg":"pg_rewind: error: could not find common ancestor of the source and target cluster'"'"'s timelines"}' \
+      '{"level":"error","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':20.17456Z","logger":"instance-manager","msg":"Failed to execute pg_rewind","attempt":1}'
+  done
+  k=$(( m + ($2 - 1) * gap + 1 ))
+  if [ "${4:-}" = "done" ]; then
+    printf '%s\n' '{"level":"info","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':00.00Z","logger":"pg_rewind","msg":"pg_rewind: Done!"}'
+  else
+    printf '%s\n' '{"level":"info","ts":"2026-12-30T'"$(printf '%02d:%02d' $(( 18 + k / 60 )) $(( k % 60 )))"':00.00Z","logger":"instance-manager","msg":"Cluster status"}'
+  fi; }
+for c in "48|12|1||true|12 failures over 11 min, still failing" "48|8|1||true|8 failures over 7 min" \
+         "48|4|2||false|4 failures over 6 min (below 8)" "48|7|1||false|7 failures (below 8)" "48|12|0||false|12 failures within one minute (no span)" \
+         "48|12|1|done|false|a pg_rewind finished after the last failure"; do
+  IFS="|" read -r m n gap fin want why <<< "$c"
+  rwl "$m" "$n" "$gap" "$fin" > "$RP/rw.log"
+  OUT="$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log")"
+  expect_eq "rewind failed? $why" "$(printf '%s' "$OUT" | sed '$d')" "$want"
+done
+{ rwl 48 12; printf '%s\n' '{"level":"info","ts":"2026-12-30T19:30:00.00Z","logger":"instance-manager","msg":"Cluster status"}'; } > "$RP/rw.log"
+expect_eq "rewind failed? the last failure older than HA_PG_REWIND_STUCK_S before the newest record: false" \
+  "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" false
+rwl 48 12 | sed 's/could not find common ancestor of the source and target cluster.s timelines/could not connect to server: Connection refused/' > "$RP/rw.log"
+expect_eq "rewind failed? a connection error before the failures (a re-clone would meet the same network): false" \
+  "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" false
+rwl 48 12 | sed 's/"ts":"2026-12-30T18:46:14.43Z"/"ts":12/' > "$RP/rw.log"
+expect_eq "rewind failed? one record with a numeric ts is skipped, not fatal" "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" true
+rwl 48 12 | sed 's/^/2026-12-30T18:46:13.724583687Z /' > "$RP/rw.log"
+expect_eq "rewind failed: kubectl's --timestamps prefix tolerated" "$(kt "$rr_libs"'
+_ha_pg_rewind_failed < '"$RP/rw.log" | sed '$d')" true
+expect_eq "rewind failed: no log (or not JSON) is false" "$(kt "$rr_libs"'
+printf "garbage\n" | _ha_pg_rewind_failed; _ha_pg_rewind_failed < /dev/null' | sed '$d' | tr '\n' ' ')" "false false "
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'printf "" > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: a Running, never-Ready instance whose pg_rewind keeps failing, on its live node" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .claim, .volume, .node, .node_state, .reason, .local, (.starved // null)]]')" \
+  '[["portcullis-pg-8","portcullis-pg-8","pv-pg8","vm2","live","rewind_failed",true,null]]'
+rwl 48 5 > "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'printf "" > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: a not-Ready instance whose rewind failed only a few times isn't listed" "$(printf '%s' "$OUT" | sed '$d')" "[]"
+rm -f "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'printf "" > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: an unreadable log lists nothing (fail closed)" "$(printf '%s' "$OUT" | sed '$d')" "[]"
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpw_setup" 'kube_stuck_replicas_lines "$(kube_stuck_replicas_json)"')")"
+case "$OUT" in *"postgres's portcullis-pg-8 on vm2 can't rejoin: its pg_rewind keeps failing"*"./portcullis ha repair-replicas"*) t_pass "status: a failed rewind warned, naming the repair" ;; *) t_fail "rewind status: $OUT" ;; esac
+rpw_run() { rm -f "$RP/order" "$RP/reads" "$RP/logread" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rpw_setup" repair-replicas --yes; }
+rpw_run ""
+expect_eq "ha repair-replicas failed rewind: re-cloned through CNPG's path (claim, pod, volume), its live node never 'gone'" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-8 delete pod portcullis-pg-8 delete pv pv-pg8 "
+case "$OUT" in *"postgres/portcullis-pg-8"*"pg_rewind keeps failing"*) t_pass "ha repair-replicas failed rewind: the plan says why" ;; *) t_fail "rewind plan: $OUT" ;; esac
+expect_eq "ha repair-replicas failed rewind: audited (result ok)" \
+  "$(jq -c '[.action, .set, .pod, .node, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" '["repair-replicas","postgres","portcullis-pg-8","vm2","ok"] '
+rpw_run lowready
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-8: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas failed rewind: only the primary ready → refused (no primary-only re-clone)" ;; *) t_fail "rewind lowready: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas failed rewind lowready: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rpw_run degrade
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-8: fewer than two ready instances: nothing of it deleted"*) t_pass "ha repair-replicas failed rewind: re-checked right before acting" ;; *) t_fail "rewind degrade: $RC $OUT $ERR" ;; esac
+jq '.pg_cluster.status.currentPrimary = "portcullis-pg-8" | .pg_cluster.status.targetPrimary = "portcullis-pg-8"' "$RPW" > "$RP/x.json" && mv "$RP/x.json" "$RPW"
+rpw_run ""
+case "$RC:$OUT$ERR" in *"refused: postgres/portcullis-pg-8: it is Postgres's primary"*) t_pass "ha repair-replicas failed rewind: the primary never re-cloned" ;; *) t_fail "rewind primary: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas failed rewind primary: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# Review finding (PR #260): only the primary ready, pg-8's rewind failing
+# and pg-6 crash-looping after a failed recovery (primary-only). pg-8 is
+# refused (it needs two ready) but doesn't hold pg-6's re-clone ("waits"):
+# its instance manager runs and answers CNPG. pg-6 is re-cloned; pg-8 once
+# two are ready again.
+jq --slurpfile W "$RPW" '.pg_cluster.status.currentPrimary = "portcullis-pg-1" | .pg_cluster.status.targetPrimary = "portcullis-pg-1"
+    | .pg_pods += [$W[0].pg_pods[] | select(.metadata.name == "portcullis-pg-8")]
+    | .pg_pvcs += [$W[0].pg_pvcs[] | select(.metadata.name == "portcullis-pg-8")]
+    | .pvs += [$W[0].pvs[] | select(.metadata.name == "pv-pg8")]' "$RP/crashloop.keep.json" > "$RPC"
+rfl "shut down in recovery" PANIC > "$RP/log-portcullis-pg-6"
+rwl 48 12 > "$RP/runlog-portcullis-pg-8"
+rpc_run primaryonly
+expect_eq "ha repair-replicas: a refused failed rewind doesn't hold a primary-only re-clone (no 'waits')" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+case "$OUT$ERR" in *"refused: postgres/portcullis-pg-8: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas double fault: the failed rewind refused, named" ;; *) t_fail "double fault: $OUT $ERR" ;; esac
+case "$OUT$ERR" in *"re-cloned once portcullis-pg-8"*) t_fail "double fault: pg-6 waits for pg-8: $OUT $ERR" ;; *) t_pass "double fault: pg-6 doesn't wait for pg-8" ;; esac
+rm -f "$RP/runlog-portcullis-pg-8"
 cp "$RP/crashloop.keep.json" "$RPC"
 expect_eq "ha repair-replicas runs under cli_lock (Task 33b ruling: the existing op lock)" \
   "$(sed -n '/^cli_lock() {/,/^}/p' "$HERE/../scripts/lib/common.sh" | grep -c 'ha) case "$sub" in enable|repair-replicas) ;; \*) return 0 ;; esac ;;')" 1
@@ -10586,6 +10854,38 @@ expect_eq "cnpg restore point: under backups/db-upgrade/<time>, both dumps and t
 expect_eq "cnpg restore point: 0700 directory, 0600 files, not a backup _backup_dirs lists" \
   "$(file_mode "$OUT"):$(file_mode "$OUT/postgres.dump"):$(BACKUP_ROOT="$RPD" _backup_dirs | wc -l | tr -d ' ')" "700:600:0"
 expect_fail "cnpg restore point: a failed dump fails it" bash -c "BACKUP_ROOT='$RPD'; $(declare -f _cnpg_restore_point); fail() { exit 1; }; _kube_pg_dump() { fail x; }; _cnpg_restore_point"
+
+# ══ host care: the window grammar and the settings document (§21.3, §21.15) ══
+HCW_ROOT="$WORK/hc-worker"; mkdir -p "$HCW_ROOT"
+printf 'PORTCULLIS_ROLE=worker\nCONTAINER_RUNTIME=docker\n' > "$HCW_ROOT/.env"
+# hcl <command...> — in a fresh shell with common, worker and host sourced.
+hcl() { bash -c 'set -euo pipefail; for l in common worker host; do . "$0/scripts/lib/$l.sh"; done; "$@"' "$HERE/.." "$@"; }
+hcw() { hcl host_window_parse "$1" 2>&1; }
+expect_eq "host window: sun@03:00+120" "$(hcw 'sun@03:00+120')" '{"days":["sun"],"start":"03:00","minutes":120}'
+expect_eq "host window: daily, default 120" "$(hcw 'daily@04:30')" '{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"04:30","minutes":120}'
+expect_eq "host window: days in mon…sun order" "$(hcw 'sun,sat@02:00+180')" '{"days":["sat","sun"],"start":"02:00","minutes":180}'
+expect_eq "host window: the bounds" "$(hcw 'mon@00:00+60')|$(hcw 'mon@23:59+360')" \
+  '{"days":["mon"],"start":"00:00","minutes":60}|{"days":["mon"],"start":"23:59","minutes":360}'
+for spec in 'sun@3:00' 'sun@24:00' 'sun@03:60' 'sun@03:00+59' 'sun@03:00+361' 'sun@03:00+' 'sun@03:00+0120' 'sun@03:00+99999999999999999999' \
+            'sun,sun@03:00' 'funday@03:00' '@03:00' 'sun' 'sun,@03:00' ',sun@03:00' 'daily,sun@03:00' 'Sun@03:00' 'sun@03:00 ' \
+            $'sun@03:00\nmon@04:00' ''; do
+  RC=0; OUT="$(hcw "$spec")" || RC=$?
+  expect_eq "host window refuses ${spec@Q}" "$RC:$(printf '%s\n' "$OUT" | grep -c '^portcullis host: --window: ')" "2:1"
+done
+OUT="$(hcl host_settings_json C '{"days":["sun"],"start":"03:00","minutes":120}' 14 security 7 cli:alice)"
+expect_eq "host settings: the §21.3 document" "$(printf '%s' "$OUT" | jq -c 'del(.written_at)')" \
+  '{"v":1,"seq":7,"mode":"C","window":{"days":["sun"],"start":"03:00","minutes":120},"grace_days":14,"updates":"security","actor":"cli:alice"}'
+expect_eq "host settings: written_at is RFC 3339 UTC, seconds, now" \
+  "$(printf '%s' "$OUT" | jq -r 'if (.written_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and ((now - (.written_at | fromdateiso8601)) | fabs) < 120 then "ok" else .written_at end')" ok
+for actor in alice cli: cli:Alice 'cli:a b' cli:1a cli:a.b $'cli:alice\n' "cli:a$(printf 'b%.0s' {1..32})"; do
+  RC=0; OUT="$(hcl host_settings_json C '{"days":["sun"],"start":"03:00","minutes":120}' 14 security 7 "$actor" 2>"$WORK/hc-err")" || RC=$?
+  expect_eq "host settings refuses actor ${actor@Q}" "$([ "$RC" != 0 ] && echo refused):$OUT:$(grep -c 'actor' "$WORK/hc-err")" "refused::1"
+done
+expect_ok "host settings: a 32-character user is accepted" hcl host_settings_json A '{"days":["sun"],"start":"03:00","minutes":120}' 1 all 1 "cli:a$(printf 'b%.0s' {1..31})"
+for sub in status run reboot enable disable clear-hold; do
+  expect_ok "worker_role_guard host $sub on a worker" env PORTCULLIS_ROOT="$HCW_ROOT" bash -c 'for l in common worker; do . "$0/scripts/lib/$l.sh"; done; worker_role_guard host "$1"' "$HERE/.." "$sub"
+done
+expect_fail "worker_role_guard still refuses up on a worker" env PORTCULLIS_ROOT="$HCW_ROOT" bash -c 'for l in common worker; do . "$0/scripts/lib/$l.sh"; done; worker_role_guard up' "$HERE/.."
 
 echo ""
 echo "$PASS passed, $FAIL failed"

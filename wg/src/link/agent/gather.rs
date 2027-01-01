@@ -11,10 +11,15 @@
 //!   parse) fails: `wg_link_agent_scrape_ok` 0 (final review 2 A-I2: a
 //!   gather never outlasts the timeout, whatever the hanging workers).
 //! - The merge: `wg_link_agent_scrape_ok{server}` first (target order),
-//!   then the agents' `portcullis_agent_*` families by name; a series with
-//!   a `server` label other than the agent's id is dropped, the others get
-//!   `server=<id>` (labels sorted by name); a family whose type differs
-//!   from the one an earlier agent gave is skipped.
+//!   then the agents' `portcullis_agent_*` and `portcullis_host_*`
+//!   families by name (every other family is dropped); in an agent family
+//!   a series with a `server` label other than the agent's id is dropped,
+//!   in a host family (host care on a worker, contract §21.10: the agent
+//!   renders it without one) a series with any `server` label is dropped;
+//!   the others get `server=<id>` (labels sorted by name); a family whose
+//!   type differs from the one an earlier agent gave is skipped. Both come
+//!   through the same read under the same caps (body, families, series,
+//!   labels, label pairs, memory).
 //! - Memory (final review B-I1 and final review 2 A-I1, deny-side class
 //!   `agent-scrape-memory`): one gather at a time (a concurrent `/metrics`
 //!   waits for the one in flight and gets its families), each charged to
@@ -55,8 +60,8 @@ use crate::governor::{Charge, Governor, Role};
 
 use super::tls::{self, Conn, TlsStream};
 use super::{
-    AGENT_METRIC_PREFIX, AGENT_TIMEOUT, CONTROL_PORT, MAX_AGENT_BODY, MAX_AGENT_FAMILIES,
-    MAX_AGENT_LABELS, MAX_AGENT_LABEL_PAIRS, MAX_AGENT_METRICS, NODE_DOMAIN,
+    AGENT_METRIC_PREFIX, AGENT_TIMEOUT, CONTROL_PORT, HOST_METRIC_PREFIX, MAX_AGENT_BODY,
+    MAX_AGENT_FAMILIES, MAX_AGENT_LABELS, MAX_AGENT_LABEL_PAIRS, MAX_AGENT_METRICS, NODE_DOMAIN,
 };
 use crate::goport::expfmt;
 use crate::goport::http1::{read_agent_body, BufReader, Source};
@@ -992,10 +997,17 @@ pub fn merge(scrapes: Vec<(String, Option<BTreeMap<String, Family>>)>) -> Vec<Fa
             timestamp_ms: None,
         });
         for (name, mut f) in fams.unwrap_or_default() {
-            if !name.starts_with(AGENT_METRIC_PREFIX) {
+            if name.starts_with(HOST_METRIC_PREFIX) {
+                // Host care's families (§21.10): the agent renders them
+                // without a server label, so any one it sends, even its
+                // own id, drops the series. Only the tunnel's id names it.
+                f.metric
+                    .retain(|m| !m.label.iter().any(|lp| lp.name == "server"));
+            } else if name.starts_with(AGENT_METRIC_PREFIX) {
+                f.metric.retain(|m| !forged_server(m, &id));
+            } else {
                 continue;
             }
-            f.metric.retain(|m| !forged_server(m, &id));
             for m in &mut f.metric {
                 relabel(m, &id);
             }

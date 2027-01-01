@@ -74,6 +74,15 @@ Scenarios (main):
   ha_keycloak_cluster    (R36-22b) every Keycloak replica's last Infinispan
                          cluster view has them all (DNS_PING on
                          keycloak-discovery).
+  ha_hostcare_settings_roundtrip  (host care, plan 05 Task 7A) Hub ↔
+                         nodeadm only: the cluster's settings saved through
+                         the Hub's control socket reach nodeadm's GET
+                         /v1/hostcare with seq = the stored + 1 (the Hub's
+                         settings route through an off node is 409, R26); a
+                         node off through PUT …/hostcare/node → 204, on →
+                         400 with the on-node text; nodeadm's last_off (the
+                         admin, this run's time) and the Hub's "turned off
+                         by"; every node off, so no running-ops push.
   ha_rebalance           (R36-15) every replicated core pod without a claim
                          packed onto one server (the others cordoned, their
                          pods deleted, then a sign-in served on the packed
@@ -98,6 +107,9 @@ import json
 import math
 import os
 import re
+import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -449,12 +461,52 @@ def uncordon_all(timeout: float = 120) -> None:
     wait_for("the nodes listed (to uncordon)", done, timeout, 5)
 
 
+# The Postgres instances `status` names as re-cloned by `ha repair-replicas`
+# on their own live node (a crash loop, a pg_rewind that keeps failing).
+PG_RECLONE_REASONS = ("crashloop", "rewind_failed")
+PG_REPAIR_CHECK_S = 60
+
+
+def pg_reclone_wanted(status: dict) -> list[str]:
+    """The postgres instances status' stuck_replicas lists for a re-clone
+    on their own live node (sorted; none when the list is unreadable)."""
+    st = status.get("stuck_replicas")
+    return sorted({x.get("pod", "") for x in st if isinstance(x, dict) and x.get("kind") == "cnpg"
+                   and x.get("reason") in PG_RECLONE_REASONS}) if isinstance(st, list) else []
+
+
 def settle(timeout: float = 600) -> None:
     """Between scenarios: every killed node started again, every node Ready
-    and schedulable, every core workload at its replicas, CNPG healthy."""
+    and schedulable, every core workload at its replicas, CNPG healthy.
+    A Postgres instance that can't come back by itself — `status` names it
+    for `ha repair-replicas` (core #255 run 52798072733: a former primary
+    whose pg_rewind was cut by its node's restart and fails ever since) — is
+    repaired once, as the runbook says an operator does, and noted."""
     for n in list(killed):
         start_node(n)
     uncordon_all(min(timeout, 120))
+    repair = {"done": False, "checked": 0.0}
+
+    def pg_runbook(c: dict) -> None:
+        st = c.get("status", {})
+        if repair["done"] or st.get("readyInstances") == c["spec"]["instances"] or time.time() - repair["checked"] < PG_REPAIR_CHECK_S:
+            return
+        repair["checked"] = time.time()
+        rc, out = cli("status", "--json", timeout=300, log="settle-cli.log")
+        try:
+            bad = pg_reclone_wanted(json.JSONDecoder().raw_decode(out[out.index("{"):])[0])
+        except ValueError as e:
+            note(f"settle: status --json unreadable (exit {rc}): {e}")
+            bad = []
+        if not bad:
+            return
+        repair["done"] = True
+        msg = f"settle: CNPG {st.get('readyInstances')}/{c['spec']['instances']}; status names {bad} for a re-clone: ha repair-replicas (the runbook)"
+        print(f"::warning::{msg}", flush=True)
+        note(msg)
+        rc, out = cli("ha", "repair-replicas", "--yes", timeout=900, log="settle-cli.log")
+        last = out.strip().splitlines()[-1][:200] if out.strip() else "(no output)"
+        note(f"settle: ha repair-replicas exit {rc}: {last}")
 
     def ok():
         bad = [n["metadata"]["name"] for n in Kj("get", "nodes")["items"]
@@ -465,7 +517,9 @@ def settle(timeout: float = 600) -> None:
                 want = w["spec"].get("replicas", 1)
                 have = w.get("status", {}).get("readyReplicas", 0) or 0
                 assert have >= want, f"{kind[:-1]} {w['metadata']['name']}: {have}/{want} ready"
-        why = cnpg_unsettled(Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG))
+        c = Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG)
+        pg_runbook(c)
+        why = cnpg_unsettled(c)
         assert not why, why
         # Every lldap pod Ready: its readiness is a login that needs its database
         # (Task 33b ruling), so a pod whose database pool is still stuck
@@ -545,7 +599,10 @@ class Forward:
                 self.port = int(m.group(1))
                 break
             time.sleep(0.2)
-        assert self.port, f"no port-forward to {target}: {open(self.log.name).read()[-300:]}"
+        if not self.port:
+            tail = open(self.log.name).read()[-300:]
+            self.close()  # never leave kubectl running behind a failed forward
+            raise AssertionError(f"no port-forward to {target}: {tail}")
 
     def close(self) -> None:
         self.p.terminate()
@@ -647,9 +704,29 @@ def pg_primary() -> str:
     return c["status"]["currentPrimary"]
 
 
-def psql(pod: str, sql: str, timeout: float = 8) -> str:
-    return K("-n", PG_NS, "exec", "-i", pod, "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
-             "-d", "postgres", "-f", "-", inp=sql, timeout=timeout)
+# The API server couldn't reach the pod's kubelet: the exec never started.
+# k3s' servers reach kubelets through tunnels every agent opens to every
+# server; after a server node restarts, the other nodes' tunnels to it come
+# back a few seconds after it is Ready, and until then the requests the
+# load balancer gives that server answer 502 (k3d run 52518462187: a SELECT
+# went through, the DROP 0.7 s later "error dialing backend: proxy error
+# from 127.0.0.1:6443 while dialing 10.215.0.1:10250, code 502").
+KUBELET_TUNNEL_ERR = re.compile(r"unable to upgrade connection: error dialing backend")
+
+
+def psql(pod: str, sql: str, timeout: float = 8, tunnel_wait: float = 0) -> str:
+    """psql in the pod; `tunnel_wait` s of retries while the API server
+    can't dial the kubelet (KUBELET_TUNNEL_ERR: nothing ran, so a retry
+    never runs the SQL twice), for the calls right after a node restart."""
+    deadline = time.time() + tunnel_wait
+    while True:
+        try:
+            return K("-n", PG_NS, "exec", "-i", pod, "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v",
+                     "ON_ERROR_STOP=1", "-d", "postgres", "-f", "-", inp=sql, timeout=timeout)
+        except AssertionError as e:
+            if not KUBELET_TUNNEL_ERR.search(str(e)) or time.time() > deadline:
+                raise
+            time.sleep(2)
 
 
 class Writer(threading.Thread):
@@ -717,27 +794,28 @@ def cnpg_failover() -> None:
     if node:
         start_node(node)
     want = {n for n, _ in w.committed}
-    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;").split()}
+    # After start_node: the restarted server's kubelet tunnels (psql).
+    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;", tunnel_wait=60).split()}
     lost = sorted(want - got)
     note(f"ha_cnpg_failover: {len(want)} rows committed, {len(lost)} lost, {w.failures} failed attempts")
     assert not lost, f"committed rows lost: {lost[:20]}"
     # The node's own loss is detected by the kubelet's lease (k3s'
     # node-monitor grace); the failover itself is CNPG's: 60 s from there.
     assert 0 <= d2 <= 60, f"writes resumed {d2:.1f} s after the node went NotReady (> 60)"
-    psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
+    psql(pg_primary(), "DROP TABLE e2e_ha_rows;", tunnel_wait=60)
 
 
 # ── core PostgreSQL's major upgrade on CloudNativePG (database upgrades,
 #    plan 4 part B; e2e-ha-k3d-phases.sh init starts the Cluster on
 #    PostgreSQL 17 through charts/portcullis/kube-images.json) ──
 
-def cli(*args: str, timeout: float = 3600) -> tuple[int, str]:
+def cli(*args: str, timeout: float = 3600, log: str = "db-upgrade-cli.log") -> tuple[int, str]:
     """./portcullis <args> from the checkout (the job's environment): its
-    exit code and its output (stdout + stderr)."""
+    exit code and its output (stdout + stderr), appended to the artifact log."""
     r = subprocess.run(["./portcullis", *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     out = r.stdout + r.stderr
     os.makedirs(ART, exist_ok=True)
-    with open(os.path.join(ART, "db-upgrade-cli.log"), "a") as f:
+    with open(os.path.join(ART, log), "a") as f:
         f.write(f"$ ./portcullis {' '.join(args)}\n{out}\n[exit {r.returncode}]\n")
     return r.returncode, out
 
@@ -1558,7 +1636,8 @@ class Session:
         self.auth = e2e_login.Authenticator(self.page)
         link = e2e_login.mint_setup_link(user, "portal")
         e2e_login.setup_link_signin(self.page, link, who=user, mint=lambda: e2e_login.mint_setup_link(user, "portal"),
-                                    until=f"https://{DOMAIN}/", label=f"ha-{user}", expect_stepups=1)
+                                    until=f"https://{DOMAIN}/", label=f"ha-{user}", expect_stepups=1,
+                                    import_first=False)  # no compose Keycloak publish on k3d
 
     def portal_ok(self) -> bool:
         """The portal opens in a page of the session (a navigation: the
@@ -2158,6 +2237,214 @@ def directory_outage() -> None:
     gone.close()
 
 
+# ── host care: the Hub ↔ nodeadm round trip (plan 05 Task 7A) ──
+
+NODEADM_NS, NODEADM_SNI = "portcullis-nodeadm", "nodeadm.portcullis-nodeadm.svc"
+# The Hub's only answer to turning host care on (U2; the Hub's
+# internal/hub/hostcare_kube.go HostCareOnNodeText, byte for byte).
+HOSTCARE_ON_NODE_TEXT = ("host care is turned on on the node itself: ./portcullis host enable on the install host, "
+                         "sudo /usr/local/lib/portcullis/nodeagent hostcare enable on another node, or the join command's --hostcare")
+HOSTCARE_CLI_ACTOR = "cli:e2e"
+
+
+class _SNIConnection(http.client.HTTPSConnection):
+    """HTTPS to a local port-forward, verifying the server as sni."""
+
+    def __init__(self, port: int, sni: str, context, timeout: float):
+        super().__init__(sni, port, context=context, timeout=timeout)
+
+    def connect(self) -> None:
+        sock = socket.create_connection(("127.0.0.1", self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class NodeadmAPI:
+    """nodeadm's internal listener (:8443, contract §20.2) as hub.control:
+    a port-forward to svc/nodeadm, a node-control certificate signed for
+    this scenario (0700 temp dir, removed by close()), nodeadm's serving
+    certificate verified against the node CA as nodeadm.portcullis-nodeadm.svc
+    (the Hub's own client does the same). The Hub image has no TLS client,
+    so this is the Hub's view of nodeadm without going through the Hub.
+    ca_file / root_token: e2e_ha_vm.py's (the node CA and Vault root token
+    of vm1's install), else this checkout's certs/ and secrets/."""
+
+    def __init__(self, ca_file: str = "certs/node-ca.crt", root_token: str | None = None):
+        self.f: Forward | None = None
+        self.d = tempfile.mkdtemp(prefix="pc-hc-")
+        try:
+            os.chmod(self.d, 0o700)
+            sign_node_cert("hub.control", self.d, role="node-control", root_token=root_token)
+            self.ctx = ssl.create_default_context(cafile=ca_file)
+            self.ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            self.ctx.load_cert_chain(f"{self.d}/cert.pem", f"{self.d}/key.pem")
+        except BaseException:
+            self.close()  # the key never outlives a failed setup
+            raise
+
+    def __call__(self, method: str, path: str, body=None) -> tuple[int, object]:
+        for attempt in (1, 2, 3):
+            if self.f is None:
+                self.f = Forward("svc/nodeadm", 8443, ns=NODEADM_NS)
+            c = _SNIConnection(self.f.port, NODEADM_SNI, self.ctx, 30)
+            try:
+                c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                          headers={"Content-Type": "application/json"} if body is not None else {})
+                r = c.getresponse()
+                code, raw = r.status, r.read().decode()
+            except (ConnectionError, OSError, http.client.HTTPException):
+                self.f.close()
+                self.f = None
+                if attempt == 3:
+                    raise
+                time.sleep(3)
+                continue
+            finally:
+                c.close()
+            if code == 503 and attempt < 3:  # not_leader (a nodeadm restart): retry
+                time.sleep(5)
+                continue
+            try:
+                return code, json.loads(raw) if raw else ""
+            except ValueError:
+                return code, raw
+        raise AssertionError("unreachable")
+
+    def hostcare(self) -> dict:
+        code, out = self("GET", "/v1/hostcare")
+        assert code == 200 and isinstance(out, dict) and out.get("v") == 1, f"nodeadm GET /v1/hostcare: HTTP {code}: {str(out)[:400]}"
+        return out
+
+    def close(self) -> None:
+        try:
+            if self.f is not None:
+                self.f.close()
+                self.f = None
+        finally:
+            shutil.rmtree(self.d, ignore_errors=True)
+
+
+def hc_time(v: str) -> float:
+    """§21.1's YYYY-MM-DDTHH:MM:SSZ as epoch seconds."""
+    from datetime import datetime, timezone
+    assert isinstance(v, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", v), f"not a §21.1 time: {v!r}"
+    return datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
+
+def hc_node(ans: dict, node: str) -> dict:
+    n = next((x for x in ans.get("nodes") or [] if x.get("node") == node), None)
+    assert n is not None, f"nodeadm's GET /v1/hostcare lists no {node}: {[x.get('node') for x in ans.get('nodes') or []]}"
+    return n
+
+
+def hc_all_off(ans: dict, when: str) -> None:
+    """Every node off in nodeadm's view: the Hub pushes its running ops only
+    while nodeadm lists a node on (§21.5; the Hub's pushNodeadmOps)."""
+    on = [n["node"] for n in ans.get("nodes") or [] if n.get("enabled") is not False or n.get("status") is not None]
+    assert not on, f"{when}: nodeadm lists host care on (or a report) for {on}; k3d nodes never run the host-care loop"
+
+
+def hub_exec(*argv: str, inp: str | None = None) -> str:
+    """argv in the Hub pod that holds the Lease (the CLI's _node_hub_ref)."""
+    h = lease_holder()
+    ref = f"pod/{h}" if h and h in hub_pods() else "deploy/hub"
+    return K("-n", NS, "exec", "-i", ref, "-c", "hub", "--", *argv, inp=inp, timeout=150)
+
+
+def hostcare_settings_roundtrip() -> None:
+    """(plan 05 Task 7A) Host care on k3d, Hub ↔ nodeadm only (k3d's nodes
+    run nodeagent --probes-only: no node is ever on). The cluster's settings
+    saved through the Hub reach nodeadm with seq = the stored one + 1 (R23 /
+    R27); the Hub's settings route through an off node's id is 409 (R26) and
+    writes nothing, so the save goes through the Hub's control socket (`hub
+    hostcare settings`, what ./portcullis host enable uses); a node turned off
+    through PUT …/hostcare/node {"enabled": false} → 204, {"enabled": true} →
+    400 with the on-node text and nothing changed; nodeadm's GET /v1/hostcare
+    has the node's last_off (the admin, this run's time) and the Hub's GET and
+    `hub hostcare status` show "turned off by"; no running-ops push. Its
+    evidence is the precondition: every node off in nodeadm before and after
+    (the Hub pushes only while nodeadm lists a node on; nodeadm exposes its
+    copy only as a node's signed `busy`, which k3d can't ask for, and logs
+    no successful push). The Hub's and nodeadm's log checks only add to it:
+    they catch a failed push or nodeadm read, never a successful one."""
+    t0 = math.floor(time.time())
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
+    na = NodeadmAPI()
+    try:
+        before = na.hostcare()
+        hc_all_off(before, "before")
+        names = sorted(n["node"] for n in before["nodes"])
+        assert names, "nodeadm lists no node"
+        agents = [n["name"] for n in node_facts() if n["role"] == "agent" and n["name"] in names]
+        node = (agents or names)[-1]
+        prev = before.get("settings") or None
+        prev_seq = int(prev["seq"]) if prev else 0
+        prev_off = hc_node(before, node).get("last_off")
+
+        # 1. Settings. Through the Hub's API on an off node: 409, nothing written (R26).
+        minutes = 180 if prev and prev["window"]["minutes"] == 120 else 120
+        want = {"mode": "B", "window": {"days": ["mon", "thu"], "start": "03:30", "minutes": minutes}, "grace_days": 7, "updates": "security"}
+        code, out = hub("PUT", f"/api/servers/{node}/hostcare/settings", want)
+        assert code == 409 and "host care is off on " + node in str(out), f"settings through off {node}: HTTP {code} (want 409): {str(out)[:300]}"
+        assert (na.hostcare().get("settings") or None) == prev, "the refused settings PUT changed nodeadm's settings"
+        # The cluster's settings through the Hub's control socket (seq and
+        # written_at are the Hub's: placeholders here).
+        doc = {"v": 1, "seq": 1, **want, "written_at": since, "actor": HOSTCARE_CLI_ACTOR}
+        saved = json.loads(hub_exec("hub", "hostcare", "settings", inp=json.dumps(doc)))
+        assert saved == {"seq": prev_seq + 1}, f"hub hostcare settings answered {saved}, want seq {prev_seq + 1} (the stored {prev_seq} + 1)"
+
+        # 2. Off: 204. 3. On: 400 with the exact on-node text.
+        code, out = hub("PUT", f"/api/servers/{node}/hostcare/node", {"enabled": False})
+        assert code == 204, f"PUT /api/servers/{node}/hostcare/node off: HTTP {code} (want 204): {str(out)[:300]}"
+        t1 = time.time()
+        after_off = na.hostcare()
+        code, out = hub("PUT", f"/api/servers/{node}/hostcare/node", {"enabled": True})
+        assert code == 400 and isinstance(out, dict) and out.get("error") == HOSTCARE_ON_NODE_TEXT, \
+            f"PUT /api/servers/{node}/hostcare/node on: HTTP {code} (want 400 with the on-node text): {str(out)[:400]}"
+
+        # 4. nodeadm's view.
+        ans = na.hostcare()
+        s = ans.get("settings") or {}
+        assert s.get("seq") == prev_seq + 1, f"nodeadm's settings seq {s.get('seq')}, want {prev_seq + 1}"
+        got = {k: s.get(k) for k in want}
+        assert got == want and s.get("actor") == HOSTCARE_CLI_ACTOR and s.get("v") == 1, f"nodeadm's settings {s}, want {want} by {HOSTCARE_CLI_ACTOR}"
+        assert t0 - 5 <= hc_time(s.get("written_at")) <= time.time() + 5, f"nodeadm's settings written_at {s.get('written_at')} isn't this run's"
+        lo = hc_node(ans, node).get("last_off") or {}
+        assert lo.get("actor") == "admin", f"{node}'s last_off {lo}, want the admin"
+        assert t0 - 5 <= hc_time(lo.get("at")) <= t1 + 5, f"{node}'s last_off at {lo.get('at')} isn't this run's off ({since})"
+        assert lo != prev_off, f"{node}'s last_off is the earlier one {prev_off}"
+        assert hc_node(after_off, node).get("last_off") == lo, \
+            f"the refused on changed {node}'s last_off: {hc_node(after_off, node).get('last_off')} → {lo}"
+        for n in names:
+            if n != node:
+                assert hc_node(ans, n).get("last_off") == hc_node(before, n).get("last_off"), f"the off of {node} changed {n}'s last_off"
+        hc_all_off(ans, "after")
+
+        # 5. The Hub's GET and its CLI show who turned it off.
+        v = hub.ok("GET", f"/api/servers/{node}/hostcare")
+        assert v.get("state") == "off" and v.get("status") is None, f"the Hub's {node}: state {v.get('state')}, status {str(v.get('status'))[:200]}"
+        hlo = v.get("last_off") or {}
+        assert hlo.get("actor") == "admin" and hc_time(hlo.get("at")) == hc_time(lo["at"]), f"the Hub's {node} last_off {hlo}, nodeadm's {lo}"
+        line = f"{node}: off (turned off by admin at {lo['at']})"
+        st = hub_exec("hub", "hostcare", "status")
+        assert line in st.splitlines(), f"hub hostcare status has no {line!r}: {st[-800:]}"
+
+        # 6. No running-ops push: nothing on, and nothing about the push in
+        # the Hub's or nodeadm's log since the start.
+        holder = lease_holder()
+        assert holder, "the Lease portcullis-hub has no holder: no Hub log to read"
+        hub_log = K("-n", NS, "logs", holder, "-c", "hub", f"--since-time={since}", timeout=60)
+        bad = [ln for ln in hub_log.splitlines() if "cannot write the running operations" in ln]
+        assert not bad, f"the Hub logged a running-ops error (push or nodeadm read): {bad[0][-300:]}"
+        na_pod = next(p["metadata"]["name"] for p in pods(NODEADM_NS, "portcullis.io/component=nodeadm") if ready(p))
+        na_log = K("-n", NODEADM_NS, "logs", na_pod, "-c", "nodeadm", f"--since-time={since}", timeout=60)
+        bad = [ln for ln in na_log.splitlines() if "/v1/hostcare/running-ops" in ln]
+        assert not bad, f"nodeadm logged a running-ops call with every node off: {bad[0][-300:]}"
+        note(f"ha_hostcare_settings_roundtrip: {node} off by admin at {lo['at']}; settings seq {prev_seq} → {prev_seq + 1}; "
+             f"the on refused with the on-node text; every node off, no running-ops push")
+    finally:
+        na.close()
+
+
 # ── the front door's DNS failover ──
 
 CLUSTER_DOMAIN = "cluster.portcullis.internal"
@@ -2176,18 +2463,23 @@ def node_facts(ctx: str | None = None) -> list[dict]:
     return sorted(out, key=lambda x: x["name"])
 
 
-def sign_node_cert(cn: str, d: str, ctx: str | None = None) -> None:
-    """d/key.pem + d/cert.pem: a node-cluster certificate (Vault pki_node,
-    the root token and the CSR on the vault pod's stdin; the key made here,
-    0600, never printed)."""
+def sign_node_cert(cn: str, d: str, ctx: str | None = None, role: str = "node-cluster",
+                   root_token: str | None = None) -> None:
+    """d/key.pem + d/cert.pem: a pki_node certificate of role (node-cluster;
+    node-control for hub.control) (Vault pki_node, the root token and the
+    CSR on the vault pod's stdin; the key made here, 0600, never printed).
+    The root token: secrets/vault-init.json's, or root_token (e2e_ha_vm.py:
+    read on vm1, masked)."""
+    assert role in ("node-cluster", "node-control"), f"role {role!r}"
     subprocess.run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                     "-keyout", f"{d}/key.pem", "-out", f"{d}/csr.pem", "-subj", f"/CN={cn}"], check=True, capture_output=True)
     os.chmod(f"{d}/key.pem", 0o600)
-    root = json.load(open("secrets/vault-init.json"))["root_token"]
+    root = root_token if root_token is not None else json.load(open("secrets/vault-init.json"))["root_token"]
+    assert re.fullmatch(r"[A-Za-z0-9._-]{8,200}", root), "the Vault root token isn't of the expected shape"
     pod = wait_for("an active Vault voter that is raft's leader", vault_signing_pod, 120)
     out = K("-n", NS, "exec", "-i", pod, "-c", "vault", "--", "sh", "-c",
-            'IFS= read -r t; VAULT_TOKEN="$t" VAULT_ADDR=http://127.0.0.1:8200 exec vault write -format=json pki_node/sign/node-cluster common_name="$1" ttl=48h csr=-',
-            "_", cn, inp=root + "\n" + open(f"{d}/csr.pem").read(), timeout=30, ctx=ctx)
+            'IFS= read -r t; VAULT_TOKEN="$t" VAULT_ADDR=http://127.0.0.1:8200 exec vault write -format=json "pki_node/sign/$2" common_name="$1" ttl=48h csr=-',
+            "_", cn, role, inp=root + "\n" + open(f"{d}/csr.pem").read(), timeout=30, ctx=ctx)
     with open(f"{d}/cert.pem", "w") as f:
         f.write(json.loads(out)["data"]["certificate"] + "\n")
 
@@ -2231,6 +2523,134 @@ def probes_up(ctx: str | None = None) -> None:
 def fd_status(ctx: str | None = None) -> dict:
     cm = Kj("-n", NS, "get", "configmap", "frontdoor-status", ctx=ctx)
     return json.loads(cm.get("data", {}).get("status.json") or "{}")
+
+
+FD_WHY = re.compile(r"no cluster snapshot|reading the address set|standing by|probes: |frontdoor: (add|remove) |leader|lease", re.I)
+
+
+# One node's network view for nodeadm_sample: the DNAT targets kube-proxy
+# programmed for nodeadm's :8443, how often each pod IP is in the ipsets
+# (kube-router's NetworkPolicy sets) and how many kube-router policy and
+# pod-firewall chains the filter table holds. A tool that fails prints
+# "unreadable", never an empty (= "nothing programmed") answer.
+_NODE_NET_SH = (
+    "if n=$(iptables-save -t nat 2>/dev/null); then"
+    " printf '%s\\n' \"$n\" | grep -F 'portcullis-nodeadm/nodeadm:internal' | grep -o 'to-destination [0-9.:]*' | sort | tr '\\n' ' ';"
+    " else printf unreadable; fi; echo '|';"
+    " if l=$(ipset list 2>/dev/null); then for ip in $IPS; do"
+    " printf '%s=%s ' \"$ip\" \"$(printf '%s\\n' \"$l\" | awk -v ip=\"$ip\" '$1 == ip {c++} END {print c+0}')\"; done;"
+    " else printf unreadable; fi; echo '|';"
+    " if f=$(iptables-save -t filter 2>/dev/null); then"
+    " printf 'nwplcy=%s podfw=%s' \"$(printf '%s\\n' \"$f\" | grep -c '^:KUBE-NWPLCY-')\" \"$(printf '%s\\n' \"$f\" | grep -c '^:KUBE-POD-FW-')\";"
+    " else printf unreadable; fi")
+
+
+def node_net(node: str, ips: list) -> str:
+    """docker exec `node` (a k3d node is its container) for _NODE_NET_SH."""
+    try:
+        r = subprocess.run(["docker", "exec", "-e", "IPS=" + " ".join(ips), node, "sh", "-c", _NODE_NET_SH],
+                           capture_output=True, text=True, timeout=20)
+    except Exception as e:  # noqa: BLE001
+        return f"{node}: ? ({str(e)[:80]})"
+    if r.returncode != 0 and not r.stdout.strip():
+        return f"{node}: ? (docker exec: exit {r.returncode})"
+    dnat, _, rest = r.stdout.strip().partition("|")
+    sets, _, chains = rest.partition("|")
+    return f"{node}: dnat [{dnat.strip() or 'none'}] ipsets [{sets.strip() or '-'}] chains [{chains.strip() or '-'}]"
+
+
+def nodeadm_sample(fd_node_name: str) -> str:
+    """One line of the nodeadm Service's view (flaky-tests row 6): its
+    EndpointSlices' endpoints (address, node, pod, ready / serving /
+    terminating), the nodeadm pods (node, IP, phase, Ready, deleting), and
+    node_net for the front door's node (the dial's DNAT and egress policy)
+    and each nodeadm pod's node (where kube-router enforces nodeadm's
+    ingress NetworkPolicy). Diagnostics only: a part that can't be read
+    says so."""
+    parts = []
+    try:
+        eps = []
+        for sl in Kj("-n", "portcullis-nodeadm", "get", "endpointslices", "-l", "kubernetes.io/service-name=nodeadm")["items"]:
+            for e in sl.get("endpoints") or []:
+                c = e.get("conditions") or {}
+                flags = "".join(k[0] if c.get(k) else "-" for k in ("ready", "serving", "terminating"))
+                eps.append(f"{','.join(e.get('addresses') or [])}@{e.get('nodeName', '?')}/{(e.get('targetRef') or {}).get('name', '?')}:{flags}")
+        parts.append("slices " + (" ".join(sorted(eps)) or "(none)"))
+    except Exception as e:  # noqa: BLE001
+        parts.append(f"slices ? ({str(e)[:80]})")
+    ips, nodes = [], [fd_node_name] if fd_node_name else []
+    try:
+        ps = []
+        for p in Kj("-n", "portcullis-nodeadm", "get", "pods", "-l", "portcullis.io/component=nodeadm")["items"]:
+            st = p.get("status") or {}
+            rd = next((c.get("status") for c in st.get("conditions") or [] if c.get("type") == "Ready"), "?")
+            ip = st.get("podIP") or "-"
+            if ip != "-":
+                ips.append(ip)
+            node = p["spec"].get("nodeName")
+            if fd_node_name and node and node not in nodes:
+                nodes.append(node)
+            ps.append(f"{p['metadata']['name']}@{node or '?'}/{ip}:{st.get('phase', '?')},ready={rd}"
+                      f"{',deleting' if p['metadata'].get('deletionTimestamp') else ''}")
+        parts.append("pods " + " ".join(sorted(ps)))
+    except Exception as e:  # noqa: BLE001
+        parts.append(f"pods ? ({str(e)[:80]})")
+    parts += [node_net(n, ips) for n in nodes]
+    return "; ".join(parts)
+
+
+class NodeadmSampler:
+    """Samples nodeadm_sample about every second in a thread, keeping each
+    change with its time (row 6's missing evidence: which endpoints the
+    Service had when a front door round's dial timed out)."""
+
+    def __init__(self, fd_node_name: str):
+        self.fd_node_name, self.lines, self.stop = fd_node_name, [], threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def run(self) -> None:
+        last = None
+        while not self.stop.is_set():
+            # The time the sample starts (its kubectl reads), in ms, to line
+            # up with the front door's --timestamps lines.
+            t = time.time()
+            at = time.strftime('%H:%M:%S', time.gmtime(t)) + f".{int(t * 1000) % 1000:03d}Z"
+            try:
+                cur = nodeadm_sample(self.fd_node_name)
+            except Exception as e:  # noqa: BLE001
+                cur = f"(sample failed: {str(e)[:120]})"
+            if cur != last:
+                self.lines.append(f"{at} {cur}")
+                last = cur
+            self.stop.wait(1)
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop.set()
+        self.t.join(30)
+
+
+def fd_why(scenario: str, since: float) -> None:
+    """Print the front door's round lines since `since` (a slow removal's
+    cause: a round without nodeadm's snapshot or the address set — with
+    its error — pauses the counts (Engine.Step's maxGap), a front door
+    without the Lease writes nothing, a restart starts the counts again).
+    Diagnostics only: printed, never asserted; the previous container's
+    lines too (a front door that lost its Lease restarts in its pod)."""
+    s = f"--since={int(time.time() - since) + 5}s"
+    out = []
+    try:
+        for p in pods(NS, "portcullis.io/component=frontdoor"):
+            for prev in ([], ["--previous"]):
+                got = K("-n", NS, "logs", p["metadata"]["name"], "--timestamps", s, *prev, ok=False)
+                out += [f"{p['metadata']['name']}{' (previous)' if prev else ''}: {ln}" for ln in got.splitlines() if FD_WHY.search(ln)]
+    except Exception as e:  # noqa: BLE001 (diagnostics never hide the assertion)
+        out.append(f"(the front door's logs couldn't be read: {e})")
+    print(f"::group::{scenario}: front door lines since the cut\n" + "\n".join(sorted(out, key=lambda x: x.split(": ", 1)[1])[-80:])
+          + "\n::endgroup::", flush=True)
 
 
 def published(ctx: str | None = None) -> dict[str, list[str]]:
@@ -2322,6 +2742,8 @@ def dns_failover() -> None:
     d, d_nr = time.time() - t, time.time() - t_nr
     note(f"ha_dns_failover: ingress node {victim} cut → NotReady after {t_nr - t:.0f} s → {ing[victim]} removed {d_nr:.0f} s later "
          f"({d:.0f} s after the cut); {rest} kept")
+    if not 15 <= d_nr <= 45:
+        fd_why("ha_dns_failover", t)
     assert 15 <= d_nr <= 45, f"removed {d_nr:.0f} s after NotReady (want about 30 s: 3 failed rounds 10 s apart)"
     second = next(n for n in sorted(ing) if n not in (victim, fd_node))
     traefik_unready(second, True)
@@ -2398,6 +2820,21 @@ def dns_failover_nodeadm_node() -> None:
     last = max(lease_time(v["last_change"]) for v in fd_status()["names"].values() if v.get("last_change"))
     time.sleep(max(0.0, last + 61 - time.time()))
     rest = sorted(a for n, a in ing.items() if n != victim)
+    with NodeadmSampler(fd_node()) as samp:
+        # Printed on a failure or a near miss (over 35 s of the 45 s), saved
+        # always: row 6's Service view when a round's dial failed.
+        near = True
+        try:
+            near = _nodeadm_node_cut(victim, ing, names, want, rest, old_uid, nodeadm_pods, leader, fd_restarts, restarts0) > 35
+        finally:
+            save("ha_dns_failover_nodeadm_node-endpoints.txt", "\n".join(samp.lines) + "\n")
+            if near:
+                print("::group::ha_dns_failover_nodeadm_node: the nodeadm Service over the scenario (EndpointSlices, pods, the front door node's DNAT and ipsets)\n" + "\n".join(samp.lines[-150:]) + "\n::endgroup::", flush=True)
+
+
+def _nodeadm_node_cut(victim, ing, names, want, rest, old_uid, nodeadm_pods, leader, fd_restarts, restarts0) -> float:
+    """ha_dns_failover_nodeadm_node from the cut on (sampled by its caller);
+    returns how long after nodeadm was Ready again the address went."""
     t = kill_node(victim)
     t_nr = not_ready_at(victim, t)
     pub = published()
@@ -2447,8 +2884,11 @@ def dns_failover_nodeadm_node() -> None:
     if st.get("leader") != leader or restarts1 != restarts0:
         note(f"ha_dns_failover_nodeadm_node: the front door restarted or changed leader during the cut ({leader} → {st.get('leader')}, "
              f"restarts {restarts0} → {restarts1}): its records were kept in the zone")
+    if t_rm - t_na > 35 or t_rm - t_nr > 150:  # a failure or a near miss (row 6)
+        fd_why("ha_dns_failover_nodeadm_node", t)
     assert t_rm - t_na <= 45, f"removed {t_rm - t_na:.0f} s after nodeadm was Ready again (want ≤ 45 s)"
     assert t_rm - t_nr <= 150, f"removed {t_rm - t_nr:.0f} s after NotReady (want ≤ 150 s)"
+    return t_rm - t_na
 
 
 def helper_image() -> str:
@@ -2489,6 +2929,8 @@ def main() -> int:
         check("ha_vault_leader_loss: the active voter deleted, another active and issuing", vault_leader_loss)
         check("ha_hub_lease_handover: a second Hub never writes; the handover within the Lease", hub_lease_handover)
         check("ha_published_docs: a group removal reaches group-gate within 20 s", published_docs)
+        check("ha_hostcare_settings_roundtrip: settings and a node off through the Hub reach nodeadm; on refused; no running-ops push",
+              hostcare_settings_roundtrip)
         check("ha_signin_continuity: 300 sign-ins over a Keycloak and a gate kill, at most 5 failed", signin_continuity)
         check("ha_coredns_node_kill: CoreDNS keeps answering with a node dead", coredns_node_kill)
         check("ha_sentinel_node_cut: a Sentinel's node cut; 30 sign-ins, at most 3 failed or stalled", sentinel_node_cut)

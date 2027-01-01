@@ -8,8 +8,12 @@
 #   access   the VMs' inventory, SSH key and host keys from the job's secrets
 #            (E2E_HA_VM_INVENTORY, E2E_HA_VM_SSH_KEY, E2E_HA_VM_KNOWN_HOSTS)
 #            into $E2E_HA_VM_DIR (0700; the key 0600), every address masked;
-#            each VM answers over SSH with its host key pinned
-#   reset    every VM in parallel: k3s and Portcullis uninstalled, the
+#            each VM answers over SSH with its host key pinned, and none is
+#            marked host-care-dirty (a warning only with vm_base=golden)
+#   reset [vm…], prep [vm…]  every inventory VM, or only the named ones
+#            (the host-care job: vm1 vm2; vm3 / vm4 never touched)
+#   reset    every VM in parallel: a marked VM refused; host care put back
+#            (and a leftover of it fails the reset); then k3s and Portcullis uninstalled, the
 #            harness's state wiped (the test disk, faults, fixtures, trust,
 #            hosts lines), then rebooted and back
 #   prep     packages, modules, the harness's host side
@@ -21,7 +25,8 @@
 #            peers (the local images)
 #   images   the nodeagent, nodeadm and Self Node Remediation images built
 #            here (the Hub's from the hub-image action), loaded into vm1's
-#            Docker (a checked tarball)
+#            Docker (a checked tarball); nodeadm's carries the release
+#            hostcare binaries (no test hooks: every clock stays real, R42)
 #   install  this checkout on vm1 (git archive, three harness-only patches,
 #            below), init on vm1 (it becomes the first node), the backup
 #            destination, vm2 and vm3 joined as servers and vm4 as an agent
@@ -32,6 +37,11 @@
 #            keep-save, keep-invalidate); keep-check also takes vm_base=golden
 #            (e2e-ha-vm-golden.sh restore's marker → up)
 #   healthy  exit 0 when the install is a healthy HA install (keep_healthy)
+#   hostcare-begin / hostcare-end  plan 05 Task 7's host-care scenarios:
+#            before (every VM's `before` snapshot, then e2e-hostcare-vm.sh
+#            ha freeze) and after (ha putback + compare before final; also
+#            the job's always() step, a no-op when nothing froze); keep-save
+#            refuses after a run that selected or ran one
 #
 # Harness-only patches of the copy on vm1 (never of this checkout, never
 # shipped): config.sh takes E2E_HA_VM_ACME_CA as the ACME CA (Pebble; the
@@ -51,7 +61,9 @@ D="${E2E_HA_VM_DIR:-${RUNNER_TEMP:-/tmp}/ha-vm}"
 # starting point for ha_vm_db_upgrade (the same pin as e2e-ha-k3d-phases.sh).
 E2E_HA_VM_PG_OLD="ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453"
 ART="${E2E_ARTIFACTS:-e2e-artifacts}"
-PEBBLE_IMG="${PEBBLE_IMG:-ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199}"
+# E2E_HA_VM_HC: tests/test_ha_vm_keep.sh's fake only.
+HC_VM="${E2E_HA_VM_HC:-.github/ci/e2e-hostcare-vm.sh}"
+PEBBLE_IMG="${PEBBLE_IMG:-ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef}"
 RCLONE_IMG="docker.io/rclone/rclone:1.71.2@sha256:3103526c506266a9ecdf064efe99bf3677d92ef6407af124d8c56b4f49cbaa51"
 # Pebble's certificates: 30 days (the front door's RenewBefore) + 12 min,
 # so the front door renews each one about 12 minutes after it was issued
@@ -91,6 +103,24 @@ K() {
   printf '%s\n' "$out" >&2
   return "$rc"
 }
+# pick <vm>… — SEL: the named VMs (each in the inventory, none twice), or
+# every inventory VM when none is named (the HA job; the host-care job
+# names vm1 vm2, so vm3 / vm4 are never touched).
+pick() {
+  local all h
+  all="$(vms)" || fail "can't read the inventory's VMs"
+  SEL=()
+  if [ $# = 0 ]; then
+    while IFS= read -r h; do SEL+=("$h"); done <<<"$all"
+    return 0
+  fi
+  for h in "$@"; do
+    grep -qxF -- "$h" <<<"$all" || { echo "FAIL: $h isn't in the inventory" >&2; exit 2; }
+    case " ${SEL[*]} " in *" $h "*) echo "FAIL: $h is named twice" >&2; exit 2 ;; esac
+    SEL+=("$h")
+  done
+}
+picked() { case " ${SEL[*]} " in *" $1 "*) return 0 ;; esac; return 1; }
 each() { # each <fn> <vm>…: fn on every VM in parallel, every failure named
   local fn="$1" pids=() names=() rc=0 i; shift
   for h in "$@"; do "$fn" "$h" > "$D/log-$fn-$h" 2>&1 & pids+=($!); names+=("$h"); done
@@ -154,6 +184,19 @@ access() {
   for h in $(vms); do
     vm "$h" true || fail "$h doesn't answer over SSH (its host key pinned)"
   done
+  # No run on a VM a host-care run left changed. With vm_base=golden the
+  # restore (after this step) replaces the root volume, the marker with it:
+  # only a warning here, and reset_one refuses a VM still marked.
+  local dirty=0
+  for h in $(vms); do
+    hostcare_dirty "$h" || continue
+    if [ "${E2E_HA_VM_BASE:-}" = golden ]; then
+      echo "::warning::$h was changed by a host-care run that couldn't put it back: the golden restore replaces its root volume"
+    else
+      echo "FAIL: $h $DIRTY_WHY" >&2; dirty=1
+    fi
+  done
+  [ "$dirty" = 0 ] || exit 1
   echo "PASS: the four VMs answer over SSH"
 }
 
@@ -172,8 +215,121 @@ reboot_vm() {
   fail "$1 didn't come back from its reboot"
 }
 
+# The marker a host-care run leaves on a VM it couldn't put back (written
+# by that run's put-back only; hostcare-prior-check.sh compares). It lives
+# outside /var/lib/e2e-ha, so a reset never removes it. A golden restore
+# replaces the root volume, and so removes it by construction.
+DIRTY_WHY="was changed by a host-care run that couldn't put it back: run e2e-ha-vm with vm_base=golden or reset it by hand"
+
+# hostcare_dirty <vm> — 0 when the VM has the marker, 1 when it hasn't; no
+# answer fails.
+hostcare_dirty() {
+  local a
+  a="$(vmq "$1" 'sudo sh -c "if [ -e /var/lib/e2e-hostcare-dirty ] || [ -L /var/lib/e2e-hostcare-dirty ]; then echo dirty; else echo clean; fi"' </dev/null)" || a=""
+  case "$a" in
+    dirty) return 0 ;;
+    clean) return 1 ;;
+    *) fail "$1: can't check for the host-care marker" ;;
+  esac
+}
+
+# hostcare_off <vm> — host care put back before a reset touches anything.
+# With prior.json: `hostcare disable` (the exact restore), then the files it
+# leaves to its carrier (§21.14; the CLI's `host disable` step 6). Then any
+# host-care path still there fails the reset: the rest of the reset would
+# delete it, and hide a broken restore.
+hostcare_off() {
+  local a left
+  a="$(vmq "$1" 'sudo sh -c "if [ -e /var/lib/portcullis-hostcare/prior.json ] || [ -L /var/lib/portcullis-hostcare/prior.json ]; then echo present; else echo absent; fi"' </dev/null)" || a=""
+  case "$a" in
+    present)
+      echo "$1: host care: prior.json is there: hostcare disable"
+      # R58: a running host-care run is never stopped (its package step
+      # would get the SIGTERM): the timer and request path stopped, the
+      # services waited for (10 min at most), then hostcare disable, in one
+      # root body. Still busy (exit 1) or a failed disable (exit 3): the
+      # timer and path started again as they were, nothing reset.
+      local drc=0
+      vmq "$1" "sudo sh -s $1" <<'EOF' || drc=$?
+set -eu
+h="$1"
+st() { systemctl show --property=ActiveState --value "$1" </dev/null 2>/dev/null || true; }
+idle() {
+  for s in portcullis-host.service portcullis-host-boot.service; do
+    case "$(st "$s")" in inactive|failed) ;; *) return 1 ;; esac
+  done
+}
+was=""
+for u in portcullis-host.timer portcullis-host-request.path; do
+  case "$(st "$u")" in active|activating|reloading) was="$was $u" ;; esac
+done
+systemctl stop portcullis-host.timer portcullis-host-request.path </dev/null >/dev/null 2>&1 || true
+n=0
+while ! idle && [ "$n" -lt 60 ]; do n=$((n + 1)); sleep 10; done
+if ! idle; then
+  [ -z "$was" ] || systemctl start $was </dev/null || true
+  echo "$h: host care: a host-care run is still going after 10 min: never stopped mid-run" >&2
+  exit 1
+fi
+if ! /usr/local/lib/portcullis/hostcare disable </dev/null; then
+  [ -z "$was" ] || systemctl start $was </dev/null || echo "$h: host care: couldn't start$was again" >&2
+  exit 3
+fi
+EOF
+      case "$drc" in
+        0) ;;
+        3) fail "$1: hostcare disable failed: nothing was reset (fix what it says above, or restore the golden set)" ;;
+        *) fail "$1: a host-care run is still going (or its state is unreadable): nothing was reset; wait for it and reset again" ;;
+      esac
+      vmq "$1" "sudo sh -s $1" <<'EOF' || fail "$1: the host-care units, config or binary couldn't be removed: nothing was reset"
+set -eu
+say() { echo "$h: host care: removed $1"; }
+h="$1"
+gone=0
+for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service portcullis-host.service; do
+  f="/etc/systemd/system/$u"
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  # Nothing is stopped here (R58): the timer and path are, the services idle.
+  systemctl disable "$u" </dev/null
+  systemctl disable --runtime "$u" </dev/null
+  rm -f -- "$f"; say "$f"; gone=1
+done
+[ "$gone" = 0 ] || systemctl daemon-reload </dev/null
+f=/etc/portcullis-hostcare/config.json
+if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f"; say "$f"; fi
+d=/etc/portcullis-hostcare
+if [ -d "$d" ] && [ ! -L "$d" ] && rmdir -- "$d"; then say "$d"; fi
+f=/usr/local/lib/portcullis/hostcare
+if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f"; say "$f"; fi
+d=/usr/local/lib/portcullis
+if [ -d "$d" ] && [ ! -L "$d" ] && rmdir -- "$d" 2>/dev/null; then say "$d"; fi
+EOF
+      ;;
+    absent) ;;
+    *) fail "$1: can't check for host care's prior.json" ;;
+  esac
+  left="$(vmq "$1" 'sudo sh -s' <<'EOF'
+set -eu
+home=$(getent passwd "${SUDO_USER:-ubuntu}" | cut -d: -f6)
+[ -n "$home" ]
+for p in /etc/portcullis-hostcare /var/lib/portcullis-hostcare /usr/local/lib/portcullis/hostcare \
+         /etc/apt/apt.conf.d/52portcullis-hostcare /etc/needrestart/conf.d/50-portcullis-hostcare.conf \
+         "$home/portcullis/hostcare-data"; do
+  if [ -e "$p" ] || [ -L "$p" ]; then echo "$p"; fi
+done
+find /etc/systemd/system -name 'portcullis-host*'
+echo end-of-hostcare-check
+EOF
+  )" || left=""
+  [ "${left##*$'\n'}" = end-of-hostcare-check ] || fail "$1: can't check for host-care leftovers"
+  left="${left%end-of-hostcare-check}"
+  [ -z "$left" ] || fail "$1: host care is still there, nothing was deleted: ${left//$'\n'/ }"
+}
+
 reset_one() {
-  # First a boot with nothing started that arms the watchdog: Self Node
+  ! hostcare_dirty "$1" || fail "$1 $DIRTY_WHY"
+  hostcare_off "$1"
+  # Then a boot with nothing started that arms the watchdog: Self Node
   # Remediation pets softdog, and killing k3s under it reboots the node
   # in the middle of the uninstall (seen). k3s, its agent and the
   # nodeagent are disabled, then the node reboots; only then the uninstall.
@@ -212,12 +368,22 @@ EOF
   echo "$1: reset (boot $(vmq "$1" cat /proc/sys/kernel/random/boot_id))"
 }
 
-# shellcheck disable=SC2046  # one VM name per word
-reset() { each reset_one $(vms); echo "PASS: the four VMs reset and rebooted"; }
+# reset [vm…] — the named VMs (default: every inventory VM).
+reset() {
+  pick "$@"
+  each reset_one "${SEL[@]}"
+  # What was done to host care, in the job log (each VM's log is shown only
+  # when it fails).
+  local h
+  for h in "${SEL[@]}"; do grep -F "$h: host care:" "$D/log-reset_one-$h" || true; done
+  echo "PASS: the VMs reset and rebooted: ${SEL[*]}"
+}
 
 prep_one() {
   local h="$1" pk="jq git wireguard-tools open-iscsi nfs-common curl iptables dmsetup e2fsprogs"
-  [ "$h" != vm1 ] || pk="$pk docker.io docker-buildx python3"
+  # docker-compose-v2: e2e-hostcare-vm's ./portcullis init --runtime docker
+  # on vm1 (docker compose; Ubuntu's docker.io has no compose plugin).
+  [ "$h" != vm1 ] || pk="$pk docker.io docker-buildx docker-compose-v2 python3"
   local tools=""
   # The servers run helm / kubectl (init on vm1, the joins): fresh VMs have
   # neither (the 2026-12-04 rebuild); the pins of e2e-k3s-install.sh.
@@ -346,7 +512,7 @@ fixtures() {
   # main hosts had it, so vm4's (edge) rejoin after its removal failed
   # "unable to get local issuer certificate"; its first join had come
   # before step 9, under core's certificate.
-  for h in $(vms); do
+  for h in "${SEL[@]}"; do
     vm "$h" 'sudo install -m 0644 /dev/stdin /usr/local/share/ca-certificates/e2e-ha-pebble-root.crt && sudo update-ca-certificates >/dev/null 2>&1' < "$D/pebble-root.crt"
   done
   echo "PASS: Pebble (validity $PEBBLE_VALIDITY s) and the S3 server on vm1"
@@ -356,11 +522,12 @@ peers_key() {
   # vm1's key for the image copies to its peers (the harness's k3s wrapper
   # there), its known_hosts the pinned host keys under the addresses vm1
   # uses (private in the region, the mesh address for vm4 once it joined).
-  local w; w="$(mktemp -d)"; chmod 700 "$w"
+  local w peers=() h; w="$(mktemp -d)"; chmod 700 "$w"
+  for h in "${SEL[@]}"; do [ "$h" = vm1 ] || peers+=("$h"); done
   ssh-keygen -q -t ed25519 -N '' -C e2e-ha-vm-peers -f "$w/peer"
-  for h in vm2 vm3 vm4; do vm "$h" 'umask 077; mkdir -p ~/.ssh; sed -i "/e2e-ha-vm-peers$/d" ~/.ssh/authorized_keys 2>/dev/null; cat >> ~/.ssh/authorized_keys' < "$w/peer.pub"; done
+  for h in ${peers[@]+"${peers[@]}"}; do vm "$h" 'umask 077; mkdir -p ~/.ssh; sed -i "/e2e-ha-vm-peers$/d" ~/.ssh/authorized_keys 2>/dev/null; cat >> ~/.ssh/authorized_keys' < "$w/peer.pub"; done
   : > "$w/known_hosts"; : > "$w/ssh_config"
-  for h in vm2 vm3 vm4; do
+  for h in ${peers[@]+"${peers[@]}"}; do
     local pub addr
     pub="$(field "$h" public)"
     addr="$(field "$h" private)"; [ "$(field "$h" site)" = main ] || addr="10.215.0.4"
@@ -402,16 +569,21 @@ EOF
   rm -rf "$w"
 }
 
+# prep [vm…] — the named VMs (default: every inventory VM); vm1's fixtures
+# and its peer key only when vm1 is named, trusted / authorised on the named
+# VMs only.
 prep() {
-  # shellcheck disable=SC2046  # one VM name per word
-  each prep_one $(vms)
-  # prep_one added vm1's user to the docker group inside the multiplexed
-  # connection, whose session keeps its old groups (fresh VMs: "permission
-  # denied" on the docker socket): the next call opens a new session.
-  ssh -F "$D/ssh_config" -O exit vm1 >/dev/null 2>&1 || true
-  fixtures
-  peers_key
-  echo "PASS: the VMs prepared (packages, faults, the Longhorn test disk on the servers, vm1's fixtures)"
+  pick "$@"
+  each prep_one "${SEL[@]}"
+  if picked vm1; then
+    # prep_one added vm1's user to the docker group inside the multiplexed
+    # connection, whose session keeps its old groups (fresh VMs: "permission
+    # denied" on the docker socket): the next call opens a new session.
+    ssh -F "$D/ssh_config" -O exit vm1 >/dev/null 2>&1 || true
+    fixtures
+    peers_key
+  fi
+  echo "PASS: the VMs prepared (packages, faults, the Longhorn test disk on the servers, vm1's fixtures): ${SEL[*]}"
 }
 
 images() {
@@ -422,7 +594,12 @@ images() {
     docker buildx build --load --provenance=false -f "$hub/Dockerfile.nodeagent" -t portcullis-nodeagent:ci "$hub" && break
     [ "$i" = 3 ] && fail "the nodeagent image didn't build"; sleep 20
   done
-  docker buildx build --load --provenance=false --build-context nodeagent=docker-image://portcullis-nodeagent:ci -t portcullis-nodeadm:ci nodeadm
+  for i in 1 2 3; do
+    docker buildx build --load --provenance=false -t portcullis-hostcare:ci hostcare && break
+    [ "$i" = 3 ] && fail "the hostcare image didn't build"; sleep 20
+  done
+  docker buildx build --load --provenance=false --build-context nodeagent=docker-image://portcullis-nodeagent:ci \
+    --build-context hostcare=docker-image://portcullis-hostcare:ci -t portcullis-nodeadm:ci nodeadm
   docker buildx build --load --provenance=false -t portcullis-snr:ci kube/ha/fencing/snr-patch
   local imgs=(portcullis-nodeagent:ci portcullis-nodeadm:ci portcullis-snr:ci)
   [ -z "${HUB_LOCAL:-}" ] || imgs+=("${HUB_IMAGE:?}")
@@ -802,6 +979,14 @@ keep_up() {
 # from scratch).
 keep_save() {
   [ "${E2E_HA_VM_KEEP:-}" = true ] || return 0
+  # Plan 05 Task 7: a kept install never carries host-care state (nodeadm's
+  # settings, off orders and window log outlive the put-back): never after
+  # a run that selected an ha_vm_hostcare_* scenario (no list = all) or
+  # froze the VMs for one.
+  if [ -e "$D/hostcare-ran" ] || hostcare_selected; then
+    echo "keep: not kept (a host-care scenario was selected: the next keep run does the full install; keep with a scenarios list without ha_vm_hostcare_*)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    return 0
+  fi
   # R36-13: only when the drills' final settle passed (e2e_ha_vm.py writes
   # settled.json for this commit then, never otherwise).
   if [ "$(jq -r '.commit // ""' "$D/settled.json" 2>/dev/null)" != "$(git rev-parse HEAD)" ]; then
@@ -815,6 +1000,49 @@ keep_save() {
   git ls-files | vm vm1 'cat > ~/e2e-ha/files.txt'
   keep_stamp | vm vm1 'umask 077; cat > ~/e2e-ha/keep.json'
   echo "keep: the install is kept for the next keep run ($(git rev-parse --short HEAD))" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
+# ── Host care on the HA VMs (plan 05 Task 7) ─────────────
+# hostcare_selected — E2E_SCENARIOS empty (every scenario) or naming an
+# ha_vm_hostcare_* one (commas and / or spaces, as scenarios.py splits).
+hostcare_selected() {
+  local s="${E2E_SCENARIOS:-}" w
+  s="${s//,/ }"
+  [ -n "${s// /}" ] || return 0
+  for w in $s; do case "$w" in ha_vm_hostcare_*) return 0 ;; esac; done
+  return 1
+}
+
+# hostcare_begin — before ha_vm_hostcare_enable (e2e_ha_vm.py calls it):
+# the run marked as a host-care run first (keep-save refuses it), the kept
+# stamp gone, `before` on every VM, then plan 02's freeze (each VM's dirty
+# marker first, every real archive pinned at -1, the pc-hc-e2e fixture).
+# `hostcare-begun` (hostcare-end's cue) is written only once `before` is
+# there on every VM, right before the freeze changes anything: a snapshot
+# that failed left nothing to put back.
+hostcare_begin() {
+  mkdir -p "$D"
+  : > "$D/hostcare-ran"
+  keep_invalidate
+  bash "$HC_VM" ha snapshot || fail "host care: the before snapshot (nothing was changed)"
+  : > "$D/hostcare-begun"
+  bash "$HC_VM" ha freeze || fail "host care: the freeze (hostcare-end puts back what it did)"
+  echo "PASS: host care: every VM's before snapshot taken, then frozen"
+}
+
+# hostcare_end — after ha_vm_hostcare_disable and in the job's always()
+# step: nothing when no freeze began; else plan 02's putback on the four
+# VMs (nodeagent's disable, the fixture and pin gone, compare before
+# final). A difference or a failed step fails, is in the summary and keeps
+# the VM's marker (access refuses it next time). Done once: the cue goes
+# whatever the outcome (a second putback would compare a marked VM again).
+hostcare_end() {
+  [ -e "$D/hostcare-begun" ] || { echo "host care: no host-care scenario froze the VMs: nothing to put back"; return 0; }
+  local rc=0
+  bash "$HC_VM" ha putback || rc=$?
+  rm -f -- "$D/hostcare-begun"
+  [ "$rc" = 0 ] || fail "host care: the VMs aren't all put back (the summary names them; they stay marked)"
+  echo "PASS: host care: every VM put back (compare before final identical)"
 }
 
 # cleanup — the credentials from the job's secrets and everything derived
@@ -836,8 +1064,8 @@ status() {
 case "${1:-}" in
   tools) tools ;;
   access) access ;;
-  reset) reset ;;
-  prep) prep ;;
+  reset) shift; reset "$@" ;;
+  prep) shift; prep "$@" ;;
   images) images ;;
   install) install; cluster ;;
   init) install ;;
@@ -848,8 +1076,13 @@ case "${1:-}" in
   keep-up) keep_up ;;
   keep-save) keep_save ;;
   keep-invalidate) keep_invalidate ;;
+  hostcare-begin) hostcare_begin ;;
+  hostcare-end) hostcare_end ;;
   keep-stamp) keep_stamp ;;
   keep-decide) keep_decide "${2:?kept stamp}" "${3:?this stamp}" ;;
   healthy) keep_healthy ;;
-  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|keep-stamp|keep-decide|healthy" >&2; exit 2 ;;
+  # ssh <vm> <command…>: a command on a VM of the inventory, stdin passed
+  # through (hostcare-prior-check.sh).
+  ssh) shift; grep -qxF -- "${1:?vm}" < <(vms) ||{ echo "FAIL: $1 isn't in the inventory" >&2; exit 2; }; vm "$@" ;;
+  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|hostcare-begin|hostcare-end|keep-stamp|keep-decide|healthy|ssh" >&2; exit 2 ;;
 esac

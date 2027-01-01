@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
@@ -294,19 +295,35 @@ func (s *Server) reconcile(ctx context.Context) {
 	s.upgradeAgents(ctx, nodes, st)
 }
 
+// upgradeSumKeys: the upgrade body's keys (§20.4): the nodeagent's sums,
+// then the hostcare binary's (which a node replaces only where it is).
+var upgradeSumKeys = []string{"amd64", "arm64", "hostcare_amd64", "hostcare_arm64"}
+
+// errNotSeenBack: the nodeagent answered `upgraded` but wasn't then seen
+// with another version, so it isn't known to run what was sent.
+var errNotSeenBack = errors.New("the upgraded nodeagent wasn't seen back")
+
 // upgradeAgents (Task 30 fix round 1): every Ready node nodeadm enrolled
 // (joined, not removed, no op) takes the nodeagent this nodeadm serves —
 // `./portcullis up` rolls nodeadm's image, which carries the binaries and
-// their sums (cfg.AgentSHA256, from the digest-pinned image). Asked once
-// per node per process (and again after a failure); one unreachable node
-// never blocks the others. The first node isn't nodeadm's (no record): the
-// CLI upgrades it.
+// their sums (cfg.AgentSHA256 / HostcareSHA256, from the digest-pinned
+// image). Asked once per node per process (and again after a failure or an
+// upgrade not seen back); one unreachable node never blocks the others. The first node isn't nodeadm's
+// (no record): the CLI upgrades it. The record keeps the nodeagent sums the
+// node was seen running (AgentSums): with those unchanged only the hostcare
+// binary can differ, which the nodeagent replaces without restarting (P4),
+// so there is no new version to wait for and no survivor step.
 func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nodeadmState) {
-	sums := map[string]string{"amd64": s.cfg.AgentSHA256["amd64"], "arm64": s.cfg.AgentSHA256["arm64"]}
-	if len(sums["amd64"]) != 64 || len(sums["arm64"]) != 64 {
-		return
+	sums := map[string]string{"amd64": s.cfg.AgentSHA256["amd64"], "arm64": s.cfg.AgentSHA256["arm64"],
+		"hostcare_amd64": s.cfg.HostcareSHA256["amd64"], "hostcare_arm64": s.cfg.HostcareSHA256["arm64"]}
+	key := ""
+	for _, k := range upgradeSumKeys {
+		if len(sums[k]) != 64 {
+			return
+		}
+		key += sums[k]
 	}
-	key := sums["amd64"] + sums["arm64"]
+	agent := sums["amd64"] + sums["arm64"]
 	for _, c := range nodes {
 		rec := st.Nodes[c.Name]
 		if rec == nil || rec.Removed || rec.JoinedAt == nil || st.Ops[c.Name] != nil || !c.Ready || c.Mesh == "" {
@@ -318,11 +335,42 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 		if done {
 			continue
 		}
+		// Recorded for this enrolment only.
+		record := func(v string) error {
+			return s.mutate(ctx, func(st *nodeadmState) error {
+				if n := st.Nodes[c.Name]; n != nil && !n.Removed && n.EnrolledAt.Equal(rec.EnrolledAt) {
+					n.AgentSums = v
+				}
+				return nil
+			})
+		}
+		hostcareOnly := rec.AgentSums == agent
+		if !hostcareOnly && rec.AgentSums != "" {
+			// Forgotten before other sums go out: an upgrade not seen back
+			// may still land, and going back to these must then wait.
+			if err := record(""); err != nil {
+				s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
+				continue
+			}
+		}
 		uctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		state, err := s.upgradeAgent(uctx, c, sums)
+		var state string
+		var err error
+		if hostcareOnly {
+			state, err = s.agents.UpgradeAgent(uctx, c.Name, c.Mesh, sums)
+		} else {
+			state, err = s.upgradeAgent(uctx, c, sums)
+		}
 		cancel()
-		if err != nil {
+		unseen := errors.Is(err, errNotSeenBack)
+		if err != nil && !unseen {
 			s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
+			continue
+		}
+		if unseen {
+			// Not done: the next round (tick or kick) asks again, and a node
+			// that did upgrade answers current.
+			s.log.Warn(err.Error(), "node", c.Name)
 			continue
 		}
 		s.upMu.Lock()
@@ -331,8 +379,17 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 		}
 		s.upgraded[c.Name] = key
 		s.upMu.Unlock()
+		if !hostcareOnly {
+			if err := record(agent); err != nil {
+				s.log.Warn("the node's nodeagent sums aren't recorded", "node", c.Name, "err", err.Error())
+			}
+		}
 		if state == "upgraded" {
-			s.log.Info("node's nodeagent upgraded", "node", c.Name)
+			if hostcareOnly {
+				s.log.Info("node's hostcare upgraded", "node", c.Name)
+			} else {
+				s.log.Info("node's nodeagent upgraded", "node", c.Name)
+			}
 		}
 	}
 }
@@ -340,7 +397,8 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 // upgradeAgent asks one nodeagent to upgrade itself. A survivor-affecting
 // step (M3-c/d) until the agent is seen back: its /v1/health answering
 // with another version than before when it upgraded, answering at all when
-// it was current; bounded by ctx.
+// it was current; bounded by ctx. errNotSeenBack: it upgraded and no other
+// version was seen (none known before, or ctx ran out).
 func (s *Server) upgradeAgent(ctx context.Context, c clusterNode, sums map[string]string) (string, error) {
 	done := s.survivorStep()
 	defer done()
@@ -357,10 +415,15 @@ func (s *Server) upgradeAgent(ctx context.Context, c clusterNode, sums map[strin
 		h, herr := s.agents.Health(hc, c.Name, c.Mesh)
 		cancel()
 		if herr == nil && (state != "upgraded" || before == "" || h.Version != before) {
+			if state == "upgraded" && before == "" {
+				return state, errNotSeenBack
+			}
 			return state, nil
 		}
 		if sleepCtx(ctx, s.timing.Poll) != nil {
-			s.log.Warn("the upgraded nodeagent wasn't seen back in time", "node", c.Name)
+			if state == "upgraded" {
+				return state, errNotSeenBack
+			}
 			return state, nil
 		}
 	}
@@ -393,10 +456,11 @@ func (s *Server) dropRemoved(ctx context.Context, st *nodeadmState) {
 	if len(gone) == 0 {
 		return
 	}
-	if err := s.mutate(ctx, func(st *nodeadmState) error {
+	if err := s.mutateDropping(ctx, func(st *nodeadmState, drop func(string)) error {
 		for _, id := range gone {
 			if r := st.Nodes[id]; r != nil && r.Removed && st.Ops[id] == nil {
 				delete(st.Nodes, id)
+				drop(id) // its host-care state too (Ruling R4)
 				// Its back-off and maintenance mark go with it (review
 				// round 4 nit 1: a node re-enrolled under the name starts clean).
 				delete(st.Remediations, id)
@@ -412,6 +476,12 @@ func (s *Server) dropRemoved(ctx context.Context, st *nodeadmState) {
 		delete(st.Nodes, id)
 		delete(st.Remediations, id)
 		delete(st.Maintenance, id)
+		if hc := st.HostCare; hc != nil {
+			delete(hc.PinnedTZ, id)
+			delete(hc.Offs, id)
+			delete(hc.LastOff, id)
+			delete(hc.LastWindowAt, id)
+		}
 		s.log.Info("removed node left the admission params: dropped", "node", id)
 	}
 }

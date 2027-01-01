@@ -50,8 +50,9 @@ type Agents interface {
 	// etcd client key; nodeadm holds none) to remove the member of node,
 	// which portcullis-cluster-addresses must list removed.
 	EtcdRemoveMember(ctx context.Context, viaID, viaMesh, node, nodeMesh string) error
-	// UpgradeAgent has node id take the nodeagent nodeadm serves (the
-	// binaries' sums by architecture); "current" or "upgraded".
+	// UpgradeAgent has node id take the nodeagent (and, where it has one,
+	// the hostcare binary) nodeadm serves (the sums under upgradeSumKeys);
+	// "current" or "upgraded".
 	UpgradeAgent(ctx context.Context, id, meshIP string, sums map[string]string) (string, error)
 	// MeshRevoke has node id drop a revoked node's pcmesh and flannel-wg
 	// peers (and keep its pcmesh key refused).
@@ -97,6 +98,12 @@ type Config struct {
 	ScriptSHA256   string            // sha256 of Script (the code's script_sha256)
 	AgentFiles     map[string]string // arch → path of nodeagent-<arch>
 	AgentSHA256    map[string]string // arch → sha256
+	// HostcareFiles / HostcareSHA256: the hostcare binaries in the image
+	// (hostcare-<arch>) and their sums, computed once at start (R3): the
+	// one source of GET /node/v1/hostcare's hostcare_sha256 and of what
+	// GET /node/hostcare-<arch> serves.
+	HostcareFiles  map[string]string
+	HostcareSHA256 map[string]string
 	// AllowDocAddrs admits the documentation ranges as public addresses
 	// (tests only, like the front door's testprovider build).
 	AllowDocAddrs bool
@@ -171,16 +178,18 @@ type Server struct {
 	nonces     map[string]nonceRec  // enrol nonces (single use, 60 s)
 	joinNonces map[string]time.Time // signed-request nonces (5 min)
 
-	snapMu     sync.Mutex
-	degraded   map[string]time.Time // Longhorn volume → first seen not healthy
-	lastPrim   string
-	addrMu     sync.Mutex
-	addrState  addrPublished
-	kickCh     chan struct{}
-	remHold    string // the remediation round's last hold (logged on change)
-	remMu      sync.Mutex
-	remStuck   []string // the last round's stuck remediations (snapshot errors)
-	remUnknown []string // the last round's unknown Nodes (snapshot errors)
+	snapMu sync.Mutex
+	// snapInflight: this server's snapshots running now (snaptrace.go).
+	snapInflight atomic.Int64
+	degraded     map[string]time.Time // Longhorn volume → first seen not healthy
+	lastPrim     string
+	addrMu       sync.Mutex
+	addrState    addrPublished
+	kickCh       chan struct{}
+	remHold      string // the remediation round's last hold (logged on change)
+	remMu        sync.Mutex
+	remStuck     []string // the last round's stuck remediations (snapshot errors)
+	remUnknown   []string // the last round's unknown Nodes (snapshot errors)
 	// upMu / upgraded: the nodes whose nodeagent this process saw take its
 	// binaries (node → their sums), so each is asked once per process.
 	// cutOffCheck replaces cutOffReasons (tests of other steps only: the
@@ -209,6 +218,9 @@ type Server struct {
 	quorum        QuorumProbe
 	removedMu     sync.Mutex
 	removedProven string
+	// hcMemory: host care's memory (hostcare.go): the nodes' reports, the
+	// Hub's running ops, the relayed requests; never persisted.
+	hcMemory
 }
 
 // pkiState holds the pki_node CA and nodeadm's own node-nodeadm
@@ -278,6 +290,8 @@ func newServer(cfg Config) *Server {
 		kickCh: make(chan struct{}, 1), running: map[string]chan struct{}{}, nonces: map[string]nonceRec{}, joinNonces: map[string]time.Time{}, degraded: map[string]time.Time{},
 		log: slog.New(slog.NewJSONHandler(io.Discard, nil)), metrics: newMetrics(),
 		limit: newLimiter(perSourceRate, perSourceBurst, globalRate, globalBurst)}
+	s.hcStatus, s.hcRequests = map[string]nodeStatus{}, map[string]Request{}
 	s.metrics.now = func() time.Time { return s.now() }
+	s.metrics.host = s.hostMetricsText
 	return s
 }

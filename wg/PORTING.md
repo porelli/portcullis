@@ -212,7 +212,7 @@ the script went with it.
 | `TestEdgeUserCap` | `tests/edge.rs::test_edge_user_cap` |
 | `TestEdgeValidConnectionStaysOpen` | `tests/edge_recheck.rs::test_edge_valid_connection_stays_open` |
 | `TestEdgeValidUntilClosesAndRejects` | `tests/edge_recheck.rs::test_edge_valid_until_closes_and_rejects` |
-| `TestAgentMetricsRelabelled` | `tests/agent.rs::agent_metrics_relabelled`: the gatherer on a real `link::Link` (a stack whose dials reach the TCP test agents), the Link's `collectors()` registered with the role's registry: relabelling, the forged `server` series dropped, only `portcullis_agent_*` kept, `wg_link_agent_scrape_ok`, and `wg_link_peer_handshake_age_seconds{server=a}`, `wg_link_peer_ready{server=a} 1` (+ `agent_gather_vectors`, `agent_forgery_vectors`) |
+| `TestAgentMetricsRelabelled` | `tests/agent.rs::agent_metrics_relabelled`: the gatherer on a real `link::Link` (a stack whose dials reach the TCP test agents), the Link's `collectors()` registered with the role's registry: relabelling, the forged `server` series dropped, only `portcullis_agent_*` kept (and, past Go, host care's `portcullis_host_*`: ruling R19 of host-care plan 04, a host series with any `server` label dropped — `agent_host_families_relabelled`; the fixed vectors hold no host family, so they're unchanged), `wg_link_agent_scrape_ok`, and `wg_link_peer_handshake_age_seconds{server=a}`, `wg_link_peer_ready{server=a} 1` (+ `agent_gather_vectors`, `agent_forgery_vectors`) |
 | `TestBadDocMeansNoPeers` | `tests/link.rs::bad_doc_means_no_peers` (+ `link_connect_vectors`' live_nil / none / cur_refused variants) |
 | `TestControlConnectRules` | `tests/link.rs::control_connect_rules` (+ `link_connect_vectors`) |
 | `TestDataConnectRules` | `tests/link.rs::data_connect_rules` (+ `link_connect_vectors`) |
@@ -2699,8 +2699,29 @@ listed here. Each delivers or answers no more than Go.
   unanswered is given up after 120 s (gVisor: 15 retries, snd.go:51; 6
   SYN retries, protocol.go:69), silently as gVisor's `ErrTimeout`
   (connect.go:1076-1077: the RST smoltcp would send then is dropped,
-  `tcp_timeout_sends_no_rst`); a closed socket the peer never finishes is
-  forgotten after 60 s (gVisor's linger, protocol.go:57); TIME-WAIT is
+  `tcp_timeout_sends_no_rst`). Idle connections (fix
+  wg-idle-tcp-keepalive, core #263): smoltcp 0.14 aborts a socket at its
+  timeout without a packet from the peer even with nothing to send,
+  which cut synchronous Hub-to-agent calls silent for over 120 s;
+  gVisor's endpoints have keep-alive off
+  (`SocketOptions().GetKeepAlive()`, connect.go:1351 / :1398) and no
+  user timeout, so in Go an idle connection lives until it is closed.
+  Every socket (`pool::new_socket`) now has keep-alive `TCP_KEEP_ALIVE`
+  15 s with the 120 s timeout: a live idle peer answers each probe and
+  the connection lives on, as Go's; a peer that answers nothing for 120
+  s is aborted then (silently, as above), where Go would keep it forever
+  (so a VPN client asleep for over 120 s, e.g. a phone, loses an idle
+  connection Go would have kept). The probes are traffic Go never sends:
+  each idle connection sends a one-byte probe (SND.NXT - 1) every 15 s
+  and answers the peer's with an ACK, so about two packets each way per
+  15 s, which also keeps the WireGuard session busy. Liveness only, no
+  access decision: Rust accepts nothing Go refuses, and the probes go
+  only to the peer of an open connection.
+  `netstack_idle::{idle_connection_outlives_the_tcp_timeout,
+  dead_peer_is_given_up_at_the_tcp_timeout}` (both fail without
+  keep-alive), `pool::tests::sockets_keep_alive_within_the_timeout`.
+  A closed socket the peer never finishes is forgotten after 60 s
+  (gVisor's linger, protocol.go:57); TIME-WAIT is
   smoltcp's 10 s. Fewer delivered only. A stream's `close` is a FIN, or,
   with received data unread, a reset (RST+ACK, unsent data discarded) as
   gVisor (endpoint.go:2550-2551, connect.go:1070-1093);
@@ -3587,7 +3608,7 @@ harness needs is refused in an optimised build without them).
 - **Locks.** `fuzz/Cargo.lock` was resolved offline from wg's lock
   (`cargo metadata --offline` on a copy of ../Cargo.lock): it adds only
   libfuzzer-sys 0.4.13, arbitrary 1.5.0 and jobserver 0.1.36 (group-gate's
-  fuzz lock's versions; getrandom 0.4.4 is the fuzz-only range). The
+  fuzz lock's versions; getrandom 0.4.4 was then the fuzz-only range; wg itself moved to it later). The
   dev-dependencies' windows-link 0.100.0 is kept through a
   `cfg(any())` dependency (never built) so `rust-hardening.sh locks wg`
   finds every version of ../Cargo.lock.

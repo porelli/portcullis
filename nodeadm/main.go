@@ -16,11 +16,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -53,6 +55,28 @@ func main() {
 		log.Error("nodeadm stopped", "err", redact(err.Error()))
 		os.Exit(1)
 	}
+}
+
+// loadBinaries finds the binaries nodeadm serves in dir (the image's
+// /usr/local/lib/portcullis): nodeagent-<arch> and hostcare-<arch>, each
+// summed once here. A file that can't be read fails the start (fail
+// closed: no sum is ever advertised for a file nodeadm couldn't read).
+func loadBinaries(cfg *Config, dir string) error {
+	cfg.HostcareFiles, cfg.HostcareSHA256 = map[string]string{}, map[string]string{}
+	for _, b := range []struct {
+		name        string
+		files, sums map[string]string
+	}{{"nodeagent", cfg.AgentFiles, cfg.AgentSHA256}, {"hostcare", cfg.HostcareFiles, cfg.HostcareSHA256}} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			p := filepath.Join(dir, b.name+"-"+arch)
+			h, err := sha256File(p)
+			if err != nil {
+				return fmt.Errorf("the %s binary for %s: %w", b.name, arch, err)
+			}
+			b.files[arch], b.sums[arch] = p, h
+		}
+	}
+	return nil
 }
 
 func sha256File(p string) (string, error) {
@@ -108,14 +132,8 @@ func run(log *slog.Logger) error {
 	}
 	sum := sha256.Sum256(joinScript)
 	cfg.ScriptSHA256 = hex.EncodeToString(sum[:])
-	agentDir := env("NODEADM_AGENT_DIR", "/usr/local/lib/portcullis")
-	for _, arch := range []string{"amd64", "arm64"} {
-		p := filepath.Join(agentDir, "nodeagent-"+arch)
-		h, err := sha256File(p)
-		if err != nil {
-			return fmt.Errorf("the nodeagent binary for %s: %w", arch, err)
-		}
-		cfg.AgentFiles[arch], cfg.AgentSHA256[arch] = p, h
+	if err := loadBinaries(&cfg, env("NODEADM_AGENT_DIR", "/usr/local/lib/portcullis")); err != nil {
+		return err
 	}
 
 	rc, err := rest.InClusterConfig()
@@ -123,6 +141,8 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	rc = boundKubeLocal(rc, localAPIAddr(os.Getenv("HOST_IP"), os.Getenv("NODEADM_LOCAL_API_PORT")))
+	// client-go's own rate limiter waits, counted (snaptrace.go).
+	registerThrottleCount()
 	kube, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return err
@@ -169,13 +189,25 @@ func run(log *slog.Logger) error {
 	mm.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"leading": fence.Leading(), "serving": s.pki.ownCert() != nil})
 	})
+	// The readiness probe (flaky-tests row 6): Ready only once the internal
+	// listener accepts, so the Service never routes the Hub's and the front
+	// door's :8443 calls to a nodeadm still waiting for its certificate
+	// (connection refused). /healthz stays the liveness probe.
+	var internalUp atomic.Bool
+	mm.Handle("GET /readyz", readyz(&internalUp))
 	met := &http.Server{Addr: ":9105", Handler: mm, ReadHeaderTimeout: 10 * time.Second}
 	go serve("public", pub, false)
 	go serve("metrics", met, false)
 	go func() {
 		// The internal listener needs nodeadm's own certificate first.
-		for s.ensureOwnCert(ctx) != nil {
-			log.Warn("waiting for enroll to sign the node-nodeadm certificate")
+		for {
+			err := s.ensureOwnCert(ctx)
+			if err == nil {
+				break
+			}
+			// The reason (enroll's errors are redacted) is what `up`'s
+			// health report shows when helm times out on nodeadm.
+			log.Warn("waiting for enroll to sign the node-nodeadm certificate", "err", err)
 			if sleepCtx(ctx, 5*time.Second) != nil {
 				return
 			}
@@ -184,7 +216,13 @@ func run(log *slog.Logger) error {
 			ReadTimeout: 30 * time.Second, WriteTimeout: 15 * time.Minute,
 			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequestClientCert,
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.pki.ownCert(), nil }}}
-		serve("internal", in, true)
+		ln, err := net.Listen("tcp", in.Addr)
+		if err != nil {
+			errc <- fmt.Errorf("internal listener: %w", err)
+			return
+		}
+		internalUp.Store(true)
+		errc <- fmt.Errorf("internal listener: %w", in.ServeTLS(ln, "", ""))
 	}()
 	go func() {
 		for {
@@ -228,4 +266,16 @@ func run(log *slog.Logger) error {
 	case err := <-errc:
 		return err
 	}
+}
+
+// readyz answers 200 once up holds (the internal listener accepts), else
+// 503.
+func readyz(up *atomic.Bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"serving": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"serving": true})
+	})
 }
