@@ -81,35 +81,23 @@ mod tests {
     use super::*;
     use crate::fakesys::FakeSys;
 
+    // The busy / free / symlink tests are in tests/lock.rs, their own test
+    // binary: a release-then-take there can't meet a spawn from another
+    // test of this binary (exec.rs's tests), whose child shares the lock's
+    // open file description until its exec closes the CLOEXEC fd — the
+    // flock is then still held and the re-take answers Busy (reproduced:
+    // 7 of 200 loaded runs with exec's tests in parallel, 0 of 200 without).
+    // This one only checks a held lock's descriptor, so no spawn can fail it.
+
+    /// The lock's descriptor is close-on-exec: nothing hostcare runs while
+    /// it holds the lock keeps the lock after its exec.
     #[test]
-    fn run_lock_busy_then_free() {
+    fn run_lock_fd_is_cloexec() {
         let t = tempfile::tempdir().unwrap();
         std::fs::create_dir(t.path().join("run")).unwrap();
         let sys = FakeSys::new(t.path(), "2026-12-28T00:00:00Z".parse().unwrap());
         let held = take(&sys).unwrap();
-        assert!(matches!(take(&sys), Err(LockError::Busy)));
-        drop(held);
-        let again = take(&sys).unwrap();
-        drop(again);
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(t.path().join("run").join(RUN_LOCK_NAME))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn run_lock_refuses_symlink() {
-        let t = tempfile::tempdir().unwrap();
-        std::fs::create_dir(t.path().join("run")).unwrap();
-        std::fs::write(t.path().join("target"), "x").unwrap();
-        std::os::unix::fs::symlink(
-            t.path().join("target"),
-            t.path().join("run").join(RUN_LOCK_NAME),
-        )
-        .unwrap();
-        let sys = FakeSys::new(t.path(), "2026-12-28T00:00:00Z".parse().unwrap());
-        assert!(matches!(take(&sys), Err(LockError::Fs(_))));
+        let flags = rustix::io::fcntl_getfd(&held._fd).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC), "{flags:?}");
     }
 }

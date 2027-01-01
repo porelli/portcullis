@@ -7289,6 +7289,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     env:
       E2E_ARTIFACTS: e2e-artifacts
       # The scenarios build on each other's host state (reboots, the hold):
@@ -7297,6 +7298,13 @@ jobs:
       COMPOSE_FILE: docker-compose.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: The harness directory (runner.temp isn't a job-env context)
         run: echo "E2E_HA_VM_DIR=$RUNNER_TEMP/ha-vm" >> "$GITHUB_ENV"
       - name: Hub image (same-named Hub branch → built here, else the published one)
@@ -7422,6 +7430,13 @@ jobs:
       - name: The runner's :80 / :443 are free (actions/runner-images#15496)
         timeout-minutes: 2
         run: bash .github/ci/port443-precheck.sh
+      # ghcr.io pulls count against the job's token, not the runners'
+      # shared address (rate limits, flaky-tests B); skipped when the
+      # token can't read packages.
+      - name: Log in to ghcr.io
+        uses: ./.github/actions/ghcr-login
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image

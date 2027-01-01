@@ -14,8 +14,10 @@
 # hc_old_kernels runs, the domain check, and the pin built from fixture apt
 # roots written here (every .sources / .list, mirror+file lists, the
 # refusals; never this host's /etc/apt) plus its effect check (a simulated
-# dist-upgrade changes only pc-hc-e2e). dpkg, dpkg-query and uname are faked
-# for the local putback. Run by CI unit-tests; needs jq.
+# dist-upgrade changes only pc-hc-e2e), the R50 runtime fake (local freeze
+# only: picked, pinned, wanted by the effect check), install's init then
+# dns setup. dpkg, dpkg-query, apt-cache, apt-get and uname are faked for
+# the local target. Run by CI unit-tests; needs jq.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 H=.github/ci/e2e-hostcare-vm.sh
@@ -71,6 +73,9 @@ case "$cmd" in
   "sudo sh -s") body="$(cat)"; [ "$body" = "rm -f /var/lib/e2e-hostcare-dirty" ] && echo "UNMARK $h" >> "$L"; exit 0 ;;
   ". /etc/os-release"*) printf noble; exit 0 ;;
   "uname -r") echo 6.8.0-1001-aws; exit 0 ;;
+  "uname -m") echo x86_64; exit 0 ;;
+  # install (6b): the records after init; FAKE_DNS_RC fails them.
+  "~/e2e-hostcare/pc dns setup --yes") exit "${FAKE_DNS_RC:-0}" ;;
   "cat ~/e2e-hostcare/before/kernel") echo 6.8.0-1001-aws; exit 0 ;;
   # The join phase (vm2 joins vm1 as a worker).
   "~/e2e-hostcare/pc link init") echo "LINKINIT $h" >> "$L"; exit 0 ;;
@@ -125,12 +130,18 @@ case "$1" in
   test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *" /var/lib/docker"|*" /etc/docker") [ -n "${FAKE_DOCKER_DIRS:-}" ] ;; *) exit 1 ;; esac ;;
   /usr/local/lib/portcullis/hostcare) exit "${FAKE_HC_DISABLE_RC:-0}" ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
+  # apt-get update fails its first FAKE_APT_UPDATE_FAILS calls (counted in
+  # $FAKE_APT_N): the harness's apt_update retry.
+  apt-get) case " $* " in *" update "*)
+      n=$(( $(cat "$FAKE_APT_N" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_APT_N"
+      [ "$n" -gt "${FAKE_APT_UPDATE_FAILS:-0}" ] || exit 100 ;; esac; exit 0 ;;
 esac
 exit 0
 EOF
 for t in docker apt-get systemctl; do printf '#!/usr/bin/env bash\necho "%s $*" >> "${FAKE_LOG:?}"\nexit 0\n' "$t" > "$W/sudo/$t"; done
 chmod 755 "$W/setup.sh" "$W/prior.sh" "$W/sudo/"*
 export E2E_HC_SETUP="$W/setup.sh" E2E_HC_PRIOR="$W/prior.sh" E2E_HA_VM_DIR="$W/d" FAKE_LOG="$LOG" FAKE_SUDO_DIR="$W/sudo" FAKE_PIN="$W/pin"
+export E2E_HC_APT_PAUSE=0 FAKE_APT_N="$W/apt-n"
 export GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=2 E2E_ARTIFACTS="$W/art"
 # The pin's apt roots: fixtures written here, never this host's /etc/apt.
 # apt_root <name> — $W/apt-<name> with sources.list.d/ and preferences.d/.
@@ -192,10 +203,10 @@ expect_rc "freeze: exit 0" "$rc" 0
 for v in vm1 vm2; do
   expect_rc "freeze: $v's first command is the marker" "$(grep "^$v: " <<<"$log" | head -1 | grep -c 'e2e-hostcare-dirty')" 1
   expect_in "freeze: $v's marker names the run" "$log" "MARK $v 4242-2 host-care e2e in progress"
-  expect_in "freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
+  expect_in "freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence ~/e2e-hostcare/runtime-fake;mkdir -p ~/e2e-hostcare"
   expect_not_in "freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
 done
-expect_in "freeze: vm2's worker record and join flag reset" "$log" "SCRATCH vm2 rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare;rm -rf ~/e2e-hostcare/worker-docker ~/e2e-hostcare/worker-joining"
+expect_in "freeze: vm2's worker record and join flag reset" "$log" "SCRATCH vm2 rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence ~/e2e-hostcare/runtime-fake;mkdir -p ~/e2e-hostcare;rm -rf ~/e2e-hostcare/worker-docker ~/e2e-hostcare/worker-joining"
 expect_in "freeze: vm1 downloads the kernels" "$log" "DEBS vm1"
 expect_not_in "freeze: vm2 downloads none" "$log" "DEBS vm2"
 expect_in "freeze: the frozen snapshot of vm2" "$log" "PRIOR snapshot vm2 frozen"
@@ -471,24 +482,149 @@ for ph in "local prep" "local freeze" "exec local true"; do
   expect_in "local compose (CI override): $ph says why" "$out" "COMPOSE_FILE must be docker-compose.yml alone or unset"
   expect_rc "local compose (CI override): $ph does nothing" "$(wc -l < "$LOG" | tr -d ' ')" 0
 done
+# An empty COMPOSE_FILE= is set, so `${COMPOSE_FILE-docker-compose.yml}` is
+# "" and it is refused like the CI override, before anything runs (compose
+# would read an empty value as no file list; refusing keeps the one shape
+# hostcare's runs see).
+for ph in "local install" "exec local true"; do
+  : > "$LOG"
+  # shellcheck disable=SC2086
+  out="$(COMPOSE_FILE='' bash "$H" $ph 2>&1)"; rc=$?
+  expect_rc "local compose (empty COMPOSE_FILE=): $ph → exit 1" "$rc" 1
+  expect_in "local compose (empty COMPOSE_FILE=): $ph says why" "$out" "COMPOSE_FILE must be docker-compose.yml alone or unset"
+  expect_rc "local compose (empty COMPOSE_FILE=): $ph does nothing" "$(wc -l < "$LOG" | tr -d ' ')" 0
+done
 
 # 6. The local target: no marker at freeze or putback, no reset; putback's
 # body runs here under the fake sudo (nothing changes).
 # This host's dpkg and kernel are faked too (dpkg -s: not installed;
-# dpkg-query: $FAKE_DPKG; uname -r: a fixed release), so nothing here reads
-# its package database.
+# dpkg-query: $FAKE_DPKG — "<package> <status> <version>" lines, the whole
+# list for a ${Package} format, one package's version for ${Version};
+# apt-cache policy <p>: its candidate from $FAKE_APTCACHE; apt-get -s: the
+# simulated upgrade $FAKE_SIM; uname -r: a fixed release), so nothing here
+# reads its package database.
 printf '#!/usr/bin/env bash\nexit 1\n' > "$W/sudo/dpkg"
-printf '#!/usr/bin/env bash\ncat "${FAKE_DPKG:?}"\n' > "$W/sudo/dpkg-query"
+cat > "$W/sudo/dpkg-query" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *'${Package}'*) cat "${FAKE_DPKG:?}" ;;
+  *'${Version}'*) awk -v p="${@: -1}" '$1 == p {printf "%s", $3; f = 1; exit} END {exit !f}' "${FAKE_DPKG:?}" ;;
+  *) cat "${FAKE_DPKG:?}" ;;
+esac
+EOF
+cat > "$W/sudo/apt-cache" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = policy ] || exit 0
+awk -v p="${2:-}" '$1 == p {print p ":"; print "  Installed: (faked)"; print "  Candidate: " $2}' "${FAKE_APTCACHE:?}"
+EOF
+cat > "$W/sudo/apt-get" <<'EOF'
+#!/usr/bin/env bash
+echo "apt-get $*" >> "${FAKE_LOG:?}"
+case " $* " in *" -s "*) printf '%s\n' "${FAKE_SIM-}" ;; esac
+exit 0
+EOF
 printf '#!/usr/bin/env bash\n[ "${1:-}" = -r ] && { echo 6.8.0-1001-aws; exit 0; }\necho Linux\n' > "$W/sudo/uname"
-chmod 755 "$W/sudo/dpkg" "$W/sudo/dpkg-query" "$W/sudo/uname"
-printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nbase-files ii 13ubuntu10\n' > "$W/dpkg"
-export PATH="$W/sudo:$PATH" HOME="$W/home" FAKE_DPKG="$W/dpkg"
+chmod 755 "$W/sudo/dpkg" "$W/sudo/dpkg-query" "$W/sudo/apt-cache" "$W/sudo/apt-get" "$W/sudo/uname"
+# The runner has moby-tini (R50 picks it) and docker-ce.
+printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nbase-files ii 13ubuntu10\ndocker-ce ii 5:29.1.3-1~ubuntu.24.04~noble\nmoby-tini ii 0.19.0-1\npc-hc-e2e ii 1.0\n' > "$W/dpkg"
+printf 'pc-hc-e2e 1.1\nmoby-tini 0.19.0-1+pc99\n' > "$W/aptcache"
+SIM_OK="Inst moby-tini [0.19.0-1] (0.19.0-1+pc99 Ubuntu:noble-security [amd64])
+Inst pc-hc-e2e [1.0] (1.1 Ubuntu:noble-security [all])"
+export PATH="$W/sudo:$PATH" HOME="$W/home" FAKE_DPKG="$W/dpkg" FAKE_APTCACHE="$W/aptcache" FAKE_SIM="$SIM_OK"
 echo 6.8.0-1001-aws > "$W/home/e2e-hostcare/before/kernel"
 printf 'base-files 13ubuntu10\nlinux-image-6.8.0-1001-aws 6.8.0-1001.1\n' > "$W/home/e2e-hostcare/before/packages"
 : > "$LOG"
 bash "$H" local freeze >/dev/null 2>&1
 log="$(cat "$LOG")"
 expect_not_in "local freeze: no marker" "$log" "e2e-hostcare-dirty"
+# R41 minor 3: apt-get update is tried up to 3 times (20 s apart; 0 here),
+# then fails closed.
+APT_UPD="SUDO apt-get -o DPkg::Lock::Timeout=600 update -qq"
+APT_INST="install -y -qq pc-hc-e2e=1.0"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=2 bash "$H" local freeze 2>&1)"
+log="$(cat "$LOG")"
+expect_rc "apt update retry (2 failures): 3 attempts" "$(grep -cxF "$APT_UPD" <<<"$log")" 3
+expect_in "apt update retry (2 failures): says attempt 1" "$out" "apt-get update failed (attempt 1 of 3): again in 0 s"
+expect_in "apt update retry (2 failures): says attempt 2" "$out" "apt-get update failed (attempt 2 of 3): again in 0 s"
+expect_in "apt update retry (2 failures): then the install" "$log" "$APT_INST"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=3 bash "$H" local freeze 2>&1)"; rc=$?
+log="$(cat "$LOG")"
+expect_rc "apt update retry (3 failures): freeze fails" "$rc" 1
+expect_rc "apt update retry (3 failures): 3 attempts, no more" "$(grep -cxF "$APT_UPD" <<<"$log")" 3
+expect_in "apt update retry (3 failures): says so" "$out" "apt-get update failed 3 times"
+expect_not_in "apt update retry (3 failures): no install" "$log" "$APT_INST"
+expect_not_in "apt update retry (3 failures): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
+rm -f "$W/apt-n"
+
+# 6a. Ruling R50, the local target only: an installed runtime package
+# (moby-tini first, then adapter.rs RUNTIME_PACKAGES' order, "ii" only) is
+# offered again by the fixture at <installed>+pc99 and pinned by a second
+# record like pc-hc-e2e's; the effect check wants exactly both; its name
+# and version go to ~/e2e-hostcare/runtime-fake. Fail closed otherwise.
+RT_ORDER="$(sed -n '/^RUNTIME_FAKE_ORDER="/,/"$/p' "$H" | sed 's/^RUNTIME_FAKE_ORDER=//' | tr -d '"' | xargs)"
+RT_ADAPTER="$(sed -n '/pub const RUNTIME_PACKAGES/,/^];/p' hostcare/src/adapter.rs | grep -o '"[^"]*"' | tr -d '"' | xargs)"
+expect_rc "R50 order: moby-tini first, then RUNTIME_PACKAGES' order (the same set)" \
+  "$RT_ORDER" "moby-tini $(printf '%s\n' $RT_ADAPTER | grep -vx moby-tini | xargs)"
+expect_rc "R50 order: 31 names" "$(wc -w <<<"$RT_ORDER" | tr -d ' ')" 31
+# e2e_hostcare.py's RUNTIME_ORDER tuple is adapter.rs's list, in order.
+RT_PY="$(sed -n '/^RUNTIME_ORDER = (/,/)$/p' tests/e2e/e2e_hostcare.py | grep -o '"[^"]*"' | tr -d '"' | xargs)"
+expect_rc "e2e_hostcare.py RUNTIME_ORDER = adapter.rs RUNTIME_PACKAGES, in order" "$RT_PY" "$RT_ADAPTER"
+expect_rc "RUNTIME_PACKAGES: 31 names" "$(wc -w <<<"$RT_ADAPTER" | tr -d ' ')" 31
+STATE="$W/home/e2e-hostcare/runtime-fake"
+# r50 [VAR=value…] — one local freeze; sets prc, pout, log, pin, state.
+r50() {
+  : > "$LOG"; rm -f "$W/pin" "$STATE" "$W/apt-n"
+  pout="$(env "$@" bash "$H" local freeze 2>&1)"; prc=$?
+  log="$(cat "$LOG")"; pin="$(cat "$W/pin" 2>/dev/null)"; state="$(cat "$STATE" 2>/dev/null)"
+}
+fixture_line() { grep -F 'SUDO bash -s -- install ' <<<"$log" | head -1; }
+r50
+expect_rc "R50 local freeze: exit 0" "$prc" 0
+expect_in "R50 local freeze: moby-tini picked" "$pout" "the runtime fake (R50): moby-tini 0.19.0-1 installed, the fixture offers 0.19.0-1+pc99"
+expect_rc "R50 local freeze: the pin's two fixture records" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500 moby-tini|<local>|500"
+expect_rc "R50 local freeze: every site still at -1" "$(pin_records | awk -F'|' '$1 == "*" && $3 != "-1"' | grep -c . || true)" 0
+expect_rc "R50 local freeze: the fixture builds it from the installed version" "$(fixture_line | awk '{print $(NF-1), $NF}')" "moby-tini 0.19.0-1"
+expect_in "R50 local freeze: the effect check wants exactly both" "$pout" "a dist-upgrade would change only moby-tini and pc-hc-e2e"
+expect_rc "R50 local freeze: the state for the scenario" "$state" "moby-tini 0.19.0-1"
+expect_rc "R50 local freeze: the state after the frozen snapshot" \
+  "$(( $(line_of "$log" "PRIOR snapshot local frozen") > $(line_of "$log" "SUDO bash -s -- install") ))" 1
+# Not moby-tini ("rc": removed, config kept) → the first "ii" one in order.
+printf 'base-files ii 13ubuntu10\nmoby-tini rc 0.19.0-1\nrunc ii 1.3.0-0ubuntu2\ncontainerd.io ii 1.7.27-1\npc-hc-e2e ii 1.0\n' > "$W/dpkg-ord"
+r50 FAKE_DPKG="$W/dpkg-ord"
+expect_rc "R50 (no moby-tini): containerd.io, the first installed in order" "$(fixture_line | awk '{print $(NF-1), $NF}')" "containerd.io 1.7.27-1"
+expect_rc "R50 (no moby-tini): its pin record" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500 containerd.io|<local>|500"
+# … whose candidate here (no aptcache line) isn't the fake: refused, no state.
+expect_rc "R50 (fake not the candidate): freeze fails" "$prc" 1
+expect_in "R50 (fake not the candidate): says so" "$pout" "containerd.io isn't 1.7.27-1 with the fixture's 1.7.27-1+pc99 its candidate"
+expect_rc "R50 (fake not the candidate): no state" "$state" ""
+expect_not_in "R50 (fake not the candidate): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
+# No runtime package installed: refused before the pin and the fixture.
+printf 'base-files ii 13ubuntu10\nmoby-tini rc 0.19.0-1\npc-hc-e2e ii 1.0\n' > "$W/dpkg-none"
+r50 FAKE_DPKG="$W/dpkg-none"
+expect_rc "R50 (none installed): freeze fails" "$prc" 1
+expect_in "R50 (none installed): says so" "$pout" "no host-care runtime package is installed"
+[ -z "$pin" ] && ok "R50 (none installed): nothing pinned" || bad "R50 (none installed): a pin was written"
+expect_rc "R50 (none installed): no fixture repo" "$(fixture_line)" ""
+# The effect check: both, nothing else.
+for c in "the fake not offered|Inst pc-hc-e2e [1.0] (1.1)" "something else too|$SIM_OK
+Inst openssl [3.0.13] (3.0.14)"; do
+  label="${c%%|*}"; r50 FAKE_SIM="${c#*|}"
+  expect_rc "R50 effect ($label): freeze fails" "$prc" 1
+  expect_in "R50 effect ($label): says so" "$pout" "would change more than moby-tini and pc-hc-e2e (or not it)"
+  expect_rc "R50 effect ($label): no state" "$state" ""
+  expect_not_in "R50 effect ($label): no frozen snapshot" "$log" "PRIOR snapshot local frozen"
+done
+# The VM target never adds it (R49's checks only there).
+: > "$LOG"; rm -f "$W/pin"
+bash "$H" vm freeze >/dev/null 2>&1; rc=$?
+log="$(cat "$LOG")"; pin="$(cat "$W/pin" 2>/dev/null)"
+expect_rc "R50 vm freeze: exit 0" "$rc" 0
+expect_rc "R50 vm freeze: the pin body gets the apt root alone" "$(grep -c -x -F "PINBODY vm1 $A_PLAIN" <<<"$log")" 1
+expect_rc "R50 vm freeze: pc-hc-e2e the one fixture record" "$(pin_records | grep -v '^\*|' | xargs)" "pc-hc-e2e|<local>|500"
+expect_rc "R50 vm freeze: the fixture repo without a runtime package" "$(grep -c -x -F 'vm1: sudo bash -s -- install noble' <<<"$log")" 1
+expect_not_in "R50 vm freeze: no runtime-fake state written" "$log" "> ~/e2e-hostcare/runtime-fake"
 : > "$LOG"; export GITHUB_OUTPUT="$W/out4"; : > "$GITHUB_OUTPUT"
 out="$(bash "$H" local putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
@@ -503,6 +639,15 @@ expect_in "local putback: the pin removed under the freeze's apt root" "$log" "S
 expect_not_in "local putback: never this host's pin path" "$log" "SUDO rm -f /etc/apt/preferences.d/90-e2e-hostcare"
 expect_in "local putback: no kernel beyond before (the faked dpkg)" "$out" "3. no kernel package beyond before"
 expect_in "local putback: the kernel is before's (the faked uname)" "$out" "running 6.8.0-1001-aws = before"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=1 bash "$H" local putback 2>&1)"; rc=$?
+expect_rc "local putback (one apt update failure): retried, exit 0" "$rc:$(grep -cxF "$APT_UPD" "$LOG")" "0:2"
+expect_in "local putback (one apt update failure): the lists refreshed" "$out" "putback: 2. the package lists refreshed"
+rm -f "$W/apt-n"; : > "$LOG"
+out="$(FAKE_APT_UPDATE_FAILS=3 bash "$H" local putback 2>&1)"; rc=$?
+expect_rc "local putback (apt update always failing): 3 attempts, exit 1" "$rc:$(grep -cxF "$APT_UPD" "$LOG")" "1:3"
+expect_in "local putback (apt update always failing): the step failed" "$out" "putback: FAILED: 2. the package lists refreshed"
+rm -f "$W/apt-n"
 # No CLI, prior.json there: hostcare disable, then its files; a failed
 # disable keeps every file and fails the host.
 : > "$LOG"
@@ -533,7 +678,52 @@ expect_rc "local putback (differs): exit 1" "$rc" 1
 expect_not_in "local putback (differs): no marker" "$(cat "$LOG")" "e2e-hostcare-dirty"
 expect_not_in "local putback (differs): no golden" "$(cat "$GITHUB_OUTPUT")" "golden"
 
-# 6b. The ha target (plan 05 Task 7, e2e-ha-vm-setup.sh hostcare-begin /
+# 6b. install, both targets, from a throwaway checkout $W/ck (the harness
+# copied in; a fake ./portcullis and common.sh; the VM's git archive of it):
+# init --skip-dns, THEN dns setup --yes, then status; a failing dns setup
+# fails install with its FAIL line and nothing after it runs.
+CK="$W/ck"
+mkdir -p "$CK/.github/ci" "$CK/scripts/lib" "$CK/traefik/dynamic" "$CK/tests/e2e/apps/echo" "$W/vmbin"
+cp "$H" "$CK/.github/ci/"
+# install's CI template source (plan 04: tests/e2e/apps/echo into hub_data).
+printf 'id: echo\n' > "$CK/tests/e2e/apps/echo/manifest.yaml"
+printf '%s\n' 'env_set() { printf "%s=%s\n" "$1" "$2" >> .env; }' > "$CK/scripts/lib/common.sh"
+# shellcheck disable=SC2016  # the fake's own expansions
+printf '%s\n' '#!/usr/bin/env bash' 'echo "PC $*" >> "${FAKE_LOG:?}"' \
+  '[ "${1:-} ${2:-}" != "dns setup" ] || exit "${FAKE_DNS_RC:-0}"' 'exit 0' > "$CK/portcullis"
+chmod 755 "$CK/portcullis"
+# The VM's test-hooks build: docker faked (cp writes an empty binary).
+# shellcheck disable=SC2016
+printf '%s\n' '#!/usr/bin/env bash' 'echo "docker $*" >> "${FAKE_LOG:?}"' \
+  'case "$1" in create) echo fakeid ;; cp) : > "$3" ;; esac' 'exit 0' > "$W/vmbin/docker"
+chmod 755 "$W/vmbin/docker"
+git -C "$CK" init -q && git -C "$CK" add -A \
+  && git -C "$CK" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -qm ck
+HCK="$CK/.github/ci/e2e-hostcare-vm.sh"
+INIT="pc init --runtime docker --non-interactive --no-config-repo --skip-dns"
+for tg in vm local; do
+  case "$tg" in vm) pfx="vm1: ~/e2e-hostcare/"; pc_init="$pfx$INIT"; pc_dns="${pfx}pc dns setup --yes"; pc_st="${pfx}pc status --json" ;;
+    local) pc_init="PC ${INIT#pc }"; pc_dns="PC dns setup --yes"; pc_st="PC status --json" ;; esac
+  : > "$LOG"
+  out="$(PATH="$W/vmbin:$PATH" PORTCULLIS_DOMAIN=ci.example.test PORTCULLIS_PUBLIC_IPV4=192.0.2.9 bash "$HCK" "$tg" install 2>&1)"; rc=$?
+  log="$(cat "$LOG")"
+  expect_rc "install ($tg): exit 0" "$rc" 0
+  expect_in "install ($tg): PASS" "$out" "PASS: installed on"
+  li="$(line_of "$log" "$pc_init")"; ld="$(line_of "$log" "$pc_dns")"; ls_="$(line_of "$log" "$pc_st")"
+  if [ "$li" -gt 0 ] && [ "$ld" -gt "$li" ] && [ "$ls_" -gt "$ld" ]; then ok "install ($tg): init --skip-dns, then dns setup, then status"
+  else bad "install ($tg): order init $li, dns setup $ld, status $ls_"; printf '%s\n' "$log" | head -40; fi
+  : > "$LOG"
+  out="$(FAKE_DNS_RC=1 PATH="$W/vmbin:$PATH" PORTCULLIS_DOMAIN=ci.example.test PORTCULLIS_PUBLIC_IPV4=192.0.2.9 bash "$HCK" "$tg" install 2>&1)"; rc=$?
+  log="$(cat "$LOG")"
+  expect_rc "install ($tg, dns setup fails): exit 1" "$rc" 1
+  case "$tg" in vm) h=vm1 ;; local) h=local ;; esac
+  expect_in "install ($tg, dns setup fails): its FAIL line" "$out" "FAIL: dns setup on $h (the fake provider's records)"
+  expect_in "install ($tg, dns setup fails): init ran" "$log" "$pc_init"
+  expect_not_in "install ($tg, dns setup fails): no status after it" "$log" "$pc_st"
+  expect_not_in "install ($tg, dns setup fails): no PASS" "$out" "PASS: installed on"
+done
+
+# 6c. The ha target (plan 05 Task 7, e2e-ha-vm-setup.sh hostcare-begin /
 # hostcare-end): all four VMs; snapshot = `before` of each; freeze marks
 # each first, no kernel .debs; putback: carrier kubernetes, no down -v,
 # reset or prep, the check is compare before final; clean VMs unmarked,
@@ -550,7 +740,7 @@ expect_rc "ha freeze: exit 0" "$rc" 0
 for v in vm1 vm2 vm3 vm4; do
   expect_rc "ha freeze: $v's first command is the marker" "$(grep "^$v: " <<<"$log" | head -1 | grep -c 'e2e-hostcare-dirty')" 1
   expect_in "ha freeze: $v pinned" "$log" "PINBODY $v $A_PLAIN"
-  expect_in "ha freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence;mkdir -p ~/e2e-hostcare"
+  expect_in "ha freeze: $v's scratch reset as a stdin body" "$log" "SCRATCH $v rm -rf ~/e2e-hostcare/debs ~/e2e-hostcare/evidence ~/e2e-hostcare/runtime-fake;mkdir -p ~/e2e-hostcare"
   expect_not_in "ha freeze: no rm in $v's ssh strings" "$(grep "^$v: " <<<"$log")" "rm -"
   expect_in "ha freeze: $v's frozen snapshot" "$log" "PRIOR snapshot $v frozen"
 done
@@ -710,6 +900,8 @@ expect_in "putback (never joined): vm2's no-checkout path" "$(cat "$LOG")" 'PUTB
 # The body itself on a fake worker checkout: 0. worker leave, 1. host
 # disable, 2b. the Docker freeze added purged, its group and directories.
 eval "$(sed -n "/^PUTBACK_BODY='{\$/,/^}'\$/p" "$H")"
+# putback_one sends the body after APT_UPDATE_FN (its apt_update), so here too.
+eval "$(sed -n '/^APT_PAUSE=/,/^"$/p' "$H")"
 mkdir -p "$W/wck" "$W/home/e2e-hostcare/worker-docker"
 printf '#!/usr/bin/env bash\n' > "$W/wck/portcullis"; chmod 755 "$W/wck/portcullis"
 printf 'PORTCULLIS_ROLE=worker\n' > "$W/wck/.env"
@@ -719,7 +911,7 @@ printf 'docker.io\ncontainerd\nrunc\n' > "$W/home/e2e-hostcare/worker-docker/add
 : > "$W/home/e2e-hostcare/worker-docker/group-new"
 printf '/var/lib/docker\n/etc/docker\n/home/not-ours\n' > "$W/home/e2e-hostcare/worker-docker/dirs-new"
 : > "$LOG"
-out="$(FAKE_DOCKER_DIRS=1 bash -s -- "$W/wck" "$A_PLAIN" <<<"$PUTBACK_BODY" 2>&1)"
+out="$(FAKE_DOCKER_DIRS=1 bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
 log="$(cat "$LOG")"
 expect_in "putback body (worker): every step ok" "$out" "putback-ok"
 expect_rc "putback body (worker): worker leave, then host disable, then the Docker purge" \
@@ -734,7 +926,7 @@ expect_rc "putback body (worker): the record gone once put back" "$([ -e "$W/hom
 # Not a worker (no PORTCULLIS_ROLE=worker): no worker leave; no record: no purge.
 printf 'PORTCULLIS_ROLE=\n' > "$W/wck/.env"
 : > "$LOG"
-out="$(bash -s -- "$W/wck" "$A_PLAIN" <<<"$PUTBACK_BODY" 2>&1)"
+out="$(bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
 expect_not_in "putback body (no worker): no worker leave" "$(cat "$LOG")" "worker leave"
 expect_not_in "putback body (no record): no Docker purge" "$(cat "$LOG")" "docker.io"
 

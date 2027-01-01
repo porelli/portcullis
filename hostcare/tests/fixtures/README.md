@@ -79,7 +79,7 @@ code; without it the exit code is 0.**
 | `rpm-q-automatic-missing`, `rpm-q-automatic` | `rpm -q` of `dnf-automatic` (dnf4) or `dnf5-plugin-automatic` (dnf5) | dnf |
 | `rpm-ql-automatic` | `rpm -ql` of it (the unit names) | dnf |
 | `systemctl-is-enabled` | `systemctl is-enabled <automatic timer>` (reads unit files; needs no running systemd) | all |
-| `apt-config-dump` (`debian-13` with `tests/golden/apt-52-security.conf`, `ubuntu-24.04` with `apt-52-all-ubuntu.conf`, captured by hand 2026-12-28 for plan 01 Task 11, not by `capture.sh`) | `apt-config dump` after `unattended-upgrades` is installed and the golden drop-in is copied to `/etc/apt/apt.conf.d/52portcullis-hostcare`. The Ubuntu image's own `docker-disable-periodic-update` sets `APT::Periodic::Enable "0"`: a real override `enable` must refuse | apt |
+| `apt-config-dump` (`debian-13` with `tests/golden/apt-52-security.conf`, `ubuntu-24.04` with `apt-52-all-ubuntu.conf`, captured by hand 2026-12-28 for plan 01 Task 11, not by `capture.sh`) | `apt-config dump` after `unattended-upgrades` is installed and the golden drop-in is copied to `/etc/apt/apt.conf.d/52portcullis-hostcare`. The Ubuntu image's own `docker-disable-periodic-update` sets `APT::Periodic::Enable "0"`: a real override `enable` must refuse. **Edited by hand 2026-12-30** (rulings R47, R51, R52): the 19 `Package-Blacklist::` lines after `^docker-compose-plugin$` (`^moby-engine$` … `^catatonit$`) were added in the golden drop-in's order, as `apt-config dump` prints a list's entries, for the runtime packages added after the capture; the rest is as captured | apt |
 
 ### Synthetic
 

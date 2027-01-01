@@ -1825,4 +1825,52 @@ mod tests {
         );
         assert_eq!(names_fit("x", &[], ""), "x");
     }
+
+    /// #257: the VM e2e moved hostcare's clock (the test-hooks offset) a
+    /// day or two on while the Hub kept writing `running-ops.json` at the
+    /// real time. Every offset past 10 min reads that file as stale, so
+    /// decide's step 3 postpones `ops_file_stale` (decide's
+    /// `postpone_ops_stale`) and the reboot never comes. The e2e now
+    /// leaves the clock alone and moves `state.json`'s times back.
+    #[test]
+    fn ops_at_the_writers_clock_read_stale_under_an_offset_clock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = docs::parse_time("2027-01-03T03:30:00Z").unwrap();
+        let mut cfg: Config = docs::decode(
+            br#"{"v": 1, "carrier": "primary", "server": "primary", "holds_core": true,
+ "in_dir": "/srv/portcullis/hostcare-data/hub", "out_dir": "/srv/portcullis/hostcare-data/host",
+ "textfile_dir": "/srv/portcullis/monitoring/textfile", "writer_uid": 10001,
+ "operator": {"user": "pc", "uid": 1000, "gid": 1000, "home": "/home/pc", "runtime_dir": null},
+ "checkout": "/srv/portcullis", "lock_file": "/srv/portcullis/.portcullis.lock",
+ "runtime": "docker"}"#,
+            real,
+        )
+        .unwrap();
+        // The file is the test user's: the writer's uid check passes.
+        cfg.writer_uid = rustix::process::geteuid().as_raw();
+        let hub = tmp.path().join("srv/portcullis/hostcare-data/hub");
+        std::fs::create_dir_all(&hub).unwrap();
+        std::fs::write(
+            hub.join(OPS_NAME),
+            format!(
+                r#"{{"v": 1, "written_at": "{}", "ops": []}}"#,
+                docs::format_time(real)
+            ),
+        )
+        .unwrap();
+        let sys = crate::fakesys::FakeSys::new(tmp.path(), real);
+        let input = safefs::open_dir(&sys, Path::new(&cfg.in_dir)).unwrap();
+        // No offset: the Hub's file is fresh, nothing runs.
+        assert_eq!(read_ops(&cfg, &input, sys.now()), (OpsState::None, false));
+        // hc_hub_reboot_request's +1 d, hc_reboot_window's +2 d, and the
+        // first offset past STALE_AFTER: stale.
+        for secs in [86_400, 2 * 86_400, 10 * 60 + 1] {
+            sys.set_now(real.checked_add(SignedDuration::from_secs(secs)).unwrap());
+            assert_eq!(
+                read_ops(&cfg, &input, sys.now()),
+                (OpsState::Stale, false),
+                "offset {secs} s"
+            );
+        }
+    }
 }

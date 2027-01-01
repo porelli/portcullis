@@ -11,7 +11,12 @@ phases, on one of two targets (E2E_HOSTCARE_TARGET):
          swapped in after every ./portcullis host enable (ruling R24); its
          clock offset file is read by portcullis-host.service only (a
          drop-in): portcullis-host-boot.service runs without it, so the
-         post-boot health wait is real. Reboots are real.
+         post-boot health wait is real. Every scenario keeps the offset at
+         0 (#257): hostcare's clock moved on reads the Hub's
+         running-ops.json, written at the real time, as stale
+         (ops_file_stale, no reboot), so the reboot scenarios move
+         state.json's times back instead (backdate_state, under the run
+         lock). Reboots are real.
   local  ci.yml job e2e-hostcare-local: this GitHub-hosted runner, the
          release binary, no clock hook, never a reboot: only the scenarios
          below marked "both".
@@ -42,8 +47,9 @@ Scenarios (check names; E2E_SCENARIOS picks a subset, tests/e2e/scenarios.py):
   hc_old_kernels           (vm) three older kernels (.debs from freeze) →
                            after a run only the keep set is installed
   hc_reboot_window         (vm) mode C, grace 1, a window from now + 2 min;
-                           /var/run/reboot-required; the clock at grace + 24 h
-                           → a backup, the reboot, healthy, no hold
+                           /var/run/reboot-required; the announcement and the
+                           grace start moved 2 days back in state.json → in
+                           the window a backup, the reboot, healthy, no hold
   hc_cli_reboot_unlimited  (vm, U1) ./portcullis host reboot --at now reboots
                            (a backup first, healthy) despite the 24 h limit;
                            then a Hub-written reboot_now → rate_limited,
@@ -56,10 +62,12 @@ Scenarios (check names; E2E_SCENARIOS picks a subset, tests/e2e/scenarios.py):
                            is down, status exit 1, unhealthy, the hold; a
                            request then waits on the hold; clear-hold clears it
   hc_hub_reboot_request    (vm, plan 03) the Hub's reboot request (a fresh
-                           sign-in proof): a daily window opened 5 min ago;
-                           first rate_limited (U1), accepted, no reboot; with
-                           hostcare's clock 24 h on, it reboots in the next
-                           day's window, the request done, never expired
+                           sign-in proof); then a daily window from 2-3 min
+                           on: scheduled at its start; in it first
+                           rate_limited (U1), accepted, no reboot; with the
+                           last reboot moved 25 h back in state.json, it
+                           reboots in that window, the request done, never
+                           expired
 
 Worker servers (plan 04; vm only): vm2 joined vm1 as a Docker worker in the
 harness's join phase (`./portcullis link init` on vm1, `worker join` on vm2,
@@ -143,8 +151,18 @@ READY_UNIT = "/etc/systemd/system/e2e-hostcare-ready.service"
 APP = "e2e-hc-app"
 APP_SRC = "/run/e2e-hostcare/app"
 ALPINE = "docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
-RUNTIME = {"docker-ce", "docker-ce-cli", "containerd", "containerd.io", "podman", "runc", "crun", "conmon",
-           "k3s", "k3s-selinux", "docker-buildx-plugin", "docker-compose-plugin"}
+# hostcare/src/adapter.rs RUNTIME_PACKAGES, exactly and in its order
+# (rulings R47, R51, R52; tests/test_hostcare_vm.sh holds it equal). The
+# harness's local freeze picks the R50 fake from its own copy,
+# .github/ci/e2e-hostcare-vm.sh RUNTIME_FAKE_ORDER: moby-tini first, then
+# this order.
+RUNTIME_ORDER = ("docker-ce", "docker-ce-cli", "containerd", "containerd.io", "podman", "runc", "crun", "conmon",
+                 "k3s", "k3s-selinux", "docker-buildx-plugin", "docker-compose-plugin",
+                 "moby-engine", "moby-cli", "moby-containerd", "moby-runc", "moby-buildx", "moby-compose", "moby-tini",
+                 "docker.io", "docker-cli", "docker-compose-v2", "docker-buildx", "docker-compose",
+                 "netavark", "aardvark-dns", "containers-common", "golang-github-containers-common", "passt",
+                 "slirp4netns", "catatonit")
+RUNTIME = set(RUNTIME_ORDER)
 # Scenarios that reboot or need the test-hooks build: the VMs only.
 VM_ONLY = {"hc_backup_failed_postponed", "hc_old_kernels", "hc_reboot_window", "hc_cli_reboot_unlimited",
            "hc_post_boot_container_restart", "hc_boot_hold", "hc_hub_reboot_request",
@@ -311,7 +329,7 @@ def is_on() -> bool:
 
 
 def enable(args: str = "") -> None:
-    pc(f"host enable {args}".strip(), timeout=2700)
+    host_pc(f"enable {args}".strip(), timeout=2700)
     swap_test_binary()
     if is_worker():
         worker_ready()  # a worker has no Hub: its agent
@@ -333,7 +351,7 @@ def worker_ready(timeout: float = 300) -> None:
 
 
 def disable() -> None:
-    pc("host disable", timeout=900)
+    host_pc("disable", timeout=900)
 
 
 def fresh_on(args: str = "") -> None:
@@ -366,16 +384,100 @@ def clock_off() -> None:
     on(f"sudo rm -f {OFFSET}")
 
 
+STATE = "/var/lib/portcullis-hostcare/state.json"
+RUN_LOCK = "/run/portcullis-hostcare.lock"
+# Run on the VM as root under hostcare's run lock: the named state.json
+# times (a time, or a map of times) moved back by argv[1] seconds, written
+# 0600 next to it and renamed over it. Nothing of the state is printed.
+STATE_BACKDATE = r'''
+import datetime, json, os, sys
+path, back = sys.argv[1], datetime.timedelta(seconds=int(sys.argv[2]))
+fmt = "%Y-%m-%dT%H:%M:%SZ"
+def move(v):
+    return (datetime.datetime.strptime(v, fmt) - back).strftime(fmt)
+with open(path, "rb") as f:
+    st = json.load(f)
+for k in sys.argv[3:]:
+    v = st.get(k)
+    if isinstance(v, str):
+        st[k] = move(v)
+    elif isinstance(v, dict) and v:
+        st[k] = {r: move(t) for r, t in v.items()}
+    else:
+        sys.exit(f"state.json {k}: no time to move back ({type(v).__name__})")
+tmp = path + ".e2e-backdate"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(st, f, separators=(",", ":"))
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, path)
+'''
+
+
+def backdate_state(secs: int, *fields: str) -> None:
+    """state.json's `fields` moved `secs` back, under hostcare's run lock (a
+    run in flight is waited for, so it can't save over the change). This
+    replaces a clock offset (#257): with hostcare's clock moved on, the
+    Hub's running-ops.json, written at the real time, reads as stale and
+    every reboot is postponed ops_file_stale. A malformed result is a
+    rebuilt state with a hold: the scenario fails on it, visibly."""
+    assert TARGET == "vm", "the reboot scenarios are the VM's"
+    assert fields, "no state.json field named"
+    on(f"sudo test -f {RUN_LOCK} && sudo flock -w 900 {RUN_LOCK} python3 -I - {STATE} {int(secs)} "
+       + " ".join(shlex.quote(f) for f in fields), inp=STATE_BACKDATE, timeout=960)
+
+
+HOST_SERVICES = ("portcullis-host.service", "portcullis-host-boot.service")
+HOST_BUSY = ("activating", "active", "deactivating", "reloading", "refreshing")
+LOCK_BUSY = "another hostcare holds /run/portcullis-hostcare.lock: nothing was changed"  # lock.rs LockError::Busy
+
+
+def host_idle(timeout: float = 3600) -> None:
+    """No hostcare of systemd's running (flaky-tests row 42): host enable turns
+    on portcullis-host.timer (OnCalendar=hourly, no randomized delay: it fires
+    at :00 sharp) and the request path unit, so a run of their own can hold
+    the run lock when a case's CLI call starts, which hostcare refuses (exit 6,
+    or 1 where the CLI maps it). On the VM a `systemctl start` while one runs
+    would only join that run, not start a new one. ActiveState itself:
+    `systemctl is-active` misses activating, which is a oneshot's running state.
+    A unit that isn't installed reads inactive, so this holds with host care off."""
+    def idle() -> bool:
+        st = out(f"systemctl show -p ActiveState --value {' '.join(HOST_SERVICES)}", timeout=30).split()
+        return len(st) == len(HOST_SERVICES) and not any(s in HOST_BUSY for s in st)
+    wait(idle, timeout, "portcullis-host(-boot).service idle", every=2)
+
+
+def host_pc(args: str, timeout: float = 1800, check: bool = True, tries: int = 3) -> tuple[int, str]:
+    """./portcullis host <args> once systemd's hostcare is idle. The timer or
+    path unit can still start a run between that check and the CLI's lock, so
+    a lock refusal (nothing changed) waits for idle again and retries, at most
+    `tries` times; any other result is returned as it is."""
+    for n in range(tries):
+        host_idle()
+        rc, o = pc(f"host {args}", timeout=timeout, check=False)
+        if rc == 0 or LOCK_BUSY not in o or n == tries - 1:
+            break
+        print(f"  host {args}: the run lock was held by systemd's run; waiting and retrying ({n + 2}/{tries})", flush=True)
+    if check and rc != 0:
+        raise AssertionError(redact(f"./portcullis host {args}: exit {rc}: {o.strip()[-1500:]}"))
+    return rc, o
+
+
 def run_once() -> None:
-    """One host-care run to its end (the VM: the service, so the clock hook applies)."""
+    """One host-care run to its end (the VM: the service, so the clock hook applies).
+    On the VM the timer or path unit can still start a run between host_idle
+    and systemctl start, which then joins that run: the same binary and
+    configuration, so it counts as this run."""
     if TARGET == "vm":
+        host_idle()
         on("sudo systemctl start portcullis-host.service", timeout=3600)
     else:
-        rc, o = pc("host run", timeout=3600, check=False)
-        assert rc == 0, f"./portcullis host run: exit {rc}: {o.strip()[-800:]}"
+        host_pc("run", timeout=3600)
 
 
 def run_no_block() -> None:
+    host_idle()
     on("sudo systemctl start --no-block portcullis-host.service")
 
 
@@ -396,8 +498,23 @@ def postponed(reason: str, timeout: float = 900) -> dict:
     return wait(got, timeout, f"reboot.postponed.reason {reason}")
 
 
+POST_BOOT_WINDOW = 900  # s from the boot id change: the fake zone re-seeded within it
+RESEED_EVERY = 20
+
+
 def wait_reboot(b0: str, timeout: float = 900) -> str:
-    """The current VM back with another boot id."""
+    """The current VM back with another boot id, then, when it is the
+    primary, the fake DNS zone re-seeded (ruling R44). The fake provider's
+    zone lives in the primary's domains container's memory, so the
+    primary's reboot empties it and ./portcullis status (hostcare's
+    post-boot check) can't come out clean. Within POST_BOOT_WINDOW of the
+    boot id change: the domains service healthy AND `pc dns setup --yes`
+    exit 0 (the harness's install step), retried every RESEED_EVERY s;
+    still failing at the end raises (the scenario fails). A worker's reboot
+    (at(WORKER)) leaves the primary's zone alone: nothing re-seeded. It
+    never judges the reboot: the callers' status / last_result checks run
+    after it, unchanged. VM only (the local target never reboots)."""
+    assert TARGET == "vm", "wait_reboot is the VM target's"
     d = os.environ["E2E_HA_VM_DIR"]
     h = CUR["host"]
 
@@ -406,7 +523,55 @@ def wait_reboot(b0: str, timeout: float = 900) -> str:
         rc, b = on("cat /proc/sys/kernel/random/boot_id", timeout=30, check=False)
         b = b.strip()
         return b if rc == 0 and b and b != b0 else None
-    return wait(back, timeout, f"{h} rebooted (a new boot id)", every=15)
+    b = wait(back, timeout, f"{h} rebooted (a new boot id)", every=15)
+    if h == HOST:
+        reseed_zone(time.time())
+    return b
+
+
+def domains_health(timeout: float = 60) -> str:
+    """The primary's domains service's container health (missing when none
+    runs); `timeout` bounds the two docker calls together."""
+    t0 = time.time()
+    i = out("docker ps -q --filter label=com.docker.compose.project=portcullis "
+            "--filter label=com.docker.compose.service=domains", timeout=timeout, check=False, host=HOST).strip()
+    if not i:
+        return "missing"
+    rest = timeout - (time.time() - t0)
+    if rest <= 0:
+        return "unknown"
+    return out(f"docker inspect -f '{{{{.State.Health.Status}}}}' {i}", timeout=rest, check=False,
+               host=HOST).strip() or "unknown"
+
+
+RESEED_MIN_LEFT = 5  # s: with this little of the window left, no new step starts
+
+
+def reseed_zone(t_boot: float, window: float = POST_BOOT_WINDOW, every: float = RESEED_EVERY) -> None:
+    """The fake provider's records written again after a reboot (see
+    wait_reboot). Every step — the health check's docker calls and each
+    dns setup — gets at most what is left of the window, so nothing runs
+    past it; with RESEED_MIN_LEFT s or less left it raises."""
+    last = "not tried"
+
+    def left() -> float:
+        return window - (time.time() - t_boot)
+
+    while True:
+        if left() <= RESEED_MIN_LEFT:
+            raise AssertionError(redact(f"the fake DNS zone wasn't re-seeded within {window:.0f} s of the boot ({last})"))
+        h = domains_health(timeout=min(60.0, left()))
+        if h != "healthy":
+            last = f"the domains service is {h}"
+        elif left() > RESEED_MIN_LEFT:
+            rc, o = pc("dns setup --yes", timeout=min(300.0, left()), check=False, host=HOST)
+            if rc == 0:
+                print(f"  fake DNS zone re-seeded {time.time() - t_boot:.0f} s after the boot", flush=True)
+                return
+            last = f"dns setup exit {rc}" + (" (timed out)" if rc == 124 else f": {o.strip()[-300:]}")
+        if left() - every <= RESEED_MIN_LEFT:
+            raise AssertionError(redact(f"the fake DNS zone wasn't re-seeded within {window:.0f} s of the boot ({last})"))
+        time.sleep(every)
 
 
 def last_result(want: tuple[str, ...] = ("healthy", "unhealthy"), timeout: float = 1500) -> dict:
@@ -429,7 +594,7 @@ def no_reboot(b0: str) -> None:
 def cli_reboot() -> str:
     """./portcullis host reboot --at now: the boot id before."""
     b0 = boot_id()
-    pc("host reboot --at now", timeout=300)
+    host_pc("reboot --at now", timeout=300)
     return b0
 
 
@@ -514,8 +679,48 @@ def automatic_tool_on() -> None:
         vals = re.findall(rf'^{re.escape(k)} "([^"]*)";$', dump, re.M)
         assert vals and vals[-1] == "1", f"apt's effective {k} is {vals[-1:] or 'unset'} (want 1)"
     eff = set(re.findall(r'^Unattended-Upgrade::Package-Blacklist:: "([^"]+)";$', dump, re.M))
-    for p in ("docker-ce", "containerd.io"):
-        assert blacklist_entry(p) in eff, f"{blacklist_entry(p)} isn't in apt's effective Package-Blacklist"
+    # R49: every runtime package INSTALLED here is in apt's effective
+    # blacklist (the engine's packages, whatever they are named). None
+    # installed means host care's list misses this engine's packages.
+    installed = installed_runtime()
+    print(f"runtime packages installed: {' '.join(installed) or '(none)'}", flush=True)
+    assert installed, "no host-care runtime package is installed: the engine's packages aren't in host care's list"
+    missing = [p for p in installed if blacklist_entry(p) not in eff]
+    assert not missing, f"the installed runtime packages {missing} aren't in apt's effective Package-Blacklist"
+
+
+def installed_runtime() -> list[str]:
+    """The runtime packages dpkg has installed (status ii), in RUNTIME_ORDER."""
+    lines = out("dpkg-query -W -f '${Package} ${db:Status-Abbrev}\\n'", timeout=60).splitlines()
+    ii = {f[0] for f in (ln.split() for ln in lines) if len(f) >= 2 and f[1] == "ii"}
+    return [p for p in RUNTIME_ORDER if p in ii]
+
+
+def apt_update(tries: int = 3, pause: float = 20) -> None:
+    """apt-get update on the host, up to 3 attempts 20 s apart (R41 minor 3: a
+    flaky third-party source), then a failure (fail closed). The harness's
+    apt_update does the same in its own bodies."""
+    for i in range(1, tries + 1):
+        rc, _ = on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800, check=i == tries)
+        if rc == 0:
+            return
+        print(f"apt-get update failed (attempt {i} of {tries}): again in {pause:.0f} s", flush=True)
+        time.sleep(pause)
+
+
+def runtime_fake() -> tuple[str, str] | None:
+    """Ruling R50: the runtime package the local freeze made the fixture
+    offer at <version>+pc99 (empty), as ~/e2e-hostcare/runtime-fake says:
+    (name, installed version). The VM target has none (R49's checks only);
+    the local one must have it."""
+    rc, o = on("cat ~/e2e-hostcare/runtime-fake", timeout=30, check=False)
+    if TARGET == "vm":
+        assert rc != 0, "a runtime fake on the VM target: only the local freeze adds one"
+        return None
+    assert rc == 0, "~/e2e-hostcare/runtime-fake missing: the local freeze picks one (R50)"
+    parts = o.split()
+    assert len(parts) == 2 and parts[0] in RUNTIME, f"runtime-fake isn't '<runtime package> <version>': {o.strip()[:200]}"
+    return parts[0], parts[1]
 
 
 def hc_enable_restore() -> None:
@@ -528,7 +733,7 @@ def hc_enable_restore() -> None:
     assert not [m for m in hub_mounts() if m.get("Destination", "").startswith("/project/hostcare-data")], \
         "the Hub has a host-care mount before host enable"
     t_enable = host_now()
-    pc("host enable", timeout=2700)
+    host_pc("enable", timeout=2700)
     for u in UNITS:
         assert exists(f"/etc/systemd/system/{u}"), f"{u} missing after enable"
     assert out(f"sudo stat -c '%a %u:%g' {BIN}").strip() == "755 0:0", "the hostcare binary isn't 0755 0:0"
@@ -576,7 +781,7 @@ def hc_enable_restore() -> None:
         return len(st) == 2 and all(s in ("inactive", "failed") for s in st) and busy == 1
 
     wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
-    on("sudo apt-get -o DPkg::Lock::Timeout=600 update -qq", timeout=1800)
+    apt_update()
     ver = ""
     for _ in range(3):
         wait(apt_idle, 1800, "apt-daily(-upgrade).service idle", every=10)
@@ -591,6 +796,11 @@ def hc_enable_restore() -> None:
     frozen = dict(line.split(" ", 1) for line in out("cat ~/e2e-hostcare/frozen/packages").splitlines() if " " in line)
     changed = sorted(k for k in set(now) | set(frozen) if now.get(k) != frozen.get(k))
     assert changed == ["pc-hc-e2e"], f"the automatic run changed more than pc-hc-e2e: {changed[:20]}"
+    fake = runtime_fake()
+    if fake:
+        name, v = fake
+        now_v = out(f"dpkg-query -W -f '${{Version}}' {name}").strip()
+        assert now_v == v, f"{name} is {now_v} after the automatic run (want {v}: host care must hold the fixture's {v}+pc99)"
     run_once()
     held = sorted(h["name"] for h in status()["updates"]["held"])
     # The simulation must succeed: a failed one would make `want` empty.
@@ -599,6 +809,9 @@ def hc_enable_restore() -> None:
     sim = "\n".join(ln.split()[1] for ln in sim_all.splitlines() if ln.startswith("Inst ") and len(ln.split()) > 1)
     want = sorted({p for p in sim.split() if p in RUNTIME})
     assert held == want, f"updates.held {held}, apt would upgrade the runtime packages {want}"
+    if fake:
+        # R50: a runtime upgrade really pending, and held (want non-empty).
+        assert fake[0] in held, f"updates.held {held} lacks the pending runtime fake {fake[0]} {fake[1]}+pc99"
     # disable: the host as frozen (pc-hc-e2e's version aside).
     disable()
     subprocess.run(["bash", PRIOR, "snapshot", HOST, "after_disable"], check=True, cwd=ROOT, timeout=600)
@@ -635,7 +848,7 @@ def hc_ops_running_postponed() -> None:
         t = host_now()
         write_hub_file("running-ops.json", {"v": 1, "written_at": iso(t), "ops": [
             {"op_id": "a1b2c3d4e5f60718", "op": "backup", "key": "e2e-hostcare", "started_at": iso(t - 30)}]})
-        pc("host reboot --at now", timeout=300)
+        host_pc("reboot --at now", timeout=300)
         postponed("operation_running")
         no_reboot(b0)
         write_hub_file("running-ops.json", {"v": 1, "written_at": iso(host_now() - 660), "ops": []})
@@ -659,7 +872,7 @@ def hc_backup_failed_postponed() -> None:
     assert re.fullmatch(r"[0-7]{3,4}", mode), f"backups/ mode {mode}"
     on(f"chmod 000 {CK}/backups")
     try:
-        pc("host reboot --at now", timeout=300)
+        host_pc("reboot --at now", timeout=300)
         postponed("backup_failed", timeout=1200)
         no_reboot(b0)
         prom = out(f"cat {PROM}")
@@ -697,26 +910,39 @@ def hc_old_kernels() -> None:
 
 def hc_reboot_window() -> None:
     # The window: daily, from the VM's local time + 2 min (the next whole
-    # minute + 2), 60 min; hostcare's clock moves by whole days, so the
-    # window opens at the same wall-clock time for it.
+    # minute + 2), 60 min. hostcare's clock stays the host's (#257: moved
+    # on, it reads the Hub's running-ops.json as stale): the grace start
+    # and the announcement are moved 2 days back in state.json instead.
     begin = (host_now() // 60 + 3) * 60
     start = out(f"date -d @{begin} +%H:%M").strip()
     fresh_on(f"--mode C --grace 1 --window daily@{start}+60")
     clock(0)
     on("sudo touch /var/run/reboot-required")
-    run_once()  # the announcement, at hostcare's real now
+    run_once()  # the announcement
     st = status()
     assert reboot_of(st).get("required") is True, f"reboot not required: {reboot_of(st)}"
+    # Not due in today's window yet: the backdate is what makes it due.
+    sch = reboot_of(st).get("scheduled") or {}
+    assert sch.get("kind") == "auto" and sch.get("at") and parse_iso(sch["at"]) > begin, \
+        f"reboot.scheduled {sch} before the backdate (want after {iso(begin)})"
     n_backups = backups()
-    clock((1 + 1) * 86400)  # grace (1 day) + the 24 h announcement
-    assert host_now() < begin + 50 * 60, "the window was nearly over before the clock moved (enable took too long)"
-    wait(lambda: host_now() >= begin + 30, 600, "the window opened", every=10)
+    # The boot id before anything can make the reboot due: a timer or path
+    # run may reboot as soon as the window opens.
     b0 = boot_id()
+    backdate_state((1 + 1) * 86400, "announced_at", "reasons_seen")  # grace (1 day) + the 24 h announcement
+    if host_now() < begin - 60:
+        # Still before the window: a run only schedules (a run inside it
+        # would reboot under the blocking start).
+        run_once()
+        sch = reboot_of(status()).get("scheduled") or {}
+        assert sch.get("kind") == "auto" and sch.get("at") == iso(begin), \
+            f"reboot.scheduled {sch} after the backdate (want {iso(begin)})"
+    assert host_now() < begin + 50 * 60, "the window was nearly over before the state moved (enable took too long)"
+    wait(lambda: host_now() >= begin + 30, 600, "the window opened", every=10)
     run_no_block()
     wait_reboot(b0)
     last = last_result()
     assert last["result"] == "healthy", f"reboot.last: {last}"
-    clock(0)
     st = status()
     assert reboot_of(st).get("hold") is None, f"a hold after a healthy reboot: {reboot_of(st).get('hold')}"
     assert backups() > n_backups, "no new backup before the window reboot"
@@ -783,7 +1009,7 @@ def hc_post_boot_container_restart() -> None:
         assert hold, "no hold after an unhealthy post-boot check"
     finally:
         on(f"docker rm -f {APP} >/dev/null", check=False)
-        pc("host clear-hold", timeout=300, check=False)
+        host_pc("clear-hold", timeout=300, check=False)
     run_once()
     assert reboot_of(status()).get("hold") is None, "clear-hold left the hold"
     status_ok()
@@ -810,10 +1036,10 @@ def hc_boot_hold() -> None:
         assert reboot_of(status()).get("hold"), "no hold"
         # The next reboot waits on the hold.
         b1 = boot_id()
-        pc("host reboot --at now", timeout=300)
+        host_pc("reboot --at now", timeout=300)
         postponed("hold", timeout=300)
         no_reboot(b1)
-        pc("host clear-hold", timeout=300)
+        host_pc("clear-hold", timeout=300)
     finally:
         on(f"cp ~/e2e-hostcare/override.base.yml {CK}/docker-compose.override.yml")
         pc("up", timeout=1800, check=False)
@@ -901,12 +1127,18 @@ def hc_hub_reboot_request() -> None:
     ensure_on()
     clock(0)
     hub_healthy()
-    # A daily window that opened 5 min ago (hostcare's clock = the host's).
-    start = out("date -d '-5 min' +%H:%M").strip()
     days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-    code, saved = hubapi("PUT", "/api/servers/primary/hostcare/settings",
-                         {"mode": "B", "window": {"days": days, "start": start, "minutes": 120}, "grace_days": 14, "updates": "security"})
-    assert code == 200, f"PUT settings: {code} {saved}"
+
+    def put_window(start: str) -> dict:
+        code, saved = hubapi("PUT", "/api/servers/primary/hostcare/settings",
+                             {"mode": "B", "window": {"days": days, "start": start, "minutes": 120}, "grace_days": 14,
+                              "updates": "security"})
+        assert code == 200, f"PUT settings: {code} {saved}"
+        return saved
+
+    # Any daily window not open now; the request's own is set once its
+    # `at` is known.
+    saved = put_window(out("date -d '+6 hours' +%H:%M").strip())
     run_once()
     assert status()["settings"]["seq"] == saved["seq"], "the Hub's settings didn't apply"
     proof = signed_in_proof("hc_hub_reboot_request")
@@ -915,6 +1147,18 @@ def hc_hub_reboot_request() -> None:
     assert code == 202 and isinstance(acc, dict) and re.fullmatch(r"[0-9a-f]{16}", acc.get("request_id", "")), \
         f"POST reboot: {code} {acc if code != 202 else ''}"
     rid = acc["request_id"]
+    # The request's window is the first one starting after its `at`
+    # (§21.4): a daily one from 2-3 min on. hostcare's clock stays the
+    # host's (#257: moved on, it reads the Hub's running-ops.json as stale).
+    begin = (host_now() // 60 + 3) * 60
+    saved = put_window(out(f"date -d @{begin} +%H:%M").strip())
+    run_finished()
+    run_once()
+    st = status()
+    assert st["settings"]["seq"] == saved["seq"], "the Hub's second settings didn't apply"
+    sch = reboot_of(st).get("scheduled") or {}
+    assert sch.get("at") == iso(begin) and sch.get("kind") == "requested", f"reboot.scheduled {sch} (want {iso(begin)})"
+    wait(lambda: host_now() >= begin + 30, 600, "the window opened", every=10)
     # U1: the Hub's request inside the 24 h limit (the earlier reboots).
     run_finished()
     run_once()
@@ -922,21 +1166,18 @@ def hc_hub_reboot_request() -> None:
     req = reboot_of(st).get("request") or {}
     assert req.get("id") == rid and req.get("state") == "accepted", f"reboot.request {req}"
     no_reboot(b0)
-    # hostcare's clock a day on: inside the next day's window, past the limit.
-    try:
-        clock(86400)
-        run_no_block()
-        wait_reboot(b0)
+    # Past the limit: the last reboot moved 25 h back; the same window.
+    backdate_state(25 * 3600, "last_reboot_at")
+    run_no_block()
+    wait_reboot(b0)
 
-        def done():
-            r = reboot_of(status()).get("request") or {}
-            assert r.get("state") != "expired", f"the request expired: {r}"
-            return r if r.get("id") == rid and r.get("state") == "done" else None
-        wait(done, 1500, "the Hub's request done", every=20)
-        last = last_result()
-        assert last["result"] == "healthy", f"reboot.last after the Hub's request: {last}"
-    finally:
-        clock(0)
+    def done():
+        r = reboot_of(status()).get("request") or {}
+        assert r.get("state") != "expired", f"the request expired: {r}"
+        return r if r.get("id") == rid and r.get("state") == "done" else None
+    wait(done, 1500, "the Hub's request done", every=20)
+    last = last_result()
+    assert last["result"] == "healthy", f"reboot.last after the Hub's request: {last}"
     status_ok()
 
 
@@ -1084,7 +1325,7 @@ def hc_worker_ops_block() -> None:
             t_listed = time.time() - t_b
             p0, b0 = boot_id(HOST), boot_id()
             t_req = host_now()
-            pc("host reboot --at now", timeout=300)
+            host_pc("reboot --at now", timeout=300)
 
             # This request's postponement (postponed.at at or after it), not an earlier one's.
             def this_postponed():

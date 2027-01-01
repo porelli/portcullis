@@ -44,6 +44,25 @@ fn runtime_packages_are_the_contract_list() {
             "k3s-selinux",
             "docker-buildx-plugin",
             "docker-compose-plugin",
+            "moby-engine",
+            "moby-cli",
+            "moby-containerd",
+            "moby-runc",
+            "moby-buildx",
+            "moby-compose",
+            "moby-tini",
+            "docker.io",
+            "docker-cli",
+            "docker-compose-v2",
+            "docker-buildx",
+            "docker-compose",
+            "netavark",
+            "aardvark-dns",
+            "containers-common",
+            "golang-github-containers-common",
+            "passt",
+            "slirp4netns",
+            "catatonit",
         ]
     );
 }
@@ -123,6 +142,75 @@ fn pending_counts_security() {
             "{dir}"
         );
     }
+}
+
+#[test]
+fn moby_distro_docker_and_podman_pieces_are_held_never_counted() {
+    // R47 / R51 / R52: debian-13's recorded simulation plus synthetic Inst
+    // lines (none of these is in a recorded fixture) for a moby-* package
+    // (packages.microsoft.com), the distribution's Docker (docker.io: the
+    // dot) and Podman's run-time pieces, one of each kind from a security
+    // origin. Every one is held like docker-ce, none is counted.
+    let mut t = fx_text("debian-13", "apt-get-s-dist-upgrade");
+    for line in [
+        "Inst moby-engine [28.5.1-ubuntu24.04u1] (28.5.2-ubuntu24.04u1 packages.microsoft.com:noble/main [arm64])",
+        "Inst moby-tini [0.19.0-ubuntu24.04u1] (0.19.1-ubuntu24.04u1 packages.microsoft.com:noble/main [arm64])",
+        "Inst docker.io [26.1.5+dfsg1-9+b9] (26.1.5+dfsg1-9+deb13u1 Debian-Security:13/stable-security [arm64])",
+        "Inst docker-cli [26.1.5+dfsg1-9+b9] (26.1.5+dfsg1-9+deb13u1 Debian-Security:13/stable-security [arm64])",
+        "Inst netavark [1.14.0-2] (1.14.0-2+deb13u1 Debian-Security:13/stable-security [arm64])",
+        "Inst golang-github-containers-common [0.62.2+ds1-2] (0.62.2+ds1-2+deb13u1 Debian:13.8/stable [arm64])",
+        "Inst passt [0.0~git20250503.587980c-2] (0.0~git20250503.587980c-2+deb13u1 Debian:13.8/stable [arm64])",
+        "Inst catatonit [0.2.1-2] (0.2.1-2+deb13u1 Debian:13.8/stable [arm64])",
+    ] {
+        t.push_str(line);
+        t.push('\n');
+    }
+    let (_t, s) = fake();
+    s.on(APT_GET, APT_SIM, Ok(Output::ok(t)));
+    let p = adapter_for(&for_dir("debian-13")).pending(&s).unwrap();
+    // The recorded counts are unchanged: 16 security, 9 other.
+    assert_eq!((p.security, p.other), (16, 9));
+    let names: Vec<_> = p.held.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "docker-ce-cli",
+            "containerd.io",
+            "docker-ce",
+            "docker-compose-plugin",
+            "moby-engine",
+            "moby-tini",
+            "docker.io",
+            "docker-cli",
+            "netavark",
+            "golang-github-containers-common",
+            "passt",
+            "catatonit",
+        ]
+    );
+    assert!(p
+        .held
+        .contains(&held("docker.io", "26.1.5+dfsg1-9+deb13u1")));
+}
+
+#[test]
+fn blacklist_is_every_runtime_package_escaped() {
+    // The drop-in blacklists the whole list, each anchored, dots as [.].
+    let t = String::from_utf8(content("debian-13", APT_52, "security")).unwrap();
+    let entries: Vec<_> = t
+        .lines()
+        .skip_while(|l| *l != "Unattended-Upgrade::Package-Blacklist {")
+        .skip(1)
+        .take_while(|l| *l != "};")
+        .map(str::trim)
+        .collect();
+    let want: Vec<String> = RUNTIME_PACKAGES
+        .iter()
+        .map(|p| format!("\"^{}$\";", p.replace('.', "[.]")))
+        .collect();
+    assert_eq!(entries, want);
+    assert!(entries.contains(&"\"^docker[.]io$\";"));
+    assert_eq!(entries.len(), 31);
 }
 
 #[test]
