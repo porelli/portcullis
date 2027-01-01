@@ -703,6 +703,10 @@ expect_not_in "local putback (no CLI, a run going): the path not started (it was
 expect_not_in "local putback (no CLI, a run going): no hostcare disable" "$log" "SUDO /usr/local/lib/portcullis/hostcare disable"
 expect_not_in "local putback (no CLI, a run going): no unit disabled" "$log" "SUDO systemctl disable"
 expect_not_in "local putback (no CLI, a run going): config kept" "$log" "SUDO rm -rf /etc/portcullis-hostcare"
+# R67: steps 2-3 skipped (no apt or purge beside a run that may still go).
+expect_in "local putback (no CLI, a run going): steps 2-3 skipped, said" "$out" "FAILED: 2-3. skipped: a host-care run may still be going or host care is not off (step 1): no apt, no purge; the marker stays"
+expect_rc "local putback (no CLI, a run going): no apt-get, no purge, no fixture-repo body" \
+  "$(grep -c 'apt-get\|purge\|SUDO bash -c\|preferences.d' <<<"$log" || true)" 0
 : > "$LOG"; export GITHUB_OUTPUT="$W/out5"; : > "$GITHUB_OUTPUT"
 out="$(FAKE_PRIOR=1 FAKE_HC_DISABLE_RC=5 bash "$H" local putback 2>&1)"; rc=$?
 log="$(cat "$LOG")"
@@ -711,6 +715,8 @@ expect_in "local putback (no CLI, disable failed): says so" "$out" "FAILED: 1. h
 expect_not_in "local putback (no CLI, disable failed): config kept" "$log" "SUDO rm -rf /etc/portcullis-hostcare"
 expect_not_in "local putback (no CLI, disable failed): binary kept" "$log" "SUDO rm -f /usr/local/lib/portcullis/hostcare"
 expect_not_in "local putback (no CLI, disable failed): no putback compare" "$log" "PRIOR compare local before putback"
+expect_rc "local putback (no CLI, disable failed): no apt-get, no purge, no fixture-repo body (R67)" \
+  "$(grep -c 'apt-get\|purge\|SUDO bash -c\|preferences.d' <<<"$log" || true)" 0
 # A kernel this job added (only in the faked dpkg): purged through sudo.
 printf 'linux-image-6.8.0-1001-aws ii 6.8.0-1001.1\nlinux-image-6.8.0-900-aws ii 6.8.0-900.1\n' > "$W/dpkg"
 : > "$LOG"
@@ -1020,9 +1026,15 @@ expect_in "putback body (CLI, a run going): FAILED after the bounded wait" "$out
 expect_rc "putback body (CLI, a run going): 20 waits of 30 s, the CLI never called" "$(grep -cx 'SLEEP 30' <<<"$log"):$(grep -c 'PC host disable' <<<"$log")" "20:0"
 expect_in "putback body (CLI, a run going): the path started again (it was active)" "$log" "SUDO systemctl start portcullis-host-request.path"
 expect_not_in "putback body (CLI, a run going): no ok line" "$out" "putback-ok"
+expect_in "putback body (CLI, a run going): steps 2-3 skipped, said (R67)" "$out" "putback: FAILED: 2-3. skipped: a host-care run may still be going or host care is not off (step 1): no apt, no purge; the marker stays"
+expect_rc "putback body (CLI, a run going): no apt-get, no purge, no fixture-repo body (R67)" \
+  "$(grep -c 'apt-get\|purge\|SUDO bash -c\|preferences.d' <<<"$log" || true)" 0
 : > "$LOG"
 out="$(FAKE_PC_RC=1 bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
 expect_in "putback body (CLI failed): FAILED" "$out" "putback: FAILED: 1. ./portcullis host disable"
+expect_in "putback body (CLI failed): steps 2-3 skipped, said (R67)" "$out" "putback: FAILED: 2-3. skipped: a host-care run may still be going or host care is not off (step 1): no apt, no purge; the marker stays"
+expect_rc "putback body (CLI failed): no apt-get, no purge, no fixture-repo body (R67)" \
+  "$(grep -c 'apt-get\|purge\|SUDO bash -c\|preferences.d' <<<"$(cat "$LOG")" || true)" 0
 : > "$LOG"
 out="$(FAKE_PC_RC=1 FAKE_HC_ACTIVE=portcullis-host.timer bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
 expect_in "putback body (CLI failed): the timer started again (active before, still enabled)" "$(cat "$LOG")" "SUDO systemctl start portcullis-host.timer"
