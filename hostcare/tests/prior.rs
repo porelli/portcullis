@@ -257,6 +257,7 @@ fn respond(sim: &Arc<Mutex<Sim>>, root: &Path, cmd: &Cmd) -> Option<Result<Outpu
             "/usr/bin/dnf",
             ["-y", "-q", "--setopt=clean_requirements_on_remove=False", "remove", ..],
         ) => {
+            s.log.push("purge".to_owned());
             if s.fail_remove {
                 return exit(100);
             }
@@ -1075,14 +1076,26 @@ fn disable_partial_failure_reports_and_rerun_continues() {
     h.sim.lock().unwrap().fail_remove = false;
     h.sys.clear_log();
     h.disable(&primary()).unwrap();
-    // The units were already back: only reads.
-    assert!(h
-        .calls()
+    // The units' enablement was already back, and the timers the record
+    // marks active are started only after the packages (R71): reads, and
+    // those starts.
+    let active: Vec<String> = h_units_active(&want.1);
+    let calls = h.calls();
+    let changes: Vec<&String> = calls
         .iter()
         .filter(|c| c.starts_with("/usr/bin/systemctl"))
-        .all(|c| c.contains(" is-enabled ")
-            || c.contains(" is-active ")
-            || c.contains(" show -p ActiveState -p Job ")));
+        .filter(|c| {
+            !(c.contains(" is-enabled ")
+                || c.contains(" is-active ")
+                || c.contains(" show -p ActiveState -p Job "))
+        })
+        .collect();
+    assert!(
+        changes.iter().all(|c| active
+            .iter()
+            .any(|u| **c == format!("/usr/bin/systemctl start {u}"))),
+        "{changes:?}"
+    );
     assert_eq!((h.snapshot(), h.units(), h.installed()), want);
 
     // Step 6: ENOTEMPTY past the retries.
@@ -1640,6 +1653,37 @@ fn is_unit_change(l: &str) -> bool {
         .any(|v| l.starts_with(v))
 }
 
+/// A unit change that doesn't start anything (step 3's).
+fn is_hold_change(l: &str) -> bool {
+    is_unit_change(l) && !l.starts_with("start ")
+}
+
+/// A change to a managed file (step 4's; step 6's trees are elsewhere).
+fn is_managed_file_event(l: &str) -> bool {
+    is_file_event(l) && l.contains(" /etc/")
+}
+
+/// The units `units` marks active.
+fn h_units_active(units: &Units) -> Vec<String> {
+    units
+        .iter()
+        .filter(|(_, (_, active))| *active)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// R71 (d): no unit starts before the last managed-file change or the
+/// package removal, and at least one starts.
+fn assert_starts_last(log: &[String]) {
+    let first_start = first_pos(log, |l| l.starts_with("start "));
+    if let Some(f) = log.iter().rposition(|l| is_managed_file_event(l)) {
+        assert!(f < first_start, "{log:?}");
+    }
+    if let Some(p) = log.iter().rposition(|l| l == "purge") {
+        assert!(p < first_start, "{log:?}");
+    }
+}
+
 type Snapshot = BTreeMap<String, String>;
 type Units = BTreeMap<String, (String, bool)>;
 
@@ -1666,17 +1710,31 @@ fn r71_disable_stops_the_timers_waits_then_removes_the_drop_in() {
     let sleeps = h.sys.sleeps();
     h.disable(&primary()).unwrap();
     let log = h.log();
-    // The timer enable turned on: stopped and disabled first.
+    // The timer enable turned on: stopped and disabled first; the one
+    // the record marks active (apt-daily.timer) stopped too, and started
+    // only after the files and the purge.
     let stop = pos(&log, "stop apt-daily-upgrade.timer");
     let disable = pos(&log, "disable apt-daily-upgrade.timer");
-    let last_unit = last_pos(&log, is_unit_change);
+    let hold = pos(&log, "stop apt-daily.timer");
+    let last_hold = last_pos(&log, is_hold_change);
     let first_show = first_pos(&log, |l| l.starts_with("show "));
     let last_show = last_pos(&log, |l| l.starts_with("show "));
     let first_file = first_pos(&log, is_file_event);
     let dropin = pos(&log, DROPIN_RM);
-    assert!(stop < disable && disable <= last_unit, "{log:?}");
-    assert!(last_unit < first_show, "{log:?}");
+    let start = pos(&log, "start apt-daily.timer");
+    assert!(
+        stop < disable && disable <= last_hold && hold <= last_hold,
+        "{log:?}"
+    );
+    assert!(last_hold < first_show, "{log:?}");
     assert!(last_show < first_file && first_file <= dropin, "{log:?}");
+    assert!(dropin < start && pos(&log, "purge") < start, "{log:?}");
+    assert_starts_last(&log);
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("start ")).count(),
+        1,
+        "{log:?}"
+    );
     // Both services read each round until both are idle: 4 rounds, 3
     // pauses of 5 s.
     let shows: Vec<&String> = log.iter().filter(|l| l.starts_with("show ")).collect();
@@ -1691,13 +1749,14 @@ fn r71_disable_stops_the_timers_waits_then_removes_the_drop_in() {
     h.disable(&primary()).unwrap();
     let log = h.log();
     assert!(
-        last_pos(&log, is_unit_change) < first_pos(&log, |l| l.starts_with("show ")),
+        last_pos(&log, is_hold_change) < first_pos(&log, |l| l.starts_with("show ")),
         "{log:?}"
     );
     assert!(
         last_pos(&log, |l| l.starts_with("show ")) < pos(&log, DROPIN_RM),
         "{log:?}"
     );
+    assert_starts_last(&log);
     assert_eq!(h.sys.sleeps(), sleeps);
     assert_eq!(h.snapshot(), before);
 }
@@ -1803,9 +1862,10 @@ fn r71_disable_unreadable_state_refuses_and_puts_the_timers_back() {
 #[test]
 fn r71_disable_killed_mid_wait_keeps_the_drop_in_and_a_rerun_continues() {
     // hostcare has no signal handler (no unsafe): a SIGINT / SIGTERM /
-    // SIGHUP ends it where it is. Killed during the wait, the drop-in and
-    // prior.json stay, the units read as recorded, the run lock goes with
-    // the process; a re-run waits again and finishes.
+    // SIGHUP ends it where it is (R75). Killed during the wait, the
+    // drop-in and prior.json stay, the units read as recorded but every
+    // timer stopped, the run lock goes with the process; a re-run waits
+    // again and finishes.
     let (h, before, units_before) = enabled_debian();
     let dropin = fs::read(h.p(APT_CONF)).unwrap();
     {
@@ -1819,7 +1879,16 @@ fn r71_disable_killed_mid_wait_keeps_the_drop_in_and_a_rerun_continues() {
     assert_eq!(fs::read(h.p(APT_CONF)).unwrap(), dropin);
     assert!(h.p(&format!("{STATE}/prior.json")).is_file());
     assert!(!h.log().iter().any(|l| is_file_event(l)), "{:?}", h.log());
-    assert_eq!(h.units(), units_before);
+    assert!(
+        !h.log().iter().any(|l| l.starts_with("start ")),
+        "{:?}",
+        h.log()
+    );
+    let held: Units = units_before
+        .iter()
+        .map(|(n, (w, _))| (n.clone(), (w.clone(), false)))
+        .collect();
+    assert_eq!(h.units(), held);
     // Still running: the re-run waits and refuses, the drop-in kept.
     let sleeps = h.sys.sleeps();
     assert_eq!(failed(h.disable(&primary()).unwrap_err()), R71_BUSY);
@@ -1960,11 +2029,96 @@ fn r71_failed_first_enable_rolls_back_in_the_same_order() {
     let EnableError::Failed(m) = h.enable(&primary()).unwrap_err() else {
         panic!()
     };
+    // Worded for the rollback: enable's own changes are still there, so
+    // never "nothing was changed".
     assert!(
-        m.contains("putting the host back failed too (an apt run (apt-daily.service) is still going after 3600 s: nothing was changed;"),
+        m.contains("putting the host back failed too (an apt run (apt-daily.service) is still going after 3600 s: the drop-ins and other files enable wrote are kept, the timers as enable left them; wait for it to finish (journalctl -u apt-daily.service));"),
+        "{m}"
+    );
+    assert!(!m.contains("nothing was changed"), "{m}");
+    assert!(!m.contains("nothing else was changed"), "{m}");
+    assert!(m.ends_with("is kept: run hostcare disable"), "{m}");
+    assert!(h.p(APT_CONF).is_file());
+    assert!(h.p(&format!("{STATE}/prior.json")).is_file());
+}
+
+#[test]
+fn r71_disable_timer_start_failure_says_how_and_a_rerun_starts_it() {
+    let (h, before, units_before) = enabled_debian();
+    let files = h.prior().files.len();
+    h.sim.lock().unwrap().fail_once = Some("start".to_owned());
+    let e = h.disable(&primary()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    assert_eq!(
+        failed(e),
+        format!(
+            "disable stopped at step 5 (starting the timers the record marks active: systemctl start apt-daily.timer: exited 1): restored {files} of {files} files; left: starting apt-daily.timer (a re-run starts them, or by hand: sudo systemctl start apt-daily.timer), host.prom, /srv/portcullis/hostcare-data/hub, /srv/portcullis/hostcare-data/host, /srv/portcullis/hostcare-data, the state dir; prior.json is kept: fix the cause and run the disable again"
+        )
+    );
+    // Everything but the start is done: the drop-in gone, the purge run,
+    // the timer at its recorded enablement but stopped.
+    // (The sim logs only calls that succeed: the failed start is the
+    // last command run, after the purge.)
+    let log = h.log();
+    assert!(pos(&log, DROPIN_RM) < pos(&log, "purge"), "{log:?}");
+    assert!(!log.iter().any(|l| l.starts_with("start ")), "{log:?}");
+    let calls = h.calls();
+    let purge = calls
+        .iter()
+        .rposition(|c| c.starts_with("/usr/bin/apt-get purge "))
+        .unwrap();
+    let start = calls
+        .iter()
+        .position(|c| c == "/usr/bin/systemctl start apt-daily.timer")
+        .unwrap();
+    assert!(purge < start, "{calls:?}");
+    assert!(!h.p(APT_CONF).exists());
+    assert!(h.p(&format!("{STATE}/prior.json")).is_file());
+    assert!(!h.installed().contains("unattended-upgrades"));
+    assert_eq!(
+        h.units().get("apt-daily.timer"),
+        Some(&("enabled".to_owned(), false))
+    );
+    // The re-run writes no file and starts it.
+    h.track();
+    h.disable(&primary()).unwrap();
+    let log = h.log();
+    assert!(!log.iter().any(|l| is_managed_file_event(l)), "{log:?}");
+    assert!(log.contains(&"start apt-daily.timer".to_owned()), "{log:?}");
+    assert_eq!(h.snapshot(), before);
+    assert_eq!(h.units(), units_before);
+}
+
+#[test]
+fn r71_failed_first_enable_rollback_timer_start_failure_says_how() {
+    // The rollback holds apt-daily.timer stopped while it waits and puts
+    // the files back, then starts it last; that start fails.
+    let h = Host::debian();
+    h.sys.respond({
+        let (s, r) = (h.sim.clone(), h.root.clone());
+        move |cmd| {
+            let a: Vec<String> = cmd
+                .args
+                .iter()
+                .map(|x| x.to_string_lossy().into_owned())
+                .collect();
+            if a == ["enable", "--now", "apt-daily-upgrade.timer"] {
+                return exit(1);
+            }
+            if a == ["start", "apt-daily.timer"] {
+                return exit(1);
+            }
+            respond(&s, &r, cmd)
+        }
+    });
+    let EnableError::Failed(m) = h.enable(&primary()).unwrap_err() else {
+        panic!()
+    };
+    assert!(
+        m.contains("putting the host back failed too (the timers enable stopped didn't start again (systemctl start apt-daily.timer: exited 1): the files and packages are back; start them by hand (sudo systemctl start apt-daily.timer));"),
         "{m}"
     );
     assert!(m.ends_with("is kept: run hostcare disable"), "{m}");
-    assert!(h.p(APT_CONF).is_file());
+    assert!(!h.p(APT_CONF).exists());
     assert!(h.p(&format!("{STATE}/prior.json")).is_file());
 }

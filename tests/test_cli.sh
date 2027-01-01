@@ -909,6 +909,10 @@ case "$1" in
   disable)
     # What hostcare disable removes (§21.14), or a failure / a leftover.
     cp "$HE_SYS/etc/portcullis-hostcare/config.json" "$HE_SYS/cfg-seen" 2>/dev/null || true
+    # HE_DISABLE_KILL=INT|TERM|HUP: the root script (this process's parent)
+    # gets that signal mid-call, as a Ctrl-C or a stop would send it; this
+    # process then ends as killed, having changed nothing (R76).
+    [ -z "${HE_DISABLE_KILL:-}" ] || { kill -s "$HE_DISABLE_KILL" "$PPID"; exit 143; }
     [ "${HE_DISABLE_RC:-0}" = 0 ] || { echo "${HE_DISABLE_ERR:-disable failed}" >&2; exit "$HE_DISABLE_RC"; }
     /bin/rm -f "$PORTCULLIS_ROOT/monitoring/textfile/host.prom"
     case "${HE_DISABLE_LEAVE:-}" in
@@ -1908,6 +1912,28 @@ he_reset; hd_on
 HE_DISABLE_RC=1 HE_DISABLE_ERR="disable stopped at step 3 (apt): boom" he 'cmd_host disable'
 expect_eq "host_disable_stops_on_hostcare_failure: exit 1, its stderr, the units stopped, nothing removed" \
   "$RC:$(printf '%s' "$ERR" | grep -c 'boom'):$(hd_steps):$(hd_left)" "1:1:stop disable runtime hub hostcare-disable:$HD_ALL"
+# R76: an interrupt while hostcare disable runs ends the root script with
+# its own line, exit 1, prior.json and everything else kept, no unit
+# restarted.
+HD_INTERRUPTED="host care: disable interrupted while hostcare disable ran: prior.json and the package-manager configuration are kept, the host-care units stay disabled; run ./portcullis host disable again"
+for sig in INT TERM; do
+  he_reset; hd_on
+  HE_DISABLE_KILL=$sig he 'cmd_host disable'
+  expect_eq "host_disable_interrupted_mid_hostcare ($sig): exit 1, the line, prior.json kept, nothing removed, no unit started again" \
+    "$RC:$(printf '%s\n' "$ERR" | grep -cxF "$HD_INTERRUPTED"):$([ -f "$HE_STATE/prior.json" ] && echo kept):$(hd_steps):$(hd_left):$(grep -c '^systemctl start' "$HE/log" || true)" \
+    "1:1:kept:stop disable runtime hub hostcare-disable:$HD_ALL:0"
+done
+# The trap covers the hostcare disable call alone: set on the line before
+# it, reset on the line after, and no other trap in the script.
+he_reset; hd_on
+he '_host_disable_script "$PORTCULLIS_ROOT/tmp" print'
+HD_TRAP_SHAPE="$(printf '%s\n' "$OUT" | grep -n -e '^ *trap ' -e '"\$BIN" disable </dev/null' \
+  | awk -F: '{ n++; l[n] = $1; sub(/^ */, "", $2); split($2, w, " "); k[n] = w[1] " " w[2] }
+      END { print n "|" k[1] "|" k[2] "|" k[3] "|" ((l[2] == l[1] + 1 && l[3] == l[2] + 1) ? "adjacent" : "apart") }')"
+expect_eq "host_disable_trap_scoped_to_the_hostcare_call: set just before, reset just after, no other trap" \
+  "$RC:$HD_TRAP_SHAPE" "0:3|trap 'trap|\"\$BIN\" disable|trap -|adjacent"
+expect_eq "host_disable_trap_reset_line: exactly trap - INT TERM HUP" \
+  "$(printf '%s\n' "$OUT" | grep -A1 -F '"$BIN" disable </dev/null' | sed -n '2s/^ *//p')" "trap - INT TERM HUP"
 # T-round: a dangling or other-type prior.json goes to hostcare disable.
 for kind in dangling dir; do
   he_reset; hd_on; rm -f "$HE_STATE/prior.json"

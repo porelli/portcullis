@@ -571,12 +571,18 @@ fn rollback(
 ) -> Result<Vec<String>, String> {
     // Step 7 is the last one and writes state.json atomically: a failed
     // enable never wrote it.
-    // The same order as disable's (R71): the units, the wait for the
-    // automatic tool's runs, then the drop-ins.
+    // The same order as disable's (R71): the units' enablement with the
+    // timers stopped, the wait for the automatic tool's runs, the
+    // drop-ins, the packages, the timers started.
     let mut notes = Vec::new();
     prior::restore(sys, a, record, &mut notes).map_err(|e| match e {
         RestoreError::Stopped(s) => s.error.0,
-        RestoreError::Refused(m) => m,
+        RestoreError::Refused(r) => r.rollback_text(),
+        RestoreError::NotStarted(n) => format!(
+            "the timers enable stopped didn't start again ({}): the files and packages are back; start them by hand (sudo systemctl start {})",
+            n.errors.join("; "),
+            n.units.join(" ")
+        ),
     })?;
     prior::remove(sys, dir).map_err(|e| e.0)?;
     undo_dir(sys, made_dir);
@@ -709,14 +715,15 @@ fn remove_path(sys: &dyn Sys, path: &str) -> Result<(), String> {
 /// 1. the run lock;
 /// 2. `prior.json` (missing or invalid: exit 1, nothing changed, the
 ///    record never removed);
-/// 3. the units (the timers stopped or put back as recorded), then a
-///    bounded wait (1 h, every 5 s) until the automatic tool's services
-///    are idle (ruling R71, [`prior::restore`]): a run still going, or a
-///    state that can't be read, puts the units back as this disable found
-///    them and refuses (exit 1) with every file untouched;
+/// 3. the units' recorded enablement, every timer kept stopped, then a
+///    bounded wait (720 polls, every 5 s: 1 h) until the automatic tool's
+///    services are idle (ruling R71, [`prior::restore`]): a run still
+///    going, or a state that can't be read, puts the units back as this
+///    disable found them and refuses (exit 1) with every file untouched;
 /// 4. the files (bytes, mode, owner; `existed: false` unlinked): the
 ///    drop-ins holding the runtime packages back go only now;
-/// 5. the packages `enable` installed;
+/// 5. the packages `enable` installed, then the timers the record marks
+///    active started (a failure: exit 1 naming them, a re-run starts them);
 /// 6. `host.prom`, `<in>` and `<out>` with everything in them (on a
 ///    primary their `hostcare-data` parent too), last the state dir:
 ///    every other file first, `prior.json` the last one, then the
@@ -794,7 +801,16 @@ pub fn disable(sys: &dyn Sys, cfg: &Config, notes: &mut Vec<String>) -> Result<(
             let l = left(s.step);
             stopped(s, l)
         }
-        RestoreError::Refused(m) => DisableError::Failed(m),
+        RestoreError::Refused(r) => DisableError::Failed(r.disable_text()),
+        RestoreError::NotStarted(n) => {
+            let names = n.units.join(" ");
+            let l = left(6);
+            DisableError::Failed(format!(
+                "disable stopped at step 5 (starting the timers the record marks active: {}): restored {} of {total} files; left: starting {names} (a re-run starts them, or by hand: sudo systemctl start {names}), {l}; prior.json is kept: fix the cause and run the disable again",
+                n.errors.join("; "),
+                n.files_done
+            ))
+        }
     })?;
 
     // Step 6.

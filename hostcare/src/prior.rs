@@ -13,14 +13,13 @@
 //! equal to its recorded bytes, mode and owner is left alone (and a file
 //! that didn't exist and is gone is fine), a unit already in its recorded
 //! state gets no call, a recorded package no longer installed is skipped.
-//! The units go before the files, and the files only once the automatic
-//! tool's services are idle ([`restore`], ruling R71).
+//! The units' enablement goes first with every timer kept stopped, the
+//! files only once the automatic tool's services are idle, and the timers
+//! the record marks active start last ([`restore`], ruling R71).
 
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
-
-use jiff::SignedDuration;
 
 use crate::adapter::{Adapter, AdapterError, AutoServices};
 use crate::distro::Family;
@@ -283,18 +282,133 @@ pub struct Stopped {
     pub error: PriorError,
 }
 
+/// How [`wait_idle`] gave up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitEnd {
+    /// Still running after [`MAX_POLLS`] polls.
+    Busy(Vec<&'static str>),
+    /// A state that can't be read (never taken for idle or for a run):
+    /// the service and why.
+    Unreadable(&'static str, String),
+}
+
+/// Ruling R71: why [`restore`] refused before any file changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A recorded unit's enablement word now isn't one [`put_back`] could
+    /// restore (checked before anything changes).
+    Unrestorable {
+        /// The unit.
+        unit: String,
+        /// Its `is-enabled` word.
+        word: String,
+    },
+    /// The wait gave up; `back` is how putting the units back as this
+    /// restore found them went.
+    Wait {
+        /// [`AutoServices::run`].
+        run: &'static str,
+        /// How the wait ended.
+        end: WaitEnd,
+        /// The put-back's outcome (the failures named).
+        back: std::result::Result<(), String>,
+    },
+}
+
+/// `journalctl -u` hint's unit: the first busy one.
+fn first<'a>(busy: &[&'a str]) -> &'a str {
+    busy.first().copied().unwrap_or_default()
+}
+
+impl Refusal {
+    /// `disable`'s message (R58's wording, caller-neutral: the carrier
+    /// says its own command). Nothing of the record was changed, the
+    /// units are back as the disable found them (or the text says they
+    /// couldn't be).
+    pub fn disable_text(&self) -> String {
+        let secs = RUN_WAIT.as_secs();
+        match self {
+            Refusal::Unrestorable { unit, word } => format!(
+                "{unit} is {word}: disable may have to put the timers back as they are now, and it can't put that state back; set it to enabled, disabled or masked, then run the disable again; nothing was changed"
+            ),
+            Refusal::Wait { run, end, back } => match (end, back) {
+                (WaitEnd::Busy(busy), Ok(())) => format!(
+                    "{run} ({}) is still going after {secs} s: nothing was changed; wait for it to finish (journalctl -u {}) and run the disable again",
+                    busy.join(", "),
+                    first(busy)
+                ),
+                (WaitEnd::Busy(busy), Err(e)) => format!(
+                    "{run} ({}) is still going after {secs} s, and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, or wait for the run to finish, then run the disable again",
+                    busy.join(", ")
+                ),
+                (WaitEnd::Unreadable(u, why), Ok(())) => format!(
+                    "the state of {u} can't be read ({why}): nothing was changed; run the disable again"
+                ),
+                (WaitEnd::Unreadable(u, why), Err(e)) => format!(
+                    "the state of {u} can't be read ({why}), and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, then run the disable again"
+                ),
+            },
+        }
+    }
+
+    /// A failed first enable's rollback: the enable's own changes are
+    /// still in place, so this says what is kept (the caller adds that
+    /// `prior.json` is kept and to run `hostcare disable`).
+    pub fn rollback_text(&self) -> String {
+        let secs = RUN_WAIT.as_secs();
+        let kept = "the drop-ins and other files enable wrote are kept";
+        match self {
+            Refusal::Unrestorable { unit, word } => format!(
+                "{unit} is {word}: putting the host back can't restore that state, so it didn't start; {kept}, the timers as enable left them"
+            ),
+            Refusal::Wait { run, end, back } => match (end, back) {
+                (WaitEnd::Busy(busy), Ok(())) => format!(
+                    "{run} ({}) is still going after {secs} s: {kept}, the timers as enable left them; wait for it to finish (journalctl -u {})",
+                    busy.join(", "),
+                    first(busy)
+                ),
+                (WaitEnd::Busy(busy), Err(e)) => format!(
+                    "{run} ({}) is still going after {secs} s, and the timers couldn't be put back as enable left them ({e}): {kept}; put the timers back by hand, or wait for the run to finish (journalctl -u {})",
+                    busy.join(", "),
+                    first(busy)
+                ),
+                (WaitEnd::Unreadable(u, why), Ok(())) => format!(
+                    "the state of {u} can't be read ({why}): {kept}, the timers as enable left them"
+                ),
+                (WaitEnd::Unreadable(u, why), Err(e)) => format!(
+                    "the state of {u} can't be read ({why}), and the timers couldn't be put back as enable left them ({e}): {kept}; put the timers back by hand"
+                ),
+            },
+        }
+    }
+}
+
+/// Ruling R71's last step: every file and package is back, but these
+/// units the record marks active didn't start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotStarted {
+    /// Files restored (all of them).
+    pub files_done: usize,
+    /// The units that didn't start, in record order.
+    pub units: Vec<String>,
+    /// Each failure, named as its command.
+    pub errors: Vec<String>,
+}
+
 /// Why [`restore`] didn't finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestoreError {
     /// A step failed part-way: nothing is rolled back, a re-run continues
     /// from what is left.
     Stopped(Stopped),
-    /// Ruling R71: refused before any file changed (the automatic tool's
-    /// run still going past [`RUN_WAIT`], or its state unreadable): the
-    /// units are back as they were before this restore (or the text says
-    /// they couldn't be), the managed files untouched. The text is the
-    /// whole message.
-    Refused(String),
+    /// Refused before any file changed; the units are back as they were
+    /// before this restore (or [`Refusal::Wait`]'s `back` says they
+    /// couldn't be).
+    Refused(Refusal),
+    /// The last step: the timers the record marks active didn't all
+    /// start (every other unit call, file and package done); a re-run
+    /// starts them.
+    NotStarted(NotStarted),
 }
 
 /// [`restore`]'s notes (a recorded-missing directory left because
@@ -306,16 +420,23 @@ pub type Notes = Vec<String>;
 pub const RUN_WAIT: Duration = Duration::from_secs(3600);
 /// [`RUN_WAIT`]'s poll.
 pub const RUN_POLL: Duration = Duration::from_secs(5);
+/// The wait's bound as a count: at most this many [`RUN_POLL`] sleeps
+/// (= [`RUN_WAIT`]), so a clock step can neither cut it short nor stretch
+/// it.
+pub const MAX_POLLS: u32 = 720;
 
 /// Restores `p` (§21.9), in the order ruling R71 sets:
-/// 3. the units (the timers stopped or put back as recorded: no new run
-///    of the automatic tool starts), then a bounded wait ([`RUN_WAIT`],
-///    every [`RUN_POLL`]) until every [`Adapter::auto_services`] is idle —
-///    a run never stopped, a queued start job counted as a run;
+/// 3. each unit's recorded enablement, with every unit stopped (the
+///    timers start no new run of the automatic tool), then a bounded wait
+///    ([`MAX_POLLS`] × [`RUN_POLL`]) until every
+///    [`Adapter::auto_services`] is idle — a run never stopped, a queued
+///    start job counted as a run;
 /// 4. only then the files (the drop-ins holding the runtime packages
-///    back go last, so no run reads the pre-host-care configuration
-///    while host care's units are still on);
-/// 5. the packages.
+///    back among them: no run reads the pre-host-care configuration while
+///    host care's units are still on, and none reads a half-restored one);
+/// 5. the packages, and last the units the record marks active started
+///    (after the package removal, so no run of the automatic tool overlaps
+///    the purge).
 ///
 /// A run still going after the bound, or a state that can't be read, puts
 /// the units back as they were before this call and refuses
@@ -324,8 +445,8 @@ pub const RUN_POLL: Duration = Duration::from_secs(5);
 ///
 /// An interrupt (SIGINT, SIGTERM, SIGHUP) ends the process where it is
 /// (the crate has no signal handler: `unsafe_code` is forbidden): during
-/// the wait that leaves the units as recorded and every file in place, a
-/// state a re-run continues from.
+/// the wait that leaves the units stopped at their recorded enablement and
+/// every file in place, a state a re-run continues from (R75).
 pub fn restore(
     sys: &dyn Sys,
     a: &dyn Adapter,
@@ -343,11 +464,22 @@ pub fn restore(
     };
     // Step 3.
     let before = snapshot_units(sys, p)?;
-    restore_units(sys, p).map_err(stop(3, 0))?;
+    for u in &p.units {
+        let held = PriorUnit {
+            name: u.name.clone(),
+            enabled: u.enabled.clone(),
+            active: false,
+        };
+        restore_unit(sys, &held).map_err(stop(3, 0))?;
+    }
     let svc = a.auto_services();
-    if let Err(w) = wait_idle(sys, &svc) {
+    if let Err(end) = wait_idle(sys, &svc) {
         let back = put_back(sys, &before);
-        return Err(RestoreError::Refused(refusal(&svc, &w, back)));
+        return Err(RestoreError::Refused(Refusal::Wait {
+            run: svc.run,
+            end,
+            back,
+        }));
     }
     // Step 4.
     let done = restore_files(sys, p, notes).map_err(|(files_done, error)| {
@@ -359,7 +491,34 @@ pub fn restore(
     })?;
     // Step 5.
     remove_packages(sys, a, p).map_err(stop(5, done))?;
-    Ok(())
+    start_units(sys, p).map_err(|(units, errors)| {
+        RestoreError::NotStarted(NotStarted {
+            files_done: done,
+            units,
+            errors,
+        })
+    })
+}
+
+/// Starts every unit the record marks active (and not masked) that isn't
+/// running; every one is tried, the failures named.
+fn start_units(sys: &dyn Sys, p: &Prior) -> std::result::Result<(), (Vec<String>, Vec<String>)> {
+    let (mut units, mut errors) = (Vec::new(), Vec::new());
+    for u in p
+        .units
+        .iter()
+        .filter(|u| u.active && want(&u.enabled) != Want::Masked)
+    {
+        if let Err(e) = restore_unit(sys, u) {
+            units.push(u.name.clone());
+            errors.push(e.0);
+        }
+    }
+    if units.is_empty() {
+        Ok(())
+    } else {
+        Err((units, errors))
+    }
 }
 
 /// The recorded units as they are now (what [`put_back`] restores). A
@@ -375,10 +534,10 @@ fn snapshot_units(sys: &dyn Sys, p: &Prior) -> std::result::Result<Vec<PriorUnit
             })
         })?;
         if s.enabled != "not-found" && !docs::PRIOR_ENABLED_WORDS.contains(&s.enabled.as_str()) {
-            return Err(RestoreError::Refused(format!(
-                "{} is {}: disable may have to put the timers back as they are now, and it can't put that state back; set it to enabled, disabled or masked, then run the disable again; nothing was changed",
-                u.name, s.enabled
-            )));
+            return Err(RestoreError::Refused(Refusal::Unrestorable {
+                unit: u.name.clone(),
+                word: s.enabled,
+            }));
         }
         out.push(PriorUnit {
             name: u.name.clone(),
@@ -405,22 +564,10 @@ fn put_back(sys: &dyn Sys, before: &[PriorUnit]) -> std::result::Result<(), Stri
     }
 }
 
-/// How [`wait_idle`] gave up.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum WaitEnd {
-    /// Past [`RUN_WAIT`]: these still run.
-    Busy(Vec<&'static str>),
-    /// A state that can't be read (never taken for idle or for a run).
-    Unreadable(&'static str, String),
-}
-
-/// Waits, bounded, until every service of `svc` is idle.
+/// Waits, bounded by [`MAX_POLLS`] sleeps, until every service of `svc`
+/// is idle.
 fn wait_idle(sys: &dyn Sys, svc: &AutoServices) -> std::result::Result<(), WaitEnd> {
-    // An unrepresentable deadline is no wait at all (fail closed).
-    let deadline = SignedDuration::try_from(RUN_WAIT)
-        .ok()
-        .and_then(|w| sys.now().checked_add(w).ok());
-    let mut said = false;
+    let mut slept: u32 = 0;
     loop {
         let mut busy = Vec::new();
         for u in &svc.units {
@@ -433,50 +580,25 @@ fn wait_idle(sys: &dyn Sys, svc: &AutoServices) -> std::result::Result<(), WaitE
         if busy.is_empty() {
             return Ok(());
         }
-        if deadline.is_none_or(|d| sys.now() >= d) {
+        if slept >= MAX_POLLS {
             return Err(WaitEnd::Busy(busy));
         }
-        if !said {
+        if slept == 0 {
             say(&format!(
                 "waiting for {} ({}) to finish before the package manager's configuration is put back (at most {} s; a run is never stopped mid-way)",
                 svc.run,
                 busy.join(", "),
                 RUN_WAIT.as_secs()
             ));
-            said = true;
         }
         sys.sleep(RUN_POLL);
+        slept = slept.saturating_add(1);
     }
 }
 
 fn say(text: &str) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "hostcare: {text}");
-}
-
-/// The refusal's message (R58's wording, caller-neutral: the carrier says
-/// its own command).
-fn refusal(svc: &AutoServices, w: &WaitEnd, back: std::result::Result<(), String>) -> String {
-    let secs = RUN_WAIT.as_secs();
-    match (w, back) {
-        (WaitEnd::Busy(busy), Ok(())) => format!(
-            "{} ({}) is still going after {secs} s: nothing was changed; wait for it to finish (journalctl -u {}) and run the disable again",
-            svc.run,
-            busy.join(", "),
-            busy.first().copied().unwrap_or_default()
-        ),
-        (WaitEnd::Busy(busy), Err(e)) => format!(
-            "{} ({}) is still going after {secs} s, and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, or wait for the run to finish, then run the disable again",
-            svc.run,
-            busy.join(", ")
-        ),
-        (WaitEnd::Unreadable(u, why), Ok(())) => format!(
-            "the state of {u} can't be read ({why}): nothing was changed; run the disable again"
-        ),
-        (WaitEnd::Unreadable(u, why), Err(e)) => format!(
-            "the state of {u} can't be read ({why}), and the timers couldn't be put back as they were ({e}): nothing else was changed (the package manager's configuration is still host care's); put them back by hand, then run the disable again"
-        ),
-    }
 }
 
 /// A service's run state ([`run_state`]).
@@ -759,6 +881,11 @@ mod tests {
     use super::*;
     use crate::exec::{ExecError, Output};
     use crate::fakesys::FakeSys;
+
+    #[test]
+    fn the_poll_bound_is_the_wait() {
+        assert_eq!(RUN_POLL.checked_mul(MAX_POLLS), Some(RUN_WAIT));
+    }
 
     fn read(answer: std::result::Result<Output, ExecError>) -> Result<RunState> {
         let sys = FakeSys::new(Path::new("/nonexistent"), jiff::Timestamp::UNIX_EPOCH);
