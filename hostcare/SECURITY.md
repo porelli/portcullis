@@ -290,9 +290,11 @@ the fixed config path.
   no file was changed") and exits 1 with every file untouched; so does a
   unit call failing in step 3 (the put-back's result named). A recorded
   unit that now reads not-found stops the disable at step 3, before any
-  file is restored, whenever its record needs an enable or a mask (fail
-  closed; one recorded disabled needs no call, and one recorded active
-  fails the last start instead). A timer that doesn't start at the end is
+  file is restored, when its record is enabled (`systemctl enable` fails
+  on a missing unit; fail closed). Recorded masked, it is masked again
+  (`systemctl mask` works on a missing name). Recorded disabled, static,
+  indirect, generated or not-found, it needs no call; one of those
+  recorded active fails the last start at step 5 instead. A timer that doesn't start at the end is
   exit 1 (step 5, naming it and `sudo systemctl start …`), `prior.json`
   kept; a re-run starts it; a step 4 / 5 failure lists it as "starting …"
   among what is left. There is no signal handler (`unsafe_code` is
