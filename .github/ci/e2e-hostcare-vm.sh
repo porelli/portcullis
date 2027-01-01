@@ -944,26 +944,53 @@ hc_quiet() {
   say "FAILED: 1. a host-care run is still going after 10 min (or its state is unreadable): nothing was changed (never stopped mid-run)"
   return 1
 }
-na=/usr/local/lib/portcullis/nodeagent
+na=/usr/local/lib/portcullis/nodeagent hc_busy=0
 if [ "$carrier" = kubernetes ]; then
   # nodeagent'"'"'s own disable (hostcare disable with prior.json, then its
-  # directory, config and binary; a failure keeps what it says). Busy (6:
-  # a run holds the unit) is waited out, 10 min at most.
+  # directory, config and binary; a failure keeps what it says). R64 / R65:
+  # its hostcare unit is never stopped, and a disable waits for it up to
+  # 1 h itself, past this step'"'"'s limit. So the unit is waited for here
+  # first (its ActiveState every 10 s, 300 s at most; unreadable = at
+  # once), then ONE disable bounded at 180 s (TERM: nodeagent stops
+  # waiting, the unit runs on). Still busy, unreadable or a failed
+  # disable = FAILED, nothing more removed (the marker stays). A run that
+  # may still be going (the unit busy or unreadable, the disable'"'"'s 6 or
+  # its timeout 124 / 137), or any other failed disable after which the
+  # node does not read off, also skips steps 2-3 (hc_busy: no apt or purge
+  # beside a running package step or a half-off host care); the golden
+  # fallback takes the VM.
   if ! sudo test -x "$na"; then
     say "FAILED: 1. no nodeagent at $na"; rc=1
   else
-    s="$(sudo "$na" hostcare state 2>/dev/null)" || s=unreadable
+    s="$(sudo timeout -k 5 30 "$na" hostcare state 2>/dev/null)" || s=unreadable
     if [ "$s" = off ]; then
       say "1. host care was off (nodeagent hostcare state)"
     else
-      drc=6 n=0
-      while [ "$drc" = 6 ] && [ "$n" -lt 20 ]; do
-        drc=0; sudo "$na" hostcare disable || drc=$?
-        n=$((n + 1)); [ "$drc" != 6 ] || sleep 30
+      nu=portcullis-nodeagent-hostcare.service end=$(( $(date +%s) + 300 ))
+      while :; do
+        us="$(sudo timeout 10 systemctl show -p ActiveState --value "$nu" 2>/dev/null)" || us=""
+        case "$us" in
+          inactive|failed) us=idle; break ;;
+          active|activating|deactivating|reloading|maintenance|refreshing)
+            [ "$(date +%s)" -lt "$end" ] || break
+            sleep 10 ;;
+          *) us=unreadable; break ;;
+        esac
       done
-      s2="$(sudo "$na" hostcare state 2>/dev/null)" || s2=unreadable
-      if [ "$drc" = 0 ] && [ "$s2" = off ]; then say "1. nodeagent hostcare disable (it read $s)"
-      else say "FAILED: 1. nodeagent hostcare disable: exit $drc, it reads $s2 (nothing more removed)"; rc=1; fi
+      if [ "$us" = unreadable ]; then
+        say "FAILED: 1. the state of $nu can not be read: nothing was changed (never stopped mid-run)"; rc=1; hc_busy=1
+      elif [ "$us" != idle ]; then
+        say "FAILED: 1. a host-care run is still going ($nu $us) after 300 s: nothing was changed (never stopped mid-run)"; rc=1; hc_busy=1
+      else
+        drc=0; sudo timeout -k 30 180 "$na" hostcare disable || drc=$?
+        case "$drc" in 6|124|137) hc_busy=1 ;; esac
+        s2="$(sudo timeout -k 5 30 "$na" hostcare state 2>/dev/null)" || s2=unreadable
+        # Any other failed disable that leaves the node not reading off
+        # (on, incomplete, unreadable) skips steps 2-3 too.
+        [ "$drc" = 0 ] || [ "$s2" = off ] || hc_busy=1
+        if [ "$drc" = 0 ] && [ "$s2" = off ]; then say "1. nodeagent hostcare disable (it read $s)"
+        else say "FAILED: 1. nodeagent hostcare disable: exit $drc, it reads $s2 (nothing more removed)"; rc=1; fi
+      fi
     fi
   fi
 elif [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
@@ -996,6 +1023,11 @@ elif sudo test -e /var/lib/portcullis-hostcare/prior.json -o -L /var/lib/portcul
 else
   say "1. host care was off"
 fi
+# R65: a host-care run that may still be going (hc_busy, step 1) is never
+# raced by apt or a purge: steps 2-3 are skipped, the VM is FAILED.
+if [ "$hc_busy" = 1 ]; then
+  say "FAILED: 2-3. skipped: a host-care run may still be going or host care is not off (step 1): no apt, no purge; the marker stays"; rc=1
+else
 # 2. the fixture package, repo, key and pin. The R50 runtime fake (local)
 # is only offered, never installed: its .deb goes with the repo and its pin
 # record with the pin file; the real package it shadows stays untouched.
@@ -1034,6 +1066,7 @@ if [ -s "$b" ]; then
     else step "3. kernels purged: $(echo $extra)" sudo apt-get -o DPkg::Lock::Timeout=600 purge -y -qq $extra; fi
   else say "3. no kernel package beyond before"; fi
 else say "FAILED: 3. no before snapshot"; rc=1; fi
+fi
 rm -rf "$HOME/e2e-hostcare/debs"
 [ "$rc" = 0 ] && echo putback-ok
 }'
