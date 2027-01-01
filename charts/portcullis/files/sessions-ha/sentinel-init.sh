@@ -5,7 +5,8 @@
 # (secrets-sessions-ha: sentinel.conf — ACL users, the peers' user — and
 # sentinel-monitor.conf — auth and timings, after the monitor line) with
 # this pod's announced name and the master to monitor: the one both other
-# Sentinels name, unless it says role:slave itself; else the Valkey pod that
+# Sentinels name, unless it says role:slave itself, or isn't a master while
+# the other pod is a master with data; else the Valkey pod that
 # is a master with replicas (or a master at all); else sessions-0 (a first
 # start). Only the two Valkey pods' names are ever monitored. Passwords only
 # in the Secret's files and VALKEYCLI_AUTH, never argv.
@@ -37,9 +38,24 @@ done
 # Sentinel keeps the old master at a newer epoch when the new one's name
 # didn't resolve; sentinel-live.sh): their master must not say role:slave
 # (asked directly; unreachable is no evidence).
-if [ -n "$m" ] && [ "$(cli -h "$m" -p 6379 info replication 2>/dev/null | tr -d '\r' | sed -n 's/^role://p')" = slave ]; then
-  named "the other two Sentinels name $m, which says role:slave: not trusted, monitoring the Valkey pods' own master"
-  m=""
+if [ -n "$m" ]; then
+  mrole="$(cli -h "$m" -p 6379 info replication 2>/dev/null | tr -d '\r' | sed -n 's/^role://p')"
+  case "$m" in "sessions-0.$SVC") x="sessions-1.$SVC" ;; *) x="sessions-0.$SVC" ;; esac
+  xr="$(cli -h "$x" -p 6379 info replication 2>/dev/null | tr -d '\r')"
+  xoff="$(printf '%s\n' "$xr" | sed -n 's/^master_repl_offset://p')"
+  if [ "$mrole" = slave ]; then
+    named "the other two Sentinels name $m, which says role:slave: not trusted, monitoring the Valkey pods' own master"
+    m=""
+  elif [ "$mrole" != master ] && printf '%s\n' "$xr" | grep -qx 'role:master' && [ "${xoff:-0}" -gt 0 ] 2>/dev/null; then
+    # Flaky-tests A row 54 (k3d run 52990866518 attempt 2): the other two
+    # took the sessions-0 default after the three were re-created together,
+    # while the other pod was the master with every session; their master
+    # doesn't answer as one (guard.sh won't start it next to a master with
+    # data), so following them never converges (sentinel-live.sh restarts
+    # the first answering Sentinel for this).
+    named "the other two Sentinels name $m, which isn't a master, while $x is a master with data: not trusted, monitoring the Valkey pods' own master"
+    m=""
+  fi
 fi
 [ -z "$differ" ] || named "the other two Sentinels disagree on the master ($differ): monitoring the Valkey pods' own master; if this persists delete the three Sentinel pods together (docs: HA, the session store)"
 if [ -z "$m" ]; then
@@ -66,4 +82,4 @@ m="${m:-sessions-0.$SVC}"
   echo "sentinel monitor $MASTER_NAME $m 6379 2"
   cat "$PARTS/sentinel-monitor.conf"
 } > "$OUT"
-echo "sentinel-init: monitoring $m" >&2
+echo "sentinel-init: monitoring $m (other Sentinels answering: $answers; Valkey pods reached: ${reached:-not asked})" >&2
