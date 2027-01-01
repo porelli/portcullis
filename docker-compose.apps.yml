@@ -80,7 +80,7 @@ services:
       --log-file=stdout
 
   netbird-management:
-    image: docker.io/netbirdio/management:0.86.0@sha256:a80d8204c3cf7ce627898724e7acee6afff9a420a45fd335e1399d90f0c5d987
+    image: docker.io/netbirdio/management:0.86.1@sha256:08eebbd2de1059559e44c40c90fb5e47e381cd8b3eb6167854a5b82d164f8874
     command: >
       --port 8011
       --log-level info
@@ -106,7 +106,7 @@ services:
       traefik.http.services.netbird-api.loadbalancer.server.port: "8011"
 
   netbird-signal:
-    image: docker.io/netbirdio/signal:0.86.0@sha256:9c405b7b9b13f150da2835a16460f6fc4ee84654a242e330f46e3afa2862eaa9
+    image: docker.io/netbirdio/signal:0.86.1@sha256:3ea8739dc2c0de8a6b00968d3c40795e5251afa97192a70079dc7e775d090ee8
     networks:
       - portcullis-proxy
     labels:
