@@ -1673,7 +1673,9 @@ _host_kube_settings_plan() {
 # when R32 says so (hub hostcare settings), then `nodeagent hostcare enable
 # --config-stdin` with this host's config (holds_core). A failed enable
 # removes config.json only when it is byte-equal to the config handed in
-# (the node was off: U3); the cluster's settings stay.
+# (the node was off: U3); the cluster's settings stay. R65: never while a
+# run may be going — nodeagent's 6, or its hostcare unit busy or
+# unreadable, keeps everything and exits 6.
 _host_kube_enable() {
   local user out rc=0 err state
   need_env
@@ -1718,14 +1720,17 @@ _host_kube_enable() {
     # The node's own state first (R45 M4): one that reads on keeps its
     # config.json; else the byte-equal leftover goes and the state is read
     # again for what is left (M1).
+    # R65: busy (6: a run holds the lock, or its wait ended and the run
+    # continues in the background) keeps everything, exit 6.
+    [ "$rc" != 6 ] || _host_kube_busy "nodeagent hostcare enable is busy (exit 6)"
     state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
     [ "$state" != on ] || fail "host care reads on although enable exited $rc; check sudo $KUBE_NODEAGENT_BIN hostcare state"
-    _host_kube_drop_config "$_HOST_TMP/config.json"
+    _host_kube_drop_config "$_HOST_TMP/config.json" \
+      || _host_kube_busy "nodeagent hostcare enable failed (exit $rc) and $HOST_KUBE_UNIT $_HK_UNIT_WHY"
     if [ "$state" != off ]; then
       state="$(_host_root "$KUBE_NODEAGENT_BIN" hostcare state </dev/null 2>/dev/null)" || state=unknown
     fi
     [ "$state" = off ] || fail "nodeagent hostcare enable failed (exit $rc) and this node's host care reads ${state//[^a-z]/?}: run sudo /usr/local/lib/portcullis/nodeagent hostcare disable (the cluster's settings stay)"
-    [ "$rc" != 6 ] || fail "nodeagent hostcare enable is busy (exit 6): nothing of host care was left on this node; try again in a few minutes"
     fail "nodeagent hostcare enable failed (exit $rc): nothing of host care was left on this node (the cluster's settings stay)"
   fi
   [ -z "$out" ] || printf '%s\n' "$out" | sed 's/[[:cntrl:]]/?/g'
@@ -1779,13 +1784,40 @@ _host_kube_enable_print() {
   exit 1
 }
 
+# _host_kube_unit_idle — nodeagent's hostcare unit is idle (R65): its
+# ActiveState inactive or failed (a unit never loaded reads inactive).
+# Else 1 with _HK_UNIT_WHY: busy (active, activating, deactivating,
+# reloading, maintenance, refreshing) or unreadable (anything else, no
+# answer included: never taken for idle).
+HOST_KUBE_UNIT=portcullis-nodeagent-hostcare.service
+_host_kube_unit_idle() {
+  local st
+  st="$(timeout 10 systemctl show -p ActiveState --value "$HOST_KUBE_UNIT" </dev/null 2>/dev/null)" || st=""
+  case "$st" in
+    inactive|failed) return 0 ;;
+    active|activating|deactivating|reloading|maintenance|refreshing) _HK_UNIT_WHY="is $st" ;;
+    *) _HK_UNIT_WHY="has a state that can't be read" ;;
+  esac
+  return 1
+}
+
+# _host_kube_busy <why> — a failed enable while a host-care run may be
+# going (R64 / R65): nothing is removed (config.json kept), exit 6.
+HOST_KUBE_BACKGROUND_MSG="the host-care run continues in the background; check with sudo /usr/local/lib/portcullis/nodeagent hostcare state"
+_host_kube_busy() {
+  printf '%sERROR:%s %s\n' "$C_RED" "$C_NC" "$1: nothing was removed (config.json kept); $HOST_KUBE_BACKGROUND_MSG" >&2
+  exit 6
+}
+
 # _host_kube_drop_config <handed config> — a failed enable's backstop
 # (W-round): config.json removed only when it holds exactly the bytes this
 # command handed in (other bytes are a concurrent enable's: kept), and its
-# directory when empty.
+# directory when empty. Never while nodeagent's hostcare unit may run
+# (R65): a busy or unreadable unit keeps it and returns 1 (_HK_UNIT_WHY).
 _host_kube_drop_config() {
   local f="$HOST_ETC_DIR/config.json"
   [ -f "$f" ] && [ ! -L "$f" ] && cmp -s -- "$f" "$1" || return 0
+  _host_kube_unit_idle || return 1
   _host_root rm -f -- "$f" </dev/null || { warn "could not remove $f: remove it by hand (host care stays off)"; return 0; }
   _host_root rmdir -- "$HOST_ETC_DIR" </dev/null 2>/dev/null || true
 }
@@ -1793,8 +1825,9 @@ _host_kube_drop_config() {
 # _host_kube_disable — `host disable` on the install host (§21.15):
 # --node ID the Hub's off for that node only; else the Hub's off (this node,
 # or --all-nodes every node) FIRST, then `sudo nodeagent hostcare disable`
-# here, whatever the Hub answered. A failing local disable's code wins (1,
-# 6); else a failed Hub off is exit 1. --all-nodes doesn't wait for the
+# here, whatever the Hub answered. A failing local disable is exit 1
+# (nodeagent's 6, its wait for a running run expired: R65, R58's wording),
+# also over a failed Hub off; else a failed Hub off is exit 1. --all-nodes doesn't wait for the
 # nodes (R31): it says how to check. The CLI never writes or removes
 # config.json (nodeagent's step 6).
 HOST_KUBE_ALL_OFF_MSG="every node has an off order; each nodeagent turns host care off at its next poll (≤ 5 min); check with ./portcullis host status"
@@ -1832,10 +1865,12 @@ _host_kube_disable() {
   # Then this node's own disable (nodeagent's steps 3–6, its notice).
   _host_root "$KUBE_NODEAGENT_BIN" hostcare disable </dev/null || rc=$?
   if [ "$rc" != 0 ]; then
-    [ "$rc" = 6 ] || rc=1
     [ "$hub_ok" = true ] || warn "$hub_err"
+    # R65 (R58's wording): nodeagent's 6 = its bounded wait (1 h) for a
+    # running host-care run or round expired; nothing changed on the node.
+    [ "$rc" != 6 ] || fail "host care: a host-care run is still going on this node ($HOST_KUBE_UNIT or a host-care round) after nodeagent's wait (1 h): nothing was changed on this node; wait for it to finish (journalctl -u portcullis-nodeagent-hostcare) and run ./portcullis host disable again"
     warn "sudo /usr/local/lib/portcullis/nodeagent hostcare disable failed (exit $rc): this node isn't off yet; run ./portcullis host disable again"
-    exit "$rc"
+    exit 1
   fi
   [ "$hub_ok" = true ] || fail "$hub_err (host care is off on this node)"
   ok "Host care is off on this node"

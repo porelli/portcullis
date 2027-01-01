@@ -127,8 +127,29 @@ cat > "$W/sudo/sudo" <<'EOF'
 echo "SUDO $*" >> "${FAKE_LOG:?}"
 case "$1" in
   install) for a in "$@"; do last="$a"; done; case "$last" in */preferences.d/90-e2e-hostcare) cp "${@: -2:1}" "$FAKE_PIN"; echo "PIN-TO $last" >> "$FAKE_LOG" ;; esac; exit 0 ;;
-  test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *" /var/lib/docker"|*" /etc/docker") [ -n "${FAKE_DOCKER_DIRS:-}" ] ;; *) exit 1 ;; esac ;;
+  test) case "$*" in *prior.json*) [ -n "${FAKE_PRIOR:-}" ] ;; *" /var/lib/docker"|*" /etc/docker") [ -n "${FAKE_DOCKER_DIRS:-}" ] ;;
+      "test -x /usr/local/lib/portcullis/nodeagent") [ -n "${FAKE_NA:-}" ] ;; *) exit 1 ;; esac ;;
   /usr/local/lib/portcullis/hostcare) exit "${FAKE_HC_DISABLE_RC:-0}" ;;
+  # R65: nodeagent's state (FAKE_NA_STATE, then off once a disable ran),
+  # its hostcare unit's ActiveState (FAKE_NA_UNIT: busy-N = active for N
+  # reads then inactive, unreadable = no answer, else that word) and its
+  # disable (FAKE_NA_DISABLE_RC), only under timeout.
+  /usr/local/lib/portcullis/nodeagent)
+    [ "$*" = "/usr/local/lib/portcullis/nodeagent hostcare state" ] || exit 2
+    if [ -e "$FAKE_NA_DONE" ]; then echo off; else echo "${FAKE_NA_STATE:-on}"; fi; exit 0 ;;
+  timeout) case "$*" in
+      "timeout 10 systemctl show -p ActiveState --value portcullis-nodeagent-hostcare.service")
+        u="${FAKE_NA_UNIT:-inactive}"
+        case "$u" in
+          busy-*) n=$(( $(cat "$FAKE_NA_READS" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_NA_READS"
+            if [ "$n" -le "${u#busy-}" ]; then echo active; else echo inactive; fi ;;
+          unreadable) exit 1 ;;
+          *) echo "$u" ;;
+        esac; exit 0 ;;
+      "timeout -k 30 180 /usr/local/lib/portcullis/nodeagent hostcare disable")
+        [ "${FAKE_NA_DISABLE_RC:-0}" != 0 ] || : > "$FAKE_NA_DONE"; exit "${FAKE_NA_DISABLE_RC:-0}" ;;
+      *) exit 99 ;;
+    esac ;;
   bash|sh) [ -t 0 ] || cat >/dev/null; exit 0 ;;
   # apt-get update fails its first FAKE_APT_UPDATE_FAILS calls (counted in
   # $FAKE_APT_N): the harness's apt_update retry.
@@ -929,6 +950,48 @@ printf 'PORTCULLIS_ROLE=\n' > "$W/wck/.env"
 out="$(bash -s -- "$W/wck" "$A_PLAIN" <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
 expect_not_in "putback body (no worker): no worker leave" "$(cat "$LOG")" "worker leave"
 expect_not_in "putback body (no record): no Docker purge" "$(cat "$LOG")" "docker.io"
+
+# 8d. putback body, carrier kubernetes (R65): nodeagent's hostcare unit is
+# waited for (bounded, 300 s by a fake clock: sleep advances it), then ONE
+# disable bounded by timeout; never a retry loop, never a stop.
+mkdir -p "$W/kbin"
+printf '#!/usr/bin/env bash\necho "SLEEP $*" >> "${FAKE_LOG:?}"\necho $(( $(cat "$FAKE_CLOCK") + $1 )) > "$FAKE_CLOCK"\n' > "$W/kbin/sleep"
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s ]; then cat "$FAKE_CLOCK"; else exec /bin/date "$@"; fi\n' > "$W/kbin/date"
+chmod 755 "$W/kbin/sleep" "$W/kbin/date"
+export FAKE_CLOCK="$W/clock" FAKE_NA_DONE="$W/na-done" FAKE_NA_READS="$W/na-reads"
+# kbody [VAR=value…] — the body with the kubernetes carrier, no checkout.
+kbody() {
+  echo 1000 > "$FAKE_CLOCK"; /bin/rm -f "$FAKE_NA_DONE" "$FAKE_NA_READS"; : > "$LOG"
+  out="$(env FAKE_NA=1 "$@" PATH="$W/kbin:$PATH" bash -s -- "$W/no-ck" "$A_PLAIN" kubernetes <<<"$APT_UPDATE_FN$PUTBACK_BODY" 2>&1)"
+  log="$(cat "$LOG")"
+}
+KDIS="SUDO timeout -k 30 180 /usr/local/lib/portcullis/nodeagent hostcare disable"
+kbody
+expect_in "putback body (k8s, unit idle): every step ok" "$out" "putback-ok"
+expect_in "putback body (k8s, unit idle): one disable, said" "$out" "putback: 1. nodeagent hostcare disable (it read on)"
+expect_rc "putback body (k8s, unit idle): exactly one bounded disable, no sleep" \
+  "$(grep -cxF "$KDIS" <<<"$log"):$(grep -c '^SLEEP' <<<"$log" || true)" "1:0"
+kbody FAKE_NA_UNIT=busy-3
+expect_in "putback body (k8s, a run ends in the wait): every step ok" "$out" "putback-ok"
+expect_rc "putback body (k8s, a run ends in the wait): three 10 s waits, then one disable after the last read" \
+  "$(grep -cx 'SLEEP 10' <<<"$log"):$(grep -cxF "$KDIS" <<<"$log"):$(( $(grep -n 'ActiveState' <<<"$log" | tail -1 | cut -d: -f1) < $(grep -nxF "$KDIS" <<<"$log" | cut -d: -f1) ))" "3:1:1"
+kbody FAKE_NA_UNIT=activating
+expect_in "putback body (k8s, still going): FAILED after 300 s, nothing changed" "$out" \
+  "putback: FAILED: 1. a host-care run is still going (portcullis-nodeagent-hostcare.service activating) after 300 s: nothing was changed (never stopped mid-run)"
+expect_rc "putback body (k8s, still going): bounded (30 waits of 10 s), no disable, no stop, not ok" \
+  "$(grep -cx 'SLEEP 10' <<<"$log"):$(grep -c 'hostcare disable' <<<"$log" || true):$(grep -c 'systemctl stop portcullis-nodeagent\|kill' <<<"$log" || true):$(grep -cx putback-ok <<<"$out" || true)" "30:0:0:0"
+kbody FAKE_NA_UNIT=unreadable
+expect_in "putback body (k8s, unreadable): FAILED at once" "$out" \
+  "putback: FAILED: 1. the state of portcullis-nodeagent-hostcare.service can not be read: nothing was changed (never stopped mid-run)"
+expect_rc "putback body (k8s, unreadable): no wait, no disable" \
+  "$(grep -c '^SLEEP' <<<"$log" || true):$(grep -c 'hostcare disable' <<<"$log" || true)" "0:0"
+kbody FAKE_NA_DISABLE_RC=6
+expect_in "putback body (k8s, disable busy): FAILED once, never retried" "$out" "putback: FAILED: 1. nodeagent hostcare disable: exit 6, it reads on (nothing more removed)"
+expect_rc "putback body (k8s, disable busy): exactly one disable" "$(grep -cxF "$KDIS" <<<"$log")" 1
+kbody FAKE_NA_STATE=off
+expect_rc "putback body (k8s, already off): no unit wait, no disable" \
+  "$(grep -c 'ActiveState\|hostcare disable' <<<"$log" || true):$(grep -c 'putback: 1. host care was off' <<<"$out")" "0:1"
+expect_rc "putback body (k8s): the old 6-retry loop is gone" "$(grep -c 'drc=6\|-lt 20 \]' "$H" || true)" 0
 
 echo "test_hostcare_vm: $pass passed, $failn failed"
 [ "$failn" = 0 ]

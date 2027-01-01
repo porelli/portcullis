@@ -907,8 +907,13 @@ fi
 na=/usr/local/lib/portcullis/nodeagent
 if [ "$carrier" = kubernetes ]; then
   # nodeagent'"'"'s own disable (hostcare disable with prior.json, then its
-  # directory, config and binary; a failure keeps what it says). Busy (6:
-  # a run holds the unit) is waited out, 10 min at most.
+  # directory, config and binary; a failure keeps what it says). R64 / R65:
+  # its hostcare unit is never stopped, and a disable waits for it up to
+  # 1 h itself, past this step'"'"'s limit. So the unit is waited for here
+  # first (its ActiveState every 10 s, 300 s at most; unreadable = at
+  # once), then ONE disable bounded at 180 s (TERM: nodeagent stops
+  # waiting, the unit runs on). Still busy, unreadable or a failed
+  # disable = FAILED, nothing more removed (the marker stays).
   if ! sudo test -x "$na"; then
     say "FAILED: 1. no nodeagent at $na"; rc=1
   else
@@ -916,14 +921,27 @@ if [ "$carrier" = kubernetes ]; then
     if [ "$s" = off ]; then
       say "1. host care was off (nodeagent hostcare state)"
     else
-      drc=6 n=0
-      while [ "$drc" = 6 ] && [ "$n" -lt 20 ]; do
-        drc=0; sudo "$na" hostcare disable || drc=$?
-        n=$((n + 1)); [ "$drc" != 6 ] || sleep 30
+      nu=portcullis-nodeagent-hostcare.service end=$(( $(date +%s) + 300 ))
+      while :; do
+        us="$(sudo timeout 10 systemctl show -p ActiveState --value "$nu" 2>/dev/null)" || us=""
+        case "$us" in
+          inactive|failed) us=idle; break ;;
+          active|activating|deactivating|reloading|maintenance|refreshing)
+            [ "$(date +%s)" -lt "$end" ] || break
+            sleep 10 ;;
+          *) us=unreadable; break ;;
+        esac
       done
-      s2="$(sudo "$na" hostcare state 2>/dev/null)" || s2=unreadable
-      if [ "$drc" = 0 ] && [ "$s2" = off ]; then say "1. nodeagent hostcare disable (it read $s)"
-      else say "FAILED: 1. nodeagent hostcare disable: exit $drc, it reads $s2 (nothing more removed)"; rc=1; fi
+      if [ "$us" = unreadable ]; then
+        say "FAILED: 1. the state of $nu can not be read: nothing was changed (never stopped mid-run)"; rc=1
+      elif [ "$us" != idle ]; then
+        say "FAILED: 1. a host-care run is still going ($nu $us) after 300 s: nothing was changed (never stopped mid-run)"; rc=1
+      else
+        drc=0; sudo timeout -k 30 180 "$na" hostcare disable || drc=$?
+        s2="$(sudo "$na" hostcare state 2>/dev/null)" || s2=unreadable
+        if [ "$drc" = 0 ] && [ "$s2" = off ]; then say "1. nodeagent hostcare disable (it read $s)"
+        else say "FAILED: 1. nodeagent hostcare disable: exit $drc, it reads $s2 (nothing more removed)"; rc=1; fi
+      fi
     fi
   fi
 elif [ -x "$ck/portcullis" ] && [ -f "$ck/.env" ]; then
