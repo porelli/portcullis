@@ -1983,6 +1983,21 @@ expect_eq "sentinel-init: nobody answers → sessions-0 (a first start)" "$(sini
 expect_eq "sentinel-init (A): both other Sentinels name a pod that says role:slave → not trusted, the Valkey pods' own master decides (named)" \
   "$(sinit "$P1" "$P1" "$MASTERINFO" "$(printf 'role:slave\r\nmaster_host:%s\r\n' "$P0")"):$(grep -c '^portcullis-sessions: the other two Sentinels name .* which says role:slave' "$SI/term")" "sessions-0:1"
 expect_eq "sentinel-init (A): both agree and their master is unreachable → still theirs (no evidence against them)" "$(sinit "$P1" "$P1" "$MASTERINFO" "")" sessions-1
+# Flaky-tests A row 54 (k3d run 52990866518 attempt 2, ha_rebalance): the
+# three Sentinels re-created together took the sessions-0 default while
+# sessions-1 was the master with every session; sessions-0's guard won't
+# start next to it, so following the other two never converges.
+DATAMASTER="$(printf 'role:master\r\nconnected_slaves:0\r\nmaster_repl_offset:42\r\n')"
+expect_eq "sentinel-init (row 54): both agree on a pod that doesn't answer while the other is a master with data → not trusted, that master (named)" \
+  "$(sinit "$P0" "$P0" "" "$DATAMASTER"):$(grep -c '^portcullis-sessions: the other two Sentinels name .* which isn.t a master, while .* is a master with data' "$SI/term")" "sessions-1:1"
+expect_eq "sentinel-init (row 54): the other pod a master without data (offset 0) → still theirs (nothing to keep)" \
+  "$(sinit "$P0" "$P0" "" "$(printf 'role:master\r\nmaster_repl_offset:0\r\n')")" sessions-0
+expect_eq "sentinel-init (row 54): the other pod a replica → still theirs (a failover under way)" \
+  "$(sinit "$P0" "$P0" "" "$(printf 'role:slave\r\nmaster_repl_offset:42\r\n')")" sessions-0
+expect_eq "sentinel-init (row 54): the start log says what it could ask" \
+  "$( ( export PATH="$SI/bin:$PATH" SI_DIR="$SI" POD_NAMESPACE=portcullis POD_NAME=sessions-sentinel-0 SENTINEL_INIT_PARTS="$SI/parts" SENTINEL_INIT_OUT="$SI/out" SENTINEL_INIT_TERMLOG="$SI/term"; rm -f "$SI"/s-* "$SI"/v-*
+    sh "$HERE/../charts/portcullis/files/sessions-ha/sentinel-init.sh" ) 2>&1 >/dev/null | tail -n1)" \
+  "sentinel-init: monitoring sessions-0.sessions-pods.portcullis.svc.cluster.local (other Sentinels answering: 0; Valkey pods reached: 0)"
 # A Sentinel's start (A): sentinel-init at every container start, then
 # valkey-sentinel; a fresh start clears the liveness clocks.
 SST="$WORK/sstart"; rm -rf "$SST"; mkdir -p "$SST/bin" "$SST/state"
@@ -2043,6 +2058,15 @@ expect_eq "sentinel live (A): its master unreachable while the other pod is the 
   "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "" "" "$P0")" 1
 expect_eq "sentinel live (A): no other Sentinel names the other pod → passes (never against every other Sentinel)" \
   "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P1" "$P1")" 0
+VDATA="$(printf 'role:master\r\nconnected_slaves:0\r\nmaster_repl_offset:42\r\n')"
+expect_eq "sentinel live (row 54): no Sentinel names the other pod, a master with data, while its master doesn't answer, and no lower Sentinel answers → stale for 4 s fails (the Sentinels lost the master)" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P0" "" "$VDATA" "" "$P0")" 1
+expect_eq "sentinel live (row 54): the same, first reading → passes and starts the clock" \
+  "$(rm -f "$SL/state/"*; sl sentinel-live.sh "$P0" "" "$VDATA" "" "$P0"):$(test -s "$SL/state/stale" && echo clock)" "0:clock"
+expect_eq "sentinel live (row 54): a lower Sentinel answers → passes (it restarts, this one stays: never every Sentinel at once)" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P0" "" "$VDATA" "$P0" "$P0")" 0
+expect_eq "sentinel live (row 54): the other pod a master without data → passes (nothing lost to recover)" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P0" "" "$(printf 'role:master\r\nmaster_repl_offset:0\r\n')" "" "$P0")" 0
 expect_eq "sentinel live (A): the other pod isn't a master either → passes (no master to follow: the Valkey liveness's case)" \
   "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$(vslave "$P1")" "$(vslave "$P0")" "$P0" "$P0")" 0
 expect_eq "sentinel live (A): its master says role:master → passes and the clock is cleared" \
