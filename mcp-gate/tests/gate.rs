@@ -343,8 +343,11 @@ async fn limits_http() {
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"x":"{}"}}}}"#,
         "a".repeat(9 << 20)
     );
-    let resp = e.raw("POST", "gitea.example.com", &tok, &big, &[]).await;
-    assert_eq!(resp.status, 413, "9 MiB");
+    assert_eq!(
+        post_reading_early(e.addr, "gitea.example.com", &tok, &big).await,
+        413,
+        "9 MiB"
+    );
     let (mut limited, mut too_large) = (false, false);
     for l in e.lines().await {
         if s(&l, "decision") == "rate_limited"
@@ -374,6 +377,41 @@ async fn limits_http() {
         *codes.entry(r.status).or_default() += 1;
     }
     assert_eq!(codes.get(&429), Some(&1), "codes {codes:?}");
+}
+
+/// A POST whose answer is read while its body is still being written, as
+/// Go's transport does (its readLoop runs beside the writeLoop). The gate
+/// answers an oversized body's 413 before reading it all and closes the
+/// connection 500 ms later (Go's closeWriteAndWait); a client that reads
+/// only after its last write (gocompat's) then fails with a broken pipe
+/// when that write is still going on under load, and gets no answer.
+async fn post_reading_early(addr: std::net::SocketAddr, host: &str, tok: &str, body: &str) -> u16 {
+    let c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (mut rd, mut wr) = c.into_split();
+    let mut req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {tok}\r\nMcp-Protocol-Version: 2025-11-25\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(body.as_bytes());
+    // The write may fail once the gate has answered and closed.
+    let writer = tokio::spawn(async move {
+        let _ = wr.write_all(&req).await;
+    });
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 4096];
+    while !got.windows(2).any(|w| w == b"\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(20), rd.read(&mut buf))
+            .await
+            .expect("no answer")
+            .unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    writer.abort();
+    status_of(&got)
 }
 
 /// gate_test.go TestRequestIDNotForgeable.
