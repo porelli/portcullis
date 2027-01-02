@@ -498,9 +498,18 @@ possible:
   `/etc/portcullis-hostcare/config.json` exists, a dangling link included.
   An upgrade is never refused.
 
-The package creates no user and nothing in `/etc` or `/var/lib`. Its preset
-(`disable portcullis-host*`) keeps `systemctl preset` from turning the units
-on. A test-hooks build (`HOSTCARE_TEST_BUILD=1`, the debug profile) always
+The package creates no user and nothing in `/etc` or `/var/lib`, and the
+install enables and starts nothing. What its preset
+`90-portcullis-hostcare.preset` (`disable portcullis-host*`) guarantees is
+narrower: systemd reads every preset file sorted by name and the first
+matching line wins, so it keeps `systemctl preset` (or a first boot's
+preset-all) from turning the units on against any preset that sorts AFTER
+it (`91-`…`99-`, later names), in `/usr/lib` or `/etc`. A site preset that
+sorts earlier (`00-`…`89-`, an earlier name at 90-) and enables
+`portcullis-host*` does enable them: an administrator who writes one has
+asked for it. packages.yml checks the install and the later-preset case (a
+control unit the same site preset must enable proves the preset ran).
+A test-hooks build (`HOSTCARE_TEST_BUILD=1`, the debug profile) always
 gets a `+testhooks` version, which is never published.
 
 ## Checks

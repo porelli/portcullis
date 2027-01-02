@@ -8,8 +8,9 @@
 # (rust-image-files.py, runtime `none`, on `docker save`); each file is built
 # for the machine its name says, each package is a .deb (ar, debian-binary
 # 2.0) or an .rpm (lead magic, binary type) of that architecture, whose
-# /usr/libexec/portcullis/hostcare is the image's binary (packages.yml
-# tests the packages themselves on every distro).
+# /usr/libexec/portcullis/hostcare is the image's binary — both packages,
+# always: hostcare-package-binary.py reads them with the standard library
+# (packages.yml tests the packages themselves on every distro).
 # Then the builder's own binary runs with no network: `version` exits 0 with
 # `hostcare <semver>`, no argument exits 2 with "a subcommand is required"
 # and the usage (every subcommand listed) on stderr, nothing on stdout.
@@ -47,12 +48,16 @@ for pair in amd64:3e00 arm64:b700; do
     && [ "$(dd if="$tmp/p.$arch.deb" bs=1 skip=68 count=3 2>/dev/null)" = '2.0' ] || fail "/hostcare-linux-$arch.deb isn't a .deb"
   # .rpm: the lead's magic, major 3, type 0 (binary).
   [ "$(od -An -tx1 -N8 "$tmp/p.$arch.rpm" | tr -d ' \n')" = edabeedb03000000 ] || fail "/hostcare-linux-$arch.rpm isn't a binary .rpm"
-  if command -v dpkg-deb >/dev/null; then
-    [ "$(dpkg-deb -f "$tmp/p.$arch.deb" Package Architecture | tr '\n' ' ')" = "Package: portcullis-hostcare Architecture: $arch " ] \
-      || fail "/hostcare-linux-$arch.deb is $(dpkg-deb -f "$tmp/p.$arch.deb" Package Architecture | tr '\n' ' ')"
-    dpkg-deb --fsys-tarfile "$tmp/p.$arch.deb" | tar -xOf - ./usr/libexec/portcullis/hostcare | cmp -s - "$tmp/hostcare-linux-$arch" \
-      || fail "/hostcare-linux-$arch.deb's hostcare isn't /hostcare-linux-$arch"
-  fi
+  # Both packages' binary = the image's, and their name / architecture, read
+  # by the standard library alone (no dpkg-deb / rpm2cpio to be missing).
+  case "$arch" in amd64) rarch=x86_64 ;; arm64) rarch=aarch64 ;; esac
+  for fmt in deb rpm; do
+    got="$(python3 -I "$here/hostcare-package-binary.py" "$tmp/p.$arch.$fmt" "$tmp/bin.$arch.$fmt")" \
+      || fail "/hostcare-linux-$arch.$fmt: its binary can't be read"
+    case "$fmt" in deb) want="portcullis-hostcare $arch" ;; rpm) want="portcullis-hostcare $rarch" ;; esac
+    [ "$got" = "$want" ] || fail "/hostcare-linux-$arch.$fmt is '$got', want '$want'"
+    cmp -s "$tmp/bin.$arch.$fmt" "$tmp/hostcare-linux-$arch" || fail "/hostcare-linux-$arch.$fmt's hostcare isn't /hostcare-linux-$arch"
+  done
 done
 
 case "$(docker version --format '{{.Server.Arch}}')" in

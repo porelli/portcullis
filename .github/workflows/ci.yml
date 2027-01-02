@@ -292,8 +292,10 @@ jobs:
         run: bash .github/automerge/test.sh
       - name: CI flake re-run and :80 / :443 pre-check tests (fake gh / curl / sudo; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
+      - name: hostcare's package version and published-release checks (fake curl / gh; tests/test_hostcare_version.sh)
+        run: bash tests/test_hostcare_version.sh
       - name: Rust hardening checks and their CI wiring
-        run: bash tests/test_rust_container_check.sh && python3 tests/test_rust_image_files.py && bash tests/lint_rust_ci.sh
+        run: bash tests/test_rust_container_check.sh && python3 tests/test_rust_image_files.py && python3 tests/test_hostcare_package_binary.py && bash tests/lint_rust_ci.sh
       - name: realm export fits Keycloak's columns
         run: |
           # Most Keycloak columns are varchar(255) (an import with a longer

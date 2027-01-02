@@ -14,8 +14,9 @@
 #   2. install old: the exact file list with owners and modes, the binary =
 #      the image's, nothing new in /etc or /var/lib (no unit enabled, no
 #      config, no user), every unit disabled (the .service static), and still
-#      after `systemctl preset` with a site preset asking to enable them
-#      (the package's 90- preset comes first);
+#      after `systemctl preset` with a later-sorting site preset asking to
+#      enable them (the package's 90- preset comes first; a control unit the
+#      same site preset must enable proves the preset ran);
 #   3. the maintainer scripts ran `systemctl --system daemon-reload` only
 #      (a logging systemctl; /run/systemd/system made so they call it);
 #   4. upgrade old → new while a process runs the old binary (blocked on a
@@ -221,17 +222,28 @@ for u in $UNITS; do
   [ "$got" = "$want" ] || fail "$u is '$got' after the install, want '$want'"
 done
 # A later site preset asking to enable them loses to the package's 90- one.
-made_dir=no
+# The control unit proves the preset was applied: the same site preset
+# enables it, so a `systemctl preset` that did nothing can't read green.
+made_dir=no made_wants=no
 [ -d /etc/systemd/system-preset ] || { mkdir /etc/systemd/system-preset; made_dir=yes; }
-echo 'enable portcullis-host*' > /etc/systemd/system-preset/95-hostcare-test.preset
+[ -d /etc/systemd/system/multi-user.target.wants ] || made_wants=yes
+ctl=pc-preset-control.service
+printf '[Unit]\nDescription=preset control\n[Service]\nType=oneshot\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' \
+  > "/etc/systemd/system/$ctl"
+printf 'enable portcullis-host*\nenable %s\n' "$ctl" > /etc/systemd/system-preset/95-hostcare-test.preset
+[ "$(sctl is-enabled "$ctl" 2>/dev/null || true)" = disabled ] || fail "the control unit is enabled before the preset"
 # shellcheck disable=SC2086  # the unit list
-sctl preset $UNITS >/dev/null 2>&1 || true
+sctl preset $UNITS "$ctl" >"$work/preset.out" 2>&1 || fail "systemctl preset failed: $(cat "$work/preset.out")"
+[ "$(sctl is-enabled "$ctl" 2>/dev/null || true)" = enabled ] \
+  || fail "the site preset didn't enable the control unit: the preset test tested nothing"
 for u in portcullis-host.timer portcullis-host-request.path portcullis-host-boot.service; do
   got="$(sctl is-enabled "$u" 2>/dev/null || true)"
   [ "$got" = disabled ] || fail "$u is '$got' after systemctl preset, want disabled"
 done
-rm -f /etc/systemd/system-preset/95-hostcare-test.preset
+sctl disable "$ctl" >/dev/null 2>&1 || fail "disabling the control unit failed"
+rm -f "/etc/systemd/system/$ctl" /etc/systemd/system-preset/95-hostcare-test.preset
 [ "$made_dir" = no ] || rmdir /etc/systemd/system-preset
+[ "$made_wants" = no ] || rmdir /etc/systemd/system/multi-user.target.wants
 snapshot > "$work/after"
 diff "$work/before" "$work/after" >"$work/etc.diff" || fail "the install changed /etc or /var/lib:
 $(cat "$work/etc.diff")"

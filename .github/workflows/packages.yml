@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # hostcare-version.sh: the last commit that changed hostcare/.
+          # hostcare-version.sh: the earliest commit with this hostcare/ tree.
           fetch-depth: 0
       # Docker Hub pulls through its public cache first (the runners'
       # shared addresses hit Docker Hub's anonymous limit); by digest.
