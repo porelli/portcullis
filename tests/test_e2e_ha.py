@@ -626,6 +626,27 @@ class MtlsProbeVerdict(unittest.TestCase):
         self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException\n", "plain"))
 
 
+class DnsProbeTally(unittest.TestCase):
+    """ha_coredns_node_kill reads the probe pod's own lookup log (main run
+    53217151648: a kubectl exec per lookup hung on the control plane)."""
+
+    LOG = "lookup 99 0\nlookup 100 0\nlookup 101 1\nnoise\nlookup 150 0\nlookup 189 0\nlookup 190 1\nlookup x 0\n"
+
+    def test_window(self):
+        # 99 is before the kill, 190 past the 90 s window.
+        self.assertEqual(m.dns_probe_tally(self.LOG, 100.4, 90), (4, 1, 189))
+
+    def test_empty(self):
+        self.assertEqual(m.dns_probe_tally("", 100, 90), (0, 0, -1))
+
+    def test_timed_out_lookup_fails(self):
+        self.assertEqual(m.dns_probe_tally("lookup 100 143\n", 100, 90), (1, 1, 100))
+
+    def test_loop_shape(self):
+        self.assertIn("timeout 10 nslookup kubernetes.default.svc.cluster.local", m.DNS_PROBE_LOOP)
+        self.assertIn('echo "lookup $s $?"', m.DNS_PROBE_LOOP)
+
+
 class HostCareHelpers(unittest.TestCase):
     """ha_hostcare_settings_roundtrip's readers of nodeadm's GET /v1/hostcare
     (plan 05 Task 7A)."""
