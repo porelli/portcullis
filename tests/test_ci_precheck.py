@@ -107,7 +107,7 @@ class Precheck(unittest.TestCase):
         every later step that runs or dials the stack in that namespace,
         `down` always and last."""
         netns = {n for n, j in JOBS.items() if is_netns_job(j)}
-        self.assertLessEqual({"e2e-mail", "e2e-k3s"}, netns)
+        self.assertLessEqual({"e2e-mail", "e2e-k3s", "e2e-servers", "e2e-servers-podman"}, netns)
         for n in netns:
             steps = JOBS[n]["steps"]
             up = next(i for i, s in enumerate(steps) if s.get("run", "").strip() == NETNS_UP)
