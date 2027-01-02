@@ -104,7 +104,9 @@ on:
 
 
 # A newer push to the same ref supersedes the older run (runners are shared
-# across the four repos). Release runs come in via workflow_call and get the
+# across the four repos), except on main: a push run there is never cancelled
+# (a newer push waits as the one pending run of the group), so main always
+# gets complete runs — with cancelling, a busy day finished none. Release runs come in via workflow_call and get the
 # caller's group, so they are never cancelled by a push to main. A
 # workflow_dispatch's group also names its `jobs` (empty = all) and
 # `runner`: dispatches of different jobs on one ref (e2e-ha-k3d next to
@@ -114,7 +116,7 @@ on:
 # Pinned by tests/test_ci_concurrency.py.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-jobs-{0}-{1}', (inputs.jobs == '' || inputs.jobs == 'all') && 'all' || inputs.jobs, inputs.runner) || '' }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 permissions:
   contents: read

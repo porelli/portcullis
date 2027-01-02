@@ -180,11 +180,20 @@ class Evaluator(unittest.TestCase):
 class WorkflowGroup(unittest.TestCase):
     def test_push_and_pr_supersede_their_ref(self):
         for ev in ("push", "pull_request"):
-            c1, c2 = ctx(ev), ctx(ev)
+            c1, c2 = ctx(ev, "refs/heads/feat"), ctx(ev, "refs/heads/feat")
             self.assertEqual(wf_group(c1), wf_group(c2))
-            self.assertEqual(wf_group(c1), "ci-CI-refs/heads/main")
+            self.assertEqual(wf_group(c1), "ci-CI-refs/heads/feat")
             self.assertIs(wf_cancel(c1), True, ev)
+        self.assertEqual(wf_group(ctx("push")), "ci-CI-refs/heads/main")
         self.assertNotEqual(wf_group(ctx("push")), wf_group(ctx("push", "refs/heads/other")))
+
+    def test_main_push_never_cancelled(self):
+        # A newer push to main queues behind the running one: main always
+        # gets complete runs (with cancelling, a busy day finished none).
+        self.assertIs(wf_cancel(ctx("push")), False)
+        self.assertIs(wf_cancel(ctx("push", "refs/heads/other")), True)
+        self.assertIs(wf_cancel(ctx("pull_request")), True)
+        self.assertIs(wf_cancel(dispatch("all", ref="refs/heads/main", runner="github")), True)
 
     def test_workflow_call_never_cancelled(self):
         self.assertIs(wf_cancel(ctx("workflow_call")), False)
