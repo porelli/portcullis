@@ -32,7 +32,11 @@
 #      sit stopped until ec2-stop or ec2-reaper.yml (past 5 h) ends it;
 #   2. the parts of GitHub's ubuntu-26.04 image ci.yml's HA k3d jobs use
 #      (Docker + buildx + compose from Ubuntu's archive, git, jq, yq at its
-#      pin, Python + venv, the NSS tools, curl, unzip, openssh-client);
+#      pin, Python + venv, the NSS tools, curl, unzip, openssh-client) and
+#      the moved jobs (runner=ec2-all) use: crun, the image's OCI runtime —
+#      e2e-podman's apt podman would otherwise take docker.io's runc, where
+#      the docker CLI's PidsLimit 0 becomes pids.max 1 under rootless Podman
+#      (podman #29826; run 53241034907: "sh: can't fork");
 #   3. user `runner` (1001, passwordless sudo, docker group), the runner's
 #      account (the action's `run-runner-as-user`), as on GitHub's runners;
 #   4. the host limits k3d clusters need (inotify, file handles).
@@ -58,7 +62,7 @@ YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
 
 apt-get -o DPkg::Lock::Timeout=300 update -qq
 apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends \
-  docker.io docker-buildx docker-compose-v2 containerd git jq curl ca-certificates unzip xz-utils zstd \
+  docker.io docker-buildx docker-compose-v2 containerd crun git jq curl ca-certificates unzip xz-utils zstd \
   python3 python3-venv python3-pip python3-yaml libnss3-tools openssh-client acl iproute2 iptables \
   gcc libc6-dev make sudo >/dev/null
 curl -fsSL --retry 3 -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
