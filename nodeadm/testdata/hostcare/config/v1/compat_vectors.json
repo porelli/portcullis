@@ -1,0 +1,1138 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "compat: base primary",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: base kubernetes node (operator null)",
+   "doc": {
+    "v": 1,
+    "carrier": "kubernetes",
+    "server": "n2",
+    "holds_core": false,
+    "in_dir": "/var/lib/portcullis/nodeagent/hostcare",
+    "out_dir": "/var/lib/portcullis/nodeagent/hostcare",
+    "textfile_dir": null,
+    "writer_uid": 0,
+    "operator": null,
+    "checkout": null,
+    "lock_file": null,
+    "runtime": "kubernetes"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key (a string) is ignored",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "zz_new": "x"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key holding an object and a list is ignored",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "zz_new": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ],
+     "c": true
+    }
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key set to null is ignored",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "zz_new": null
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: a duplicate key inside an ignored value is still refused (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJjYXJyaWVyIjoicHJpbWFyeSIsInNlcnZlciI6InByaW1hcnkiLCJob2xkc19jb3JlIjp0cnVlLCJpbl9kaXIiOiIvc3J2L3BvcnRjdWxsaXMvaG9zdGNhcmUtZGF0YS9odWIiLCJvdXRfZGlyIjoiL3Nydi9wb3J0Y3VsbGlzL2hvc3RjYXJlLWRhdGEvaG9zdCIsInRleHRmaWxlX2RpciI6Ii9zcnYvcG9ydGN1bGxpcy9tb25pdG9yaW5nL3RleHRmaWxlIiwid3JpdGVyX3VpZCI6MTAwMDEsIm9wZXJhdG9yIjp7InVzZXIiOiJwYyIsInVpZCI6MTAwMCwiZ2lkIjoxMDAwLCJob21lIjoiL2hvbWUvcGMiLCJydW50aW1lX2RpciI6bnVsbH0sImNoZWNrb3V0IjoiL3Nydi9wb3J0Y3VsbGlzIiwibG9ja19maWxlIjoiL3Nydi9wb3J0Y3VsbGlzLy5wb3J0Y3VsbGlzLmxvY2siLCJydW50aW1lIjoiZG9ja2VyIiwienpfbmV3Ijp7ImEiOjEsImEiOjJ9fQ=="
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide a value fault",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "relative/dir",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "zz_new": "x"
+   },
+   "valid": false,
+   "why": "bad_in_dir"
+  },
+  {
+   "name": "compat: an ignored key doesn't stand in for a missing one",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "zz_new": 1
+   },
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "compat: a known key null next to an ignored key is still refused",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": null,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "zz_new": 1
+   },
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "compat: crit names a known key",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "carrier"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names v",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "v"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names the unknown key that is there",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "zz_new": "x",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names an unknown key that isn't there",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known and an unknown key",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "carrier",
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a key below a value that has no keys",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "v.zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names itself",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "crit"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit is a string",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": "carrier"
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is null",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": null
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is an object",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": {
+     "carrier": true
+    }
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is empty",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": []
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit names a key twice",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "carrier",
+     "carrier"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit holds a number",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "carrier",
+     1
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name uppercase",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "CARRIER"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with an empty part",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "carrier..x"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with a leading digit",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "1x"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name 65 characters in a part",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name of 9 parts",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "a.a.a.a.a.a.a.a.a"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 33 names",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31",
+     "k32"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 32 names, all unknown (the limit holds, the names don't)",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit twice (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJjYXJyaWVyIjoicHJpbWFyeSIsInNlcnZlciI6InByaW1hcnkiLCJob2xkc19jb3JlIjp0cnVlLCJpbl9kaXIiOiIvc3J2L3BvcnRjdWxsaXMvaG9zdGNhcmUtZGF0YS9odWIiLCJvdXRfZGlyIjoiL3Nydi9wb3J0Y3VsbGlzL2hvc3RjYXJlLWRhdGEvaG9zdCIsInRleHRmaWxlX2RpciI6Ii9zcnYvcG9ydGN1bGxpcy9tb25pdG9yaW5nL3RleHRmaWxlIiwid3JpdGVyX3VpZCI6MTAwMDEsIm9wZXJhdG9yIjp7InVzZXIiOiJwYyIsInVpZCI6MTAwMCwiZ2lkIjoxMDAwLCJob21lIjoiL2hvbWUvcGMiLCJydW50aW1lX2RpciI6bnVsbH0sImNoZWNrb3V0IjoiL3Nydi9wb3J0Y3VsbGlzIiwibG9ja19maWxlIjoiL3Nydi9wb3J0Y3VsbGlzLy5wb3J0Y3VsbGlzLmxvY2siLCJydW50aW1lIjoiZG9ja2VyIiwiY3JpdCI6WyJjYXJyaWVyIl0sImNyaXQiOlsiY2FycmllciJdfQ=="
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: v 2 with crit is bad_version (v before crit)",
+   "doc": {
+    "v": 2,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "bad_version"
+  },
+  {
+   "name": "compat: crit comes before the value checks",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "relative/dir",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known key below the top level",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "operator.user"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names an unknown key below the top level",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "operator.shell"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: closed operator: an unknown key is refused",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null,
+     "shell": "/bin/sh"
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker"
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "compat: closed operator: an unknown key set to null is refused",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null,
+     "groups": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker"
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "compat: closed operator: refused even with crit naming it",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null,
+     "shell": "/bin/sh"
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "operator.shell"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "compat: closed operator: its unknown key comes before a duplicate elsewhere (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJjYXJyaWVyIjoicHJpbWFyeSIsInNlcnZlciI6InByaW1hcnkiLCJob2xkc19jb3JlIjp0cnVlLCJpbl9kaXIiOiIvc3J2L3BvcnRjdWxsaXMvaG9zdGNhcmUtZGF0YS9odWIiLCJvdXRfZGlyIjoiL3Nydi9wb3J0Y3VsbGlzL2hvc3RjYXJlLWRhdGEvaG9zdCIsInRleHRmaWxlX2RpciI6Ii9zcnYvcG9ydGN1bGxpcy9tb25pdG9yaW5nL3RleHRmaWxlIiwid3JpdGVyX3VpZCI6MTAwMDEsIm9wZXJhdG9yIjp7InVzZXIiOiJwYyIsInVpZCI6MTAwMCwiZ2lkIjoxMDAwLCJob21lIjoiL2hvbWUvcGMiLCJydW50aW1lX2RpciI6bnVsbCwic2hlbGwiOiIvYmluL3NoIn0sImNoZWNrb3V0IjoiL3Nydi9wb3J0Y3VsbGlzIiwibG9ja19maWxlIjoiL3Nydi9wb3J0Y3VsbGlzLy5wb3J0Y3VsbGlzLmxvY2siLCJydW50aW1lIjoiZG9ja2VyIiwienpfbmV3Ijp7ImEiOjEsImEiOjJ9fQ=="
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "compat: an unknown top-level key next to a null operator is ignored",
+   "doc": {
+    "v": 1,
+    "carrier": "kubernetes",
+    "server": "n2",
+    "holds_core": false,
+    "in_dir": "/var/lib/portcullis/nodeagent/hostcare",
+    "out_dir": "/var/lib/portcullis/nodeagent/hostcare",
+    "textfile_dir": null,
+    "writer_uid": 0,
+    "operator": null,
+    "checkout": null,
+    "lock_file": null,
+    "runtime": "kubernetes",
+    "zz_new": "x"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names operator.runtime_dir",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker",
+    "crit": [
+     "operator.runtime_dir"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: enum (decision) carrier: a new value is refused",
+   "doc": {
+    "v": 1,
+    "carrier": "edge",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "docker"
+   },
+   "valid": false,
+   "why": "bad_carrier"
+  },
+  {
+   "name": "compat: enum (decision) runtime: a new value is refused",
+   "doc": {
+    "v": 1,
+    "carrier": "primary",
+    "server": "primary",
+    "holds_core": true,
+    "in_dir": "/srv/portcullis/hostcare-data/hub",
+    "out_dir": "/srv/portcullis/hostcare-data/host",
+    "textfile_dir": "/srv/portcullis/monitoring/textfile",
+    "writer_uid": 10001,
+    "operator": {
+     "user": "pc",
+     "uid": 1000,
+     "gid": 1000,
+     "home": "/home/pc",
+     "runtime_dir": null
+    },
+    "checkout": "/srv/portcullis",
+    "lock_file": "/srv/portcullis/.portcullis.lock",
+    "runtime": "lxc"
+   },
+   "valid": false,
+   "why": "bad_runtime"
+  }
+ ]
+}

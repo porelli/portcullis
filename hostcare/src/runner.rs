@@ -32,7 +32,7 @@ use crate::decide::{self, Facts, Memory, OpsState, Plan, RequestOrigin};
 use crate::distro::{self, Distro};
 use crate::docs::{
     self, AutoResult, Carrier, Config, Doc, EolState, FixId, FixResult, LastBy, LastResult,
-    Maintenance, MaintenanceGrant, MaintenanceState, PostponeReason, RebootReason, Refused,
+    Maintenance, MaintenanceGrant, MaintenanceState, Open, PostponeReason, RebootReason, Refused,
     RefusedWhy, Request, RequestKind, RequestRef, RequestState, RunningOps, Scheduled,
     ScheduledKind, Settings, SettingsSource, Status, StatusMaintenance, StatusOs, StatusReboot,
     StatusSettings, StatusUpdates, StoredSettings, WindowNext, V1,
@@ -237,7 +237,9 @@ fn read_settings(cfg: &Config, input: &Dir, st: &mut State, now: Timestamp) -> O
         Err(InputError::Missing) => None,
         Err(e) => Some(Refused {
             seq: None,
-            why: RefusedWhy::parse(safefs::refused_why(&e)).unwrap_or(RefusedWhy::Invalid),
+            why: RefusedWhy::parse(safefs::refused_why(&e))
+                .unwrap_or(RefusedWhy::Invalid)
+                .into(),
         }),
         Ok(s) => match docs::settings_apply(st.settings.as_ref(), &s) {
             Ok(docs::Apply::New) => {
@@ -254,7 +256,7 @@ fn read_settings(cfg: &Config, input: &Dir, st: &mut State, now: Timestamp) -> O
             Ok(docs::Apply::Same) => None,
             Err(_) => Some(Refused {
                 seq: Some(s.seq),
-                why: RefusedWhy::SeqNotNewer,
+                why: RefusedWhy::SeqNotNewer.into(),
             }),
         },
     }
@@ -1059,9 +1061,9 @@ fn status_os(d: &Distro, now: Timestamp) -> StatusOs {
         id: d.id.clone(),
         version_id: d.version_id.clone(),
         pretty_name: d.pretty_name.clone(),
-        family: d.family,
+        family: d.family.into(),
         eol_date,
-        eol_state,
+        eol_state: eol_state.into(),
         next_step,
     }
 }
@@ -1071,7 +1073,7 @@ fn build_status(sys: &dyn Sys, cfg: &Config, v: &View<'_>) -> Status {
     let a = adapter_for(v.distro);
     let settings = match &st.settings {
         Some(s) => StatusSettings {
-            source: s.source,
+            source: s.source.into(),
             seq: Some(s.seq),
             // C44: `updates` is what the drop-ins say (the stored value
             // until a rewrite succeeded; unknown after a rebuild).
@@ -1082,23 +1084,23 @@ fn build_status(sys: &dyn Sys, cfg: &Config, v: &View<'_>) -> Status {
             refused: v.refused.clone(),
         },
         None => StatusSettings {
-            source: SettingsSource::None,
+            source: SettingsSource::None.into(),
             seq: None,
             effective: None,
             refused: v.refused.clone(),
         },
     };
     let updates = StatusUpdates {
-        tool: a.tool(),
+        tool: a.tool().into(),
         security_pending: v.pending.map_or(0, |p| u64::from(p.security)),
         other_pending: v.pending.map_or(0, |p| u64::from(p.other)),
         held: v.pending.map_or_else(Vec::new, |p| p.held.clone()),
         checked_at: v.pending.map(|_| v.now),
         auto_last_run_at: v.auto.and_then(|r| r.at),
         auto_last_result: match v.auto.and_then(|r| r.ok) {
-            Some(true) => AutoResult::Ok,
-            Some(false) => AutoResult::Failed,
-            None => AutoResult::Unknown,
+            Some(true) => AutoResult::Ok.into(),
+            Some(false) => AutoResult::Failed.into(),
+            None => AutoResult::Unknown.into(),
         },
     };
     let reasons = v.reboot.map_or_else(Vec::new, |r| r.reasons.clone());
@@ -1112,7 +1114,7 @@ fn build_status(sys: &dyn Sys, cfg: &Config, v: &View<'_>) -> Status {
         }) => Some(docs::Postponed {
             at: v.now,
             until: *until,
-            reason: *reason,
+            reason: (*reason).into(),
             text: text.clone(),
         }),
         _ => None,
@@ -1124,7 +1126,7 @@ fn build_status(sys: &dyn Sys, cfg: &Config, v: &View<'_>) -> Status {
         } else {
             v.since.or(Some(v.now))
         },
-        reasons: reasons.clone(),
+        reasons: reasons.iter().copied().map(Open::from).collect(),
         running_kernel: v.reboot.map(|r| r.running_kernel.clone()),
         newest_kernel: v.reboot.and_then(|r| r.newest_kernel.clone()),
         services: v.reboot.map_or_else(Vec::new, |r| r.services.clone()),
@@ -1594,7 +1596,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
     if follow == Follow::Missed {
         let scheduled = plan_scheduled(&plan).cloned().unwrap_or(Scheduled {
             at: now,
-            kind: ScheduledKind::Auto,
+            kind: ScheduledKind::Auto.into(),
             announced_at: None,
             sign_in_down: cfg.holds_core,
         });
@@ -1645,7 +1647,7 @@ fn every_run(sys: &dyn Sys, cfg: &Config, d: &Dirs, mode: Mode) -> Result<RunOut
         st.marker = Some(Marker {
             boot_id_before: boot_id.clone(),
             at,
-            kind: s.kind,
+            kind: s.kind.known().unwrap_or(ScheduledKind::Auto),
             containers: recorded,
         });
         st.last = Some(StoredLast {

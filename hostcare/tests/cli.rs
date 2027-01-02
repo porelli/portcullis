@@ -256,7 +256,7 @@ fn bad_actor_is_2_before_root_and_config() {
 /// The full status vector's document.
 fn status_doc() -> Vec<u8> {
     let path = format!(
-        "{}/testdata/contract/status_vectors.json",
+        "{}/testdata/contract/status/v1/status_vectors.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let root: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();

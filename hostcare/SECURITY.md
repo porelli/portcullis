@@ -206,7 +206,17 @@ kubernetes, `maintenance.json`. They are read by `safefs::read_input`
 - **Reading.** At most cap + 1 bytes are read, so a file that grows after the
   fstat is still `too_large`.
 - **Decoding.** Strict, with hostcare's own parser:
-  - unknown, duplicate, missing and null keys and trailing data are refused;
+  - duplicate (at any depth, inside ignored values too), missing and null
+    keys and trailing data are refused;
+  - a key hostcare doesn't know is ignored (contract §21.18), except in a
+    closed object (`config.json`'s `operator`: a key there could change whom
+    root runs things as) and except when the document's top-level `crit`
+    names it (`unknown_critical`); a malformed `crit` is `bad_crit`;
+  - an enum value hostcare doesn't know refuses a decision field (a request
+    `kind`, the settings' `mode` and `updates`, a maintenance `state`, the
+    carrier, the runtime, `prior.json`'s family); in the status's
+    informational fields it is kept raw and never read as a good value (a
+    severity it doesn't know renders as a warning);
   - nesting is at most 32 deep;
   - text must be UTF-8 with no lone surrogate (`bad_utf8`);
   - times must be exactly `YYYY-MM-DDTHH:MM:SSZ`;
@@ -221,11 +231,15 @@ kubernetes, `maintenance.json`. They are read by `safefs::read_input`
   {state: refused}`. Any other refused file is dropped with a fixed stderr
   line (C38).
 
-The shared vectors in `testdata/contract/` hold these rules
-(`tests/vectors.rs`); they are never edited here.
+The shared vectors in `testdata/contract/<doc>/v1/` hold these rules
+(`tests/vectors.rs`); they are never edited here. Ignoring unknown keys gives a
+writer no new authority (it already owns the document); what holds the line
+instead is `crit`, the closed objects and these vectors, held byte-equal across
+the Rust and Go readers.
 
-`config.json` (root-written) and `state.json` / `prior.json` (hostcare's own)
-are decoded just as strictly. An invalid `state.json` is rebuilt empty with
+`config.json` (root-written) and `prior.json` (hostcare's own) are decoded by
+the same rules; `state.json` (hostcare's own, its reboot marker included) is
+still decoded closed, unknown keys refused. An invalid `state.json` is rebuilt empty with
 a hold and a 24 h limit from now, which fails closed: no reboot until an
 admin clears the hold.
 

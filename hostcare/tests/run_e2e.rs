@@ -544,7 +544,7 @@ fn postponed(s: &Status) -> Option<(docs::PostponeReason, String)> {
     s.reboot
         .postponed
         .as_ref()
-        .map(|p| (p.reason, p.text.clone()))
+        .map(|p| (p.reason.known().unwrap(), p.text.clone()))
 }
 
 /// The due primary of most tests: mode C due now, a fresh empty ops file.
@@ -1799,7 +1799,11 @@ fn request_file_refused_or_dropped() {
     assert_eq!(code(&h.run()), 0);
     let r = h.status().reboot.request.unwrap();
     assert_eq!(
-        (r.id.as_str(), r.kind, r.state),
+        (
+            r.id.as_str(),
+            r.kind.known().unwrap(),
+            r.state.known().unwrap()
+        ),
         (
             "00000000000000dd",
             docs::RequestKind::RebootWindow,

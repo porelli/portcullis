@@ -28,17 +28,22 @@ import (
 // ── fixtures ──
 
 type hcDocCase struct {
-	Name    string          `json:"name"`
-	Doc     json.RawMessage `json:"doc"`
-	Valid   bool            `json:"valid"`
-	Why     *string         `json:"why"`
-	Now     string          `json:"now"`
-	LastSeq *uint64         `json:"last_seq"`
+	Name       string          `json:"name"`
+	Supersedes string          `json:"supersedes"`
+	Doc        json.RawMessage `json:"doc"`
+	Valid      bool            `json:"valid"`
+	Why        *string         `json:"why"`
+	Now        string          `json:"now"`
+	LastSeq    *uint64         `json:"last_seq"`
 }
 
-func hcDocCases(t testing.TB, file string) []hcDocCase {
+// hcReadCases reads one vector file's cases; a missing file is nil.
+func hcReadCases(t testing.TB, path string) []hcDocCase {
 	t.Helper()
-	b, err := os.ReadFile("testdata/hostcare/" + file)
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,9 +55,58 @@ func hcDocCases(t testing.TB, file string) []hcDocCase {
 		t.Fatal(err)
 	}
 	if root.V != 1 || len(root.Cases) == 0 {
-		t.Fatalf("%s: no cases", file)
+		t.Fatalf("%s: no cases", path)
 	}
 	return root.Cases
+}
+
+// hcDocCases: a document's v1 cases (the vectors README): the released
+// <doc>/v1/<doc>_vectors.json without the cases compat_vectors.json
+// supersedes, then every compat case (§21.18; a superseding case takes
+// the released case's document and now).
+func hcDocCases(t testing.TB, doc string) []hcDocCase {
+	t.Helper()
+	dir := "testdata/hostcare/" + doc + "/v1/"
+	base := hcReadCases(t, dir+doc+"_vectors.json")
+	compat := hcReadCases(t, dir+"compat_vectors.json")
+	if compat == nil {
+		t.Fatalf("%scompat_vectors.json is missing", dir)
+	}
+	byName := map[string]hcDocCase{}
+	for _, c := range base {
+		byName[c.Name] = c
+	}
+	gone := map[string]bool{}
+	var fresh []hcDocCase
+	for _, c := range compat {
+		if c.Supersedes == "" {
+			if _, dup := byName[c.Name]; dup {
+				t.Fatalf("%s: compat case %q reuses a released name", doc, c.Name)
+			}
+			fresh = append(fresh, c)
+			continue
+		}
+		old, ok := byName[c.Supersedes]
+		if !ok || gone[c.Supersedes] || c.Doc != nil {
+			t.Fatalf("%s: compat case %q: bad supersedes %q", doc, c.Name, c.Supersedes)
+		}
+		gone[c.Supersedes] = true
+		c.Doc = old.Doc
+		if c.Now == "" {
+			c.Now = old.Now
+		}
+		if c.LastSeq == nil {
+			c.LastSeq = old.LastSeq
+		}
+		fresh = append(fresh, c)
+	}
+	var out []hcDocCase
+	for _, c := range base {
+		if !gone[c.Name] {
+			out = append(out, c)
+		}
+	}
+	return append(out, fresh...)
 }
 
 // hcDocBytes: the case's exact bytes ({"raw_b64": …}) or its JSON value,
@@ -104,7 +158,7 @@ func hcKind(err error) string {
 func hcStatusDoc(t testing.TB, node, tz string) []byte {
 	t.Helper()
 	var doc json.RawMessage
-	for _, c := range hcDocCases(t, "status_vectors.json") {
+	for _, c := range hcDocCases(t, "status") {
 		if c.Name == "full: kubernetes, with maintenance" {
 			doc = c.Doc
 		}
@@ -191,7 +245,7 @@ func wantErr(t *testing.T, w *httptest.ResponseRecorder, status int, kind string
 // Task 2's, the window vectors with the window computation).
 func TestHostCareVectors(t *testing.T) {
 	t.Run("settings", func(t *testing.T) {
-		for _, c := range hcDocCases(t, "settings_vectors.json") {
+		for _, c := range hcDocCases(t, "settings") {
 			t.Run(c.Name, func(t *testing.T) {
 				s, err := decodeSettings(hcDocBytes(t, c.Doc))
 				got := hcKind(err)
@@ -203,7 +257,7 @@ func TestHostCareVectors(t *testing.T) {
 		}
 	})
 	t.Run("request", func(t *testing.T) {
-		for _, c := range hcDocCases(t, "request_vectors.json") {
+		for _, c := range hcDocCases(t, "request") {
 			t.Run(c.Name, func(t *testing.T) {
 				_, err := decodeRequest(hcDocBytes(t, c.Doc), hcTime(t, c.Now))
 				checkWhy(t, c, hcKind(err))
@@ -211,7 +265,7 @@ func TestHostCareVectors(t *testing.T) {
 		}
 	})
 	t.Run("running_ops", func(t *testing.T) {
-		for _, c := range hcDocCases(t, "running_ops_vectors.json") {
+		for _, c := range hcDocCases(t, "running_ops") {
 			t.Run(c.Name, func(t *testing.T) {
 				_, err := decodeRunningOps(hcDocBytes(t, c.Doc), hcTime(t, c.Now))
 				checkWhy(t, c, hcKind(err))
@@ -223,7 +277,7 @@ func TestHostCareVectors(t *testing.T) {
 	// passes (a fault the Hub refuses) or names the vector's own id.
 	t.Run("status envelope", func(t *testing.T) {
 		refused := map[string]bool{}
-		for _, c := range hcDocCases(t, "status_vectors.json") {
+		for _, c := range hcDocCases(t, "status") {
 			t.Run(c.Name, func(t *testing.T) {
 				raw := hcDocBytes(t, c.Doc)
 				var head struct {
@@ -236,6 +290,11 @@ func TestHostCareVectors(t *testing.T) {
 				switch {
 				case c.Valid && err != nil:
 					t.Fatalf("valid status refused: %s", got)
+				// The envelope knows only v, server and tz, so a crit
+				// name it can't resolve is left to the Hub: a later
+				// fault of those keys is what it refuses then.
+				case !c.Valid && *c.Why == "unknown_critical" && (got == "bad_tz" || got == "bad_server"):
+					refused[got] = true
 				case !c.Valid && err != nil && got != *c.Why:
 					t.Fatalf("refused as %s, want %s (or passed to the Hub)", got, *c.Why)
 				case err != nil:
@@ -287,7 +346,7 @@ type hcRouteCase struct {
 
 func hcRouteCases(t testing.TB) []hcRouteCase {
 	t.Helper()
-	b, err := os.ReadFile("testdata/hostcare/nodeadm_vectors.json")
+	b, err := os.ReadFile("testdata/hostcare/nodeadm/v1/nodeadm_vectors.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,16 +629,17 @@ func TestHostCarePutInvalid400ReaderID(t *testing.T) {
 		return map[string]any{"settings": m}
 	}
 	for kind, body := range map[string]any{
-		"bad_minutes":   bad(func(m map[string]any) { m["window"].(map[string]any)["minutes"] = 30 }),
-		"bad_mode":      bad(func(m map[string]any) { m["mode"] = "D" }),
-		"duplicate_day": bad(func(m map[string]any) { m["window"].(map[string]any)["days"] = []string{"sun", "sun"} }),
-		"bad_grace":     bad(func(m map[string]any) { m["grace_days"] = 0 }),
-		"bad_time":      bad(func(m map[string]any) { m["written_at"] = "2026-11-18T09:59:00+00:00" }),
-		"bad_actor":     bad(func(m map[string]any) { m["actor"] = "Alice" }),
-		"unknown_key":   bad(func(m map[string]any) { m["enabled"] = true }),
-		"missing_key":   bad(func(m map[string]any) { delete(m, "updates") }),
-		"null_key":      bad(func(m map[string]any) { m["updates"] = nil }),
-		"bad_version":   bad(func(m map[string]any) { m["v"] = 2 }),
+		"bad_minutes":      bad(func(m map[string]any) { m["window"].(map[string]any)["minutes"] = 30 }),
+		"bad_mode":         bad(func(m map[string]any) { m["mode"] = "D" }),
+		"duplicate_day":    bad(func(m map[string]any) { m["window"].(map[string]any)["days"] = []string{"sun", "sun"} }),
+		"bad_grace":        bad(func(m map[string]any) { m["grace_days"] = 0 }),
+		"bad_time":         bad(func(m map[string]any) { m["written_at"] = "2026-11-18T09:59:00+00:00" }),
+		"bad_actor":        bad(func(m map[string]any) { m["actor"] = "Alice" }),
+		"bad_crit":         bad(func(m map[string]any) { m["crit"] = []string{} }),
+		"unknown_critical": bad(func(m map[string]any) { m["crit"] = []string{"enabled"} }),
+		"missing_key":      bad(func(m map[string]any) { delete(m, "updates") }),
+		"null_key":         bad(func(m map[string]any) { m["updates"] = nil }),
+		"bad_version":      bad(func(m map[string]any) { m["v"] = 2 }),
 	} {
 		w := hcPut(h, body)
 		wantErr(t, w, 400, kind)
@@ -1127,7 +1187,7 @@ func TestHostCareConcurrentRequests(t *testing.T) {
 
 func hcGolden(t *testing.T, file string) string {
 	t.Helper()
-	b, err := os.ReadFile("testdata/hostcare/" + file)
+	b, err := os.ReadFile("testdata/hostcare/metrics/v1/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1136,7 +1196,7 @@ func hcGolden(t *testing.T, file string) string {
 
 func hcStatusCase(t *testing.T, name string) []byte {
 	t.Helper()
-	for _, c := range hcDocCases(t, "status_vectors.json") {
+	for _, c := range hcDocCases(t, "status") {
 		if c.Name == name {
 			return hcDocBytes(t, c.Doc)
 		}
@@ -1190,13 +1250,51 @@ func TestHostMetricsGoldenNone(t *testing.T) {
 	checkHostMetrics(t, hcStatusCase(t, "settings source none (never any valid settings)"), hcGolden(t, "metrics_golden_none.prom"))
 }
 
+// TestHostMetricsUnknownValues: §21.18's informational values this reader
+// doesn't know keep their raw label, and an unknown severity counts as a
+// warning (2), never as ok.
+func TestHostMetricsUnknownValues(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(hcStatusCase(t, "full: primary, every nullable field set but maintenance"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	checks := doc["checks"].([]any)
+	checks[1].(map[string]any)["severity"] = "info"
+	doc["checks"] = append(checks, map[string]any{"id": "raid", "severity": "ok", "text": "ok", "value": nil})
+	g := doc["kernel"].(map[string]any)["groups"].([]any)[0].(map[string]any)
+	g["category"], g["severity"] = "gpu_error", "fatal"
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(renderHostMetrics(raw, ""))
+	for _, want := range []string{
+		`portcullis_host_check_severity{check="disk_root"} 2` + "\n",
+		`portcullis_host_check_severity{check="raid"} 0` + "\n",
+		`category="gpu_error",severity="fatal"}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("no %q in\n%s", want, out)
+		}
+	}
+	g["severity"] = "Fatal"
+	if raw, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if out := renderHostMetrics(raw, ""); len(out) != 0 {
+		t.Fatalf("a severity outside the token shape rendered\n%s", out)
+	}
+}
+
 // TestHostMetricsFailClosed: a stored status the renderer can't read
 // exports nothing for that node (never a half set), and every node's
 // families come once, each node's samples in the label order.
 func TestHostMetricsFailClosed(t *testing.T) {
 	raw := hcStatusCase(t, "full: primary, every nullable field set but maintenance")
 	for _, bad := range []string{`"written_at":"2026-04-20T09:00:12Z"`, `"severity":"ok"`, `"carrier":"primary"`} {
-		broken := strings.Replace(string(raw), bad, strings.Replace(bad, `":"`, `":"x`, 1), 1)
+		// "X…" is no §21.18 token either: an unknown severity in that
+		// shape would render as a warning.
+		broken := strings.Replace(string(raw), bad, strings.Replace(bad, `":"`, `":"X`, 1), 1)
 		if broken == string(raw) {
 			t.Fatalf("%s isn't in the case", bad)
 		}

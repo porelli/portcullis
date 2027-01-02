@@ -5,11 +5,17 @@
 //! own strict parse (valid UTF-8, no lone-surrogate escape, duplicates kept
 //! so they can be refused, number literals kept so `1.0` / `1e3` are never
 //! integers and `1e999` is a value fault, not a parse fault), the key
-//! passes over the whole tree (unknown, duplicate, missing, null), `v`,
-//! the typed decode in struct order, the value and cross-field checks
-//! ([`Doc::validate`]) and the clock checks ([`Doc::clock`]). The Hub's
-//! reader (`internal/hostcare`) follows the same order; both are held to
-//! the shared vectors.
+//! passes over the whole tree (unknown in a closed object, duplicate
+//! anywhere, missing, null), `v`, `crit` (§21.18), the typed decode in
+//! struct order, the value and cross-field checks ([`Doc::validate`]) and
+//! the clock checks ([`Doc::clock`]). The Hub's reader (`internal/hostcare`)
+//! follows the same order; both are held to the shared vectors.
+//!
+//! §21.18 (compatibility within a major): a key this reader doesn't know is
+//! ignored, except in a closed object (config's `operator`) or when the
+//! document's top-level `crit` names it (`unknown_critical`). A decision
+//! enum refuses a value it doesn't know; an informational one keeps it raw
+//! ([`Open`]).
 //!
 //! The document types are only ever built from bytes by [`decode`]: they
 //! derive `Serialize` (the status is written, settings may be), not
@@ -389,12 +395,12 @@ impl Parser<'_> {
 // ---- key passes and the typed decode ---------------------------------------
 
 /// One key pass of step 3, run over the whole tree before the next.
+/// Duplicates aren't a pass over the layout: [`has_duplicate`] checks every
+/// object of the parsed tree, ignored values included (§21.18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pass {
-    /// `unknown_key`.
+    /// `unknown_key`, in a closed object only (§21.18 rule 3).
     Unknown,
-    /// `duplicate_key`.
-    Duplicate,
     /// `missing_key`.
     Missing,
     /// `null_key`.
@@ -411,6 +417,79 @@ pub trait Shaped {
     fn check_keys(_n: &Node, _pass: Pass) -> Result<(), DocError> {
         Ok(())
     }
+
+    /// Whether this reader knows the key `path` (a `crit` name split at
+    /// its dots) below a value of this type: a leaf knows only the empty
+    /// path, a list or an optional value its element's.
+    fn knows(path: &[&str]) -> bool {
+        path.is_empty()
+    }
+}
+
+/// Whether any object in the tree holds a key twice (`duplicate_key`, at
+/// any depth: also inside the values of ignored keys, where the readers'
+/// parsers could otherwise disagree).
+#[must_use]
+pub fn has_duplicate(n: &Node) -> bool {
+    match n {
+        Node::Obj(entries) => {
+            entries
+                .iter()
+                .enumerate()
+                .any(|(i, (k, _))| entries.iter().take(i).any(|(earlier, _)| earlier == k))
+                || entries.iter().any(|(_, v)| has_duplicate(v))
+        }
+        Node::Arr(items) => items.iter().any(has_duplicate),
+        _ => false,
+    }
+}
+
+/// §21.18's `crit` entry limit.
+pub const MAX_CRIT: usize = 32;
+
+/// A `crit` name: 1–8 keys joined by `.`, each `^[a-z][a-z0-9_]{0,63}$`.
+fn crit_name(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() <= 8
+        && parts.iter().all(|p| {
+            pattern(
+                p,
+                |c| c.is_ascii_lowercase(),
+                |c| is_lower_digit(c) || c == b'_',
+                0,
+                63,
+            )
+        })
+}
+
+/// §21.18's `crit` check (step 4a, after `v`): absent is fine; else a list
+/// of 1–32 distinct names (`bad_crit`), each naming a key this reader knows
+/// (`unknown_critical`).
+fn check_crit<T: Shaped>(root: &Node) -> Result<(), DocError> {
+    let Some(crit) = root.get("crit") else {
+        return Ok(());
+    };
+    let bad = DocError::Field("bad_crit");
+    let Node::Arr(items) = crit else {
+        return Err(bad);
+    };
+    if items.is_empty() || items.len() > MAX_CRIT {
+        return Err(bad);
+    }
+    let mut names: Vec<&str> = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Node::Str(s) if crit_name(s) && !names.contains(&s.as_str()) => names.push(s),
+            _ => return Err(bad),
+        }
+    }
+    for name in names {
+        let path: Vec<&str> = name.split('.').collect();
+        if !T::knows(&path) {
+            return Err(DocError::Field("unknown_critical"));
+        }
+    }
+    Ok(())
 }
 
 /// The typed decode of step 5: `id` is this value's fault id (the key's
@@ -422,20 +501,18 @@ pub trait FromNode: Sized {
 }
 
 /// The checks of one object for `pass`; `keys` are its `(name, nullable)`.
-fn check_object(n: &Node, pass: Pass, keys: &[(&str, bool)]) -> Result<(), DocError> {
+/// An unknown key is a fault only in a `closed` object (§21.18 rule 3);
+/// elsewhere it is ignored (rule 2).
+fn check_object(n: &Node, pass: Pass, keys: &[(&str, bool)], closed: bool) -> Result<(), DocError> {
     let Node::Obj(entries) = n else {
         return Ok(());
     };
     let fault = match pass {
-        Pass::Unknown => entries
-            .iter()
-            .any(|(k, _)| !keys.iter().any(|(name, _)| name == k))
-            .then_some(DocError::UnknownKey),
-        Pass::Duplicate => entries
-            .iter()
-            .enumerate()
-            .any(|(i, (k, _))| entries.iter().take(i).any(|(earlier, _)| earlier == k))
-            .then_some(DocError::DuplicateKey),
+        Pass::Unknown => (closed
+            && entries
+                .iter()
+                .any(|(k, _)| !keys.iter().any(|(name, _)| name == k)))
+        .then_some(DocError::UnknownKey),
         Pass::Missing => keys
             .iter()
             .any(|(name, _)| n.get(name).is_none())
@@ -458,6 +535,10 @@ impl<T: Shaped> Shaped for Option<T> {
             T::check_keys(n, pass)
         }
     }
+
+    fn knows(path: &[&str]) -> bool {
+        T::knows(path)
+    }
 }
 
 impl<T: FromNode> FromNode for Option<T> {
@@ -478,6 +559,10 @@ impl<T: Shaped> Shaped for Vec<T> {
             }
         }
         Ok(())
+    }
+
+    fn knows(path: &[&str]) -> bool {
+        T::knows(path)
     }
 }
 
@@ -621,9 +706,29 @@ macro_rules! field_id {
 
 /// A §21 object: the struct (keys = field names, in contract order), its
 /// key layout and its typed decode. `field: Type => "id"` overrides the
-/// fault id.
+/// fault id. A leading `closed;` makes it a closed object (§21.18 rule 3:
+/// an unknown key in it is `unknown_key`); every other object ignores
+/// unknown keys.
 macro_rules! doc_struct {
     (
+        closed;
+        $(#[$m:meta])*
+        pub struct $name:ident {
+            $( $(#[$fm:meta])* $f:ident : $t:ty $(=> $id:literal)? ),* $(,)?
+        }
+    ) => {
+        doc_struct! { @impl true; $(#[$m])* pub struct $name { $( $(#[$fm])* $f : $t $(=> $id)? ),* } }
+    };
+    (
+        $(#[$m:meta])*
+        pub struct $name:ident {
+            $( $(#[$fm:meta])* $f:ident : $t:ty $(=> $id:literal)? ),* $(,)?
+        }
+    ) => {
+        doc_struct! { @impl false; $(#[$m])* pub struct $name { $( $(#[$fm])* $f : $t $(=> $id)? ),* } }
+    };
+    (
+        @impl $closed:literal;
         $(#[$m:meta])*
         pub struct $name:ident {
             $( $(#[$fm:meta])* $f:ident : $t:ty $(=> $id:literal)? ),* $(,)?
@@ -638,7 +743,7 @@ macro_rules! doc_struct {
         impl Shaped for $name {
             fn check_keys(n: &Node, pass: Pass) -> Result<(), DocError> {
                 const KEYS: &[(&str, bool)] = &[ $( (stringify!($f), <$t as Shaped>::NULLABLE) ),* ];
-                check_object(n, pass, KEYS)?;
+                check_object(n, pass, KEYS, $closed)?;
                 $(
                     if let Some(v) = n.get(stringify!($f)) {
                         if !v.is_null() {
@@ -647,6 +752,18 @@ macro_rules! doc_struct {
                     }
                 )*
                 Ok(())
+            }
+
+            fn knows(path: &[&str]) -> bool {
+                let Some((key, rest)) = path.split_first() else {
+                    return true;
+                };
+                $(
+                    if *key == stringify!($f) {
+                        return <$t as Shaped>::knows(rest);
+                    }
+                )*
+                false
             }
         }
 
@@ -705,6 +822,16 @@ macro_rules! str_enum {
 
         impl Shaped for $name {}
 
+        impl ContractEnum for $name {
+            fn as_str(self) -> &'static str {
+                $name::as_str(self)
+            }
+
+            fn parse(s: &str) -> Option<Self> {
+                $name::parse(s)
+            }
+        }
+
         impl FromNode for $name {
             fn from_node(n: &Node, id: &'static str) -> Result<Self, DocError> {
                 match n {
@@ -727,6 +854,99 @@ macro_rules! str_enum {
             }
         }
     };
+}
+
+/// A contract string enum (every [`str_enum!`] type).
+pub trait ContractEnum: Copy + Sized {
+    /// The contract's string.
+    fn as_str(self) -> &'static str;
+    /// The value for the contract's string, exactly.
+    fn parse(s: &str) -> Option<Self>;
+}
+
+/// §21.18's shape for a value an informational enum doesn't know:
+/// `^[a-z][a-z0-9_-]{0,63}$`. Anything else stays the field's fault.
+#[must_use]
+pub fn enum_token(s: &str) -> bool {
+    pattern(
+        s,
+        |c| c.is_ascii_lowercase(),
+        |c| is_lower_digit(c) || c == b'_' || c == b'-',
+        0,
+        63,
+    )
+}
+
+/// An informational enum field (§21.18 rule 4): a value this reader knows,
+/// or one a newer writer added, kept raw and shown as unknown, never as a
+/// good value. Decision fields (a request's `kind`, the settings' `mode`
+/// and `updates`, a maintenance `state`, the status's `carrier` and
+/// `reboot.last.result`) stay plain enums and refuse what they don't know.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Open<T> {
+    /// A value of the contract this reader implements.
+    Known(T),
+    /// An [`enum_token`] this reader doesn't know.
+    Unknown(String),
+}
+
+impl<T: ContractEnum> Open<T> {
+    /// The value as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Open::Known(v) => v.as_str(),
+            Open::Unknown(s) => s,
+        }
+    }
+
+    /// The known value, if it is one.
+    #[must_use]
+    pub fn known(&self) -> Option<T> {
+        match self {
+            Open::Known(v) => Some(*v),
+            Open::Unknown(_) => None,
+        }
+    }
+}
+
+impl<T> From<T> for Open<T> {
+    fn from(v: T) -> Self {
+        Open::Known(v)
+    }
+}
+
+impl<T: PartialEq> PartialEq<T> for Open<T> {
+    fn eq(&self, other: &T) -> bool {
+        matches!(self, Open::Known(v) if v == other)
+    }
+}
+
+impl<T: ContractEnum> fmt::Display for Open<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl<T> Shaped for Open<T> {}
+
+impl<T: ContractEnum> FromNode for Open<T> {
+    fn from_node(n: &Node, id: &'static str) -> Result<Self, DocError> {
+        match n {
+            Node::Str(s) => match T::parse(s) {
+                Some(v) => Ok(Open::Known(v)),
+                None if enum_token(s) => Ok(Open::Unknown(s.clone())),
+                None => Err(DocError::Field(id)),
+            },
+            _ => Err(DocError::Field(id)),
+        }
+    }
+}
+
+impl<T: ContractEnum> Serialize for Open<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
 }
 
 // ---- times ------------------------------------------------------------------
@@ -1233,13 +1453,18 @@ pub fn decode<T: Doc>(bytes: &[u8], now: Timestamp) -> Result<T, DocError> {
     if !matches!(root, Node::Obj(_)) {
         return Err(DocError::Syntax);
     }
-    for pass in [Pass::Unknown, Pass::Duplicate, Pass::Missing, Pass::Null] {
+    T::check_keys(&root, Pass::Unknown)?;
+    if has_duplicate(&root) {
+        return Err(DocError::DuplicateKey);
+    }
+    for pass in [Pass::Missing, Pass::Null] {
         T::check_keys(&root, pass)?;
     }
     match root.get("v") {
         Some(Node::Num(lit)) if lit == "1" => {}
         _ => return Err(DocError::BadVersion),
     }
+    check_crit::<T>(&root)?;
     T::pre(&root)?;
     let doc = T::from_node(&root, "bad_json")?;
     doc.validate()?;
@@ -1248,7 +1473,9 @@ pub fn decode<T: Doc>(bytes: &[u8], now: Timestamp) -> Result<T, DocError> {
 }
 
 doc_struct! {
-    /// §21.2's `operator`.
+    closed;
+    /// §21.2's `operator`: a closed object (§21.18 rule 3), since a key in
+    /// it could change whom root runs `./portcullis` as.
     pub struct Operator {
         user: String,
         uid: u32,
@@ -1710,10 +1937,10 @@ doc_struct! {
         id: String,
         version_id: String,
         pretty_name: String,
-        family: OsFamily,
+        family: Open<OsFamily>,
         #[serde(serialize_with = "ser_opt_date")]
         eol_date: Option<Date>,
-        eol_state: EolState,
+        eol_state: Open<EolState>,
         next_step: Option<String>,
     }
 }
@@ -1722,14 +1949,14 @@ doc_struct! {
     /// A status's `settings.refused`.
     pub struct Refused {
         seq: Option<u64>,
-        why: RefusedWhy,
+        why: Open<RefusedWhy>,
     }
 }
 
 doc_struct! {
     /// A status's `settings`.
     pub struct StatusSettings {
-        source: SettingsSource,
+        source: Open<SettingsSource>,
         seq: Option<u64>,
         effective: Option<SettingsContent>,
         refused: Option<Refused>,
@@ -1747,7 +1974,7 @@ doc_struct! {
 doc_struct! {
     /// A status's `updates`.
     pub struct StatusUpdates {
-        tool: UpdatesTool,
+        tool: Open<UpdatesTool>,
         security_pending: u64,
         other_pending: u64,
         held: Vec<Held>,
@@ -1755,7 +1982,7 @@ doc_struct! {
         checked_at: Option<Timestamp>,
         #[serde(serialize_with = "ser_opt_time")]
         auto_last_run_at: Option<Timestamp>,
-        auto_last_result: AutoResult,
+        auto_last_result: Open<AutoResult>,
     }
 }
 
@@ -1774,7 +2001,7 @@ doc_struct! {
     pub struct Scheduled {
         #[serde(serialize_with = "ser_time")]
         at: Timestamp,
-        kind: ScheduledKind,
+        kind: Open<ScheduledKind>,
         #[serde(serialize_with = "ser_opt_time")]
         announced_at: Option<Timestamp>,
         sign_in_down: bool,
@@ -1788,7 +2015,7 @@ doc_struct! {
         at: Timestamp,
         #[serde(serialize_with = "ser_opt_time")]
         until: Option<Timestamp>,
-        reason: PostponeReason,
+        reason: Open<PostponeReason>,
         text: String,
     }
 }
@@ -1807,7 +2034,7 @@ doc_struct! {
     pub struct LastReboot {
         #[serde(serialize_with = "ser_time")]
         at: Timestamp,
-        by: LastBy,
+        by: Open<LastBy>,
         result: LastResult,
         detail: String,
     }
@@ -1817,8 +2044,8 @@ doc_struct! {
     /// `reboot.request`.
     pub struct RequestRef {
         id: String,
-        kind: RequestKind,
-        state: RequestState,
+        kind: Open<RequestKind>,
+        state: Open<RequestState>,
         text: String,
     }
 }
@@ -1829,7 +2056,7 @@ doc_struct! {
         required: bool,
         #[serde(serialize_with = "ser_opt_time")]
         since: Option<Timestamp>,
-        reasons: Vec<RebootReason>,
+        reasons: Vec<Open<RebootReason>>,
         running_kernel: Option<String>,
         newest_kernel: Option<String>,
         services: Vec<String>,
@@ -1845,8 +2072,8 @@ doc_struct! {
 doc_struct! {
     /// One `checks[]` entry.
     pub struct Check {
-        id: CheckId => "bad_check_set",
-        severity: Severity,
+        id: Open<CheckId> => "bad_check_set",
+        severity: Open<Severity>,
         text: String,
         value: Option<f64>,
     }
@@ -1856,10 +2083,10 @@ doc_struct! {
     /// One `kernel.groups[]` entry.
     pub struct KernelGroup {
         id: String,
-        category: KernelCategory,
+        category: Open<KernelCategory>,
         subject: String,
         container_id: Option<String>,
-        severity: Severity,
+        severity: Open<Severity>,
         count: u64,
         #[serde(serialize_with = "ser_time")]
         first_at: Timestamp,
@@ -1882,10 +2109,10 @@ doc_struct! {
 doc_struct! {
     /// One `fixes[]` entry.
     pub struct Fix {
-        id: FixId,
+        id: Open<FixId>,
         #[serde(serialize_with = "ser_time")]
         at: Timestamp,
-        result: FixResult,
+        result: Open<FixResult>,
         detail: Option<String>,
         freed_bytes: Option<u64>,
     }
@@ -1993,12 +2220,10 @@ impl StatusUpdates {
 impl StatusReboot {
     fn check(&self) -> Result<(), DocError> {
         let f = DocError::Field;
-        // A subset, in the contract's order.
-        if self
-            .reasons
-            .windows(2)
-            .any(|w| matches!(w, [a, b] if a >= b))
-        {
+        // No value twice; the known ones a subset in the contract's order,
+        // the unknown ones (§21.18) anywhere.
+        let known: Vec<RebootReason> = self.reasons.iter().filter_map(Open::known).collect();
+        if has_twice(&self.reasons) || known.windows(2).any(|w| matches!(w, [a, b] if a >= b)) {
             return Err(f("bad_reasons"));
         }
         if self
@@ -2093,8 +2318,14 @@ impl Doc for Status {
         self.settings.check()?;
         self.updates.check()?;
         self.reboot.check()?;
-        let ids: Vec<CheckId> = self.checks.iter().map(|c| c.id).collect();
-        if ids.as_slice() != CheckId::ALL {
+        // §21.18: the required checks are present, each id once; a check
+        // this reader doesn't know is shown, in any place.
+        let ids: Vec<&Open<CheckId>> = self.checks.iter().map(|c| &c.id).collect();
+        if has_twice(&ids)
+            || CheckId::ALL
+                .iter()
+                .any(|want| !ids.iter().any(|id| **id == *want))
+        {
             return Err(f("bad_check_set"));
         }
         if self.checks.iter().any(|c| !chars_le(&c.text, 200)) {
@@ -2197,12 +2428,35 @@ const PRIOR_FILE_KEYS: &[(&str, bool)] = &[
 
 impl Shaped for PriorFile {
     fn check_keys(n: &Node, pass: Pass) -> Result<(), DocError> {
-        // `existed: false` has only `path` and `existed`.
-        let keys = match n.get("existed") {
-            Some(Node::Bool(false)) => PRIOR_FILE_GONE,
-            _ => PRIOR_FILE_KEYS,
+        // `existed: false` has only `path` and `existed`: the other shape's
+        // keys are contract keys in the wrong place, refused as unknown
+        // (§21.18 rule 2 ignores only keys this reader doesn't know).
+        let gone = matches!(n.get("existed"), Some(Node::Bool(false)));
+        let keys = if gone {
+            PRIOR_FILE_GONE
+        } else {
+            PRIOR_FILE_KEYS
         };
-        check_object(n, pass, keys)
+        if pass == Pass::Unknown && gone {
+            if let Node::Obj(entries) = n {
+                let misplaced = entries.iter().any(|(k, _)| {
+                    !PRIOR_FILE_GONE.iter().any(|(g, _)| g == k)
+                        && PRIOR_FILE_KEYS.iter().any(|(p, _)| p == k)
+                });
+                if misplaced {
+                    return Err(DocError::UnknownKey);
+                }
+            }
+        }
+        check_object(n, pass, keys, false)
+    }
+
+    fn knows(path: &[&str]) -> bool {
+        match path {
+            [] => true,
+            [key] => PRIOR_FILE_KEYS.iter().any(|(k, _)| k == key),
+            _ => false,
+        }
     }
 }
 
@@ -2310,9 +2564,10 @@ pub fn prior_fault_file(bytes: &[u8]) -> Option<String> {
         return None;
     };
     for (i, f) in files.iter().enumerate() {
-        let keys_bad = [Pass::Unknown, Pass::Duplicate, Pass::Missing, Pass::Null]
-            .iter()
-            .any(|p| PriorFile::check_keys(f, *p).is_err());
+        let keys_bad = has_duplicate(f)
+            || [Pass::Unknown, Pass::Missing, Pass::Null]
+                .iter()
+                .any(|p| PriorFile::check_keys(f, *p).is_err());
         let value_bad = match PriorFile::from_node(f, "bad_files") {
             Ok(pf) => {
                 !clean_abs_path(&pf.path) || pf.before.as_ref().is_some_and(|b| b.mode > 0o777)

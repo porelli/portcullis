@@ -537,6 +537,8 @@ host_config_json() {
   for p in "$in" "$out" ${tf:+"$tf"}; do
     _host_clean_abs "$p" || { echo "host care: $p must be a clean absolute path of at most 256 bytes" >&2; return 1; }
   done
+  # The check (§21.18): every §21.2 key present, a later key allowed;
+  # the operator object is closed, exactly its five keys.
   jq -cn --arg carrier "$carrier" --arg server "$server" --argjson holds "$holds" \
     --arg in "$in" --arg out "$out" --arg tf "$tf" --argjson writer "$writer" \
     --arg user "$user" --argjson uid "$uid" --argjson gid "$gid" --arg home "$home" --arg rtdir "$rtdir" \
@@ -546,7 +548,7 @@ host_config_json() {
      writer_uid: $writer,
      operator: {user: $user, uid: $uid, gid: $gid, home: $home, runtime_dir: (if $rtdir == "" then null else $rtdir end)},
      checkout: $checkout, lock_file: ($checkout + "/.portcullis.lock"), runtime: $rt}
-    | if (keys == ["carrier","checkout","holds_core","in_dir","lock_file","operator","out_dir","runtime","server","textfile_dir","v","writer_uid"])
+    | if (["carrier","checkout","holds_core","in_dir","lock_file","operator","out_dir","runtime","server","textfile_dir","v","writer_uid"] - keys) == []
          and (.operator | keys) == ["gid","home","runtime_dir","uid","user"]
       then . else error("config.json keys") end'
 }
@@ -2076,10 +2078,40 @@ HOST_STATUS_JQ_DEFS='
   def n: type == "number";
   def a(f): type == "array" and all(.[]; f);
   def opt(f): . == null or f;
-  def sev: . == "ok" or . == "note" or . == "warning" or . == "critical";
+  # §21.18: an informational value this reader does not know is a token,
+  # kept raw; an unknown severity counts as a warning, never as ok.
+  def token: s and test("^[a-z][a-z0-9_-]{0,63}$");
+  def sev: token;
+  def bad_sev: . != "ok" and . != "note";
+  # Every key of §21.6 v1, lists passed through (crit names one of them).
+  def known_keys: "
+    boot_id carrier checks checks.id checks.severity checks.text checks.value fixes fixes.at fixes.detail
+    fixes.freed_bytes fixes.id fixes.result kernel kernel.dropped kernel.groups kernel.groups.category
+    kernel.groups.container_id kernel.groups.count kernel.groups.first_at kernel.groups.id
+    kernel.groups.last_at kernel.groups.sample kernel.groups.severity kernel.groups.subject kernel.since
+    maintenance maintenance.state maintenance.until maintenance.why os os.eol_date os.eol_state os.family
+    os.id os.next_step os.pretty_name os.version_id reboot reboot.hold reboot.hold.since reboot.hold.why
+    reboot.last reboot.last.at reboot.last.by reboot.last.detail reboot.last.result reboot.newest_kernel
+    reboot.postponed reboot.postponed.at reboot.postponed.reason reboot.postponed.text
+    reboot.postponed.until reboot.reasons reboot.request reboot.request.id reboot.request.kind
+    reboot.request.state reboot.request.text reboot.required reboot.running_kernel reboot.scheduled
+    reboot.scheduled.announced_at reboot.scheduled.at reboot.scheduled.kind reboot.scheduled.sign_in_down
+    reboot.services reboot.since reboot.window_next reboot.window_next.end reboot.window_next.start server
+    settings settings.effective settings.effective.grace_days settings.effective.mode
+    settings.effective.updates settings.effective.window settings.effective.window.days
+    settings.effective.window.minutes settings.effective.window.start settings.refused settings.refused.seq
+    settings.refused.why settings.seq settings.source tz updates updates.auto_last_result
+    updates.auto_last_run_at updates.checked_at updates.held updates.held.candidate updates.held.name
+    updates.other_pending updates.security_pending updates.tool uptime_seconds v version written_at
+    " | [splits("[ \n]+") | select(. != "")];
+  def crit_ok:
+    (has("crit") | not)
+    or (.crit | type == "array" and length >= 1 and length <= 32 and (unique | length) == length
+          and all(.[]; s and (split(".") | length <= 8 and all(.[]; test("^[a-z][a-z0-9_]{0,63}$")))))
+        and (known_keys as $k | all(.crit[]; . as $n | any($k[]; . == $n)));
   def clean: gsub("[[:cntrl:]]"; "?");
   def valid:
-    o and .v == 1
+    o and .v == 1 and crit_ok
     and ([has("server", "carrier", "written_at", "version", "tz", "boot_id", "uptime_seconds", "os",
               "settings", "updates", "reboot", "checks", "kernel", "fixes", "maintenance")] | all)
     and (.written_at | s) and (.os | o)
@@ -2090,13 +2122,14 @@ HOST_STATUS_JQ_DEFS='
           and (.scheduled | opt(o and (.at | s) and (.announced_at | opt(s))))
           and (.postponed | opt(o and (.text | s)))
           and (.hold | opt(o and (.why | s))))
-    and (.checks | a(o and (.severity | sev) and (.text | s))
-          and map(.id) == ["run", "disk_root", "disk_data", "boot_space", "time_sync",
-                           "failed_units", "os_eol", "reboot_pending", "updates_tool"])
+    and (.checks | a(o and (.id | token) and (.severity | sev) and (.text | s))
+          and (map(.id) | (unique | length) == length
+               and (["run", "disk_root", "disk_data", "boot_space", "time_sync",
+                     "failed_units", "os_eol", "reboot_pending", "updates_tool"] - .) == []))
     and (.kernel | o and (.groups | a(o and (.category | s) and (.subject | s) and (.severity | sev)
           and (.count | n) and (.last_at | s) and (.sample | s))));
   def doc_problems:
-    (.checks[] | select(.severity == "warning" or .severity == "critical") | "\(.id): \(.text)"),
+    (.checks[] | select(.severity | bad_sev) | "\(.id): \(.text)"),
     (.reboot.postponed // empty | "reboot postponed: \(.text)"),
     (.reboot.hold // empty | "reboot hold: \(.why) — ./portcullis host clear-hold");
 '
@@ -2266,7 +2299,7 @@ _host_doc_lines() {
   while IFS=$'\t' read -r st text; do
     _st_line "$st" "$text"
   done < <(printf '%s\n' "$1" | jq -r --argjson all "$2" "$HOST_STATUS_JQ_DEFS"'
-    def mark: if . == "critical" then "fail" elif . == "warning" then "warn" else "note" end;
+    def mark: if . == "critical" then "fail" elif . == "note" or . == "ok" then "note" else "warn" end;
     def day: .[0:10];
     def minute: sub("T"; " ") | sub(":[0-9]{2}Z$"; " UTC");
     def line($m; $t): "\($m)\t\($t | clean)";

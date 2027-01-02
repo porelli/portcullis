@@ -112,12 +112,12 @@ fn one(s: &FakeSys, id: CheckId) -> Check {
 }
 
 fn sev(s: &FakeSys, id: CheckId) -> Severity {
-    one(s, id).severity
+    one(s, id).severity.known().unwrap()
 }
 
 /// Every check's general rules: bounded texts.
 fn assert_shape(cs: &[Check]) {
-    let ids: Vec<CheckId> = cs.iter().map(|c| c.id).collect();
+    let ids: Vec<CheckId> = cs.iter().map(|c| c.id.known().unwrap()).collect();
     assert_eq!(ids, CheckId::ALL);
     for c in cs {
         assert!(c.text.chars().count() <= 200, "{c:?}");
@@ -169,7 +169,7 @@ fn checks_order_and_set() {
 #[test]
 fn checks_pass_the_status_validator() {
     let path = format!(
-        "{}/testdata/contract/status_vectors.json",
+        "{}/testdata/contract/status/v1/status_vectors.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let root: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -294,7 +294,7 @@ fn boot_space_both_rules() {
     s.set_space(Path::new("/boot"), permille(500));
     let c = one(&s, CheckId::BootSpace);
     assert_eq!(
-        (c.severity, c.text.as_str()),
+        (c.severity.known().unwrap(), c.text.as_str()),
         (Severity::Warning, "unreadable")
     );
 }
@@ -407,7 +407,10 @@ fn time_sync_chrony_fallback() {
     assert_eq!(sev(&s, CheckId::TimeSync), Severity::Warning);
     s.on(CHRONYC, CHRONY_ARGS, Err(ExecError::Timeout));
     let c = one(&s, CheckId::TimeSync);
-    assert_eq!((c.severity, c.value), (Severity::Note, None));
+    assert_eq!(
+        (c.severity.known().unwrap(), c.value),
+        (Severity::Note, None)
+    );
 }
 
 #[test]
@@ -459,7 +462,7 @@ fn failed_units_names_five() {
         s.on(SYSTEMCTL, FAILED_ARGS, Ok(Output::ok(bad)));
         let c = one(&s, CheckId::FailedUnits);
         assert_eq!(
-            (c.severity, c.text.as_str()),
+            (c.severity.known().unwrap(), c.text.as_str()),
             (Severity::Warning, "unreadable"),
             "{bad}"
         );
@@ -611,7 +614,7 @@ fn updates_tool_48h() {
     assert_eq!(updates(&s, ran(-2, true)).severity, Severity::Warning);
     let c = updates(&s, None);
     assert_eq!(
-        (c.severity, c.text.as_str()),
+        (c.severity.known().unwrap(), c.text.as_str()),
         (Severity::Warning, "unreadable")
     );
     // The dnf families name their tool.
@@ -686,7 +689,7 @@ fn updates_tool_not_run_yet_after_enable() {
     // Unreadable stays unreadable.
     let c = updates_enabled(&s, None, Some(1));
     assert_eq!(
-        (c.severity, c.text.as_str()),
+        (c.severity.known().unwrap(), c.text.as_str()),
         (Severity::Warning, "unreadable")
     );
 }
@@ -697,13 +700,13 @@ fn run_outcomes() {
     let mut f = inputs(None);
     let c = get(&run(&s, &config("docker"), &f), CheckId::Run);
     assert_eq!(
-        (c.severity, c.text.as_str()),
+        (c.severity.known().unwrap(), c.text.as_str()),
         (Severity::Ok, "the run finished")
     );
     f.run = RunOutcome::StepFailed("old_kernels");
     let c = get(&run(&s, &config("docker"), &f), CheckId::Run);
     assert_eq!(
-        (c.severity, c.text.as_str()),
+        (c.severity.known().unwrap(), c.text.as_str()),
         (Severity::Warning, "the step old_kernels failed")
     );
     f.run = RunOutcome::Stopped;

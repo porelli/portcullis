@@ -1283,7 +1283,7 @@ func TestHostcareSumsAtStart(t *testing.T) {
 // ── §21.11 window maths ──
 
 func TestWindowVectors(t *testing.T) {
-	b, err := os.ReadFile("testdata/hostcare/window_vectors.json")
+	b, err := os.ReadFile("testdata/hostcare/window/v1/window_vectors.json")
 	if err != nil {
 		t.Fatal(err)
 	}

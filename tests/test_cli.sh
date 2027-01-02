@@ -1594,7 +1594,7 @@ expect_eq "host_status_worker_reads_as_root: no status yet → missing, read as 
   '[true,null,"host care'"'"'s status.json is unreadable: it is missing"]:1'
 # The contract's full vector, fresh, seq 6.
 HW_DOC="$(jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.cases[0].doc | .written_at = $now | .settings.seq = 6' \
-  "$HERE/../hostcare/testdata/contract/status_vectors.json")"
+  "$HERE/../hostcare/testdata/contract/status/v1/status_vectors.json")"
 printf '%s\n' "$HW_DOC" | hw_put
 he "$HW_AGENT"'cmd_host status --json'
 expect_eq "host_status_worker_reads_as_root: the agent's 0750 tree read through hostcare status --json, the document as written, fresh" \
@@ -2409,7 +2409,8 @@ done
 # hs_on — host care on and healthy: config.json for this checkout, the
 # installed binary of the checkout's version, and a status.json made from the
 # contract's full vector (quiet: every check ok, nothing pending).
-HS_VEC="$HERE/../hostcare/testdata/contract/status_vectors.json"
+HS_VEC="$HERE/../hostcare/testdata/contract/status/v1/status_vectors.json"
+HS_COMPAT="$HERE/../hostcare/testdata/contract/status/v1/compat_vectors.json"
 HS_STATUS="$HE/root/hostcare-data/host/status.json"
 hs_on() {
   he_reset
@@ -2446,6 +2447,32 @@ printf 'PORTCULLIS_ROLE=worker\n' >> "$HE/root/.env"
 HE_ENGINE_FAIL=1 he 'need_env() { echo NEED_ENV; exit 9; }; cmd_host status'
 expect_eq "host status on a worker: no need_env, worker-data's file (none here)" \
   "$RC:$(printf '%s' "$OUT" | grep -c NEED_ENV):$(printf '%s' "$OUT" | grep -c "status.json is unreadable: it is missing")" "0:0:1"
+
+# host_status_compat_vectors (§21.18): the status vectors, the released
+# cases less those compat_vectors.json supersedes plus every compat case
+# (no raw bytes: jq reads JSON values), through the CLI's reader. Every
+# valid case reads; every crit or check-set refusal is refused (the CLI
+# reader checks only what it shows, so other refusals may read).
+jq -c -s '(.[0].cases) as $b | (.[1].cases) as $c | [$c[] | .supersedes // empty] as $gone
+  | [$b[] | select(.name as $n | $gone | index($n) | not)]
+    + [$c[] | if .supersedes then (.supersedes as $s | . + {doc: ($b[] | select(.name == $s) | .doc)}) else . end]
+  | .[] | select(.doc.raw_b64 == null) | {name, valid, why, doc}' "$HS_VEC" "$HS_COMPAT" > "$HE/status_cases.jsonl"
+he 'jq -r "$HOST_STATUS_JQ_DEFS"'"'"' select((.valid and (.doc | valid | not)) or (.valid == false and (.why | test("crit|check_set")) and (.doc | valid))) | .name'"'"' "'"$HE"'/status_cases.jsonl"'
+expect_eq "host_status_compat_vectors: every valid status reads, every crit / check-set refusal is refused" \
+  "$RC:$OUT:$(jq -s '[.[] | select(.why != null and (.why | test("crit"))) ] | length >= 20' "$HE/status_cases.jsonl")" "0::true"
+hs_on
+hs_edit '.checks |= . + [{id: "raid", severity: "degraded", text: "one disk missing", value: null}] | .kernel.groups = [{id: "0123456789abcdef", category: "gpu_error", subject: "gpu0", container_id: null, severity: "fatal", count: 1, first_at: "2026-04-20T08:00:00Z", last_at: "2026-04-20T08:00:00Z", sample: "x"}] | .zz_new = {a: 1}'
+hs_json
+expect_eq "host_status_unknown_values: an unknown check / severity is a problem (a warning, never ok); an unknown key is ignored" \
+  "$RC:$(printf '%s' "$OUT" | jq -c '[.stale, (.status != null)]'):$(hs_problems)" "0:[false,true]:raid: one disk missing"
+he 'cmd_host status'
+expect_eq "host_status_unknown_values: marked as warnings in the Host block" "$(printf '%s\n' "$OUT" | grep -E 'raid|gpu_error')" \
+"  ! kernel gpu_error gpu0: 1×, last 2026-04-20: x
+  ! raid: one disk missing"
+hs_edit '.crit = ["zz_new"]'
+hs_json
+expect_eq "host_status_unknown_critical: a crit naming a key the CLI doesn't know → not a valid status" \
+  "$(printf '%s' "$OUT" | jq -c '[.status, .problems[0]]')" '[null,"host care'"'"'s status.json is unreadable: it isn'"'"'t a valid status document"]'
 
 hs_on
 hs_edit '.checks[2] |= (.severity = "critical" | .text = "2 % free on /x") | .checks[5] |= (.severity = "warning" | .text = "1 failed unit") | .checks[6] |= (.severity = "note" | .text = "end of life soon")'
@@ -2517,7 +2544,8 @@ hs_on; rm -f "$HS_STATUS"; hs_bad "missing" "it is missing"
 for body in '' 'not json' '{"v":1}' '[]'; do
   hs_on; printf '%s' "$body" > "$HS_STATUS"; hs_bad "'$body'" "it isn't a valid status document"
 done
-for f in '.v = 2' '.checks |= .[1:]' '.checks[0].severity = "fine"' '.reboot.required = "no"' 'del(.kernel)' '.updates.security_pending = null' '., .'; do
+# (§21.18: "Fine" is no token, a doubled check id no set, a crit name unknown.)
+for f in '.v = 2' '.checks |= .[1:]' '.checks[0].severity = "Fine"' '.checks += [.checks[0]]' '.crit = ["zz"]' '.crit = []' '.reboot.required = "no"' 'del(.kernel)' '.updates.security_pending = null' '., .'; do
   hs_on; hs_edit "$f"; hs_bad "$f" "it isn't a valid status document"
 done
 hs_on; head -c 66000 /dev/zero | tr '\0' ' ' >> "$HS_STATUS"; hs_bad "over 64 KiB" "it is larger than 64 KiB"

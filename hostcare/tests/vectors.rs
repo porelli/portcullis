@@ -10,15 +10,16 @@
 )]
 
 //! Contract §21's documents (src/docs.rs) against the shared vectors in
-//! testdata/contract/ (never edited here), plus the host-side rules the
+//! testdata/contract/<doc>/v1/ (never edited here: the released
+//! `<doc>_vectors.json` and the §21.18 `compat_vectors.json`), plus the host-side rules the
 //! vectors don't carry: the settings sequence, the status cap on write,
 //! config.json, the maintenance file and the kernel-sample redaction.
 
 use base64::Engine;
 use hostcare::docs::{
     decode, parse_time, redact_sample, settings_apply, Apply, Config, Doc, DocError, Freshness,
-    HhMm, Maintenance, Mode, Request, RunningOps, Settings, SettingsSource, Status, StoredSettings,
-    Weekday, Window,
+    HhMm, Maintenance, Mode, Prior, Request, RunningOps, Settings, SettingsSource, Status,
+    StoredSettings, Weekday, Window,
 };
 use hostcare::window::{due_window, first_starting_after, next_window, start_on};
 use jiff::Timestamp;
@@ -38,40 +39,91 @@ fn fixed_now() -> Timestamp {
     parse_time("2026-12-27T10:00:00Z").unwrap()
 }
 
-fn load(file: &str) -> Vec<Case> {
-    let path = format!(
-        "{}/testdata/contract/{file}_vectors.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+/// One vector file's cases, `None` when the file doesn't exist.
+fn read_cases(path: &str) -> Option<Vec<Value>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("{path}: {e}"),
+    };
+    let root: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(root["v"], 1, "{path}");
-    let cases = root["cases"].as_array().unwrap();
+    let cases = root["cases"].as_array().unwrap().clone();
     assert!(!cases.is_empty(), "{path}");
-    cases
-        .iter()
-        .map(|c| {
-            let doc = &c["doc"];
-            let bytes = match doc.get("raw_b64") {
-                Some(Value::String(b64)) if doc.as_object().unwrap().len() == 1 => {
-                    base64::engine::general_purpose::STANDARD
-                        .decode(b64)
-                        .unwrap()
+    Some(cases)
+}
+
+fn case_of(c: &Value, doc: &Value) -> Case {
+    let bytes = match doc.get("raw_b64") {
+        Some(Value::String(b64)) if doc.as_object().unwrap().len() == 1 => {
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap()
+        }
+        _ => serde_json::to_vec(doc).unwrap(),
+    };
+    Case {
+        name: c["name"].as_str().unwrap().to_owned(),
+        bytes,
+        valid: c["valid"].as_bool().unwrap(),
+        why: c.get("why").and_then(Value::as_str).map(str::to_owned),
+        now: c
+            .get("now")
+            .and_then(Value::as_str)
+            .map_or_else(fixed_now, |s| parse_time(s).unwrap()),
+        last_seq: c.get("last_seq").and_then(Value::as_u64),
+    }
+}
+
+/// A document's v1 cases: `<doc>/v1/<doc>_vectors.json` (the cases as first
+/// released, never edited) and `<doc>/v1/compat_vectors.json` (§21.18). A
+/// compat case with `supersedes` and no `doc` replaces the released case
+/// of that name, with its document: the new rules changed what it expects.
+fn load(file: &str) -> Vec<Case> {
+    let dir = format!("{}/testdata/contract/{file}/v1", env!("CARGO_MANIFEST_DIR"));
+    let base = read_cases(&format!("{dir}/{file}_vectors.json")).unwrap_or_default();
+    let compat = read_cases(&format!("{dir}/compat_vectors.json"))
+        .unwrap_or_else(|| panic!("{dir}/compat_vectors.json is missing"));
+    let mut out: Vec<Case> = Vec::new();
+    let mut superseded: Vec<String> = Vec::new();
+    let mut fresh: Vec<Case> = Vec::new();
+    for c in &compat {
+        let name = c["name"].as_str().unwrap();
+        assert!(
+            !base.iter().any(|b| b["name"] == name) || c.get("supersedes").is_some(),
+            "{file}: compat case {name} reuses a released name"
+        );
+        match c.get("supersedes").and_then(Value::as_str) {
+            Some(old) => {
+                assert!(
+                    c.get("doc").is_none(),
+                    "{file}/{name}: a superseding case has no doc"
+                );
+                assert!(
+                    !superseded.iter().any(|s| s == old),
+                    "{file}: {old} superseded twice"
+                );
+                let b = base
+                    .iter()
+                    .find(|b| b["name"] == old)
+                    .unwrap_or_else(|| panic!("{file}/{name}: no released case {old}"));
+                let mut case = case_of(c, &b["doc"]);
+                if case.now == fixed_now() {
+                    case.now = case_of(b, &b["doc"]).now;
                 }
-                _ => serde_json::to_vec(doc).unwrap(),
-            };
-            Case {
-                name: c["name"].as_str().unwrap().to_owned(),
-                bytes,
-                valid: c["valid"].as_bool().unwrap(),
-                why: c.get("why").and_then(Value::as_str).map(str::to_owned),
-                now: c
-                    .get("now")
-                    .and_then(Value::as_str)
-                    .map_or_else(fixed_now, |s| parse_time(s).unwrap()),
-                last_seq: c.get("last_seq").and_then(Value::as_u64),
+                superseded.push(old.to_owned());
+                fresh.push(case);
             }
-        })
-        .collect()
+            None => fresh.push(case_of(c, &c["doc"])),
+        }
+    }
+    for b in &base {
+        if !superseded.iter().any(|s| b["name"] == s.as_str()) {
+            out.push(case_of(b, &b["doc"]));
+        }
+    }
+    out.extend(fresh);
+    out
 }
 
 /// A stored settings record with `seq` whose content differs from `s`'s
@@ -103,14 +155,32 @@ fn decode_case(file: &str, case: &Case) -> Result<(), DocError> {
         "request" => decode::<Request>(&case.bytes, case.now).map(|_| ()),
         "running_ops" => decode::<RunningOps>(&case.bytes, case.now).map(|_| ()),
         "status" => decode::<Status>(&case.bytes, case.now).map(|_| ()),
+        "config" => decode::<Config>(&case.bytes, case.now).map(|_| ()),
+        "maintenance" => decode::<Maintenance>(&case.bytes, case.now).map(|_| ()),
+        "prior" => decode::<Prior>(&case.bytes, case.now).map(|_| ()),
         _ => panic!("no decoder for {file}"),
     }
 }
 
+/// The compat cases that add to the released ones (those that supersede
+/// a released case replace it).
+const COMPAT_CASES: usize = 301;
+
+/// Every §21 document with shared vectors.
+const DOCS: [&str; 7] = [
+    "settings",
+    "request",
+    "running_ops",
+    "status",
+    "config",
+    "maintenance",
+    "prior",
+];
+
 #[test]
 fn contract_vectors() {
     let mut seen = 0;
-    for file in ["settings", "request", "running_ops", "status"] {
+    for file in DOCS {
         for case in load(file) {
             let got = decode_case(file, &case);
             assert_eq!(got.is_ok(), case.valid, "{file}/{}: {got:?}", case.name);
@@ -123,8 +193,9 @@ fn contract_vectors() {
             seen += 1;
         }
     }
-    // 72 settings, 28 request, 41 running-ops, 138 status cases.
-    assert_eq!(seen, 279);
+    // The released 279 (72 settings, 28 request, 41 running-ops, 138
+    // status) plus the compat cases of every document.
+    assert_eq!(seen, 279 + COMPAT_CASES);
 }
 
 #[test]
@@ -304,18 +375,25 @@ fn integer_with_fraction_or_exponent_refused() {
 
 #[test]
 fn key_checks_come_before_value_checks_and_in_pass_order() {
-    // A value fault (mode) and a key fault (unknown, deeper): the key wins.
+    // §21.18: an unknown key (deeper) is ignored, so the value fault
+    // (mode) is the document's.
     let doc = String::from_utf8(settings_doc(1, "D", r#""sun""#)).unwrap();
     let both = doc.replace(r#""minutes": 120"#, r#""minutes": 120, "tz": "UTC""#);
     assert_eq!(
         decode::<Settings>(both.as_bytes(), fixed_now()).unwrap_err(),
-        DocError::UnknownKey
+        DocError::Field("bad_mode")
     );
-    // Missing and unknown: unknown first (the whole tree), then missing.
+    // An ignored key never stands in for a missing one.
     let missing = doc.replace(r#""actor": "alice""#, r#""note": "x""#);
     assert_eq!(
         decode::<Settings>(missing.as_bytes(), fixed_now()).unwrap_err(),
-        DocError::UnknownKey
+        DocError::MissingKey
+    );
+    // A duplicate inside an ignored value comes before the missing key.
+    let dup = doc.replace(r#""actor": "alice""#, r#""note": {"a": 1, "a": 2}"#);
+    assert_eq!(
+        decode::<Settings>(dup.as_bytes(), fixed_now()).unwrap_err(),
+        DocError::DuplicateKey
     );
     // A bad v after the key checks, before the values.
     let v2 = doc.replace(r#""v": 1"#, r#""v": 2"#);
@@ -706,7 +784,7 @@ struct WindowCase {
 
 fn window_cases() -> Vec<WindowCase> {
     let path = format!(
-        "{}/testdata/contract/window_vectors.json",
+        "{}/testdata/contract/window/v1/window_vectors.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

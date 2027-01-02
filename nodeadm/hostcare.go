@@ -316,6 +316,10 @@ func hcText(e *hcDocError) string {
 		t = "key " + key + " is null"
 	case "bad_version":
 		t = "v must be 1"
+	case "bad_crit":
+		t = "crit must be a list of 1 to 32 distinct key names"
+	case "unknown_critical":
+		t = "crit names a key this reader doesn't know"
 	default:
 		t = hcFieldTexts[e.Doc][e.ID]
 		if t == "" {
@@ -516,7 +520,7 @@ func checkStatusEnvelope(raw []byte, node string) (string, error) {
 	if root.kind != jObj {
 		return fail("bad_json", "")
 	}
-	if k := hcDuplicate(root); k != "" {
+	if k, dup := hcDuplicate(root); dup {
 		return fail("duplicate_key", k)
 	}
 	for _, k := range []string{"v", "server", "tz"} {
@@ -531,6 +535,11 @@ func checkStatusEnvelope(raw []byte, node string) (string, error) {
 	if v := root.get("v"); v.kind != jNum || v.s != "1" {
 		return fail("bad_version", "")
 	}
+	// crit's shape (§21.18 step 4a); whether its names resolve is the
+	// Hub's to judge: this envelope knows only v, server and tz.
+	if _, ok := hcCritNames(root); !ok {
+		return fail("bad_crit", "")
+	}
 	if v := root.get("server"); v.kind != jStr {
 		return fail("bad_server", "")
 	} else if v.s != node {
@@ -543,25 +552,102 @@ func checkStatusEnvelope(raw []byte, node string) (string, error) {
 	return tz.s, nil
 }
 
-func hcDuplicate(n *jnode) string {
+func hcDuplicate(n *jnode) (string, bool) {
 	switch n.kind {
 	case jObj:
 		seen := map[string]bool{}
 		for _, k := range n.keys {
 			if seen[k] {
-				return k
+				return k, true
 			}
 			seen[k] = true
 		}
 		fallthrough
 	case jArr:
 		for _, v := range n.vals {
-			if k := hcDuplicate(v); k != "" {
-				return k
+			if k, dup := hcDuplicate(v); dup {
+				return k, true
 			}
 		}
 	}
-	return ""
+	return "", false
+}
+
+// hcMaxCrit: §21.18's cap on a document's crit list.
+const hcMaxCrit = 32
+
+// hcCritPartRe: one key of a crit name (1–8 of them joined by ".").
+var hcCritPartRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// hcCheckCrit is §21.18's crit check (step 4a, after v): absent is fine;
+// else a list of 1–32 distinct names (bad_crit, null included), each
+// naming a key of t (unknown_critical).
+func hcCheckCrit(root *jnode, t reflect.Type) error {
+	names, ok := hcCritNames(root)
+	if !ok {
+		return hcFault("bad_crit")
+	}
+	for _, n := range names {
+		if !hcKnows(t, strings.Split(n, ".")) {
+			return hcFault("unknown_critical")
+		}
+	}
+	return nil
+}
+
+// hcCritNames: crit's names (none when absent), or false when crit isn't a
+// list of 1–32 distinct valid names.
+func hcCritNames(root *jnode) ([]string, bool) {
+	crit := root.get("crit")
+	if crit == nil {
+		return nil, true
+	}
+	if crit.kind != jArr || len(crit.vals) == 0 || len(crit.vals) > hcMaxCrit {
+		return nil, false
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, v := range crit.vals {
+		if v.kind != jStr || seen[v.s] || !hcCritName(v.s) {
+			return nil, false
+		}
+		seen[v.s] = true
+		names = append(names, v.s)
+	}
+	return names, true
+}
+
+func hcCritName(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) > 8 {
+		return false
+	}
+	for _, p := range parts {
+		if !hcCritPartRe.MatchString(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// hcKnows: whether path names a key of t, through objects, lists and
+// optional values.
+func hcKnows(t reflect.Type, path []string) bool {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+		t = t.Elem()
+	}
+	if len(path) == 0 {
+		return true
+	}
+	if t.Kind() != reflect.Struct || t == hcTimeType {
+		return false
+	}
+	for _, f := range hcFieldsOf(t) {
+		if f.name == path[0] {
+			return hcKnows(f.t, path[1:])
+		}
+	}
+	return false
 }
 
 // hcDecodeDoc runs the vectors README's steps 1–4 and the typed part of
@@ -577,13 +663,22 @@ func hcDecodeDoc(b []byte, max int, out any, ids map[string]string, pre func(*jn
 		return hcFault("bad_json")
 	}
 	t := reflect.TypeOf(out).Elem()
-	for _, pass := range []hcKeyPass{passUnknown, passDuplicate, passMissing, passNull} {
+	// §21.18: a key nodeadm doesn't know is ignored (none of the documents
+	// it reads has a closed object); a duplicate is refused at any depth,
+	// inside ignored values too.
+	if k, dup := hcDuplicate(root); dup {
+		return &hcDocError{ID: "duplicate_key", Key: k}
+	}
+	for _, pass := range []hcKeyPass{passMissing, passNull} {
 		if id, key := hcCheckKeys(root, t, pass); id != "" {
 			return &hcDocError{ID: id, Key: key}
 		}
 	}
 	if v := root.get("v"); v.kind != jNum || v.s != "1" {
 		return hcFault("bad_version")
+	}
+	if err := hcCheckCrit(root, t); err != nil {
+		return err
 	}
 	if pre != nil {
 		if err := pre(root); err != nil {
@@ -909,9 +1004,7 @@ func (p *hcParser) number() (*jnode, error) {
 type hcKeyPass int
 
 const (
-	passUnknown hcKeyPass = iota
-	passDuplicate
-	passMissing
+	passMissing hcKeyPass = iota
 	passNull
 )
 
@@ -962,24 +1055,6 @@ func hcCheckKeys(n *jnode, t reflect.Type, pass hcKeyPass) (string, string) {
 	}
 	fs := hcFieldsOf(t)
 	switch pass {
-	case passUnknown:
-		for _, k := range n.keys {
-			known := false
-			for _, f := range fs {
-				known = known || f.name == k
-			}
-			if !known {
-				return "unknown_key", k
-			}
-		}
-	case passDuplicate:
-		seen := map[string]bool{}
-		for _, k := range n.keys {
-			if seen[k] {
-				return "duplicate_key", k
-			}
-			seen[k] = true
-		}
 	case passMissing:
 		for _, f := range fs {
 			if n.get(f.name) == nil {
@@ -1701,8 +1776,8 @@ func hostFamilies(raw []byte) ([]hostFamily, bool) {
 	runOK := false
 	var checks []hostSample
 	for _, c := range st.Checks {
-		sev, ok := hcSeverities[c.Severity]
-		if !ok || !hcChecks[c.ID] {
+		sev, ok := hcSeverity(c.Severity)
+		if !ok || !hcOpen(hcChecks, c.ID) {
 			return nil, false
 		}
 		runOK = runOK || (c.ID == "run" && c.Severity == "ok")
@@ -1712,7 +1787,7 @@ func hostFamilies(raw []byte) ([]hostFamily, bool) {
 	newest := map[catSev]int64{}
 	for _, g := range st.Kernel.Groups {
 		t, ok := hcParseTime(g.LastAt)
-		if _, sevOK := hcSeverities[g.Severity]; !ok || !sevOK || !hcCategories[g.Category] {
+		if _, sevOK := hcSeverity(g.Severity); !ok || !sevOK || !hcOpen(hcCategories, g.Category) {
 			return nil, false
 		}
 		k := catSev{g.Category, g.Severity}
@@ -1741,13 +1816,13 @@ func hostFamilies(raw []byte) ([]hostFamily, bool) {
 	}
 	if sc := st.Reboot.Scheduled; sc != nil {
 		t, ok := hcParseTime(sc.At)
-		if !ok || (sc.Kind != "auto" && sc.Kind != "requested") {
+		if !ok || !hcOpen(map[string]bool{"auto": true, "requested": true}, sc.Kind) {
 			return nil, false
 		}
 		scheduled = []hostSample{{labels: [][2]string{{"kind", sc.Kind}}, value: t.Unix()}}
 	}
 	if p := st.Reboot.Postponed; p != nil {
-		if !hcReasons[p.Reason] {
+		if !hcOpen(hcReasons, p.Reason) {
 			return nil, false
 		}
 		postponed = []hostSample{{labels: [][2]string{{"reason", p.Reason}}, value: 1}}
@@ -1779,6 +1854,24 @@ func hostFamilies(raw []byte) ([]hostFamily, bool) {
 		{"portcullis_host_kernel_error_last_timestamp_seconds", "The newest kernel error by category and severity.", kernel},
 		{"portcullis_host_os_eol_timestamp_seconds", "The OS release's end of life.", eol},
 	}, true
+}
+
+// hcTokenRe: §21.18's shape of an informational value this reader doesn't
+// know; it is kept raw (as a label), never read as ok.
+var hcTokenRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// hcOpen: v is one of known or an unknown token (§21.18's open enums).
+func hcOpen(known map[string]bool, v string) bool {
+	return known[v] || hcTokenRe.MatchString(v)
+}
+
+// hcSeverity: a check's or kernel group's severity value; an unknown
+// token counts as a warning (2), never as ok.
+func hcSeverity(v string) (int64, bool) {
+	if n, ok := hcSeverities[v]; ok {
+		return n, true
+	}
+	return 2, hcTokenRe.MatchString(v)
 }
 
 // hcEscape escapes a Prometheus label value (\, ", newline).

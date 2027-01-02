@@ -135,8 +135,8 @@ pub fn data_root(cfg: &Config) -> Option<PathBuf> {
 
 fn check(id: CheckId, severity: Severity, text: &str, value: Option<f64>) -> Check {
     Check {
-        id,
-        severity,
+        id: id.into(),
+        severity: severity.into(),
         text: clip(text),
         value,
     }
@@ -247,7 +247,7 @@ fn disk(id: CheckId, sp: &io::Result<Space>) -> Check {
 fn boot_space(sys: &dyn Sys, root: &Check) -> Check {
     // `disk_root`'s result; a readable one says it is `/`'s.
     let on_root = || Check {
-        id: CheckId::BootSpace,
+        id: CheckId::BootSpace.into(),
         text: if root.value.is_some() {
             clip(&format!("on /: {}", root.text))
         } else {

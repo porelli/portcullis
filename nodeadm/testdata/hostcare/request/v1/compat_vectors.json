@@ -1,0 +1,554 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "compat: supersedes parse: unknown key (ignored now)",
+   "supersedes": "parse: unknown key",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key (a string) is ignored",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "zz_new": "x"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key holding an object and a list is ignored",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "zz_new": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ],
+     "c": true
+    }
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key set to null is ignored",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "zz_new": null
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "compat: a duplicate key inside an ignored value is still refused (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIiwienpfbmV3Ijp7ImEiOjEsImEiOjJ9fQ=="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide a value fault",
+   "doc": {
+    "v": 1,
+    "id": "3F9A0C1D2E4B5A69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "zz_new": "x"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_id"
+  },
+  {
+   "name": "compat: an ignored key doesn't stand in for a missing one",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "compat: a known key null next to an ignored key is still refused",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": null,
+    "actor": "alice",
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "compat: crit names a known key",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "kind"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names v",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "v"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names the unknown key that is there",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "zz_new": "x",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names an unknown key that isn't there",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known and an unknown key",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "kind",
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a key below a value that has no keys",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "v.zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names itself",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "crit"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit is a string",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": "kind"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is null",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": null
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is an object",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": {
+     "kind": true
+    }
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is empty",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": []
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit names a key twice",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "kind",
+     "kind"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit holds a number",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "kind",
+     1
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name uppercase",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "KIND"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with an empty part",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "kind..x"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with a leading digit",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "1x"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name 65 characters in a part",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name of 9 parts",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "a.a.a.a.a.a.a.a.a"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 33 names",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31",
+     "k32"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 32 names, all unknown (the limit holds, the names don't)",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit twice (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJpZCI6IjNmOWEwYzFkMmU0YjVhNjkiLCJraW5kIjoicmVib290X25vdyIsImF0IjoiMjAyNi0xMi0yN1QxMDowNTowMFoiLCJhY3RvciI6ImFsaWNlIiwiY3JpdCI6WyJraW5kIl0sImNyaXQiOlsia2luZCJdfQ=="
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: v 2 with crit is bad_version (v before crit)",
+   "doc": {
+    "v": 2,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_version"
+  },
+  {
+   "name": "compat: crit comes before the value checks",
+   "doc": {
+    "v": 1,
+    "id": "3F9A0C1D2E4B5A69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: enum (decision) kind: a new value is refused",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_soon",
+    "at": "2026-12-27T10:05:00Z",
+    "actor": "alice"
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "bad_kind"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide the clock check",
+   "doc": {
+    "v": 1,
+    "id": "3f9a0c1d2e4b5a69",
+    "kind": "reboot_now",
+    "at": "2026-12-27T10:11:00Z",
+    "actor": "alice",
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:05:30Z",
+   "valid": false,
+   "why": "future"
+  }
+ ]
+}
