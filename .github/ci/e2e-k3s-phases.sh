@@ -50,7 +50,7 @@ ALPINE="docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a0
 CLI_LIBS='for _lib in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" portcullis); do source "scripts/lib/$_lib.sh"; done'
 # lh_prereqs — Longhorn's node prerequisites for the dest step (sets
 # lh_skip; see there). lh_diag — what they look like on this node, printed
-# when they are still missing on a GitHub-hosted runner (nothing secret).
+# when they are still missing on a throwaway runner (nothing secret).
 lh_diag() {
   echo "::group::Longhorn prerequisites: diagnostics"
   ls -ld /etc/multipath.conf /etc/multipath /etc/multipath/conf.d 2>&1 || true
@@ -80,16 +80,16 @@ lh_prereqs() {
   else
     if throwaway; then
       sudo apt-get install -y -qq open-iscsi nfs-common >/dev/null && sudo systemctl start iscsid && sudo modprobe iscsi_tcp \
-        || fail "could not provide Longhorn's node prerequisites on this GitHub-hosted runner (open-iscsi, nfs-common, iscsi_tcp)"
+        || fail "could not provide Longhorn's node prerequisites on this throwaway CI runner (open-iscsi, nfs-common, iscsi_tcp)"
       # Longhorn's documented blacklist, in /etc/multipath.conf itself: the
       # CLI's probe reads the node's files as nobody, and Ubuntu's
       # /etc/multipath (conf.d's parent) is 0700 root (found in CI).
       if [ -e /usr/sbin/multipathd ] || [ -e /sbin/multipathd ] || pgrep -x multipathd >/dev/null; then
         grep -q '^[[:space:]]*devnode[[:space:]]*"\^sd\[a-z0-9\]+"' /etc/multipath.conf 2>/dev/null \
           || printf '%s\n' 'blacklist {' '    devnode "^sd[a-z0-9]+"' '}' | sudo tee -a /etc/multipath.conf >/dev/null \
-          || fail "could not set multipathd's blacklist for Longhorn on this GitHub-hosted runner"
+          || fail "could not set multipathd's blacklist for Longhorn on this throwaway CI runner"
         sudo chmod 0644 /etc/multipath.conf && sudo systemctl restart multipathd \
-          || fail "could not restart multipathd with Longhorn's blacklist on this GitHub-hosted runner"
+          || fail "could not restart multipathd with Longhorn's blacklist on this throwaway CI runner"
       fi
     fi
     miss=""
@@ -105,7 +105,7 @@ lh_prereqs() {
         b { gsub(/[[:space:]]+/, " "); sub(/^ /, ""); sub(/ $/, ""); if ($0 == "devnode \"^sd[a-z0-9]+\"") f = 1 } END { exit !f }' || miss="$miss multipathd-blacklist"
     fi
     if [ -n "$miss" ]; then
-      ! throwaway || { lh_diag; fail "Longhorn's node prerequisites are still missing on this GitHub-hosted runner after providing them:$miss"; }
+      ! throwaway || { lh_diag; fail "Longhorn's node prerequisites are still missing on this throwaway CI runner after providing them:$miss"; }
       lh_skip="this runner lacks Longhorn's node prerequisites:$miss"
     fi
   fi
@@ -523,11 +523,11 @@ dest)
     || fail "the Kubernetes offsite has no paired app-backups snapshot per core one: $(jq -c '[.[] | {id: .short_id, tags, paths}]' <<<"$snaps")"
   echo "PASS: the Kubernetes offsite uploaded hub-backups as its own snapshot (app-backups.tar), paired with its core one by backup= and domain="
   # Longhorn's node prerequisites (the CLI's own check stays the judge):
-  # provided here only on a GitHub-hosted runner (a throwaway VM, never a
-  # shared host) — open-iscsi and nfs-common from apt, iscsi_tcp, and
-  # multipathd's blacklist for Longhorn's devices —, then checked on
-  # this node the way the CLI's probe checks them. On a GitHub-hosted
-  # runner a failed install or a prerequisite still missing FAILS the step
+  # provided here only on a throwaway runner (`throwaway`: GitHub's or a CI
+  # EC2 one, never a shared host) — open-iscsi and nfs-common from apt,
+  # iscsi_tcp, and multipathd's blacklist for Longhorn's devices —, then
+  # checked on this node the way the CLI's probe checks them. On a
+  # throwaway runner a failed install or a prerequisite still missing FAILS the step
   # (re-review R2-N3: never an unnoticed skip); elsewhere one missing → the
   # Longhorn part skips loudly (a notice and the job summary). The CNPG
   # archive and the core offsite above have run either way.
@@ -563,7 +563,7 @@ dest)
   echo "PASS: backup destination end to end (status clean, archiving)"
   ;;
 lhprep)
-  # Longhorn's node prerequisites alone (provided on a GitHub-hosted runner, then checked).
+  # Longhorn's node prerequisites alone (provided on a throwaway runner, then checked).
   lh_prereqs; echo "lh_skip=${lh_skip:-none}"
   ;;
 lhdiag) lh_diag ;;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The EC2 runners of a `runner=ec2-all` dispatch, started and stopped in one
-job each (ci.yml ec2-launch and ec2-stop, both on the builder's runner: a
+job each (ci.yml ec2-launch and ec2-all-stop, both on the builder's runner: a
 shortage of GitHub-hosted runners can't hold them up, and neither is one job
 per leg).
 
@@ -8,7 +8,7 @@ per leg).
                      in parallel: every e2e-ha-k3d shard + the sites leg
                      (plan.py, instance type TYPE) and each job of MOVED
                      (JOB_TYPE) that JOBS selects
-    fleet.py stop    (ec2-stop, both runner=ec2 and ec2-all) every instance
+    fleet.py stop    (ec2-all-stop, and runner=ec2's ec2-stop) every instance
                      of this run terminated by tag (reap.sh run) and its
                      runner registrations removed (busy ones are left: their
                      job removes them)
@@ -50,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -90,11 +91,39 @@ def gh(method: str, path: str, body=None):
     return json.loads(data) if data else None
 
 
+def gh_delete(path: str) -> bool:
+    """DELETE that takes 404 as done (the runner's job or another stop removed it first)."""
+    try:
+        gh("DELETE", path)
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+
+
+class AwsError(RuntimeError):
+    """An AWS CLI failure, named only by its error code and operation: the
+    CLI's message can carry account, subnet or security-group ids, and a cut
+    of it could leave a fragment the runner's masking no longer matches."""
+
+    def __init__(self, stderr: str, rc: int):
+        m = re.search(r"An error occurred \(([A-Za-z0-9.]+)\) when calling the ([A-Za-z]+) operation", stderr)
+        self.code = m.group(1) if m else ""
+        super().__init__(f"{m.group(2)}: {self.code}" if m else f"aws exit {rc}")
+
+
 def aws(*args: str) -> str:
     r = subprocess.run(["aws", "ec2", *args, "--region", os.environ["EC2_REGION"]], capture_output=True, text=True)
     if r.returncode:
-        raise RuntimeError(r.stderr.strip()[-400:])
+        raise AwsError(r.stderr, r.returncode)
     return r.stdout.strip()
+
+
+# A poll that fails this way is tried again at the next poll: GitHub's 5xx /
+# rate limits / network, AWS throttling or an instance id EC2 doesn't know yet
+# right after run-instances (eventual consistency).
+TRANSIENT = (urllib.error.URLError, OSError, ValueError, AwsError)
 
 
 def runner_release() -> tuple[str, str]:
@@ -196,22 +225,43 @@ class Fleet:
         return None
 
     def online(self, rid: int, iid: str) -> bool:
+        """Until ONLINE_S: True once the runner is online, False once the
+        instance is in any state but pending / running. A failed poll
+        (TRANSIENT) is logged and tried again, never the leg's end."""
         end = time.time() + ONLINE_S
         while time.time() < end:
-            if (gh("GET", f"/repos/{REPO}/actions/runners/{rid}") or {}).get("status") == "online":
-                return True
-            st = aws("describe-instances", "--instance-ids", iid, "--query", "Reservations[0].Instances[0].State.Name",
-                     "--output", "text")
-            if st not in ("pending", "running"):
-                log(f"leg {iid}: the instance is {st}")
-                return False
+            try:
+                if (gh("GET", f"/repos/{REPO}/actions/runners/{rid}") or {}).get("status") == "online":
+                    return True
+                st = aws("describe-instances", "--instance-ids", iid, "--query",
+                         "Reservations[0].Instances[0].State.Name", "--output", "text")
+                if st not in ("pending", "running"):
+                    log(f"leg {iid}: the instance is {st}")
+                    return False
+            except TRANSIENT as e:
+                log(f"leg {iid}: poll failed, trying again ({type(e).__name__}: {e})")
             time.sleep(15)
         return False
 
+    def jit(self, leg: dict) -> dict:
+        """The leg's JIT config; a transient failure is tried 3 times, 10 s apart."""
+        for n in range(3):
+            try:
+                return gh("POST", f"/repos/{REPO}/actions/runners/generate-jitconfig",
+                          {"name": f"ec2-{leg['label']}", "runner_group_id": 1, "labels": [leg["label"]],
+                           "work_folder": "_work"})
+            except urllib.error.HTTPError as e:
+                if e.code < 500 and e.code != 429 or n == 2:
+                    raise
+            except TRANSIENT:
+                if n == 2:
+                    raise
+            time.sleep(10)
+        raise AssertionError("unreachable")
+
     def leg_up(self, leg: dict, release: tuple[str, str]) -> str | None:
         for market in markets(self.market):
-            cfg = gh("POST", f"/repos/{REPO}/actions/runners/generate-jitconfig",
-                     {"name": f"ec2-{leg['label']}", "runner_group_id": 1, "labels": [leg["label"]], "work_folder": "_work"})
+            cfg = self.jit(leg)
             jit, rid = cfg["encoded_jit_config"], cfg["runner"]["id"]
             log(f"::add-mask::{jit}")
             iid = self.launch(leg, market, user_data(leg, self.bootstrap, *release, jit))
@@ -221,7 +271,7 @@ class Fleet:
             log(f"leg {leg['leg']}: no {market} runner; cleaning up")
             subprocess.run(["bash", str(HERE / "reap.sh"), "leg", self.run, leg["leg"]],
                            env=dict(os.environ, AWS_REGION=os.environ["EC2_REGION"]), check=True)
-            gh("DELETE", f"/repos/{REPO}/actions/runners/{rid}")
+            gh_delete(f"/repos/{REPO}/actions/runners/{rid}")
         return None
 
     def start(self, plan_legs: list[dict]) -> int:
@@ -271,9 +321,11 @@ def stop(run: str) -> int:
         if r.get("busy"):
             log(f"runners: {r['name']} is busy (its job removes it)")
             continue
-        gh("DELETE", f"/repos/{REPO}/actions/runners/{r['id']}")
-        log(f"runners: removed {r['name']}")
-        n += 1
+        if gh_delete(f"/repos/{REPO}/actions/runners/{r['id']}"):
+            log(f"runners: removed {r['name']}")
+            n += 1
+        else:
+            log(f"runners: {r['name']} was already gone")
     if not n:
         log("runners: none to remove")
     return 0

@@ -67,7 +67,7 @@ def ctx(event, **inputs):
         base = {k: "" for k in base} if event == "workflow_call" else {}
         base.update({"jobs": inputs.get("jobs", "all")} if event == "workflow_call" else {})
     legs = json.dumps([{"leg": "1", "label": "pc-ec2-1-1-1-00000000"}])
-    return {"github": {"event_name": event, "ref": "refs/heads/main"}, "inputs": base,
+    return {"github": {"event_name": event, "ref": "refs/heads/main", "run_id": "1", "run_attempt": "1"}, "inputs": base,
             "needs": {"jobs-input": {"result": "success"}, "ec2-plan": {"result": "success"},
                       "ec2-start": {"result": "success"},
                       "ec2-launch": {"result": "success" if base.get("runner") == "ec2-all" else "skipped",
@@ -121,14 +121,23 @@ class Gating(unittest.TestCase):
         c["_status"] = "failure"
         self.assertTrue(cond("ec2-stop", c))
         self.assertIn("always()", CI["jobs"]["ec2-stop"]["if"])
-        # ec2-stop waits for every job that may run on an EC2 runner.
-        self.assertEqual(set(CI["jobs"]["ec2-stop"]["needs"]),
-                         {"ec2-plan", "ec2-start", "e2e-ha-k3d-ec2", "ec2-launch", *fleet.MOVED})
+        # Each mode's stop waits only for the jobs that may run on its EC2
+        # runners: runner=ec2's idle HA instances aren't held up by the moved
+        # jobs queued on GitHub.
+        self.assertEqual(set(CI["jobs"]["ec2-stop"]["needs"]), {"ec2-plan", "ec2-start", "e2e-ha-k3d-ec2"})
+        self.assertEqual(set(CI["jobs"]["ec2-all-stop"]["needs"]), {"ec2-launch", "e2e-ha-k3d-ec2", *fleet.MOVED})
+        self.assertFalse(cond("ec2-all-stop", c))
         c = ctx("workflow_dispatch", jobs="all", runner="ec2-all")
         c["_status"] = "failure"
-        self.assertTrue(cond("ec2-stop", c))
-        c["needs"]["ec2-launch"]["result"] = "skipped"  # jobs-input failed: nothing started
         self.assertFalse(cond("ec2-stop", c))
+        self.assertTrue(cond("ec2-all-stop", c))
+        self.assertIn("always()", CI["jobs"]["ec2-all-stop"]["if"])
+        c["needs"]["ec2-launch"]["result"] = "skipped"  # jobs-input failed: nothing started
+        self.assertFalse(cond("ec2-all-stop", c))
+        for ev in ("push", "pull_request", "workflow_call"):
+            self.assertFalse(cond("ec2-all-stop", ctx(ev)), ev)
+        for r in ("github", "builder", "ec2", ""):
+            self.assertFalse(cond("ec2-all-stop", ctx("workflow_dispatch", jobs="all", runner=r)), r)
 
     def test_hosted_ha_k3d_jobs_step_aside_for_ec2(self):
         for job in ("e2e-ha-k3d", "e2e-ha-k3d-sites"):
@@ -149,7 +158,20 @@ class Gating(unittest.TestCase):
 
     def test_ec2_labels_only_from_the_plan(self):
         j = CI["jobs"]["e2e-ha-k3d-ec2"]
-        self.assertEqual(j["runs-on"], "${{ matrix.leg.label }}")
+        self.assertEqual(j["runs-on"], "${{ contains(matrix.leg.label, format('-{0}-{1}-', github.run_id, github.run_attempt))"
+                                       " && matrix.leg.label || 'ubuntu-26.04' }}")
+        for runner in ("ec2", "ec2-all"):
+            c = ctx("workflow_dispatch", jobs="e2e-ha-k3d", runner=runner)
+            c["github"].update(run_id="53", run_attempt="1")
+            c["matrix"] = {"leg": {"label": "pc-ec2-53-1-2-0000abcd"}}
+            self.assertEqual(interpolate(j["runs-on"], c), "pc-ec2-53-1-2-0000abcd")
+            # "Re-run failed jobs": attempt 2 keeps attempt 1's plan / launch
+            # outputs, whose runners are gone (a label nobody serves would
+            # queue up to 24 h): GitHub's runner instead, as e2e-ha-k3d.
+            c["github"]["run_attempt"] = "2"
+            self.assertEqual(interpolate(j["runs-on"], c), "ubuntu-26.04")
+            c["github"].update(run_id="531", run_attempt="1")  # another run's label never matches
+            self.assertEqual(interpolate(j["runs-on"], c), "ubuntu-26.04")
         self.assertEqual(j["strategy"]["matrix"]["leg"],
                          "${{ fromJSON(inputs.runner == 'ec2' && needs.ec2-plan.outputs.legs || needs.ec2-launch.outputs.legs) }}")
         for name, job in CI["jobs"].items():
@@ -589,17 +611,16 @@ class EcAll(unittest.TestCase):
 
     def test_launch_and_stop_on_the_builder(self):
         self.assertEqual(CI["jobs"]["ec2-launch"]["runs-on"], self.BUILDER)
-        stop = CI["jobs"]["ec2-stop"]["runs-on"]
-        self.assertEqual(interpolate(stop, ctx("workflow_dispatch", runner="ec2-all")), self.BUILDER)
-        self.assertEqual(interpolate(stop, ctx("workflow_dispatch", runner="ec2")), "ubuntu-latest")
+        self.assertEqual(CI["jobs"]["ec2-all-stop"]["runs-on"], self.BUILDER)
+        self.assertEqual(CI["jobs"]["ec2-stop"]["runs-on"], "ubuntu-latest")
         # one job each, the same steps (a YAML anchor), fleet.py start / stop
-        self.assertEqual(CI["jobs"]["ec2-launch"]["steps"], CI["jobs"]["ec2-stop"]["steps"])
+        for job in ("ec2-stop", "ec2-all-stop"):
+            self.assertEqual(CI["jobs"]["ec2-launch"]["steps"], CI["jobs"][job]["steps"], job)
         run = CI["jobs"]["ec2-launch"]["steps"][-1]
         self.assertEqual(run["run"], "python3 .github/ci/ec2-runner/fleet.py ${{ github.job == 'ec2-launch' && 'start' || 'stop' }}")
         self.assertEqual(run["env"]["NET"], "${{ github.job == 'ec2-launch' && secrets.EC2_RUNNER_NETWORK || '' }}")
-        for job in ("ec2-launch", "ec2-stop"):
+        for job in ("ec2-launch", "ec2-stop", "ec2-all-stop"):
             self.assertEqual(CI["jobs"][job]["permissions"], {"contents": "read", "id-token": "write"})
-        self.assertIn("ec2-plan", CI["jobs"]["ec2-stop"]["needs"])
         outs = CI["jobs"]["ec2-launch"]["outputs"]
         self.assertEqual(set(outs), {"legs", *fleet.MOVED})
 
@@ -610,6 +631,7 @@ class EcAll(unittest.TestCase):
             ro = j["runs-on"]
             # Today's label for everything but runner=ec2-all (the builder-switch shape).
             self.assertEqual(ro, "${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all' && "
+                                 f"contains(needs.ec2-launch.outputs.{job}, format('-{{0}}-{{1}}-', github.run_id, github.run_attempt)) && "
                                  f"needs.ec2-launch.outputs.{job} || 'ubuntu-26.04' }}}}", job)
             for ev in ("push", "pull_request", "workflow_call"):
                 self.assertEqual(interpolate(ro, ctx(ev)), "ubuntu-26.04")
@@ -617,9 +639,16 @@ class EcAll(unittest.TestCase):
             for r in ("github", "builder", "ec2"):
                 self.assertEqual(interpolate(ro, ctx("workflow_dispatch", jobs="all", runner=r)), "ubuntu-26.04")
             c = ctx("workflow_dispatch", jobs="all", runner="ec2-all")
+            c["github"].update(run_id="9", run_attempt="1")
             c["needs"]["ec2-launch"]["outputs"][job] = f"pc-ec2-9-1-{leg}-0000aaaa"
             self.assertEqual(interpolate(ro, c), f"pc-ec2-9-1-{leg}-0000aaaa")
             self.assertTrue(cond(job, c))
+            # "Re-run failed jobs" (attempt 2): the launch isn't re-run, its
+            # outputs still name attempt 1's runners, which are gone — GitHub's
+            # runner, never a label nobody serves (queued up to 24 h).
+            c["github"]["run_attempt"] = "2"
+            self.assertEqual(interpolate(ro, c), "ubuntu-26.04")
+            c["github"]["run_attempt"] = "1"
             # its leg didn't come up: GitHub's runner, as with runner=github
             c["needs"]["ec2-launch"] = {"result": "failure", "outputs": {}}
             self.assertEqual(interpolate(ro, c), "ubuntu-26.04")
@@ -731,6 +760,110 @@ class EcAll(unittest.TestCase):
         ph = (ROOT / ".github/ci/e2e-k3s-phases.sh").read_text()
         self.assertIn('throwaway() { [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || [ -e /etc/portcullis-ci-runner ]; }', ph)
         self.assertNotIn('"${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then', ph)
+        self.assertNotIn("GitHub-hosted runner", ph)
+
+
+def http_error(code):
+    import io
+    import urllib.error
+    return urllib.error.HTTPError("https://api.github.com/x", code, "x", {}, io.BytesIO(b""))
+
+
+class FleetCalls(unittest.TestCase):
+    """fleet.py against fake GitHub / AWS calls: a failed poll is tried
+    again, a 404 on a DELETE is done, AWS errors are logged by code only."""
+
+    def setUp(self):
+        from unittest import mock
+        self.mock = mock
+        self.out = []
+        for p in (mock.patch.object(fleet.time, "sleep", lambda s: None),
+                  mock.patch.object(fleet, "log", self.out.append),
+                  mock.patch.dict(os.environ, {"EC2_REGION": "us-west-2"})):
+            p.start()
+            self.addCleanup(p.stop)
+        env = {"RUN_ID": "5", "RUN_ATTEMPT": "1", "NET": json.dumps({"sg": "sg-0abc", "subnets": ["subnet-01"]})}
+        self.f = fleet.Fleet(env)
+
+    def calls(self, seq):
+        it = iter(seq)
+
+        def call(*a, **k):
+            v = next(it)
+            if isinstance(v, BaseException):
+                raise v
+            return v
+        return call
+
+    def test_online_survives_transient_poll_errors(self):
+        notfound = fleet.AwsError("An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances "
+                                  "operation: The instance ID 'i-0abc' does not exist", 254)
+        import urllib.error
+        gh = self.calls([http_error(502), {"status": "offline"}, urllib.error.URLError("reset"), {"status": "offline"},
+                         {"status": "offline"}, {"status": "online"}])
+        aws = self.calls([notfound, fleet.AwsError("An error occurred (RequestLimitExceeded) when calling the "
+                                                   "DescribeInstances operation: slow down", 254), "pending"])
+        with self.mock.patch.object(fleet, "gh", gh), self.mock.patch.object(fleet, "aws", aws):
+            self.assertTrue(self.f.online(7, "i-0abc"))
+        self.assertEqual(sum("poll failed, trying again" in l for l in self.out), 4)
+        # an instance that really ended still ends the leg at once
+        with self.mock.patch.object(fleet, "gh", lambda *a: {"status": "offline"}), \
+                self.mock.patch.object(fleet, "aws", lambda *a: "terminated"):
+            self.assertFalse(self.f.online(7, "i-0abc"))
+        # every poll failing: no exception, the deadline ends it
+        with self.mock.patch.object(fleet, "ONLINE_S", 0.05), \
+                self.mock.patch.object(fleet, "gh", self.mock.Mock(side_effect=http_error(503))):
+            self.assertFalse(self.f.online(7, "i-0abc"))
+
+    def test_jit_config_retried_on_5xx_only(self):
+        leg = {"leg": "k3s", "label": "pc-ec2-5-1-k3s-0000abcd"}
+        cfg = {"encoded_jit_config": "QQ==", "runner": {"id": 7}}
+        with self.mock.patch.object(fleet, "gh", self.calls([http_error(502), http_error(429), cfg])):
+            self.assertEqual(self.f.jit(leg), cfg)
+        with self.mock.patch.object(fleet, "gh", self.calls([http_error(502)] * 3)):
+            with self.assertRaises(fleet.urllib.error.HTTPError):
+                self.f.jit(leg)
+        g = self.mock.Mock(side_effect=http_error(403))
+        with self.mock.patch.object(fleet, "gh", g):
+            with self.assertRaises(fleet.urllib.error.HTTPError):
+                self.f.jit(leg)
+        self.assertEqual(g.call_count, 1)
+
+    def test_stop_ignores_a_runner_already_gone(self):
+        runners = {"runners": [{"id": 1, "name": "ec2-pc-ec2-5-1-k3s-0000abcd", "busy": False},
+                               {"id": 2, "name": "ec2-pc-ec2-5-1-podman-0000abce", "busy": False},
+                               {"id": 3, "name": "ec2-pc-ec2-6-1-k3s-0000abcf", "busy": False}]}
+        deleted = []
+
+        def gh(method, path, body=None):
+            if method == "GET":
+                return runners
+            deleted.append(path)
+            if path.endswith("/1"):
+                raise http_error(404)  # the runner's own job removed it meanwhile
+            return None
+        with self.mock.patch.object(fleet, "gh", gh), \
+                self.mock.patch.object(fleet.subprocess, "run", lambda *a, **k: None):
+            self.assertEqual(fleet.stop("5-1"), 0)
+        self.assertEqual(deleted, ["/repos/porelli/portcullis/actions/runners/1", "/repos/porelli/portcullis/actions/runners/2"])
+        self.assertIn("runners: ec2-pc-ec2-5-1-k3s-0000abcd was already gone", self.out)
+        # any other failure still fails the stop
+        with self.mock.patch.object(fleet, "gh", lambda m, p, b=None: runners if m == "GET" else (_ for _ in ()).throw(http_error(500))), \
+                self.mock.patch.object(fleet.subprocess, "run", lambda *a, **k: None):
+            with self.assertRaises(fleet.urllib.error.HTTPError):
+                fleet.stop("5-1")
+
+    def test_aws_errors_name_only_the_code(self):
+        err = ("\nAn error occurred (InvalidSubnetID.NotFound) when calling the RunInstances operation: "
+               "The subnet ID 'subnet-0123456789abcdef0' does not exist in account 123456789012 " + "x" * 500)
+        e = fleet.AwsError(err, 254)
+        self.assertEqual((str(e), e.code), ("RunInstances: InvalidSubnetID.NotFound", "InvalidSubnetID.NotFound"))
+        self.assertEqual(str(fleet.AwsError("Unable to locate credentials subnet-0123", 253)), "aws exit 253")
+        r = self.mock.Mock(returncode=254, stderr=err, stdout="")
+        with self.mock.patch.object(fleet.subprocess, "run", lambda *a, **k: r):
+            with self.assertRaises(fleet.AwsError) as cm:
+                fleet.aws("run-instances")
+        self.assertNotRegex(str(cm.exception), r"subnet-|\d{12}")
 
 
 class VmBase(unittest.TestCase):
