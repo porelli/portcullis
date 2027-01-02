@@ -2405,6 +2405,155 @@ for sub in run reboot clear-hold; do
   expect_eq "host_off_refuses: $sub without config.json → exit 1, no root step" "$RC:$(printf '%s' "$ERR" | grep -c 'host care is off (./portcullis host enable)'):$(grep -c '^sudo' "$HE/log" || true)" "1:1:0"
 done
 
+# ── host care: upgrade puts this checkout's binary in place (§21.15 "upgrade") ──
+# hu_on [enable options] — host care turned on by `host enable` itself, then
+# the units as systemd holds them (timer and path enabled and active); the
+# enable's config.json and settings document kept for comparison. HU_NEW is
+# the checkout's newer build, what docker cp extracts in HU's run.
+HU_NEW="$HE/hostcare-new"
+{ cat "$HE/hostcare"; echo '# a newer build'; } > "$HU_NEW"; chmod +x "$HU_NEW"
+HU="export HE_BIN_SRC='$HU_NEW'; need_env; ( host_upgrade_binary './portcullis upgrade' ) || exit 1"
+hu_on() {
+  local u
+  he "$@"
+  [ "$RC" = 0 ] || t_fail "hu_on: host enable failed: $ERR"
+  mkdir -p "$HE/sys/sc"
+  for u in portcullis-host.timer portcullis-host-request.path; do
+    echo enabled > "$HE/sys/sc/$u.is-enabled"; echo active > "$HE/sys/sc/$u.is-active"
+  done
+  cp "$HE_ETC/config.json" "$HE/config.before"; cp "$HE/stdin" "$HE/settings.before"; cp "$HE_INSTALLED" "$HE/bin.before"
+  : > "$HE/log"; rm -f "$HE/stdin"
+}
+hu_sc() { grep -E '^systemctl (stop|start|disable|daemon-reload)' "$HE/log" | paste -sd'|' - || true; }
+hu_kept() {  # config.json and the binary as enable left them, no hostcare enable since
+  echo "$(cmp -s "$HE_ETC/config.json" "$HE/config.before" && echo config-kept):$(cmp -s "$HE_INSTALLED" "$HE/bin.before" && echo bin-kept):$(grep -c '^hostcare enable' "$HE/log" || true):$([ -e "$HE/stdin" ] && echo settings-sent || echo no-settings)"
+}
+
+he_reset; hu_on 'cmd_host enable --mode A --window daily@04:30 --grace 30 --all-updates'
+he "$HU"
+expect_eq "host_upgrade_replaces_binary: exit 0, the new binary installed 0755, config.json byte-equal, no hostcare enable, no settings sent" \
+  "$RC:$(cmp -s "$HE_INSTALLED" "$HU_NEW" && echo new):$(file_mode "$HE_INSTALLED"):$(hu_kept | cut -d: -f1,3,4)" "0:new:755:config-kept:0:no-settings"
+expect_eq "host_upgrade_replaces_binary: the enable's settings were mode A daily@04:30 grace 30 all (nothing resets them)" \
+  "$(jq -c '[.mode, (.window.days | length), .window.start, .grace_days, .updates]' "$HE/settings.before")" '["A",7,"04:30",30,"all"]'
+expect_eq "host_upgrade_replaces_binary: check-host on the new build, then one root script (R58's quiesce): the timer and path stopped and started again, nothing disabled, no daemon-reload (no unit changed)" \
+  "$(grep -c '^hostcare check-host' "$HE/log"):$(grep -c '^sudo -n sh -eu -c W=20$' "$HE/log"):$(hu_sc)" \
+  "1:1:systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl start portcullis-host.timer portcullis-host-request.path"
+expect_eq "host_upgrade_replaces_binary: the units' state as before, the Hub untouched, no scratch or stage left, no temporary file" \
+  "$(cat "$HE/sys/sc/portcullis-host.timer.is-enabled" "$HE/sys/sc/portcullis-host.timer.is-active" "$HE/sys/sc/portcullis-host-request.path.is-active" | paste -sd, -):$(grep -c '^docker compose' "$HE/log" || true):$(ls -A "$HE/root/tmp"):$(find "$HE/sys" -name '.hostcare-put.*' | wc -l | tr -d ' ')" \
+  "enabled,active,active:0::0"
+case "$OUT" in *"Host care runs this checkout's hostcare binary now; its settings and config.json are kept"*) t_pass "host upgrade: the ok line" ;; *) t_fail "host upgrade output: $OUT $ERR" ;; esac
+: > "$HE/log"
+he "$HU"
+expect_eq "host_upgrade_binary_current: the same build again → exit 0, no root step, no unit touched" \
+  "$RC:$(printf '%s' "$OUT" | grep -c "Host care already runs this checkout's hostcare binary"):$(grep -c '^sudo -n sh' "$HE/log" || true):$(hu_sc)" "0:1:0:"
+
+# Off (no config.json): nothing is built, created or run.
+he_reset; mkdir -p "$HE/root/tmp"
+HU_BEFORE="$(find "$HE/root" "$HE/sys" -printf '%p %s %T@\n' | sort)"
+he "$HU"
+expect_eq "host_upgrade_off_creates_nothing: exit 0, nothing in the log, no file changed" \
+  "$RC:$(wc -l < "$HE/log" | tr -d ' '):$([ "$(find "$HE/root" "$HE/sys" -printf '%p %s %T@\n' | sort)" = "$HU_BEFORE" ] && echo same):$OUT" "0:0:same:"
+# Kubernetes: nodeagent's upgrade replaces it (§20.3); nothing here.
+he_reset; hu_on 'cmd_host enable'
+he "CONTAINER_RUNTIME=kubernetes; export HE_BIN_SRC='$HU_NEW'; ( host_upgrade_binary './portcullis upgrade' ) || exit 1"
+expect_eq "host_upgrade_kubernetes_skipped: exit 0, nothing run" "$RC:$(wc -l < "$HE/log" | tr -d ' '):$(hu_kept)" "0:0:config-kept:bin-kept:0:no-settings"
+# Half on (config.json without the timer enabled: an enable or disable
+# that didn't finish): a warning, the files left alone.
+he_reset; hu_on 'cmd_host enable'; echo disabled > "$HE/sys/sc/portcullis-host.timer.is-enabled"
+he "$HU"
+expect_eq "host_upgrade_partial_left_alone: exit 0, the warning, nothing built" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "host care isn't fully on here"):$(grep -c '^docker build' "$HE/log" || true):$(hu_kept)" "0:1:0:config-kept:bin-kept:0:no-settings"
+he_reset; hu_on 'cmd_host enable'; rmdir "$HE/root/hostcare-data/hub"
+he "$HU"
+expect_eq "host_upgrade_partial_left_alone: no hostcare-data/hub → the same" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "isn't enabled or hostcare-data/hub is missing"):$(grep -c '^docker build' "$HE/log" || true)" "0:1:0"
+
+# R58: a running run is waited for, never stopped, then the binary goes in.
+he_reset; hu_on 'cmd_host enable'; echo 3 > "$HE/sys/sc/portcullis-host.service.busy-left"
+he "$HU"
+expect_eq "host_upgrade_waits_for_running_run: exit 0, the progress line, the run ended first, the new binary, no service stopped" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^host care: waiting for the running portcullis-host.service to finish (at most 20 s; a run is never stopped mid-way)$'):$([ -e "$HE/sys/sc/portcullis-host.service.busy-left" ] && echo busy || echo ended):$(cmp -s "$HE_INSTALLED" "$HU_NEW" && echo new):$(grep -cE '^systemctl stop .*\.service' "$HE/log" || true)" \
+  "0:1:ended:new:0"
+HU_KEPT_MSG="nothing was changed (host care keeps its installed binary)"
+he_reset; hu_on 'cmd_host enable'; echo active > "$HE/sys/sc/portcullis-host-boot.service.is-active"
+he "HOST_DISABLE_WAIT=0; $HU"
+expect_eq "host_upgrade_wait_timeout_keeps_binary: exit 1, the message names the run and ./portcullis upgrade, the old binary and config kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "host care: a host-care run is still going ( portcullis-host-boot.service ) after 0 s: $HU_KEPT_MSG; wait for it to finish (journalctl -u portcullis-host*) and run ./portcullis upgrade again"):$(hu_kept)" \
+  "1:1:config-kept:bin-kept:0:no-settings"
+expect_eq "host_upgrade_wait_timeout_keeps_binary: the timer and path started again as they were, nothing disabled" \
+  "$(hu_sc):$(cat "$HE/sys/sc/portcullis-host.timer.is-active" "$HE/sys/sc/portcullis-host-request.path.is-active" "$HE/sys/sc/portcullis-host.timer.is-enabled" | paste -sd, -)" \
+  "systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl start portcullis-host.timer portcullis-host-request.path:active,active,enabled"
+he_reset; hu_on 'cmd_host enable'
+HE_SHOW_FAIL=portcullis-host.service he "$HU"
+expect_eq "host_upgrade_unreadable_state_keeps_binary: exit 1, the message, the old binary, the timer and path back" \
+  "$RC:$(printf '%s' "$ERR" | grep -cF "host care: can't read the state of portcullis-host.service: $HU_KEPT_MSG; run ./portcullis upgrade again"):$(hu_kept):$(cat "$HE/sys/sc/portcullis-host.timer.is-active")" \
+  "1:1:config-kept:bin-kept:0:no-settings:active"
+he_reset; hu_on 'cmd_host enable'
+HE_CHECK=3 he "$HU"
+expect_eq "host_upgrade_check_host_refuses: exit 1 before any root step, the old binary kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "this checkout's hostcare says host care can't run on this host"):$(grep -c '^sudo -n sh' "$HE/log" || true):$(hu_kept)" \
+  "1:1:0:config-kept:bin-kept:0:no-settings"
+HE_BUILD_RC=1 he "$HU"
+expect_eq "host_upgrade_build_fails: exit 1, the old binary kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "host care keeps its installed binary; fix it and run ./portcullis upgrade again"):$(hu_kept)" "1:1:config-kept:bin-kept:0:no-settings"
+# A unit this checkout writes differently goes in too (daemon-reload).
+he_reset; hu_on 'cmd_host enable'; cp "$HE_UNITS/portcullis-host.service" "$HE/unit.want"; echo '# older text' >> "$HE_UNITS/portcullis-host.service"
+he "$HU"
+expect_eq "host_upgrade_changed_unit: exit 0, the unit as this checkout writes it, daemon-reload, the others untouched, config kept" \
+  "$RC:$(cmp -s "$HE_UNITS/portcullis-host.service" "$HE/unit.want" && echo unit-new):$(hu_sc):$(printf '%s' "$OUT" | grep -c 'units updated: portcullis-host.service);'):$(hu_kept | cut -d: -f1)" \
+  "0:unit-new:systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl daemon-reload|systemctl start portcullis-host.timer portcullis-host-request.path:1:config-kept"
+
+# No root: the one root script printed, the new build staged, nothing
+# changed; the printed script run as root then installs it.
+he_reset; hu_on 'cmd_host enable'
+HE_SUDO=fail he "$HU"
+expect_eq "host_upgrade_print_mode: exit 1, no root step, nothing changed, the build staged alone" \
+  "$RC:$(grep '^sudo' "$HE/log" | paste -sd' ' -):$(hu_kept):$(ls "$HE/root/tmp/hostcare-install" | paste -sd' ' -):$(cmp -s "$HE/root/tmp/hostcare-install/hostcare" "$HU_NEW" && echo staged-new)" \
+  "1:sudo -n true:config-kept:bin-kept:0:no-settings:hostcare:staged-new"
+expect_eq "host_upgrade_print_mode: the script, then the command to run again" \
+  "$(printf '%s\n' "$OUT" | grep -c "^sudo sh -eu <<'EOF'$"):$(printf '%s\n' "$OUT" | tail -n1)" "1:Then run ./portcullis upgrade again."
+printf '%s\n' "$OUT" | awk '/^sudo sh -eu <<'"'"'EOF'"'"'$/ { f = 1; next } /^EOF$/ { f = 0 } f' | sed 's/^I=.*/I=0/' > "$HE/script.sh"
+HU_S="$(cat "$HE/script.sh")"
+echo 2 > "$HE/sys/sc/portcullis-host.service.busy-left"; : > "$HE/log"
+hd_sh
+expect_eq "host_upgrade_printed_script: run as root it waits for the run, installs the staged build and starts the timer and path again" \
+  "$RC:$(printf '%s\n' "$OUT" | grep -c '^host care: waiting for the running portcullis-host.service'):$(cmp -s "$HE_INSTALLED" "$HU_NEW" && echo new):$(hu_sc)" \
+  "0:1:new:systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl start portcullis-host.timer portcullis-host-request.path"
+he "$HU"
+expect_eq "host_upgrade_printed_script: upgrade again finds the binary current and clears the stage" \
+  "$RC:$(printf '%s' "$OUT" | grep -c 'already runs'):$([ -e "$HE/root/tmp/hostcare-install" ] && echo staged || echo cleared)" "0:1:cleared"
+# Interrupted during the wait: the timer and path back, the old binary kept.
+he_reset; hu_on 'cmd_host enable'
+printf '%s\n' "$HU_S" | sed -e 's/^W=.*/W=3600/' -e 's/^I=.*/I=1/' > "$HE/script.sh"
+echo active > "$HE/sys/sc/portcullis-host.service.is-active"; : > "$HE/log"
+RC="$( set -m
+  ( cd / && exec env PATH="$HE/bin:$PATH" HE_LOG="$HE/log" HE_SYS="$HE/sys" PORTCULLIS_ROOT="$HE/root" sh -eu "$HE/script.sh" ) \
+    >"$WORK/out" 2>"$WORK/err" </dev/null &
+  p=$!
+  for _ in $(seq 100); do grep -q '^host care: waiting for the running' "$WORK/out" && break; sleep 0.1; done
+  kill -s INT "$p"; rc=0; wait "$p" || rc=$?; echo "$rc" )"
+expect_eq "host_upgrade_interrupted_wait_keeps_binary: exit non-zero, the message, the timer and path started again, the old binary" \
+  "$([ "$RC" != 0 ] && echo failed):$(grep -cF "host care: upgrade interrupted: the timer and path unit are back as before; nothing else was changed (host care keeps its installed binary)" "$WORK/err"):$(hu_sc):$(hu_kept | cut -d: -f2)" \
+  "failed:1:systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl start portcullis-host.timer portcullis-host-request.path:bin-kept"
+
+# A worker: the same through ./portcullis worker upgrade.
+hw_reset; hu_on "$HW_AGENT"'cmd_host enable --grace 30'
+he "export _PORTCULLIS_WORKER_CMD=1 HE_BIN_SRC='$HU_NEW'; need_env; ( host_upgrade_binary './portcullis worker upgrade' ) || exit 1"
+expect_eq "host_upgrade_worker_replaces_binary: exit 0, the new binary, config.json kept, no settings sent, the timer and path back" \
+  "$RC:$(cmp -s "$HE_INSTALLED" "$HU_NEW" && echo new):$(hu_kept | cut -d: -f1,3,4):$(hu_sc)" \
+  "0:new:config-kept:0:no-settings:systemctl stop portcullis-host.timer portcullis-host-request.path|systemctl start portcullis-host.timer portcullis-host-request.path"
+hw_reset; hu_on "$HW_AGENT"'cmd_host enable'; echo active > "$HE/sys/sc/portcullis-host.service.is-active"
+he "export _PORTCULLIS_WORKER_CMD=1 HE_BIN_SRC='$HU_NEW'; need_env; HOST_DISABLE_WAIT=0; ( host_upgrade_binary './portcullis worker upgrade' ) || exit 1"
+expect_eq "host_upgrade_worker_timeout: exit 1 naming ./portcullis worker upgrade, the old binary kept" \
+  "$RC:$(printf '%s' "$ERR" | grep -c 'run ./portcullis worker upgrade again'):$(hu_kept | cut -d: -f2)" "1:1:bin-kept"
+
+# Wiring: upgrade replaces the binary before its backup and pulls (a
+# refusal changes nothing); worker upgrade before it pulls the agent.
+he 'declare -f upgrade_run; echo ==; declare -f worker_upgrade'
+expect_eq "host_upgrade_wired_first: upgrade_run and worker_upgrade call host_upgrade_binary before anything changes" \
+  "$(printf '%s\n' "$OUT" | awk '/^==$/ { w = 1 } /host_upgrade_binary/ { print (w ? "w" : "u") "-hc" } /backup_create|rt_pull|worker_roots_write|dc pull/ { sub(/;$/, "", $1); print (w ? "w" : "u") "-" $1 }' | uniq | paste -sd' ' -)" \
+  "u-hc u-backup_create u-rt_pull w-hc w-worker_roots_write w-dc"
+
 # ── host care: host status and the Host block (plan 02 Task 5) ──
 # hs_on — host care on and healthy: config.json for this checkout, the
 # installed binary of the checkout's version, and a status.json made from the
@@ -2553,13 +2702,13 @@ expect_eq "host status: an unreadable config.json is a problem" "$(hs_problems)"
 
 hs_on; HE_VER=0.0.9 he 'cmd_host status --json'
 expect_eq "host_status_binary_outdated" "$(hs_problems)" \
-  "host care binary 0.0.9 is older than this checkout's 0.1.0: ./portcullis host enable"
+  "host care binary 0.0.9 is older than this checkout's 0.1.0: ./portcullis upgrade"
 HE_VER=0.1.0-rc.1 he 'cmd_host status'
 expect_eq "host_status_binary_outdated: a pre-release is older; the warning line" \
-  "$(printf '%s\n' "$OUT" | grep -cxF "  ! host care binary 0.1.0-rc.1 is older than this checkout's 0.1.0: ./portcullis host enable")" 1
+  "$(printf '%s\n' "$OUT" | grep -cxF "  ! host care binary 0.1.0-rc.1 is older than this checkout's 0.1.0: ./portcullis upgrade")" 1
 HE_VER=0.10.0 he 'cmd_host status --json'
 expect_eq "host_status_binary_outdated: a newer one differs" "$(hs_problems)" \
-  "host care binary 0.10.0 differs from this checkout's 0.1.0: ./portcullis host enable"
+  "host care binary 0.10.0 differs from this checkout's 0.1.0: ./portcullis upgrade"
 for v in garbage "0.1.0 extra"; do
   HE_VER="$v" he 'cmd_host status --json'
   expect_eq "host status: version '$v' → can't read" "$(hs_problems)" "can't read the installed host care binary's version"
@@ -4447,6 +4596,7 @@ domains_restart_if_renewed() { :; }
 monitoring_reload() { :; }
 sessions_restart_if_changed() { echo sessions_restart_if_changed >> "$DC_CALLS"; }
 hub_pinned_warn() { :; }
+host_upgrade_binary() { :; }
 backup_create() { :; }
 hub_policy_check() { :; }
 hub_sources_sync() { :; }

@@ -585,6 +585,9 @@ upgrade_run() {
   runtime_require_host
   rt_network_check
   hub_pinned_warn
+  # Host care's binary follows the checkout (host.sh, §21.15 "upgrade"):
+  # first, so a refusal (a run still going, no root) changes nothing.
+  ( host_upgrade_binary "./portcullis upgrade" ) || exit 1
   # A new PostgreSQL major in docker-compose.yml (ruling 8): asked here,
   # run at the end (db.sh); declined, postgres stays pinned on its major.
   db_check_upgrade "$skip_backup" "$assume_yes"
@@ -747,6 +750,11 @@ Update a running installation after `git pull`:
   8. a new PostgreSQL major in docker-compose.yml: asks first, then runs
      ./portcullis db upgrade at the end (declined: postgres stays pinned on
      its major until ./portcullis db upgrade)
+
+  With host care on (Docker / Podman), first of all this checkout's
+  hostcare binary replaces the installed one (root through sudo), never
+  while a host-care run is going (it waits at most an hour, then refuses
+  with nothing changed); its settings and config.json are kept.
 
 Options:
   --skip-backup   do not create a backup first (refused with a new

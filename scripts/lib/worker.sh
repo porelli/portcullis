@@ -313,6 +313,9 @@ worker_status() {
 
 worker_upgrade() {
   _rt_docker_only
+  # Host care's binary follows the checkout (host.sh, §21.15 "upgrade"):
+  # first, so a refusal (a run still going, no root) changes nothing.
+  ( host_upgrade_binary "./portcullis worker upgrade" ) || exit 1
   worker_check_roots
   _worker_host_env
   worker_roots_write
@@ -480,7 +483,9 @@ help_worker_upgrade() {
 Usage: portcullis worker upgrade
 
 Pull the agent's images (AGENT_IMAGE) and restart it; the folder-root binds
-and the host facts the agent reads are written again.
+and the host facts the agent reads are written again. With host care on,
+this checkout's hostcare binary first replaces the installed one, as
+./portcullis upgrade does on a primary (its settings are kept).
 EOF
 }
 

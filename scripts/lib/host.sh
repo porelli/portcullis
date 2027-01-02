@@ -1022,6 +1022,83 @@ host_enable() {
   host_status_lines || true
 }
 
+# ── upgrade: this checkout's binary (§21.15 "upgrade") ────
+# `./portcullis upgrade` on a primary and `./portcullis worker upgrade` on a
+# worker put this checkout's hostcare binary in place of the installed one
+# while host care is on: built, extracted and check-host'ed as enable does,
+# installed root-owned through put (root directly, sudo -n, an interactive
+# sudo, else the commands printed and exit 1 with nothing changed as root),
+# under R58's quiesce (never while a run goes). Only the binary, and a unit
+# whose text this checkout changes: config.json, the settings, the tree and
+# the units' enablement are kept exactly (no option goes back to its
+# default). Off: nothing is built or created. On Kubernetes nodeagent's
+# upgrade replaces it (§20.3).
+
+# _host_upgrade_print <again> <changed units> <unit…> — no root: the new
+# files staged in tmp/hostcare-install, the one root script printed, exit 1.
+_host_upgrade_print() {
+  local again="$1" changed="$2" stage u script
+  shift 2
+  stage="$(_host_stage)" || exit 1
+  _host_stage_clear || exit 1
+  mkdir -m 0700 "$stage" || fail "could not make $stage"
+  cp "$_HOST_TMP/hostcare" "$stage/" || fail "could not stage the files in $stage"
+  for u in $changed; do cp "$_HOST_TMP/units/$u" "$stage/$u" || fail "could not stage the files in $stage"; done
+  script="$(_host_quiesce_script --swap "$stage" "$stage" "$again" "$changed" "$@")" || exit 1
+  warn "No root here (not root, sudo -n refused, no terminal for a password): nothing was changed. Host care is on and still runs its installed binary; put this checkout's in place with:"
+  echo "sudo sh -eu <<'EOF'"
+  printf '%s\n' "$script"
+  echo "EOF"
+  printf 'Then run %s again.\n' "$again"
+  exit 1
+}
+
+# host_upgrade_binary <again> — the step above; <again> is the command its
+# refusals name. Runs in a subshell of the caller (its scratch and EXIT
+# trap end with it); a refusal exits 1.
+host_upgrade_binary() {
+  local again="$1" carrier u changed="" msg rc=0 script
+  local -a units=()
+  ! _host_kube || return 0
+  # Off (status's test, §21.15): nothing is built or created.
+  _host_there "$HOST_ETC_DIR/config.json" || return 0
+  carrier="$(_host_carrier)"
+  # On is also runtime_export's test: hostcare-data/hub (a primary's) and
+  # portcullis-host.timer enabled. Anything between is an enable or
+  # disable that didn't finish: the installed files are left alone.
+  if { [ "$carrier" = primary ] && ! _runtime_hostcare_on; } \
+     || [ "$(timeout 10 systemctl is-enabled portcullis-host.timer </dev/null 2>/dev/null)" != enabled ]; then
+    warn "host care isn't fully on here (config.json is there, but portcullis-host.timer isn't enabled$([ "$carrier" = worker ] || echo " or hostcare-data/hub is missing"): an enable or disable didn't finish): its installed binary was left as it is; finish it with ./portcullis host disable, or ./portcullis host enable again"
+    return 0
+  fi
+  info "Host care is on: building this checkout's hostcare binary..."
+  _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp: host care keeps its installed binary"
+  _host_build_image || fail "could not build $HOST_IMAGE from $PORTCULLIS_HOME/hostcare: host care keeps its installed binary; fix it and run $again again"
+  _host_extract "$_HOST_TMP/hostcare" || fail "host care keeps its installed binary; fix it and run $again again"
+  msg="$("$_HOST_TMP/hostcare" check-host)" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) fail "this checkout's hostcare says host care can't run on this host: ${msg#unsupported }; host care keeps its installed binary (./portcullis host disable turns it off)" ;;
+    *) fail "this checkout's hostcare check-host failed (exit $rc): host care keeps its installed binary; fix it and run $again again" ;;
+  esac
+  host_units "$_HOST_TMP/units" "$carrier" || fail "host care keeps its installed binary; fix it and run $again again"
+  for u in $HOST_UNITS; do cmp -s "$_HOST_TMP/units/$u" "$HOST_UNIT_DIR/$u" || changed="$changed $u"; done
+  changed="${changed# }"
+  if cmp -s "$_HOST_TMP/hostcare" "$HOST_BIN" && [ -z "$changed" ]; then
+    # (Also after the printed script ran: its staged copy goes.)
+    _host_stage_clear || warn "the old staged files are still in $(_host_stage)"
+    ok "Host care already runs this checkout's hostcare binary"
+    return 0
+  fi
+  for u in $HOST_UNITS_STOP; do if _host_there "$HOST_UNIT_DIR/$u"; then units+=("$u"); fi; done
+  _host_root_probe || _host_upgrade_print "$again" "$changed" "${units[@]}"
+  script="$(_host_quiesce_script --swap "$_HOST_TMP" "$_HOST_TMP/units" "$again" "$changed" "${units[@]}")" \
+    || fail "bad HOST_DISABLE_WAIT / HOST_DISABLE_POLL"
+  _host_root sh -eu -c "$script" sh </dev/null || exit 1
+  _host_stage_clear || warn "the old staged files are still in $(_host_stage)"
+  ok "Host care runs this checkout's hostcare binary now${changed:+ (units updated: $changed)}; its settings and config.json are kept"
+}
+
 # ── host disable (§21.15) ─────────────────────────────────
 
 # Step 1's order (the timer and the request path first: nothing starts a
@@ -1052,12 +1129,36 @@ HOST_DISABLE_POLL=5
 # that started in between (an explicit `systemctl start`) runs on, and the
 # script says so and exits 1 with the units disabled, so a re-run waits
 # for it.
+#
+# _host_quiesce_script --swap <src> <unit src> <again> <changed units> <unit…>
+# — the same (a)–(c) for an upgrade (§21.15 "upgrade"), whose (d) replaces
+# the binary instead: while no run goes and none can start, put installs
+# <src>/hostcare at HOST_BIN and each changed unit from <unit src> (then a
+# daemon-reload), and the timer and path that were active are started
+# again. An interrupt from (d) on is only noted until the puts return (put
+# renames into place: the old binary or the new one, never half of it),
+# then the timer and path are back and the script exits 1. A refusal in
+# (a)–(c) changes nothing: the installed binary is kept. <again> is the
+# command the messages name (./portcullis upgrade, ./portcullis worker
+# upgrade).
 _host_quiesce_script() {
+  local mode=disable again="./portcullis host disable" kept="" src="" usrc="" new=""
+  if [ "${1:-}" = --swap ]; then
+    [ $# -ge 5 ] || return 1
+    mode=swap src="$2" usrc="$3" again="$4" new="$5" kept=" (host care keeps its installed binary)"
+    shift 5
+  fi
   [[ "$HOST_DISABLE_WAIT" =~ ^[0-9]{1,6}$ ]] && [[ "$HOST_DISABLE_POLL" =~ ^[0-9]{1,3}$ ]] || return 1
-  printf '%s\n' "W=$HOST_DISABLE_WAIT" "I=$HOST_DISABLE_POLL" "UNITS=$(_sq "$*")"
+  printf '%s\n' "W=$HOST_DISABLE_WAIT" "I=$HOST_DISABLE_POLL" "UNITS=$(_sq "$*")" \
+    "MODE=$mode" "AGAIN=$(_sq "$again")" "KEPT=$(_sq "$kept")"
+  if [ "$mode" = swap ]; then
+    printf '%s\n' "SRC=$(_sq "$src")" "USRC=$(_sq "$usrc")" "NEW=$(_sq "$new")" "BIN=$(_sq "$HOST_BIN")" \
+      "UD=$(_sq "$HOST_UNIT_DIR")" "BINCAP=$HOST_BIN_CAP" "CAP=$HOST_FILE_CAP"
+  fi
+  echo '{'
+  echo '  set -eu'
+  [ "$mode" != swap ] || _host_put_sh | sed 's/^/  /'
   cat <<'SCRIPT'
-{
-  set -eu
   # st <unit> — its ActiveState ("" when systemctl gives no answer).
   st() { systemctl show --property=ActiveState --value "$1" </dev/null 2>/dev/null || true; }
   # (a) nothing starts a new run.
@@ -1068,7 +1169,7 @@ _host_quiesce_script() {
     case "$(st "$u")" in
       active|activating|reloading) was="$was $u" ;;
       inactive|failed|deactivating) ;;
-      *) echo "host care: the state of $u can't be read: nothing was changed; run ./portcullis host disable again" >&2; exit 1 ;;
+      *) echo "host care: the state of $u can't be read: nothing was changed$KEPT; run $AGAIN again" >&2; exit 1 ;;
     esac
   done
   # back — the timer and path that were active started again.
@@ -1080,11 +1181,12 @@ _host_quiesce_script() {
   }
   # Interrupted (Ctrl-C, a dropped ssh, a CI timeout) before (d): the
   # timer and path back as they were.
-  trap 'trap - INT TERM HUP; back || true; echo "host care: disable interrupted: the timer and path unit are back as before; nothing else was changed" >&2; exit 1' INT TERM HUP
+  if [ "$MODE" = swap ]; then WHAT=upgrade; else WHAT=disable; fi
+  trap 'trap - INT TERM HUP; back || true; echo "host care: $WHAT interrupted: the timer and path unit are back as before; nothing else was changed$KEPT" >&2; exit 1' INT TERM HUP
   if [ -n "$tp" ]; then
     if ! systemctl stop $tp </dev/null; then
       back || true
-      echo "host care: couldn't stop$tp: nothing else was changed; fix it and run ./portcullis host disable again" >&2
+      echo "host care: couldn't stop$tp: nothing else was changed$KEPT; fix it and run $AGAIN again" >&2
       exit 1
     fi
   fi
@@ -1104,22 +1206,22 @@ _host_quiesce_script() {
     [ -n "$b" ]
   }
   unreadable() {
-    echo "host care: can't read the state of$x: $1; run ./portcullis host disable again" >&2
+    echo "host care: can't read the state of$x: $1; run $AGAIN again" >&2
     exit 1
   }
   end=$(( $(date +%s) + W )) said=no
   while :; do
     r=0; busy || r=$?
     if [ "$r" = 2 ]; then
-      if back; then unreadable "nothing was changed"; else unreadable "nothing else was changed"; fi
+      if back; then unreadable "nothing was changed$KEPT"; else unreadable "nothing else was changed$KEPT"; fi
     fi
     [ "$r" = 0 ] || break
     if [ "$(date +%s)" -ge "$end" ]; then
       # (c) refused: the timer and path as they were.
       if back; then
-        echo "host care: a host-care run is still going ($b ) after $W s: nothing was changed; wait for it to finish (journalctl -u portcullis-host*) and run ./portcullis host disable again" >&2
+        echo "host care: a host-care run is still going ($b ) after $W s: nothing was changed$KEPT; wait for it to finish (journalctl -u portcullis-host*) and run $AGAIN again" >&2
       else
-        echo "host care: a host-care run is still going ($b ) after $W s: nothing else was changed; start the timer and path again as said above, or wait for the run to finish and run ./portcullis host disable again" >&2
+        echo "host care: a host-care run is still going ($b ) after $W s: nothing else was changed$KEPT; start the timer and path again as said above, or wait for the run to finish and run $AGAIN again" >&2
       fi
       exit 1
     fi
@@ -1129,6 +1231,38 @@ _host_quiesce_script() {
     fi
     sleep "$I"
   done
+  if [ "$MODE" = swap ]; then
+    # (d) upgrade: no run goes and none can start (the timer and path are
+    # stopped): the binary, then each changed unit, put in place; an
+    # interrupt is only noted until the puts return. Then the timer and
+    # path back as they were.
+    intr=no pb=0 pu=0
+    trap 'intr=yes' INT TERM HUP
+    put "$SRC" hostcare "$BIN" 0755 "$BINCAP" || pb=1
+    if [ "$pb" = 0 ] && [ -n "$NEW" ]; then
+      for u in $NEW; do put "$USRC" "$u" "$UD/$u" 0644 "$CAP" || { pu=1; break; }; done
+      [ "$pu" != 0 ] || systemctl daemon-reload </dev/null || pu=1
+    fi
+    trap - INT TERM HUP
+    bk=yes; back || bk=no
+    if [ "$pb" != 0 ]; then
+      echo "host care: this checkout's hostcare binary couldn't be installed: host care keeps its installed binary; fix it and run $AGAIN again" >&2
+      exit 1
+    fi
+    if [ "$pu" != 0 ]; then
+      echo "host care: this checkout's hostcare binary is installed, but its changed units ($NEW ) couldn't all be: fix it and run $AGAIN again" >&2
+      exit 1
+    fi
+    if [ "$bk" = no ]; then
+      echo "host care: this checkout's hostcare binary is installed, but the timer and path unit couldn't be started again: start them as said above" >&2
+      exit 1
+    fi
+    if [ "$intr" = yes ]; then
+      echo "host care: upgrade interrupted: this checkout's hostcare binary is installed and the timer and path unit are back as before" >&2
+      exit 1
+    fi
+    exit 0
+  fi
   # (d) every unit disabled; nothing is stopped. From here the timer and
   # path stay stopped: they are being turned off.
   trap - INT TERM HUP
@@ -2187,13 +2321,15 @@ _host_status_collect() {
     esac
   fi
 
-  local installed checkout
+  # The fix is the upgrade (it keeps the settings), not enable again.
+  local installed checkout fix="./portcullis upgrade"
+  [ "$(worker_role)" != worker ] || fix="./portcullis worker upgrade"
   if installed="$(_host_installed_version)"; then
     if checkout="$(_host_checkout_version)" && [ "$installed" != "$checkout" ]; then
       if _host_version_older "$installed" "$checkout"; then
-        _HS_EXTRA+=("host care binary $installed is older than this checkout's $checkout: ./portcullis host enable")
+        _HS_EXTRA+=("host care binary $installed is older than this checkout's $checkout: $fix")
       else
-        _HS_EXTRA+=("host care binary $installed differs from this checkout's $checkout: ./portcullis host enable")
+        _HS_EXTRA+=("host care binary $installed differs from this checkout's $checkout: $fix")
       fi
     fi
   else
