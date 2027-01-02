@@ -71,11 +71,14 @@ lh_diag() {
   docker --host unix:///var/run/docker.sock run --rm --pid host --user 65534:65534 --read-only -v /:/host:ro -e CHECKS=multipath_blacklist -v "$RUNNER_TEMP/ha-probe.sh:/probe.sh:ro" "$img" sh /probe.sh 2>&1 || true
   echo "::endgroup::"
 }
+# throwaway — a VM made for this one job: GitHub's runner, or a CI EC2 runner
+# (runner=ec2-all; .github/ci/ec2-runner/bootstrap.sh writes the marker).
+throwaway() { [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || [ -e /etc/portcullis-ci-runner ]; }
 lh_prereqs() {
   lh_skip=""
   if [ "${E2E_K3S_SKIP_LONGHORN:-}" = 1 ]; then lh_skip="E2E_K3S_SKIP_LONGHORN=1"
   else
-    if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+    if throwaway; then
       sudo apt-get install -y -qq open-iscsi nfs-common >/dev/null && sudo systemctl start iscsid && sudo modprobe iscsi_tcp \
         || fail "could not provide Longhorn's node prerequisites on this GitHub-hosted runner (open-iscsi, nfs-common, iscsi_tcp)"
       # Longhorn's documented blacklist, in /etc/multipath.conf itself: the
@@ -102,7 +105,7 @@ lh_prereqs() {
         b { gsub(/[[:space:]]+/, " "); sub(/^ /, ""); sub(/ $/, ""); if ($0 == "devnode \"^sd[a-z0-9]+\"") f = 1 } END { exit !f }' || miss="$miss multipathd-blacklist"
     fi
     if [ -n "$miss" ]; then
-      [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || { lh_diag; fail "Longhorn's node prerequisites are still missing on this GitHub-hosted runner after providing them:$miss"; }
+      ! throwaway || { lh_diag; fail "Longhorn's node prerequisites are still missing on this GitHub-hosted runner after providing them:$miss"; }
       lh_skip="this runner lacks Longhorn's node prerequisites:$miss"
     fi
   fi

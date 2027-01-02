@@ -2,7 +2,9 @@
 # The EC2 runner's pre-runner script (ci.yml job ec2-start: the
 # `pre-runner-script` of machulav/ec2-github-runner, run as root from
 # cloud-init and `source`d under `set -e` before the JIT runner starts, so
-# any failure here leaves the runner unregistered and the start step fails).
+# any failure here leaves the runner unregistered and the start step fails;
+# runner=ec2-all: `source`d the same way by fleet.py's setup script, whose
+# last command is the JIT run.sh).
 #
 #   0. no reboot: the account's SSM Patch Manager association
 #      (AWS-RunPatchBaseline Install on every managed instance) reaches a
@@ -77,4 +79,7 @@ sysctl --system >/dev/null
 systemctl enable --now docker >/dev/null
 docker version >/dev/null
 docker buildx version >/dev/null
+# A throwaway VM, like GitHub's runner: jobs may change its host setup
+# (e2e-k3s-phases.sh provides Longhorn's node prerequisites then).
+touch /etc/portcullis-ci-runner
 echo "portcullis CI runner ready: $(nproc) vCPU, $(free -g | awk '/^Mem:/ {print $2}') GiB"
