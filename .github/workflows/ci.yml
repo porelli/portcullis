@@ -4644,11 +4644,14 @@ jobs:
       PORTCULLIS_PUBLIC_IPV6: ""
       E2E_EXTRA: team-b.test
       E2E_ARTIFACTS: e2e-artifacts
+    # The stack and every step that runs or dials it: in a network
+    # namespace of its own (.github/ci/stack-netns.sh; a stand-in squatter
+    # on the runner's 127.0.0.2:443 every run).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+      - name: The runner's :80 / :443 (actions/runner-images#15496)
         timeout-minutes: 2
-        run: bash .github/ci/port443-precheck.sh
+        run: bash .github/ci/port443-precheck.sh --netns
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -4656,8 +4659,12 @@ jobs:
         uses: ./.github/actions/ghcr-login
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: The stack's own network namespace
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh up
 
       - name: Generate .env and the CI override (Pebble, the shared fake zone, pinned egress networks)
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: bash .github/ci/e2e-env-override.sh
       - name: List the images this job runs
         run: |
@@ -4738,10 +4745,12 @@ jobs:
         timeout-minutes: 25
         env:
           REF: ${{ github.head_ref || github.ref_name }}
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: bash .github/ci/e2e-mail-start-stack.sh
 
       - name: The remote mail server (remote.test)
         timeout-minutes: 10
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: bash .github/ci/e2e-mail-remote.sh
 
       - name: Install Playwright (pinned)
@@ -4769,6 +4778,7 @@ jobs:
         timeout-minutes: 30
         env:
           E2E_WEBKIT: "1"
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           E2E_HUB_SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$E2E_HUB_SECRET"
           export E2E_HUB_SECRET
@@ -4776,6 +4786,7 @@ jobs:
 
       - name: Backup and restore, then the mail passwords are voided
         timeout-minutes: 30
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           ./portcullis backup
           B="$(find backups -maxdepth 1 -type d -name '2*' | sort | tail -n1)"
@@ -4795,6 +4806,7 @@ jobs:
       - name: Collect logs
         timeout-minutes: 10
         if: failure()
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           mkdir -p e2e-artifacts
           sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
@@ -4818,11 +4830,15 @@ jobs:
 
       - name: Cleanup
         if: always()
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           docker rm -f e2e-remote 2>/dev/null || true
           docker volume rm e2e-remote-data 2>/dev/null || true
           docker compose down -v
           sudo rm -rf /tmp/e2e-remote /tmp/e2e-mail-state.json
+      - name: Remove the stack's network namespace
+        if: always()
+        run: bash .github/ci/stack-netns.sh down
 
   # Firefox Sync + own accounts end to end (plan 2026-11-24, Task 18): e2e-mail's
   # stack (the Hub from the same-named Hub branch, the stalwart template
