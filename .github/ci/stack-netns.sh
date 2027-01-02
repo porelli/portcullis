@@ -9,7 +9,11 @@
 #   shell: bash .github/ci/stack-netns.sh run {0}
 #                             the shell of every step that runs the product
 #                             or dials it
-#   stack-netns.sh down       the job's last step (always)
+#   stack-netns.sh host-up    (e2e-podman) after Docker is stopped
+#   shell: bash .github/ci/stack-netns.sh host-run {0}
+#                             the shell of every later step (rootless Podman)
+#   stack-netns.sh down       the job's last step (always; e2e-podman also
+#                             before it stops Docker)
 #
 # up: a docker:dind container (e2e-servers-worker.sh's pin) with its own
 # dockerd, listening on unix sockets only: its own /var/run/docker.sock and
@@ -33,7 +37,7 @@
 # users, sudo, /etc/hosts. So the CLI, curl, iptables, ss, the browsers and
 # the tests see a plain host that owns :80 / :443 on every address.
 set -euo pipefail
-cmd="${1:?up|run <script>|down}"
+cmd="${1:?up|run <script>|host-up|host-run <script>|down}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIND_IMG="$(sed -n 's/^DIND_IMG="\(.*\)"$/\1/p' "$HERE/e2e-servers-worker.sh")"
 [[ "$DIND_IMG" =~ ^docker\.io/library/docker:[0-9.]+-dind@sha256:[0-9a-f]{64}$ ]] \
@@ -46,6 +50,19 @@ PORTS="( sport = :80 or sport = :443 )"
 # The runner's own dockerd, whatever DOCKER_HOST says.
 outer() { docker --host unix:///var/run/docker.sock "$@"; }
 netns_pid() { outer inspect -f '{{if .State.Running}}{{.State.Pid}}{{end}}' "$NAME" 2>/dev/null || true; }
+
+# host-up / host-run: a namespace of the host's for a rootless Podman stack.
+HOSTNS=pcci-stack VETH_HOST=pcs-host VETH_NS=pcs-stack HOST_GW=10.252.1.1 NS_ADDR=10.252.1.2
+# The root wrapper's first lines: the step's environment from the 0600
+# file named by $1 (the runner's own values), then the file removed and
+# the rest of the arguments shifted down.
+# shellcheck disable=SC2016  # expanded by the wrapper's bash
+LOADER='f="$1"; shift
+      while IFS= read -r -d "" kv; do
+        case "${kv%%=*}" in SHELLOPTS|BASHOPTS|UID|EUID|PPID|BASH_*) continue ;; esac
+        [[ "$kv" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && export "$kv"
+      done < "$f"; rm -f "$f"
+'
 
 held_127002() { grep -q '^LISTEN .* 127\.0\.0\.2:443 ' <<<"$(sudo ss -ltnH 'sport = :443')"; }
 
@@ -132,19 +149,88 @@ case "$cmd" in
     env -0 > "$envf"
     [[ ! "$bx" =~ ^[A-Za-z0-9_.-]+$ ]] || printf 'BUILDX_BUILDER=%s\0' "$bx" >> "$envf"
     # shellcheck disable=SC2016  # expanded by the namespace's bash
-    exec sudo nsenter --net="/proc/$pid/ns/net" unshare --mount --propagation slave bash --noprofile --norc -c '
-      while IFS= read -r -d "" kv; do
-        case "${kv%%=*}" in SHELLOPTS|BASHOPTS|UID|EUID|PPID|BASH_*) continue ;; esac
-        [[ "$kv" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && export "$kv"
-      done < "$6"; rm -f "$6"
+    exec sudo nsenter --net="/proc/$pid/ns/net" unshare --mount --propagation slave bash --noprofile --norc -c "$LOADER"'
       mount --bind "$1" /var/run/docker.sock && mount --bind "$2" /etc/resolv.conf &&
       exec setpriv --reuid="$3" --regid="$4" --init-groups env -u DOCKER_HOST bash --noprofile --norc -eo pipefail "$5"' \
-      sh "$SOCKDIR/docker.sock" "$resolv" "$(id -u)" "$(id -g)" "$script" "$envf" ;;
+      sh "$envf" "$SOCKDIR/docker.sock" "$resolv" "$(id -u)" "$(id -g)" "$script" ;;
+  host-up)
+    # A rootless Podman stack (e2e-podman's Podman phase, Docker stopped):
+    # the runner user's whole systemd manager — podman.socket, the API
+    # service, pasta, podman-restart — in a network namespace of the host's
+    # (no container: the host's systemd, AppArmor, linger, subuid, files),
+    # joined through a drop-in on user@<uid>.service. A veth pair + NAT
+    # gives it the runner's way out; DNS is systemd-resolved's stub on the
+    # veth address, which the namespace's 127.0.0.53 is DNAT'd to, so the
+    # host's /etc/resolv.conf stays as it is. ip_unprivileged_port_start
+    # is per namespace: the install step sets it in here.
+    [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || standin
+    uid="$(id -u)"
+    [ -e "/run/netns/$HOSTNS" ] || sudo ip netns add "$HOSTNS"
+    if ! ip link show "$VETH_HOST" >/dev/null 2>&1; then
+      sudo ip link add "$VETH_HOST" type veth peer name "$VETH_NS"
+      sudo ip link set "$VETH_NS" netns "$HOSTNS"
+      sudo ip addr add "$HOST_GW/30" dev "$VETH_HOST"
+      sudo ip link set "$VETH_HOST" up
+    fi
+    nsx() { sudo ip netns exec "$HOSTNS" "$@"; }
+    nsx ip link set lo up
+    nsx ip addr replace "$NS_ADDR/30" dev "$VETH_NS"
+    nsx ip link set "$VETH_NS" up
+    nsx ip route replace default via "$HOST_GW"
+    sudo sysctl -qw net.ipv4.ip_forward=1
+    ipt() { sudo iptables -C "$@" 2>/dev/null || sudo iptables -I "$@"; }
+    ipt FORWARD -i "$VETH_HOST" -j ACCEPT
+    ipt FORWARD -o "$VETH_HOST" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    sudo iptables -t nat -C POSTROUTING -s "$NS_ADDR/32" ! -o "$VETH_HOST" -j MASQUERADE 2>/dev/null \
+      || sudo iptables -t nat -A POSTROUTING -s "$NS_ADDR/32" ! -o "$VETH_HOST" -j MASQUERADE
+    sudo mkdir -p /etc/systemd/resolved.conf.d
+    printf '[Resolve]\nDNSStubListenerExtra=%s\n' "$HOST_GW" | sudo tee "/etc/systemd/resolved.conf.d/$HOSTNS.conf" >/dev/null
+    sudo systemctl restart systemd-resolved
+    nsx sysctl -qw net.ipv4.conf.all.route_localnet=1 "net.ipv4.conf.$VETH_NS.route_localnet=1"
+    for p in udp tcp; do
+      nsx iptables -t nat -C OUTPUT -d 127.0.0.53/32 -p "$p" --dport 53 -j DNAT --to-destination "$HOST_GW:53" 2>/dev/null \
+        || nsx iptables -t nat -A OUTPUT -d 127.0.0.53/32 -p "$p" --dport 53 -j DNAT --to-destination "$HOST_GW:53"
+    done
+    nsx iptables -t nat -C POSTROUTING -s 127.0.0.0/8 -d "$HOST_GW/32" -j SNAT --to-source "$NS_ADDR" 2>/dev/null \
+      || nsx iptables -t nat -A POSTROUTING -s 127.0.0.0/8 -d "$HOST_GW/32" -j SNAT --to-source "$NS_ADDR"
+    for i in $(seq 1 20); do
+      nsx getent hosts github.com >/dev/null && break
+      [ "$i" -eq 20 ] && { echo "stack-netns: FAIL: no DNS in the host namespace $HOSTNS"; exit 1; }
+      sleep 1
+    done
+    sudo mkdir -p "/etc/systemd/system/user@$uid.service.d"
+    printf '[Service]\nNetworkNamespacePath=/run/netns/%s\n' "$HOSTNS" | sudo tee "/etc/systemd/system/user@$uid.service.d/$HOSTNS.conf" >/dev/null
+    sudo systemctl daemon-reload
+    # A manager already running joined no namespace: restarted into it.
+    ! systemctl is-active -q "user@$uid.service" || sudo systemctl restart "user@$uid.service"
+    held="$(nsx ss -ltnpH "$PORTS")"
+    [ -z "$held" ] || { printf '%s\n' "$held"; echo "stack-netns: FAIL: :80 / :443 already taken in the stack's namespace"; exit 1; }
+    echo "stack-netns: the stack's namespace ($HOSTNS, the host's: user@$uid.service joins it) has :80 / :443 free" ;;
+  host-run)
+    script="${2:?host-run <script>}"
+    if [ ! -e "/run/netns/$HOSTNS" ]; then
+      # Only a failure() / always() step gets here (host-up failed or never
+      # ran, so the job has failed already): its logs, from the runner's
+      # namespace.
+      echo "stack-netns: the host namespace $HOSTNS isn't there (host-up didn't run): this step runs in the runner's namespace"
+      exec bash --noprofile --norc -eo pipefail "$script"
+    fi
+    envf="$(mktemp "${RUNNER_TEMP:-/tmp}/stack-netns-env.XXXXXX")"
+    env -0 > "$envf"
+    # shellcheck disable=SC2016  # expanded by the namespace's bash
+    exec sudo nsenter --net="/run/netns/$HOSTNS" bash --noprofile --norc -c "$LOADER"'
+      exec setpriv --reuid="$1" --regid="$2" --init-groups bash --noprofile --norc -eo pipefail "$3"' \
+      sh "$envf" "$(id -u)" "$(id -g)" "$script" ;;
   down)
     outer rm -fv "$NAME" >/dev/null 2>&1 || true
     outer network rm "$NAME" >/dev/null 2>&1 || true
     sudo pkill -f "$STANDIN" 2>/dev/null || true
     sudo rm -rf "$SOCKDIR"
+    if [ -e "/run/netns/$HOSTNS" ]; then
+      sudo rm -f "/etc/systemd/system/user@$(id -u).service.d/$HOSTNS.conf" "/etc/systemd/resolved.conf.d/$HOSTNS.conf"
+      sudo ip link del "$VETH_HOST" 2>/dev/null || true
+      sudo ip netns del "$HOSTNS" || true
+    fi
     echo "stack-netns: removed" ;;
-  *) echo "usage: $0 up|run <script>|down"; exit 2 ;;
+  *) echo "usage: $0 up|run <script>|host-up|host-run <script>|down"; exit 2 ;;
 esac
