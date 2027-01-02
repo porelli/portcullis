@@ -708,9 +708,13 @@ Usage: portcullis up
 
 Start (or update) the core stack: checks .env and the portcullis-proxy
 network settings, creates bind-mount sources, rebuilds certs/ca-bundle.crt,
-runs `docker compose up -d --build` (rootless Podman: the local images are
-built with `podman build`, then `up -d --no-build`) and waits for vault,
-postgres, lldap and keycloak to be healthy. Vault unseals itself on start.
+pulls core's own images (group-gate, enroll, domains, mcp-gate, wg,
+pyhelper) for this checkout, each by digest after its cosign signature
+verifies (a failure stops here: nothing is built instead), runs
+`docker compose up -d --no-build` and waits for vault, postgres, lldap and
+keycloak to be healthy. Vault unseals itself on start.
+PORTCULLIS_CORE_IMAGES=local (.env) builds core's images from this
+checkout instead (development, CI; rootless Podman: `podman build`).
 Checks CONTAINER_RUNTIME against the engine and, under podman, the host
 preparation (refused while an item fails; ./portcullis status lists them).
 EOF
@@ -738,7 +742,9 @@ Update a running installation after `git pull`:
   3. pulls images
   4. re-runs the idempotent setup steps: vault init, pki setup (client
      role incl. CLIENT_CERT_TTL, Keycloak truststore), CA bundle
-  5. docker compose up -d --build, waits for health
+  5. core's images pulled by digest and cosign-verified (or built with
+     PORTCULLIS_CORE_IMAGES=local), docker compose up -d --no-build,
+     waits for health
   6. keycloak configure, oidc register
   7. checks the Hub's policy file version, then has the Hub sync its
      template sources (git pull; a failure keeps the previous version)

@@ -15,6 +15,9 @@ unset PORTCULLIS_DOMAIN VAULT_ADDR VAULT_TOKEN COMPOSE_FILE KEYCLOAK_URL DOCKER_
 # Every fixture is a Docker install (scripts/lib/runtime.sh: no default);
 # the runtime tests below set their own.
 export CONTAINER_RUNTIME=docker
+# Core's images built from the checkout (the fixtures' fakes build); the
+# registry-mode tests set PORTCULLIS_CORE_IMAGES themselves.
+export PORTCULLIS_CORE_IMAGES=local
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CLI="$HERE/../portcullis"
@@ -4196,6 +4199,142 @@ compose up -d --no-build hub
 rc=0"
 expect_eq "runtime_no_build: --no-build under podman, nothing under docker" \
   "[$(CONTAINER_RUNTIME=podman runtime_no_build)][$(CONTAINER_RUNTIME=docker runtime_no_build)]" "[--no-build][]"
+# ══ core images: pulled, cosign-verified, run by digest (core_images.sh) ══
+# Ruling 2027-01-02: without PORTCULLIS_CORE_IMAGES=local the core images
+# are resolved to a digest, verified and pulled; a failure never builds.
+# Fakes: curl answers ghcr.io's token / manifest HEAD (STUB_CI_MISSING: a
+# tag that isn't published) and the cosign download; cosign succeeds only
+# for STUB_CI_IDENTITY (+ STUB_CI_ANN when set, else no -a) and logs its
+# argv. CI_HOME: a git checkout with every core directory committed.
+CIB="$WORK/cibin"; mkdir -p "$CIB"
+CI_DIG="sha256:$(printf 'c%.0s' $(seq 64))"
+cat > "$CIB/curl" <<'STUB'
+#!/usr/bin/env bash
+out="" url=""
+while [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -H|--max-time|--retry) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
+echo "curl $url" >> "$STUB_DIR/ci-calls"
+case "$url" in
+  https://ghcr.io/token*) echo '{"token":"tok"}' ;;
+  https://ghcr.io/v2/*/manifests/*)
+    case " ${STUB_CI_MISSING:-} " in *" ${url##*/} "*) exit 22 ;; esac
+    printf 'HTTP/2 200\r\ndocker-content-digest: %s\r\n\r\n' "$STUB_CI_DIG" ;;
+  https://github.com/sigstore/cosign/*) [ -n "$out" ] && printf 'FAKE-COSIGN' > "$out" ;;
+  *) exit 7 ;;
+esac
+STUB
+cat > "$CIB/cosign" <<'STUB'
+#!/usr/bin/env bash
+echo "cosign $* TUF_ROOT=${TUF_ROOT:-}" >> "$STUB_DIR/ci-calls"
+id="" ann=""
+while [ "$#" -gt 0 ]; do case "$1" in --certificate-identity) id="$2"; shift 2 ;; -a) ann="$2"; shift 2 ;; *) shift ;; esac; done
+[ "$id" = "${STUB_CI_IDENTITY:-}" ] || { echo "Error: no matching signatures: expected SAN value \"$id\"" >&2; exit 1; }
+[ "$ann" = "${STUB_CI_ANN:-}" ] || { echo "Error: no matching attestations: missing or incorrect annotation" >&2; exit 1; }
+echo '[{"critical":{}}]'
+STUB
+chmod +x "$CIB/curl" "$CIB/cosign"
+CI_HOME="$WORK/cihome"; mkdir -p "$CI_HOME"
+for d in group-gate enroll domains mcp-gate wg pyhelper hostcare; do mkdir -p "$CI_HOME/$d"; echo "$d" > "$CI_HOME/$d/Dockerfile"; done
+git -C "$CI_HOME" init -q && git -C "$CI_HOME" add -A && git -C "$CI_HOME" -c user.email=t@t -c user.name=t commit -qm init
+ci_tree() { git -C "$CI_HOME" rev-parse "HEAD:$1"; }
+MAIN_ID="https://github.com/porelli/portcullis/.github/workflows/images.yml@refs/heads/main"
+# ci <code> — rt with the fakes, registry mode, the fake checkout, the fake
+# cosign in place of the pinned download.
+ci() {
+  rm -f "$STUB_DIR/ci-calls"
+  rt "export PATH='$CIB':\$PATH PORTCULLIS_HOME='$CI_HOME' STUB_CI_DIG='$CI_DIG' STUB_CI_IDENTITY='$MAIN_ID'; unset PORTCULLIS_CORE_IMAGES; core_cosign() { _CORE_COSIGN='$CIB/cosign'; }; $1"
+}
+ci_ann() { echo "portcullis.tree=$(ci_tree "$1")"; }
+# One image: resolve → verify (identity, issuer, tree annotation) → digest.
+OUT="$(ci "export STUB_CI_ANN='$(ci_ann wg)'; core_image_resolve wg && echo \"\$_CORE_REF\"")"
+expect_eq "core_image_resolve: a git checkout → tree-<hash of wg/>, verified by images.yml's identity with the tree annotation, by digest" \
+  "$OUT:$(grep -c "^curl https://ghcr.io/v2/porelli/portcullis-wg/manifests/tree-$(ci_tree wg)\$" "$STUB_DIR/ci-calls"):$(grep -c "^cosign verify --certificate-identity $MAIN_ID --certificate-oidc-issuer https://token.actions.githubusercontent.com -a portcullis.tree=$(ci_tree wg) ghcr.io/porelli/portcullis-wg@$CI_DIG TUF_ROOT=.*/.cache/sigstore\$" "$STUB_DIR/ci-calls")" \
+  "ghcr.io/porelli/portcullis-wg@$CI_DIG
+rc=0:1:1"
+# The compose path: every build service pulled by digest and tagged as its
+# compose image; no compose build; then up --no-build.
+OUT="$(ci "CONTAINER_RUNTIME=docker; core_verify() { echo \"verify \$*\" >> \"\$STUB_DIR/ci-calls\"; }; rt_up hub >/dev/null 2>&1; echo \"up=\$?\"; grep -E '^(compose .*(build|up)|pull|tag)( |\$)' \"\$STUB_DIR/rt-calls\" | sed 's/--project-directory [^ ]* //'; grep -c '^verify ' \"\$STUB_DIR/ci-calls\"")"
+expect_eq "stack_compose_up, registry mode on docker: each core image pulled by digest and tagged as compose's name, never built, then up --no-build" "$OUT" "up=0
+pull -q ghcr.io/porelli/portcullis-domains@$CI_DIG
+tag ghcr.io/porelli/portcullis-domains@$CI_DIG portcullis-domains
+pull -q ghcr.io/porelli/portcullis-enroll@$CI_DIG
+tag ghcr.io/porelli/portcullis-enroll@$CI_DIG portcullis-enroll
+pull -q ghcr.io/porelli/portcullis-mcp-gate@$CI_DIG
+tag ghcr.io/porelli/portcullis-mcp-gate@$CI_DIG portcullis-mcp-gate
+pull -q ghcr.io/porelli/portcullis-pyhelper@$CI_DIG
+tag ghcr.io/porelli/portcullis-pyhelper@$CI_DIG portcullis-pyhelper
+compose up -d --no-build hub
+4
+rc=0"
+OUT="$(ci "CONTAINER_RUNTIME=podman; core_verify() { :; }; rt_up >/dev/null 2>&1; echo \"up=\$?\"; grep -cE '^(pull -q|tag) ghcr.io/porelli/portcullis-' \"\$STUB_DIR/podman-calls\"; grep -c '^build' \"\$STUB_DIR/podman-calls\"; grep -cE '^(pull|tag|compose .* build( |\$))' \"\$STUB_DIR/rt-calls\" || true")"
+expect_eq "stack_compose_up, registry mode on podman: podman pull + podman tag of each digest, no podman build, nothing through the compat API" "$OUT" "up=0
+8
+0
+0
+rc=0"
+# Fail closed, never a build instead.
+OUT="$(ci "CONTAINER_RUNTIME=docker; export STUB_CI_IDENTITY=https://github.com/evil/fork/.github/workflows/images.yml@refs/heads/main; rt_up hub; echo \"up=\$?\"")"
+case "$OUT" in *"the signature of ghcr.io/porelli/portcullis-domains@$CI_DIG doesn't verify (identity $MAIN_ID, portcullis.tree="*"expected SAN value"*"Nothing was built instead (PORTCULLIS_CORE_IMAGES=local"*"rc=1")
+  case "$OUT" in *"up=0"*) t_fail "registry mode: a wrong signer went on: $OUT" ;; *) t_pass "registry mode: a signature by another identity fails the command, naming the image" ;; esac ;;
+  *) t_fail "registry mode wrong identity: $OUT" ;; esac
+expect_eq "registry mode: after a failed verification nothing was pulled, built or started" \
+  "$(grep -cE '^(pull|tag|compose .* (build|up)( |$))' "$STUB_DIR/rt-calls" || true)" 0
+OUT="$(ci "export STUB_CI_ANN=portcullis.tree=0000000000000000000000000000000000000000; core_image_resolve wg")"
+case "$OUT" in *"missing or incorrect annotation"*"rc=1") t_pass "core_image_resolve: a main signature for another tree (a rollback) is refused" ;; *) t_fail "tree annotation: $OUT" ;; esac
+OUT="$(ci "CONTAINER_RUNTIME=docker; export STUB_CI_MISSING='tree-$(ci_tree domains)'; rt_up")"
+case "$OUT" in *"portcullis-domains:tree-$(ci_tree domains) isn't published"*"PORTCULLIS_CORE_IMAGES=local"*"rc=1") t_pass "registry mode: an unpublished tree tag fails, naming local mode" ;; *) t_fail "registry mode missing tag: $OUT" ;; esac
+expect_eq "registry mode: an unresolvable tag builds nothing and verifies nothing" \
+  "$(grep -cE '^(pull|tag|compose .* (build|up)( |$))' "$STUB_DIR/rt-calls" || true):$(grep -c '^cosign' "$STUB_DIR/ci-calls" || true)" "0:0"
+echo changed >> "$CI_HOME/enroll/Dockerfile"
+OUT="$(ci "core_image_resolve enroll")"
+case "$OUT" in *"enroll has uncommitted or untracked changes"*"PORTCULLIS_CORE_IMAGES=local"*"rc=1") t_pass "core_image_source: uncommitted changes in the service's directory are refused" ;; *) t_fail "dirty: $OUT" ;; esac
+git -C "$CI_HOME" checkout -q -- enroll
+echo new > "$CI_HOME/wg/extra"
+OUT="$(ci "core_image_resolve wg")"
+case "$OUT" in *"wg has uncommitted or untracked changes"*"rc=1") t_pass "core_image_source: an untracked file in the build context is refused" ;; *) t_fail "untracked: $OUT" ;; esac
+rm -f "$CI_HOME/wg/extra"
+# A release tarball: VERSION → X.Y.Z, release.yml at its tag, no annotation.
+printf '1.4.2\n' > "$CI_HOME/VERSION"
+OUT="$(ci "export STUB_CI_IDENTITY=https://github.com/porelli/portcullis/.github/workflows/release.yml@refs/tags/v1.4.2; core_image_resolve mcp-gate && echo \"\$_CORE_REF\"")"
+expect_eq "core_image_source: a release (VERSION) → its X.Y.Z, signed by release.yml at refs/tags/vX.Y.Z, no annotation" \
+  "$OUT:$(grep -c '^curl https://ghcr.io/v2/porelli/portcullis-mcp-gate/manifests/1.4.2$' "$STUB_DIR/ci-calls")" "ghcr.io/porelli/portcullis-mcp-gate@$CI_DIG
+rc=0:1"
+OUT="$(ci "core_image_resolve mcp-gate")"
+case "$OUT" in *"identity https://github.com/porelli/portcullis/.github/workflows/release.yml@refs/tags/v1.4.2)"*"rc=1") t_pass "core_image_resolve: a release digest signed by images.yml on main (the wrong identity) is refused" ;; *) t_fail "release wrong identity: $OUT" ;; esac
+printf 'main\n' > "$CI_HOME/VERSION"
+OUT="$(ci "core_image_resolve wg")"
+case "$OUT" in *"VERSION isn't X.Y.Z"*"rc=1") t_pass "core_image_source: a VERSION that isn't X.Y.Z is refused" ;; *) t_fail "bad VERSION: $OUT" ;; esac
+rm -f "$CI_HOME/VERSION"
+OUT="$(ci "PORTCULLIS_HOME='$WORK/rt'; core_image_resolve wg")"
+case "$OUT" in *"has no VERSION and isn't a git checkout"*"rc=1") t_pass "core_image_source: neither VERSION nor git → refused" ;; *) t_fail "no source: $OUT" ;; esac
+OUT="$(ci "export PORTCULLIS_CORE_IMAGES=latest; CONTAINER_RUNTIME=docker; rt_up")"
+case "$OUT" in *"PORTCULLIS_CORE_IMAGES must be registry"*"not 'latest'"*"rc=1") t_pass "PORTCULLIS_CORE_IMAGES: an unknown value is refused" ;; *) t_fail "bad mode: $OUT" ;; esac
+expect_eq "runtime_no_build: registry mode → --no-build on docker too (compose never builds a core image instead)" \
+  "[$(unset PORTCULLIS_CORE_IMAGES; CONTAINER_RUNTIME=docker runtime_no_build)][$(PORTCULLIS_CORE_IMAGES=registry CONTAINER_RUNTIME=docker runtime_no_build)]" "[--no-build][--no-build]"
+# An override's own build section (not a core image) is still built.
+OUT="$(ci "CONTAINER_RUNTIME=docker; core_verify() { :; }; jq '.services.mine = {\"image\":\"mine\",\"build\":{\"context\":\"/src/mine\"}}' \"\$STUB_DIR/rt-config.json\" > \"\$STUB_DIR/rt-config.mine\"; cp \"\$STUB_DIR/rt-config.json\" \"\$STUB_DIR/rt-config.keep\"; cp \"\$STUB_DIR/rt-config.mine\" \"\$STUB_DIR/rt-config.json\"; rm -f \"\$STUB_DIR/rt-calls\"; core_images_compose_ensure >/dev/null 2>&1; rc=\$?; cp \"\$STUB_DIR/rt-config.keep\" \"\$STUB_DIR/rt-config.json\"; echo \"rc=\$rc\"; grep -E '^compose .* build' \"\$STUB_DIR/rt-calls\" | sed 's/--project-directory [^ ]* //'")"
+expect_eq "core_images_compose_ensure: a non-core build section (an override's) is built, the core ones pulled" "$OUT" "rc=0
+compose build --quiet mine
+rc=0"
+# The pinned cosign: checked before use, a mismatch never runs.
+OUT="$(rt "export PATH='$CIB':\$PATH PORTCULLIS_ROOT='$WORK/rt/coscache'; uname() { case \"\$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }; core_cosign; echo \"[\${_CORE_COSIGN:-}]\"; ls \"$WORK/rt/coscache/.cache/cosign\" | wc -l | tr -d ' '")"
+case "$OUT" in *"cosign-linux-amd64 v3.1.7 doesn't match its pinned sha256"*"[]"*"0"*"rc=0") t_pass "core_cosign: a download that doesn't match the pin is deleted and never used" ;; *) t_fail "cosign pin: $OUT" ;; esac
+FAKE_SUM="$(printf 'FAKE-COSIGN' | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')"
+OUT="$(rt "export PATH='$CIB':\$PATH PORTCULLIS_ROOT='$WORK/rt/coscache'; CORE_COSIGN_SHA256_AMD64=$FAKE_SUM; uname() { case \"\$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }; core_cosign && echo \"\${_CORE_COSIGN##*/}\"; _CORE_COSIGN=; printf x >> \"$WORK/rt/coscache/.cache/cosign/cosign-v3.1.7-linux-amd64\"; CORE_COSIGN_SHA256_AMD64=$FAKE_SUM; core_cosign; echo \"[\${_CORE_COSIGN##*/}]\"")"
+case "$OUT" in *"cosign-v3.1.7-linux-amd64"*"[cosign-v3.1.7-linux-amd64]"*"rc=0") t_pass "core_cosign: the pinned binary is kept in <root>/.cache/cosign; a cached copy that changed is downloaded again" ;; *) t_fail "cosign cache: $OUT" ;; esac
+expect_eq "core_cosign: the cache directory is 0700" "$(file_mode "$WORK/rt/coscache/.cache/cosign")" 700
+OUT="$(rt "uname() { case \"\$1\" in -s) echo Darwin ;; -m) echo arm64 ;; esac; }; core_cosign")"
+case "$OUT" in *"no pinned cosign for Darwin"*"rc=1") t_pass "core_cosign: no pinned binary for the OS → refused (never an unpinned cosign)" ;; *) t_fail "cosign os: $OUT" ;; esac
+expect_eq "core_images.sh never runs a cosign from PATH (only the pinned download)" \
+  "$(grep -nE '(^|[^_A-Za-z])cosign (verify|sign)' "$HERE/../scripts/lib/core_images.sh" | grep -v '^[0-9]*:#' || true)" ""
+# hostcare: the same verified pull, tagged portcullis-hostcare:local.
+OUT="$(ci "source '$HERE/../scripts/lib/host.sh'; CONTAINER_RUNTIME=docker; export STUB_CI_ANN='$(ci_ann hostcare)'; _host_build_image >/dev/null 2>&1; echo \"rc=\$?\"; grep -E '^(pull|tag|build)' \"\$STUB_DIR/rt-calls\"")"
+expect_eq "host care: _host_build_image in registry mode pulls the verified hostcare digest as portcullis-hostcare:local, never docker build" "$OUT" "rc=0
+pull -q ghcr.io/porelli/portcullis-hostcare@$CI_DIG
+tag ghcr.io/porelli/portcullis-hostcare@$CI_DIG portcullis-hostcare:local
+rc=0"
+OUT="$(ci "source '$HERE/../scripts/lib/host.sh'; CONTAINER_RUNTIME=docker; export STUB_CI_ANN=wrong; _host_build_image; echo \"rc=\$?\"; cat \"\$STUB_DIR/rt-calls\" 2>/dev/null | grep -cE '^(pull|tag|build)'")"
+case "$OUT" in *"doesn't verify"*"rc=1"*"0"*) t_pass "host care: a hostcare image that doesn't verify is neither pulled nor built" ;; *) t_fail "hostcare verify: $OUT" ;; esac
+
 # A rebuilt image reaches its container (test server 2026-11-13 finding A):
 # compose recreates on a changed image only if no up pins the decision, so
 # no `dc up` in the CLI says --no-recreate, --force-recreate is only the
@@ -6663,7 +6802,7 @@ printf '#!/usr/bin/env bash\nprintf "docker %%s\\n" "$*" >> "$STUB_DIR/order"\n[
 printf '#!/usr/bin/env bash\nprintf "sudo %%s\\n" "$*" >> "$STUB_DIR/order"\ncase "$*" in *"images ls"*) printf "REF TYPE DIGEST\\nx y sha256:%%064d\\n" 9 ;; *"images import"*) cat >/dev/null ;; esac\n' > "$KS/bin2/sudo"
 chmod +x "$KS/bin2/docker" "$KS/bin2/sudo"
 echo '{"items":[{"metadata":{"name":"keycloak-abc"},"status":{"phase":"Running","containerStatuses":[{"ready":false,"restartCount":4}]}}]}' > "$KS/kube/pods.json"
-OUT="$(kt "$K15_ENV; PATH='$KS/bin2':\$PATH PORTCULLIS_KUBE_IMAGES=local KUBE_HUB_IMAGE=; export STUB_HELM_FAIL=1; _kube_registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; kube_netpol_probe() { :; }; _rtk_up")"
+OUT="$(kt "$K15_ENV; PATH='$KS/bin2':\$PATH PORTCULLIS_KUBE_IMAGES=local KUBE_HUB_IMAGE=; export STUB_HELM_FAIL=1; registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; core_image_resolve() { _CORE_REF=\"ghcr.io/porelli/portcullis-\$1@sha256:$(printf '%064d' 4)\"; }; kube_netpol_probe() { :; }; _rtk_up")"
 case "$OUT" in *"keycloak-abc Running restarts=4 is not ready; its last events:"*"BackOff: Back-off restarting failed container"*"rc=1") t_pass "rt_up kubernetes: helm timeout → kube_health_report (pods, restarts, last events)" ;; *) t_fail "rt_up helm failure: $OUT" ;; esac
 expect_eq "K1 local: each import also tags its digest reference in containerd (the kubelet resolves localhost/…@sha256 only by that name)" \
   "$(grep -c '^sudo k3s ctr -n k8s.io images tag --force localhost/portcullis-[a-z-]*:local localhost/portcullis-[a-z-]*@sha256:' "$KS/order")" 6
@@ -6674,10 +6813,14 @@ expect_eq "rt_up kubernetes: helm failure → no digest cache" \
 expect_eq "rt_up kubernetes: helm upgrade --install --wait --timeout 10m --skip-crds on the context" \
   "$(grep -c '^--kube-context ci upgrade --install portcullis .* -n portcullis --skip-crds --wait --timeout 10m -f .*/secrets/kube/values.yaml' "$KS/helm-calls")" 1
 k_fixtures; k15_root
-OUT="$(kt "set -euo pipefail; $K15_ENV; _kube_registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; kube_netpol_probe() { :; }; _rtk_up" </dev/null)"
+OUT="$(kt "set -euo pipefail; $K15_ENV; registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; core_image_resolve() { _CORE_REF=\"ghcr.io/porelli/portcullis-\$1@sha256:$(printf '%064d' 4)\"; }; kube_netpol_probe() { :; }; _rtk_up" </dev/null)"
 expect_eq "rt_up kubernetes (under the CLI's set -euo pipefail): success → the objects live and the digest cache" \
   "$(printf '%s\n' "$OUT" | tail -n1):$(test -e "$KS/live/Secret.portcullis-env.json" && echo true || echo false):$(jq -r '.hub' "$K15/secrets/kube/digests.json")" \
   "rc=0:true:ghcr.io/porelli/portcullis-hub@sha256:$(printf '%064d' 3)"
+expect_eq "kube_resolve_images (registry): the six core images are this checkout's verified digests (core_image_resolve), never :edge" \
+  "$(jq -r '[."group-gate", .enroll, .domains, ."dns-tool", ."mcp-gate", .wg, .pyhelper] | map(select(test("^ghcr.io/porelli/portcullis-[a-z-]+@sha256:0{63}4$"))) | length' "$K15/secrets/kube/digests.json")" 7
+OUT="$(kt "$K15_ENV; registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; core_image_resolve() { echo \"the signature of \$1 doesn't verify\" >&2; return 1; }; kube_resolve_images; echo after")"
+case "$OUT" in *"doesn't verify"*"core image "*"Nothing deployed (PORTCULLIS_KUBE_IMAGES=local"*"rc=1") case "$OUT" in *after*) t_fail "kube_resolve_images went on after a failed verification: $OUT" ;; *) t_pass "kube_resolve_images (registry): a core image that doesn't verify stops the deploy" ;; esac ;; *) t_fail "kube verify failure: $OUT" ;; esac
 # _kube_keygen: created, waited for, read, deleted; a pod that never runs
 # says why (phase, the container's waiting reason, events), never its logs.
 k_fixtures; rm -f "$KS/order"

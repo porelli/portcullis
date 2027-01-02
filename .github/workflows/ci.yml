@@ -125,6 +125,8 @@ permissions:
 # it from there.
 env:
   PORTCULLIS_DOMAIN: portcullis.local
+  # Every job tests this commit's code: core's images are built from it, never pulled (core_images.sh).
+  PORTCULLIS_CORE_IMAGES: local
   # Every plain `docker compose` call (incl. the ones inside ./portcullis)
   # uses the core file + the CI override written below.
   COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
@@ -368,6 +370,9 @@ jobs:
         run: HELM="$RUNNER_TEMP/k8s-tools/helm" bash .github/ci/traefik-authloop.sh
       - name: shell library tests (.env, proxy network, revocation sync, pki setup)
         run: bash tests/test_shell_libs.sh
+      - name: Core images from ghcr.io pass the CLI's cosign check (edge verifies; a wrong identity or tree is refused)
+        timeout-minutes: 10
+        run: bash .github/ci/core-image-verify.sh proof
       # The Keycloak login theme's favicon and mark are byte copies of the
       # branding sources (sha256 pinned in the test).
       - name: branding copies

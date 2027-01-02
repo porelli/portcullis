@@ -9,6 +9,14 @@ name: Core images
 # keyless; on another branch a dispatch only builds. Release tags X.Y.Z are
 # pushed by release.yml; there is never a `latest`. The CLI resolves every
 # tag to a digest at up / upgrade (kube_image_pins' tag refs).
+# Docker / Podman pull them too (ruling 2027-01-02; PORTCULLIS_CORE_IMAGES=local
+# builds instead): each image built from main is also tagged
+# tree-<git tree hash of its directory> and signed with the annotation
+# portcullis.tree=<hash>, which the CLI (scripts/lib/core_images.sh)
+# resolves for its own checkout and verifies with images.yml's identity on
+# main. A push builds a service whose directory changed OR whose tree tag
+# doesn't verify (.github/ci/core-image-verify.sh, the CLI's own code): a
+# cancelled or failed run heals on the next push.
 # portcullis-hostcare (the host-care binaries, hostcare/Dockerfile) is built
 # first, in its own job: nodeadm's image carries them (its `hostcare` build
 # context, by the digest just pushed).
@@ -29,9 +37,11 @@ on:
 
 permissions: {}
 
+# Never cancelled on main: a cancel between the push and `cosign sign`
+# would leave a tree tag unsigned (the next run rebuilds it, above).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # Built when its own directory or nodeadm's changed (nodeadm needs the
@@ -66,11 +76,17 @@ jobs:
              && git diff --quiet "$BEFORE" "$GITHUB_SHA" -- hostcare nodeadm .github/workflows/images.yml; then
             go=false
           fi
+          # The CLI's tree tag (core_images.sh) must be there and verify.
+          tree="$(git rev-parse HEAD:hostcare)"
+          if [ "$go" = false ] && [ "$ON_MAIN" = true ] && ! bash .github/ci/core-image-verify.sh tree hostcare "$tree"; then
+            echo "::notice::hostcare: tree-$tree isn't published and verified: building"; go=true
+          fi
           push=false
           if [ "$go" = true ] && [ "$ON_MAIN" = true ]; then push=true; fi
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
           echo "build=$go" >> "$GITHUB_OUTPUT"
           echo "push=$push" >> "$GITHUB_OUTPUT"
-          echo "hostcare: build=$go push=$push"
+          echo "hostcare: tree=$tree build=$go push=$push"
 
       - name: Set up Docker Buildx
         if: steps.changed.outputs.build == 'true'
@@ -94,6 +110,7 @@ jobs:
             latest=false
           tags: |
             type=edge,branch=main
+            type=raw,value=tree-${{ steps.changed.outputs.tree }}
 
       # The Dockerfile cross-compiles both binaries (never QEMU); no
       # HOSTCARE_TEST_BUILD: a published binary has no test hooks.
@@ -115,11 +132,20 @@ jobs:
         if: steps.changed.outputs.push == 'true'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
+      # The annotation binds the signature to the tree (core_images.sh
+      # verifies it: a tree tag moved to another main build is refused).
       - name: Sign image (keyless)
         if: steps.changed.outputs.push == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "${IMG_REPO}@${DIGEST}"
+          TREE: ${{ steps.changed.outputs.tree }}
+        run: cosign sign --yes -a "portcullis.tree=$TREE" "${IMG_REPO}@${DIGEST}"
+
+      - name: The tree tag verifies as the CLI checks it
+        if: steps.changed.outputs.push == 'true'
+        env:
+          TREE: ${{ steps.changed.outputs.tree }}
+        run: bash .github/ci/core-image-verify.sh tree hostcare "$TREE"
 
       - name: Digest
         if: steps.changed.outputs.push == 'true'
@@ -190,11 +216,18 @@ jobs:
               echo "::error::NODEAGENT_IMAGE must be ghcr.io/porelli/portcullis-nodeagent:<tag>@sha256:<digest>"; exit 1
             fi
           fi
+          # The CLI's tree tag (core_images.sh; not nodeadm: Kubernetes only,
+          # no CLI pull) must be there and verify.
+          tree="$(git rev-parse "HEAD:$SVC")"
+          if [ "$SVC" != nodeadm ] && [ "$go" = false ] && [ "$ON_MAIN" = true ] && ! bash .github/ci/core-image-verify.sh tree "$SVC" "$tree"; then
+            echo "::notice::$SVC: tree-$tree isn't published and verified: building"; go=true
+          fi
           push=false
           if [ "$go" = true ] && [ "$ON_MAIN" = true ]; then push=true; fi
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
           echo "build=$go" >> "$GITHUB_OUTPUT"
           echo "push=$push" >> "$GITHUB_OUTPUT"
-          echo "$SVC: build=$go push=$push"
+          echo "$SVC: tree=$tree build=$go push=$push"
 
       - name: Set up QEMU
         if: steps.changed.outputs.build == 'true'
@@ -223,6 +256,7 @@ jobs:
             latest=false
           tags: |
             type=edge,branch=main
+            type=raw,value=tree-${{ steps.changed.outputs.tree }},enable=${{ matrix.svc != 'nodeadm' }}
 
       - name: Build and push
         if: steps.changed.outputs.build == 'true'
@@ -246,11 +280,19 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Sign the pushed manifest-list digest (covers every tag and platform).
+      # The annotation binds the signature to the tree (core_images.sh).
       - name: Sign image (keyless)
         if: steps.changed.outputs.push == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "${IMG_REPO}@${DIGEST}"
+          TREE: ${{ steps.changed.outputs.tree }}
+        run: cosign sign --yes -a "portcullis.tree=$TREE" "${IMG_REPO}@${DIGEST}"
+
+      - name: The tree tag verifies as the CLI checks it
+        if: steps.changed.outputs.push == 'true' && matrix.svc != 'nodeadm'
+        env:
+          TREE: ${{ steps.changed.outputs.tree }}
+        run: bash .github/ci/core-image-verify.sh tree "$SVC" "$TREE"
 
       - name: Digest
         if: steps.changed.outputs.push == 'true'

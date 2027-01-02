@@ -1300,23 +1300,6 @@ kube_digests_file() { echo "$(kube_dir)/digests.json"; }
 
 # ── images (K1) ──
 
-# _kube_registry_digest <name:tag> — the registry's manifest(-list) digest
-# for a tag (anonymous pull token; ghcr.io only: every tag ref is one of
-# ours). Prints name@sha256:…; exit 1 when it can't be resolved.
-_kube_registry_digest() {
-  local ref="$1" host rest repo tag tok dig
-  host="${ref%%/*}" rest="${ref#*/}"
-  repo="${rest%:*}" tag="${rest##*:}"
-  [ "$host" = ghcr.io ] && [ "$repo" != "$rest" ] || { echo "can't resolve $ref: only ghcr.io tags are resolved (pin it name@sha256:…)" >&2; return 1; }
-  tok="$(curl -fsS --max-time 20 "https://ghcr.io/token?scope=repository:$repo:pull" | jq -r '.token // empty')" || return 1
-  [ -n "$tok" ] || return 1
-  dig="$(curl -fsSI --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$tok") \
-      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-      "https://ghcr.io/v2/$repo/manifests/$tag" | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }')" || return 1
-  [[ "$dig" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-  echo "$host/$repo@$dig"
-}
-
 # _kube_local_import <local image> <svc> — K1 local: save the image from the
 # builder (docker or podman) and import it into k3s's containerd as
 # localhost/portcullis-<svc>:local; prints localhost/portcullis-<svc>@sha256:….
@@ -1363,9 +1346,11 @@ kube_build_local() {
 }
 
 # kube_resolve_images — _K_IMAGES (JSON {svc: name@sha256:…}) for every
-# entry of kube_image_pins (compose's, kube_install.sh): pinned refs as they are, tag refs
-# (the six local builds, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
-# registry, or the local imports (K1 local). Nothing unresolved passes.
+# entry of kube_image_pins (compose's, kube_install.sh): pinned refs as they are;
+# the six core images this checkout's tag, verified (core_image_resolve,
+# core_images.sh: kube_image_pins' `:edge` only names the repository), or
+# the local imports (K1 local); the Hub and Keycloak tags (HUB_IMAGE /
+# KEYCLOAK_IMAGE override) by the registry. Nothing unresolved passes.
 kube_resolve_images() {
   local json svc ref out="{}" r base
   json="$(kube_image_pins)" || fail "the chart's image pins can't be read from docker-compose.yml (above): nothing deployed"
@@ -1383,8 +1368,11 @@ kube_resolve_images() {
       r="${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
     elif [[ "$ref" =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]]; then
       r="$ref"
+    elif [[ "$ref" =~ ^ghcr\.io/porelli/portcullis-([a-z-]+):edge$ ]] && core_is_image "${BASH_REMATCH[1]}" && [ "${BASH_REMATCH[1]}" = "$base" ]; then
+      core_image_resolve "$base" || fail "core image $base (images.$svc): see above. Nothing deployed (PORTCULLIS_KUBE_IMAGES=local builds core's images from this checkout)"
+      r="$_CORE_REF"
     else
-      r="$(_kube_registry_digest "$ref")" || fail "could not resolve $ref to a digest (images.$svc): nothing deployed"
+      r="$(registry_digest "$ref")" || fail "could not resolve $ref to a digest (images.$svc): nothing deployed"
     fi
     out="$(printf '%s' "$out" | S="$svc" R="$r" jq -c '.[env.S] = env.R')"
   done < <(printf '%s' "$json" | jq -r 'to_entries[] | [.key, (if (.value | type) == "object" then .value.tag_ref else .value end)] | @tsv')

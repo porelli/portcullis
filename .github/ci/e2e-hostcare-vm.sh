@@ -653,8 +653,11 @@ YML
 
 # The keys every target's .env gets (dotenv): the fake provider for the
 # main domain (records into the domains service's zone), CAA off (Pebble
-# isn't Let's Encrypt), staging, the public address the records say.
-DOTENV_COMMON='DNS_PROVIDER=fake
+# isn't Let's Encrypt), staging, the public address the records say; core's
+# images built from this commit (PORTCULLIS_CORE_IMAGES=local: hostcare's
+# own ./portcullis runs see .env only).
+DOTENV_COMMON='PORTCULLIS_CORE_IMAGES=local
+DNS_PROVIDER=fake
 FAKE_API_TOKEN=e2e-hostcare-fake-token-0123456789
 PORTCULLIS_TESTPROVIDER=1
 DNS_CAA=false
@@ -829,6 +832,9 @@ join() {
   # hostcare's own ./portcullis runs on vm2 (env -i: .env only) see the agent image too.
   [ -z "$agent_env" ] || on vm2 "cd ~/portcullis && bash -c 'source scripts/lib/common.sh && env_set AGENT_IMAGE $AGENT_IMAGE'" </dev/null \
     || fail "AGENT_IMAGE into vm2's .env"
+  # host enable on vm2 builds hostcare from this commit, as on vm1.
+  on vm2 "cd ~/portcullis && bash -c 'source scripts/lib/common.sh && env_set PORTCULLIS_CORE_IMAGES local'" </dev/null \
+    || fail "PORTCULLIS_CORE_IMAGES=local into vm2's .env"
   # 5. Ready on both sides.
   local srv
   for _ in $(seq 1 60); do
