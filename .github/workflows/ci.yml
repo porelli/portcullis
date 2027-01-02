@@ -7516,11 +7516,15 @@ jobs:
       E2E_WORKER_KIND: dind
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    # The primary and every step that runs or dials it: in a network
+    # namespace of its own (.github/ci/stack-netns.sh; a stand-in squatter
+    # on the runner's 127.0.0.2:443 every run). The workers run on its
+    # daemon, so they reach the primary at its address as a LAN host would.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+      - name: The runner's :80 / :443 (actions/runner-images#15496)
         timeout-minutes: 2
-        run: bash .github/ci/port443-precheck.sh
+        run: bash .github/ci/port443-precheck.sh --netns
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -7528,6 +7532,9 @@ jobs:
         uses: ./.github/actions/ghcr-login
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: The stack's own network namespace
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh up
       # compose's own pulls have no retry: ghcr's rate limit hits logged-in
       # pulls too (flaky-tests B), so its images are pulled here first.
       - name: Pre-pull core's ghcr.io images (registry faults retried)
@@ -7550,6 +7557,7 @@ jobs:
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/vpn-client" . && echo "E2E_VPN_CLIENT=$RUNNER_TEMP/vpn-client" >> "$GITHUB_ENV"
       - name: Primary — the whole stack, the Hub, link init, setup links
         timeout-minutes: 25
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: bash .github/ci/e2e-servers-setup.sh
       - name: Install Playwright (pinned)
         timeout-minutes: 10
@@ -7571,10 +7579,12 @@ jobs:
           certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n portcullis-root -i certs/root-ca.crt
       - name: Servers (join, routing, cookies, move, fail closed, rogue worker, revoke)
         timeout-minutes: 35
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_servers.py
       - name: Collect logs (never .env, secrets/, a join code)
         timeout-minutes: 10
         if: failure()
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           mkdir -p e2e-artifacts
           sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
@@ -7592,6 +7602,10 @@ jobs:
           name: e2e-servers-artifacts
           path: e2e-artifacts/
           retention-days: 7
+      - name: Remove the stack's network namespace
+        if: always()
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh down
 
   # Multiple servers (contract §17; tests/e2e/e2e_servers.py): the primary
   # on Docker with `link init`, a rootless Podman worker in a pinned quay.io/podman/stable container (systemd, user `podman`)
@@ -7612,11 +7626,13 @@ jobs:
       E2E_WORKER_KIND: podman
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    # As e2e-servers: the primary and its steps in their own network
+    # namespace (.github/ci/stack-netns.sh), the Podman worker on its daemon.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+      - name: The runner's :80 / :443 (actions/runner-images#15496)
         timeout-minutes: 2
-        run: bash .github/ci/port443-precheck.sh
+        run: bash .github/ci/port443-precheck.sh --netns
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -7624,6 +7640,9 @@ jobs:
         uses: ./.github/actions/ghcr-login
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: The stack's own network namespace
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh up
       # compose's own pulls have no retry: ghcr's rate limit hits logged-in
       # pulls too (flaky-tests B), so its images are pulled here first.
       - name: Pre-pull core's ghcr.io images (registry faults retried)
@@ -7646,6 +7665,7 @@ jobs:
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/vpn-client" . && echo "E2E_VPN_CLIENT=$RUNNER_TEMP/vpn-client" >> "$GITHUB_ENV"
       - name: Primary — the whole stack, the Hub, link init, setup links
         timeout-minutes: 25
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: bash .github/ci/e2e-servers-setup.sh
       - name: Install Playwright (pinned)
         timeout-minutes: 10
@@ -7667,10 +7687,12 @@ jobs:
           certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n portcullis-root -i certs/root-ca.crt
       - name: Servers (join, routing, cookies, move, fail closed, host care's worker carrier, rogue worker, revoke)
         timeout-minutes: 45
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_servers.py
       - name: Collect logs (never .env, secrets/, a join code)
         timeout-minutes: 10
         if: failure()
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           mkdir -p e2e-artifacts
           sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
@@ -7688,3 +7710,7 @@ jobs:
           name: e2e-servers-podman-artifacts
           path: e2e-artifacts/
           retention-days: 7
+      - name: Remove the stack's network namespace
+        if: always()
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh down
