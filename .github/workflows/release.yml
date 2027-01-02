@@ -8,9 +8,11 @@ name: Release
 #      ghcr.io/porelli/portcullis-keycloak:D.E.F@sha256:...), and each tag
 #      still resolves to that digest,
 #   3. the full CI (ci.yml) passes on the tagged commit,
-#   4. ghcr.io/porelli/portcullis-forwarder:X.Y.Z, portcullis-mailctl:X.Y.Z and the six core-built
-#      images ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:X.Y.Z
-#      (Kubernetes, K1) are built from the tagged commit, pushed and signed
+#   4. ghcr.io/porelli/portcullis-forwarder:X.Y.Z, portcullis-mailctl:X.Y.Z and the seven core
+#      images ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper,hostcare}:X.Y.Z
+#      (pulled by the CLI on every runtime: a release tarball verifies them
+#      with release.yml's identity at refs/tags/vX.Y.Z, scripts/lib/core_images.sh)
+#      are built from the tagged commit, pushed and signed
 #      (main pushes `edge`: forwarder.yml, mailctl.yml, images.yml),
 #   5. release notes (the CHANGELOG section + GitHub's generated notes) and
 #      portcullis-X.Y.Z.tar.gz (the checkout without .git, plus VERSION)
@@ -197,8 +199,8 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${ADAPTER_REPO}@${DIGEST}"
 
-  # The six core-built images (K1: Kubernetes has no builder) at the
-  # release's version.
+  # The seven core images at the release's version (the CLI pulls them on
+  # every runtime; signed here, so their identity names this tag).
   core-images:
     needs: [preflight, ci]
     runs-on: ubuntu-latest
@@ -206,7 +208,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        svc: [group-gate, enroll, domains, mcp-gate, wg, pyhelper]
+        svc: [group-gate, enroll, domains, mcp-gate, wg, pyhelper, hostcare]
     permissions:
       contents: read
       packages: write   # push to GHCR
@@ -243,6 +245,11 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMG_REPO}@${DIGEST}"
+      - name: The release tag verifies as the CLI checks it
+        env:
+          SVC: ${{ matrix.svc }}
+          V: ${{ needs.preflight.outputs.version }}
+        run: bash .github/ci/core-image-verify.sh release "$SVC" "$V"
       - name: Digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -301,7 +308,7 @@ jobs:
             echo
             echo "**Mail adapter image (stalwart template):** \`ghcr.io/porelli/portcullis-mailctl:$V@$MAILCTL_DIGEST\`"
             echo
-            echo "**Core images (Kubernetes):** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:$V\` (digests in the core-images jobs' summaries; signed keyless)"
+            echo "**Core images:** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper,hostcare}:$V\` (digests in the core-images jobs' summaries; signed keyless by release.yml at this tag: the CLI verifies them before it runs them)"
             echo
             echo "Verify the tarball: \`sha256sum -c portcullis-$V.tar.gz.sha256\`"
           } >> notes.md

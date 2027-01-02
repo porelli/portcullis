@@ -704,7 +704,9 @@ KUBE_NODEADM_SA="system:serviceaccount:portcullis-nodeadm:nodeadm"
 #   - a core-built image (build:, or image portcullis-<x>; dns-tool on
 #     domains') and the Hub / Keycloak defaults (${HUB_IMAGE:-…:edge}):
 #     {tag_ref: ghcr.io/porelli/portcullis-<x>:edge}, which
-#     kube_resolve_images resolves to a digest;
+#     kube_resolve_images resolves to a digest (a core image: `:edge` only
+#     names its repository; the checkout's own tag is resolved and
+#     cosign-verified, core_images.sh);
 # plus charts/portcullis/kube-images.json, the images with no compose
 # service of their own: CloudNativePG's Postgres (it replaces compose's
 # postgres there: KUBE_IMAGES_REPLACED, the only compose service it may

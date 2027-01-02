@@ -11,6 +11,9 @@ set -uo pipefail
 # The shell environment wins over .env (like docker compose): make sure
 # the caller's (e.g. CI's workflow-level) settings cannot leak in.
 unset PORTCULLIS_DOMAIN VAULT_ADDR VAULT_TOKEN COMPOSE_FILE KEYCLOAK_URL
+# Core's images built from the checkout (the fakes build); the
+# registry-mode tests set PORTCULLIS_CORE_IMAGES themselves.
+export PORTCULLIS_CORE_IMAGES=local
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CLI="$HERE/../portcullis"

@@ -597,30 +597,41 @@ runtime_build_local() {
   [ "$#" -eq 0 ] || [ "$n" -eq "$#" ] || fail "runtime_build_local: no build section for some of: $*"
 }
 
-# runtime_build_service <service> — build one local image: docker →
+# runtime_build_service <service> — one service's local image: a core
+# image pulled and verified (core_images_compose_ensure) unless
+# PORTCULLIS_CORE_IMAGES=local; built otherwise: docker →
 # `docker compose build --quiet`, podman → runtime_build_local.
 runtime_build_service() {
   _rt_docker_only
+  core_images_check_mode
+  if ! core_images_local && core_is_image "$1"; then core_images_compose_ensure "$1"; return; fi
   if _rt_is_podman; then runtime_build_local "$1"; else dc build --quiet "$1"; fi
 }
 
 # runtime_no_build — "--no-build" for a `dc up` outside stack_compose_up
 # (which builds first, then passes --no-build) unless CONTAINER_RUNTIME
-# is docker: under podman compose must never reach
-# the compat /build (a missing image then fails instead).
+# is docker with PORTCULLIS_CORE_IMAGES=local: under podman compose must
+# never reach the compat /build, and core's pulled images are never
+# built by compose instead (a missing image then fails).
 runtime_no_build() {
-  [ "${CONTAINER_RUNTIME:-}" = docker ] || echo --no-build
+  [ "${CONTAINER_RUNTIME:-}" = docker ] && core_images_local || echo --no-build
 }
 
-# runtime_build_all — build every local image (the services with a `build`
-# section, in the active profiles): docker → `docker compose build --quiet`,
-# podman → runtime_build_local. Then the CLI's helper image pyhelper
-# (profile tools, so not among them): the backup / restore / verify helpers'
-# python3 is rebuilt with every init / up / upgrade / restore, as the gate's
-# image used to be — a base-image bump reaches it (a cached build is quick);
-# _py_image builds it only before a host's first up.
+# runtime_build_all — every local image (the services with a `build`
+# section, in the active profiles), then the CLI's helper image pyhelper
+# (profile tools, so not among them), with every init / up / upgrade /
+# restore. Core's images are pulled and cosign-verified
+# (core_images_compose_ensure; a failure fails the command, nothing is
+# built instead); PORTCULLIS_CORE_IMAGES=local builds them: docker →
+# `docker compose build --quiet`, podman → runtime_build_local (a
+# base-image bump reaches pyhelper too; a cached build is quick).
 runtime_build_all() {
   _rt_docker_only
+  core_images_check_mode
+  if ! core_images_local; then
+    core_images_compose_ensure && core_images_compose_ensure pyhelper
+    return
+  fi
   if _rt_is_podman; then
     runtime_build_local && runtime_build_local pyhelper
   else
@@ -629,8 +640,8 @@ runtime_build_all() {
   fi
 }
 
-# stack_compose_up [service...] — the local images built FIRST (all of them:
-# runtime_build_all), then one `dc up -d --no-build`, so no build competes
+# stack_compose_up [service...] — the local images pulled (verified) or
+# built FIRST (all of them: runtime_build_all), then one `dc up -d --no-build`, so no build competes
 # with Keycloak's start (test server 2026-11-13: a rebuild next to
 # Keycloak's restart made it miss its health deadline). Never
 # --no-recreate / --force-recreate: compose recreates exactly the containers
@@ -811,6 +822,10 @@ runtime_status_json() {
       port_start: $p, checks: $c}'
 }
 
+# Core's own images: pulled and cosign-verified, or built with
+# PORTCULLIS_CORE_IMAGES=local (ruling 2027-01-02).
+# shellcheck source=core_images.sh
+source "$PORTCULLIS_LIB/core_images.sh"
 # The kubernetes runtime (kube_ctl, the cluster checks, the probe, the
 # rt_* kubernetes branch).
 # shellcheck source=kube.sh

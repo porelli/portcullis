@@ -282,11 +282,19 @@ _host_arch() {
   esac
 }
 
-# _host_build_image — build portcullis-hostcare:local from the checkout's
-# hostcare/ (docker build; podman build --format docker, never the compat
-# /build). Kubernetes is refused (plan 05).
+# _host_build_image — portcullis-hostcare:local: core's published image
+# for this checkout, cosign-verified and pulled by digest
+# (core_image_pull_as, core_images.sh; a failure fails, nothing is built
+# instead), or with PORTCULLIS_CORE_IMAGES=local built from the
+# checkout's hostcare/ (docker build; podman build --format docker, never
+# the compat /build). Kubernetes is refused (plan 05).
 _host_build_image() {
   _rt_docker_only
+  core_images_check_mode
+  if ! core_images_local; then
+    core_image_pull_as hostcare "$HOST_IMAGE"
+    return
+  fi
   local ctx="$PORTCULLIS_HOME/hostcare"
   [ -f "$ctx/Dockerfile" ] || { echo "host care: $ctx/Dockerfile is missing" >&2; return 1; }
   info "Building $HOST_IMAGE (the hostcare binary)..." >&2
@@ -922,7 +930,7 @@ host_enable() {
 
   # Steps 2–4: the checkout's binary, checked, and the files, in scratch.
   _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
-  _host_build_image || fail "could not build $HOST_IMAGE from $PORTCULLIS_HOME/hostcare"
+  _host_build_image || fail "could not get $HOST_IMAGE (above; PORTCULLIS_CORE_IMAGES=local builds it from $PORTCULLIS_HOME/hostcare)"
   _host_extract "$_HOST_TMP/hostcare" || exit 1
   msg="$("$_HOST_TMP/hostcare" check-host)" || rc=$?
   case "$rc" in
@@ -1416,7 +1424,7 @@ _host_disable_print() {
     mkdir -m 0700 "$stage" || fail "could not make $stage"
     if [ ! -e "$HOST_BIN" ] && ! ( need_env >&2 && _host_build_image && _host_extract "$stage/hostcare" ); then
       rm -f -- "$stage/hostcare"
-      warn "the hostcare binary couldn't be built to stage it: the script stops if prior.json needs it"
+      warn "the hostcare binary couldn't be pulled (or built, PORTCULLIS_CORE_IMAGES=local) to stage it: the script stops if prior.json needs it"
     fi
     if [ ! -e "$HOST_ETC_DIR/config.json" ] && ! ( need_env >&2 && host_config_json "$(_host_carrier)" ) > "$stage/config.json"; then
       rm -f -- "$stage/config.json"
@@ -1494,7 +1502,7 @@ host_disable() {
   _host_tmp_make || fail "could not make a scratch directory under $PORTCULLIS_ROOT/tmp"
   if _host_root_there "$HOST_PRIOR"; then
     if [ ! -e "$HOST_BIN" ] && ! { _host_build_image && _host_extract "$_HOST_TMP/hostcare"; }; then
-      what="the hostcare binary (it couldn't be built from $PORTCULLIS_HOME/hostcare)"
+      what="the hostcare binary (it couldn't be pulled and verified, or with PORTCULLIS_CORE_IMAGES=local built from $PORTCULLIS_HOME/hostcare)"
     elif [ ! -e "$HOST_ETC_DIR/config.json" ] && ! host_config_json "$carrier" > "$_HOST_TMP/config.json"; then
       what="config.json (it couldn't be written again)"
     fi
