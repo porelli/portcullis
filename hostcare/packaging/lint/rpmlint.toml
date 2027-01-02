@@ -1,0 +1,16 @@
+# rpmlint filters for portcullis-hostcare (.github/ci/hostcare-package-lint.sh
+# runs `rpmlint -c` with this file; every other warning or error fails).
+Filters = [
+    # The binary must stay byte-equal to the image's /hostcare-linux-<arch>
+    # (what nodeagent runs), so it is never stripped, and it is static on
+    # purpose (static musl, no dependency on any of the ten distros).
+    'unstripped-binary-or-object',
+    'statically-linked-binary',
+    # The change history is CHANGELOG.md and the releases of the source
+    # repository; nfpm writes no %changelog (its changelog needs semver,
+    # which an edge version with `~` isn't). changelog.gz is in %doc.
+    'no-changelogname-tag',
+    # The repository has no license file yet (an open decision): the
+    # package says NOASSERTION until it has one.
+    'invalid-license',
+]

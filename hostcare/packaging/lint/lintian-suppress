@@ -1,0 +1,11 @@
+# Lintian tags suppressed for portcullis-hostcare, one per line with its
+# reason (.github/ci/hostcare-package-lint.sh passes them with
+# --suppress-tags; every other tag of any level, pedantic included, fails).
+#
+# The binary must stay byte-equal to the image's /hostcare-linux-<arch>,
+# which nodeagent runs on Kubernetes nodes: the package never strips it.
+unstripped-binary-or-object
+# A static-pie executable (ET_DYN, no DT_NEEDED): not a shared library.
+shared-library-lacks-prerequisites
+# Not a Debian upload: there is no Debian bug to close.
+initial-upload-closes-no-bugs

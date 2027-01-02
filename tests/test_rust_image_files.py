@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/test_rust_image_files.py: .github/ci/rust-image-files.py passes a
 group-gate-shaped `docker save` archive and fails each bad one, one rule at
-a time; and the same for runtime `none` (hostcare's two-binary image)
+a time; and the same for runtime `none` (hostcare's image: two binaries
+and, with --data, its four packages)
 (a synthetic ELF and synthetic layers: no Docker). Stdlib unittest;
 CI unit-tests.
 """
@@ -20,6 +21,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHECK = ROOT / ".github" / "ci" / "rust-image-files.py"
 BIN = "usr/local/bin/group-gate"
 NONE_BINS = ("hostcare-linux-amd64", "hostcare-linux-arm64")
+NONE_PKGS = tuple(f"hostcare-linux-{a}.{f}" for a in ("amd64", "arm64") for f in ("deb", "rpm"))
+PKG_ARGS = ("--also", "/" + NONE_BINS[1]) + tuple(x for n in NONE_PKGS for x in ("--data", "/" + n))
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_GNU_STACK, PT_GNU_RELRO = 1, 2, 3, 0x6474E551, 0x6474E552
 
@@ -290,6 +293,62 @@ class NoneRuntime(unittest.TestCase):
     def test_none_runtime_bad_args(self):
         for args in (("--also",), ("/" + NONE_BINS[1],), ("--also", "/data=2750")):
             self.check_fails("usage", hostcare_files(), args=args)
+
+
+def hostcare_pkg_files():
+    """hostcare's image with its packages: the binaries 0555, the packages
+    0:0 0444 (an ar archive / an rpm lead, never an ELF)."""
+    return hostcare_files() + [
+        entry(n, b"!<arch>\n" if n.endswith(".deb") else b"\xed\xab\xee\xdb", mode=0o444) for n in NONE_PKGS
+    ]
+
+
+class NoneRuntimePackages(unittest.TestCase):
+    """runtime `none` with --data: hostcare's binaries and packages."""
+
+    def check_fails(self, want, *layer_files):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_none(tmp, *layer_files, args=PKG_ARGS)
+        self.assertNotEqual(r.returncode, 0, f"passed: {r.stdout}")
+        self.assertIn(want, r.stderr)
+
+    def test_packages_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_none(tmp, hostcare_pkg_files(), args=PKG_ARGS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in NONE_BINS + NONE_PKGS:
+            self.assertIn(n, r.stdout)
+
+    def test_packages_without_data_flags_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_none(tmp, hostcare_pkg_files())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unexpected file", r.stderr)
+
+    def test_package_missing(self):
+        self.check_fails("missing", hostcare_pkg_files()[:-1])
+
+    def test_package_mode_not_0444(self):
+        for name in NONE_PKGS:
+            for mode in (0o644, 0o555, 0o400):
+                self.check_fails("want 0:0 444", replace(hostcare_pkg_files(), name, mode=mode))
+
+    def test_package_not_root(self):
+        self.check_fails("want 0:0 444", replace(hostcare_pkg_files(), NONE_PKGS[0], uid=1000))
+        self.check_fails("want 0:0 444", replace(hostcare_pkg_files(), NONE_PKGS[3], gid=1000))
+
+    def test_package_empty_or_elf(self):
+        self.check_fails("is empty", replace(hostcare_pkg_files(), NONE_PKGS[1], data=b""))
+        self.check_fails("is an ELF", replace(hostcare_pkg_files(), NONE_PKGS[2], data=elf()))
+
+    def test_package_is_a_directory(self):
+        self.check_fails("not a regular file", replace(hostcare_pkg_files(), NONE_PKGS[0], kind=tarfile.DIRTYPE, data=b""))
+
+    def test_bad_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_none(tmp, hostcare_pkg_files(), args=("--extra", "/" + NONE_PKGS[0]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("usage", r.stderr)
 
 
 if __name__ == "__main__":

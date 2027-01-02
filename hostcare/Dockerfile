@@ -68,13 +68,43 @@ RUN touch src/main.rs src/lib.rs && \
     install -m 0555 "target/x86_64-unknown-linux-musl/$PROFILE/hostcare" /out/hostcare-linux-amd64 && \
     install -m 0555 "target/aarch64-unknown-linux-musl/$PROFILE/hostcare" /out/hostcare-linux-arm64
 
+# The portcullis-hostcare packages (packaging/build.sh, packaging/nfpm.yaml)
+# of the two binaries above: the same bytes the image carries, so a package's
+# binary is always the image's /hostcare-linux-<arch> (what nodeagent runs).
+# nfpm's own image, pinned by digest (a multi-arch index), on the build
+# platform: its static nfpm and busybox. VERSION: hostcare's version
+# (images.yml X.Y.Z~dev.<epoch>.g<tree12>, release.yml X.Y.Z; empty =
+# X.Y.Z~local); SOURCE_DATE_EPOCH: every mtime and the build time (two builds
+# give byte-equal packages). A stage of its own: a new version never rebuilds
+# the binaries.
+FROM --platform=$BUILDPLATFORM ghcr.io/goreleaser/nfpm:v2.49.2@sha256:e99e1949b642d2062086ad5d26e83259ff063ee5e05d7dfec2d031af6d3e9c61 AS packages
+ARG VERSION=""
+ARG SOURCE_DATE_EPOCH=""
+WORKDIR /build
+COPY --from=build /out/hostcare-linux-amd64 /out/hostcare-linux-arm64 /out/
+COPY --from=build /build/profile ./
+COPY Cargo.toml SECURITY.md ./
+COPY packaging/ packaging/
+# The test-hooks build is read from the binaries' own profile (debug =
+# HOSTCARE_TEST_BUILD=1): its packages always carry +testhooks.
+RUN case "$(cat profile)" in release) T=0 ;; debug) T=1 ;; *) exit 1 ;; esac && \
+    VERSION="$VERSION" SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" HOSTCARE_TEST_BUILD="$T" \
+      sh packaging/build.sh /out/pkg && \
+    chmod 0444 /out/pkg/*
+
 # Never run as a service: `./portcullis host enable` and nodeagent `docker
-# create` it and copy the host's binary out.
+# create` it and copy the host's binary out; the packages are copied out by
+# the workflows (release assets, the packages repo).
 FROM scratch
 
-# One COPY per file, to /: no directory entries, root-owned, mode 0555.
+# One COPY per file, to /: no directory entries, root-owned; the binaries
+# 0555, the packages 0444.
 COPY --from=build /out/hostcare-linux-amd64 /hostcare-linux-amd64
 COPY --from=build /out/hostcare-linux-arm64 /hostcare-linux-arm64
+COPY --from=packages /out/pkg/hostcare-linux-amd64.deb /hostcare-linux-amd64.deb
+COPY --from=packages /out/pkg/hostcare-linux-arm64.deb /hostcare-linux-arm64.deb
+COPY --from=packages /out/pkg/hostcare-linux-amd64.rpm /hostcare-linux-amd64.rpm
+COPY --from=packages /out/pkg/hostcare-linux-arm64.rpm /hostcare-linux-arm64.rpm
 
 # Only so `docker create` works (it needs a command).
 ENTRYPOINT ["/hostcare-linux-amd64"]

@@ -968,7 +968,7 @@ jobs:
       - name: Build Docker image
         working-directory: hostcare
         run: docker build -t portcullis-hostcare:test .
-      - name: The image is the two static binaries alone (root 0555), and they run
+      - name: The image is the two static binaries (root 0555) and their four packages (0444), and they run
         run: bash .github/ci/hostcare-image.sh portcullis-hostcare:test
       # The e2e tests' owner checks (read_input's owner refusal, the CLI
       # lock's fchown) need root; the step above ran them as the runner's

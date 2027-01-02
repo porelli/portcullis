@@ -1,0 +1,3 @@
+# Package portcullis-hostcare: its units are never turned on by a preset
+# (`systemctl preset`, first boot). Only `./portcullis host enable` does.
+disable portcullis-host*

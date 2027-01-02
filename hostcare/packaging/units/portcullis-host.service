@@ -1,0 +1,16 @@
+# portcullis-host.service (package portcullis-hostcare). Static: no
+# host-specific value. `./portcullis host enable` adds After= for the
+# container engine in a drop-in (portcullis-host.service.d/) and turns the
+# timer on; the package never enables or starts anything.
+[Unit]
+Description=Portcullis host care (updates, reboot policy, checks)
+Documentation=https://porelli.github.io/portcullis-docs/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/portcullis/hostcare run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h

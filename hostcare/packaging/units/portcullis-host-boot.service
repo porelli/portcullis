@@ -1,0 +1,14 @@
+# portcullis-host-boot.service (package portcullis-hostcare). Static: the
+# container engine's After= comes from `./portcullis host enable`'s drop-in.
+[Unit]
+Description=Portcullis host care: health check after a host-care reboot
+Documentation=https://porelli.github.io/portcullis-docs/
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/portcullis/hostcare post-boot
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target

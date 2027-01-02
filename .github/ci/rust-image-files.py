@@ -14,13 +14,14 @@ file owned by root that the runtime <uid:gid> can't write; it is a static
 main). Stdlib only; tests/test_rust_image_files.py proves every rule fails
 on a bad archive.
 
-rust-image-files.py <save.tar> <binary> none [--also <binary>]...
+rust-image-files.py <save.tar> <binary> none [--also <binary>]... [--data <file>]...
 
 Runtime `none` is for an image that is never run, only `docker create`d
-and copied from (hostcare): it holds exactly the binaries given (and their
-parent directories), no /data or other extra path and no USER to hold them
-against; each binary is a regular file 0:0 of mode 0555 and passes the same
-ELF checks.
+and copied from (hostcare): it holds exactly the binaries and data files
+given (and their parent directories), no /data or other extra path and no
+USER to hold them against; each binary is a regular file 0:0 of mode 0555
+and passes the same ELF checks; each data file (hostcare's packages) is a
+regular file 0:0 of mode 0444, non-empty, and never an ELF.
 """
 
 import io
@@ -112,7 +113,7 @@ def check_elf(binary, elf):
 
 
 USAGE = """usage: rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>[=<mode>]...]
-       rust-image-files.py <save.tar> <binary> none [--also <binary>]..."""
+       rust-image-files.py <save.tar> <binary> none [--also <binary>]... [--data <file>]..."""
 
 
 def parents(paths):
@@ -135,9 +136,19 @@ def only(files, paths):
         fail(f"missing from the image: {missing}")
 
 
-def never_run(save, binaries):
+def never_run(save, binaries, data=()):
     files = merged(save)
-    only(files, binaries)
+    only(files, list(binaries) + list(data))
+    for path in data:
+        m, content = files[path]
+        if not m.isfile():
+            fail(f"{path} is not a regular file")
+        if (m.uid, m.gid, m.mode & 0o7777) != (0, 0, 0o444):
+            fail(f"{path} is {m.uid}:{m.gid} {m.mode & 0o7777:o}, want 0:0 444")
+        if not content:
+            fail(f"{path} is empty")
+        if content[:4] == b"\x7fELF":
+            fail(f"{path} is an ELF (a data file must not be executable code)")
     for binary in binaries:
         m, elf = files[binary]
         if not m.isfile():
@@ -147,7 +158,8 @@ def never_run(save, binaries):
         check_elf(binary, elf)
     print(
         f"{', '.join(binaries)}: root-owned 555, static ELF, non-executable stack, full RELRO; "
-        f"image files: {sorted(files)}"
+        + (f"{', '.join(data)}: root-owned 444; " if data else "")
+        + f"image files: {sorted(files)}"
     )
 
 
@@ -158,9 +170,11 @@ def main(argv):
     if runtime == "none":
         rest = argv[4:]
         flags, paths = rest[0::2], rest[1::2]
-        if len(rest) % 2 or any(f != "--also" for f in flags) or any("=" in p for p in paths):
+        if len(rest) % 2 or any(f not in ("--also", "--data") for f in flags) or any("=" in p for p in paths):
             sys.exit(USAGE)
-        never_run(save, [binary] + [p.lstrip("/") for p in paths])
+        also = [p.lstrip("/") for f, p in zip(flags, paths) if f == "--also"]
+        data = [p.lstrip("/") for f, p in zip(flags, paths) if f == "--data"]
+        never_run(save, [binary] + also, data)
         return
     uid, gid = (int(x) for x in runtime.split(":"))
     extra, modes = [], {}

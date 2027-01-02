@@ -1,0 +1,18 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: portcullis-hostcare
+Source: https://github.com/porelli/portcullis
+
+Files: *
+Copyright: 2026 Portcullis contributors
+Comment: The host-care binary of Portcullis (hostcare/ in the source
+ repository). The repository has no license file yet.
+License: NOASSERTION
+
+Files: usr/libexec/portcullis/hostcare
+Copyright: 2026 Portcullis contributors, and the authors of the Rust crates and
+ the Rust standard library it links statically (hostcare/Cargo.lock)
+Comment: The linked crates are under MIT, Apache-2.0, Apache-2.0 WITH
+ LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, Unicode-3.0, Zlib
+ or 0BSD (the repository's deny.toml allows no other license); musl libc is
+ MIT.
+License: NOASSERTION

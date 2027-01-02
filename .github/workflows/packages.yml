@@ -1,0 +1,136 @@
+name: Host-care packages
+
+# The portcullis-hostcare .deb / .rpm (hostcare/packaging/, built by the
+# `packages` stage of hostcare/Dockerfile; published only inside the signed
+# portcullis-hostcare image by images.yml and as release assets by
+# release.yml; the apt / rpm repositories are another repo's). On every
+# change to hostcare/ or to this workflow and its scripts:
+#   build    the edge build twice without a cache (byte-equal binaries and
+#            packages, diffoscope on a mismatch), each package's binary =
+#            the image's /hostcare-linux-<arch>, the names and fields, an
+#            older version for the upgrade tests, and the +testhooks build
+#            (built and checked here, never uploaded or published)
+#   lint     lintian (pedantic) and rpmlint, with only the reviewed
+#            suppressions of hostcare/packaging/lint/
+#   distros  the ten supported distros on amd64 and arm64 (the arm64 ones on
+#            GitHub's ubuntu-24.04-arm runners): install, the exact file
+#            list, nothing enabled, the preset, daemon-reload only, a swap
+#            while the old binary runs, upgrade, downgrade, the removal
+#            guard, removal (.github/ci/hostcare-package-test.sh)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'hostcare/**'
+      - '.github/workflows/packages.yml'
+      - '.github/ci/hostcare-package-*.sh'
+      - '.github/ci/hostcare-version.sh'
+      - '.github/ci/pull-retry.sh'
+      - '.github/ci/dockerhub-mirror.sh'
+  pull_request:
+    paths:
+      - 'hostcare/**'
+      - '.github/workflows/packages.yml'
+      - '.github/ci/hostcare-package-*.sh'
+      - '.github/ci/hostcare-version.sh'
+      - '.github/ci/pull-retry.sh'
+      - '.github/ci/dockerhub-mirror.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # hostcare-version.sh: the last commit that changed hostcare/.
+          fetch-depth: 0
+      # Docker Hub pulls through its public cache first (the runners'
+      # shared addresses hit Docker Hub's anonymous limit); by digest.
+      - name: Docker Hub mirror
+        run: bash .github/ci/dockerhub-mirror.sh
+      # No setup-buildx: the engine's own builder, so its pulls take the
+      # mirror above (both builds without a cache either way).
+      - name: Tools (dpkg-deb is there; rpm, rpm2cpio, cpio)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rpm rpm2cpio cpio
+      - name: Build twice, compare, check the packages against the image
+        run: bash .github/ci/hostcare-package-build.sh "$RUNNER_TEMP/hostcare-packages"
+      - name: Upload the packages (for the lint and distro jobs only)
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: hostcare-packages
+          path: ${{ runner.temp }}/hostcare-packages
+          retention-days: 3
+          if-no-files-found: error
+
+  lint:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Docker Hub pulls through its public cache first (the runners'
+      # shared addresses hit Docker Hub's anonymous limit); by digest.
+      - name: Docker Hub mirror
+        run: bash .github/ci/dockerhub-mirror.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hostcare-packages
+          path: ${{ runner.temp }}/hostcare-packages
+      - name: lintian and rpmlint
+        run: bash .github/ci/hostcare-package-lint.sh "$RUNNER_TEMP/hostcare-packages/new"
+
+  distros:
+    needs: build
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        distro:
+          - {name: debian-12, image: 'docker.io/library/debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c'}
+          - {name: debian-13, image: 'docker.io/library/debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979'}
+          - {name: ubuntu-24.04, image: 'docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09'}
+          - {name: ubuntu-26.04, image: 'docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd'}
+          - {name: fedora-44, image: 'docker.io/library/fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e'}
+          - {name: fedora-45, image: 'docker.io/library/fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c'}
+          # RHEL: the freely redistributable UBI of each major (its
+          # repositories need no subscription).
+          - {name: rhel-9, image: 'registry.access.redhat.com/ubi9/ubi:9.9@sha256:2d21cd0f4df65ece0483d3c4469887d09070077ebef20efb9f3da67016718096'}
+          - {name: rhel-10, image: 'registry.access.redhat.com/ubi10/ubi:10.3@sha256:ed981255cbea5a1bab30f599846805f28e16c15eb56a8c3d780978cf2fa0c552'}
+          - {name: almalinux-9, image: 'docker.io/library/almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047'}
+          - {name: almalinux-10, image: 'docker.io/library/almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375'}
+          - {name: rocky-9, image: 'quay.io/rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4'}
+          - {name: rocky-10, image: 'quay.io/rockylinux/rockylinux:10@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8'}
+    name: distros (${{ matrix.distro.name }}, ${{ matrix.arch }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Docker Hub pulls through its public cache first (the runners'
+      # shared addresses hit Docker Hub's anonymous limit); by digest.
+      - name: Docker Hub mirror
+        run: bash .github/ci/dockerhub-mirror.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hostcare-packages
+          path: ${{ runner.temp }}/hostcare-packages
+      - name: Install, upgrade, downgrade, guard, remove
+        env:
+          DISTRO: ${{ matrix.distro.name }}
+          IMAGE: ${{ matrix.distro.image }}
+        run: bash .github/ci/hostcare-package-test.sh "$DISTRO" "$IMAGE" "$RUNNER_TEMP/hostcare-packages"

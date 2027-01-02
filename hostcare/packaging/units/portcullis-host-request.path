@@ -1,0 +1,14 @@
+# portcullis-host-request.path (package portcullis-hostcare): a Hub or CLI
+# reboot request starts a run at once. The path it watches is host-specific:
+# `./portcullis host enable` writes it in a drop-in
+# (portcullis-host-request.path.d/50-portcullis.conf, PathModified=). Without
+# it systemd refuses to start this unit, so it stays inert.
+[Unit]
+Description=Portcullis host care: act on a reboot request
+Documentation=https://porelli.github.io/portcullis-docs/
+
+[Path]
+Unit=portcullis-host.service
+
+[Install]
+WantedBy=paths.target

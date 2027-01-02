@@ -1,0 +1,102 @@
+# portcullis-hostcare: one .deb and one .rpm per architecture (the binary is
+# static, so one package serves every supported distro). Built by the
+# `packages` stage of hostcare/Dockerfile: `build.sh` stages the files under
+# /pkg and runs nfpm once per ARCH (amd64 | arm64) and packager. VERSION is
+# hostcare's own (images.yml: X.Y.Z~dev.<epoch>.g<tree12>, release.yml:
+# X.Y.Z, a test-hooks build: +testhooks); SOURCE_DATE_EPOCH is every file's
+# mtime and the packages' build time, so two builds are byte-equal.
+#
+# The package owns exactly the paths below. It creates no user, nothing in
+# /etc or /var/lib, and never enables, starts, stops or restarts a unit: the
+# maintainer scripts do a daemon-reload at most, and a removal is refused
+# while /etc/portcullis-hostcare/config.json exists (host care is on).
+name: portcullis-hostcare
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+# Verbatim: nfpm never reparses it (the `~` must reach dpkg and rpm as is,
+# so an edge build sorts below its release).
+version_schema: none
+release: "1"
+section: admin
+priority: optional
+maintainer: Portcullis <porelli@users.noreply.github.com>
+vendor: Portcullis
+homepage: https://github.com/porelli/portcullis
+license: NOASSERTION
+description: |-
+  Portcullis host care: OS updates, the reboot policy and host checks
+  The one-shot, root-run hostcare binary of Portcullis and its systemd units.
+  Nothing is turned on by installing it: `./portcullis host enable` in a
+  Portcullis checkout writes the host's configuration and enables the timer.
+
+contents:
+  # The package's own directories (rpm removes them with it; the shared
+  # parents stay the distro's).
+  - dst: /usr/libexec/portcullis
+    type: dir
+    file_info: {mode: 0755, owner: root, group: root}
+  - dst: /usr/share/doc/portcullis-hostcare
+    type: dir
+    file_info: {mode: 0755, owner: root, group: root}
+  - src: /pkg/root/hostcare
+    dst: /usr/libexec/portcullis/hostcare
+    file_info: {mode: 0755, owner: root, group: root}
+  - src: /pkg/units/portcullis-host.service
+    dst: /usr/lib/systemd/system/portcullis-host.service
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/units/portcullis-host.timer
+    dst: /usr/lib/systemd/system/portcullis-host.timer
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/units/portcullis-host-request.path
+    dst: /usr/lib/systemd/system/portcullis-host-request.path
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/units/portcullis-host-boot.service
+    dst: /usr/lib/systemd/system/portcullis-host-boot.service
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/90-portcullis-hostcare.preset
+    dst: /usr/lib/systemd/system-preset/90-portcullis-hostcare.preset
+    file_info: {mode: 0644, owner: root, group: root}
+  # The docs: plain files in the .deb, %doc in the .rpm (nfpm's doc type
+  # is rpm-only: a typed entry would be left out of the .deb).
+  - src: /pkg/copyright
+    dst: /usr/share/doc/portcullis-hostcare/copyright
+    packager: deb
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/changelog.gz
+    dst: /usr/share/doc/portcullis-hostcare/changelog.Debian.gz
+    packager: deb
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/SECURITY.md
+    dst: /usr/share/doc/portcullis-hostcare/SECURITY.md
+    packager: deb
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/copyright
+    dst: /usr/share/doc/portcullis-hostcare/copyright
+    packager: rpm
+    type: doc
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/changelog.gz
+    dst: /usr/share/doc/portcullis-hostcare/changelog.gz
+    packager: rpm
+    type: doc
+    file_info: {mode: 0644, owner: root, group: root}
+  - src: /pkg/SECURITY.md
+    dst: /usr/share/doc/portcullis-hostcare/SECURITY.md
+    packager: rpm
+    type: doc
+    file_info: {mode: 0644, owner: root, group: root}
+
+scripts:
+  postinstall: /pkg/scripts/postinstall.sh
+  preremove: /pkg/scripts/preremove.sh
+  postremove: /pkg/scripts/postremove.sh
+
+deb:
+  # Debian 12's dpkg has no zstd.
+  compression: xz
+
+rpm:
+  group: System Environment/Base
+  compression: xz
+  summary: Portcullis host care (OS updates, reboot policy, host checks)
