@@ -255,6 +255,23 @@ impl Server {
     }
 }
 
+/// A loopback port nothing listens on while the returned socket lives: it
+/// is bound (without SO_REUSEADDR) but never listening, so a connect is
+/// refused and no other `bind("127.0.0.1:0")` or outgoing connect in the
+/// process can be given it. A listener bound and dropped frees its port
+/// at once, and the tests run in parallel: a vector's recording server
+/// got such a port and saw `client_refuses_what_go_refuses`'s requests
+/// (seen in CI). Linux answers a SYN to a bound, not listening socket with
+/// a reset (macOS drops it; the vectors' refusal is Linux's).
+fn closed_port() -> (tokio::net::TcpSocket, u16) {
+    let s = tokio::net::TcpSocket::new_v4().unwrap();
+    assert!(!s.reuseaddr().unwrap(), "the closed port must be exclusive");
+    s.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let port = s.local_addr().unwrap().port();
+    (s, port)
+}
+
 /// hcFill: the marker the case's `fill` 'a' bytes replace.
 const FILL: &[u8] = b"<FILL>";
 
@@ -400,20 +417,23 @@ async fn replay(c: &Value, how: &str) -> Vec<String> {
         let rest = r.get(at + FILL.len()..).unwrap_or_default();
         [&r[..at], fill.as_slice(), rest].concat()
     };
-    let server = serve_with(
-        response,
-        c["close"].as_bool().unwrap(),
-        Duration::from_millis(c["stall_ms"].as_u64().unwrap()),
-        c["drop_second"].as_bool().unwrap(),
-    )
-    .await;
-    let port = server.port;
     let dial_closed = c["dial_closed"].as_bool().unwrap();
-    let mut server = Some(server);
-    if dial_closed {
-        // hcCase.dialClosed: nothing listens on the port.
-        server.take().unwrap().finish().await;
-    }
+    // hcCase.dialClosed: nothing listens on the port (held until the
+    // case ends).
+    let (server, port, _closed) = if dial_closed {
+        let (s, port) = closed_port();
+        (None, port, Some(s))
+    } else {
+        let server = serve_with(
+            response,
+            c["close"].as_bool().unwrap(),
+            Duration::from_millis(c["stall_ms"].as_u64().unwrap()),
+            c["drop_second"].as_bool().unwrap(),
+        )
+        .await;
+        let port = server.port;
+        (Some(server), port, None)
+    };
     let client = Client::new(config(c["transport"].as_str().unwrap()));
     let mut results = Vec::new();
     for _ in 0..c["repeat"].as_u64().unwrap() {
@@ -544,9 +564,7 @@ async fn request_write_order_matches_go() {
 #[tokio::test]
 async fn client_refuses_what_go_refuses() {
     // Nothing listens here: an accepted header gets as far as the dial.
-    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = dead.local_addr().unwrap().port();
-    drop(dead);
+    let (_dead, port) = closed_port();
     let client = Client::new(config("proxy"));
     let url = gocompat::url::parse(format!("http://127.0.0.1:{port}/mcp").as_bytes()).unwrap();
     let req = |header: Header, secret_header: Vec<SecretHeader>| Request {
