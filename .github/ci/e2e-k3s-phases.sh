@@ -66,7 +66,9 @@ lh_diag() {
   # shellcheck disable=SC2016
   img="$(bash -c 'source scripts/lib/common.sh >/dev/null 2>&1; printf "%s" "$PORTCULLIS_HELPER_IMAGE"')"
   echo "image: $img"
-  docker run --rm --pid host --user 65534:65534 --read-only -v /:/host:ro -e CHECKS=multipath_blacklist -v "$RUNNER_TEMP/ha-probe.sh:/probe.sh:ro" "$img" sh /probe.sh 2>&1 || true
+  # The runner's own daemon: DOCKER_HOST names the Docker phase's (its own
+  # network namespace, stack-netns.sh), whose host is a container.
+  docker --host unix:///var/run/docker.sock run --rm --pid host --user 65534:65534 --read-only -v /:/host:ro -e CHECKS=multipath_blacklist -v "$RUNNER_TEMP/ha-probe.sh:/probe.sh:ro" "$img" sh /probe.sh 2>&1 || true
   echo "::endgroup::"
 }
 lh_prereqs() {

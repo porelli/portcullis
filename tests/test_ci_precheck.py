@@ -53,6 +53,14 @@ PRECHECK_NETNS = PRECHECK_RUN + " --netns"
 NETNS_UP = "bash .github/ci/stack-netns.sh up"
 NETNS_DOWN = "bash .github/ci/stack-netns.sh down"
 NETNS_SHELL = "bash .github/ci/stack-netns.sh run {0}"
+# Reviewed: steps that run on the runner itself in a netns job. e2e-k3s'
+# k3s phases: k3s is installed on the runner (pcmesh, the netns client) and
+# its Traefik is a ServiceLB hostPort (iptables rules, no listening socket:
+# no bind the squatter can refuse); only its Docker phase has the namespace.
+ON_RUNNER = {
+    "e2e-k3s": re.compile(r"^bash \.github/ci/e2e-k3s-(install\.sh --netns-client|assert\.sh|signout\.sh|collect\.sh"
+                          r"|phases\.sh (init|seed|hub|vpn|restore|dest))$"),
+}
 # A step that runs the product or dials the stack (after `up`, it must run
 # in the stack's namespace).
 STACK_RE = re.compile(r"\./portcullis|docker compose (up|restart|exec|down|logs|ps)|(^|[ |;(])curl |iptables|/etc/hosts|\bss\b|python3? tests/e2e/|bash \.github/ci/e2e-")
@@ -99,7 +107,7 @@ class Precheck(unittest.TestCase):
         every later step that runs or dials the stack in that namespace,
         `down` always and last."""
         netns = {n for n, j in JOBS.items() if is_netns_job(j)}
-        self.assertIn("e2e-mail", netns)
+        self.assertLessEqual({"e2e-mail", "e2e-k3s"}, netns)
         for n in netns:
             steps = JOBS[n]["steps"]
             up = next(i for i, s in enumerate(steps) if s.get("run", "").strip() == NETNS_UP)
@@ -109,7 +117,7 @@ class Precheck(unittest.TestCase):
             self.assertEqual(steps[-1].get("run", "").strip(), NETNS_DOWN, f"{n}: `down` isn't the last step")
             self.assertEqual(steps[-1].get("if"), "always()", f"{n}: `down` must always run")
             for s in steps[up + 1:-1]:
-                if STACK_RE.search(s.get("run", "")):
+                if STACK_RE.search(s.get("run", "")) and not (n in ON_RUNNER and ON_RUNNER[n].search(s.get("run", ""))):
                     self.assertEqual(s.get("shell"), NETNS_SHELL, f"{n}: {s.get('name')}: runs or dials the stack outside its namespace")
         for n, j in JOBS.items():
             if n not in netns:

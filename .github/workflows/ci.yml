@@ -6369,13 +6369,18 @@ jobs:
       # No CI compose override in this job (the Docker phase names its own):
       # the image actions read compose's defaults before any .env exists.
       COMPOSE_FILE: docker-compose.yml
+    # The Docker phase's stack in a network namespace of its own
+    # (.github/ci/stack-netns.sh; a stand-in squatter on the runner's
+    # 127.0.0.2:443 every run). k3s stays on the runner itself: its Traefik
+    # is a ServiceLB hostPort (iptables rules, no listening socket, so no
+    # bind refusal there). DOCKER_HOST stays the namespace's daemon for the
+    # whole job: the k3s phases' local builds and the Hub / Keycloak images
+    # are `docker save`d from there into k3s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # For the Docker phase's Traefik (k3s' Traefik is a ServiceLB hostPort:
-      # iptables rules, no listening socket, so no bind refusal there).
-      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+      - name: The runner's :80 / :443 (actions/runner-images#15496)
         timeout-minutes: 2
-        run: bash .github/ci/port443-precheck.sh
+        run: bash .github/ci/port443-precheck.sh --netns
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -6383,6 +6388,9 @@ jobs:
         uses: ./.github/actions/ghcr-login
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: The stack's own network namespace
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh up
       # compose's own pulls have no retry: ghcr's rate limit hits logged-in
       # pulls too (flaky-tests B), so its images are pulled here first.
       - name: Pre-pull core's ghcr.io images (registry faults retried)
@@ -6396,6 +6404,7 @@ jobs:
         uses: ./.github/actions/keycloak-image
       - name: Docker phase — init, one LLDAP person, backup, wipe
         timeout-minutes: 30
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: bash .github/ci/e2e-k3s-phases.sh docker
       - name: Install k3s (the pin, the § 6 flags, the netns client)
         timeout-minutes: 10
@@ -6436,6 +6445,10 @@ jobs:
           name: e2e-k3s-artifacts
           path: e2e-artifacts/
           retention-days: 7
+      - name: Remove the stack's network namespace
+        if: always()
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh down
 
   # High availability on k3d (plan Task 33 part A, spec §19.2; the logic,
   # not the storage): k3d pinned (3 servers with embedded etcd + 1 small
