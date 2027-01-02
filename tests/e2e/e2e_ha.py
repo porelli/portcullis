@@ -2051,7 +2051,38 @@ def keycloak_cluster() -> None:
         note(f"ha_keycloak_cluster: {mode} peer refused by {kc[1]}: {out.strip().splitlines()[-1][:160]}")
 
 
+# The probe pod's own lookup loop: each lookup bounded (10 s, past
+# nslookup's own 5 s), logged as "lookup <start epoch s> <exit status>".
+DNS_PROBE_LOOP = ('while :; do s=$(date +%s); timeout 10 nslookup kubernetes.default.svc.cluster.local >/dev/null 2>&1; '
+                  'echo "lookup $s $?"; sleep 1; done')
+
+
+def dns_probe_tally(log: str, t0: float, span: float) -> tuple[int, int, int]:
+    """(total, failed, last start) of the probe's lookups started in the
+    whole seconds [t0, t0 + span); last start is -1 with none."""
+    total = failed = 0
+    last = -1
+    for ln in log.splitlines():
+        f = ln.split()
+        if len(f) != 3 or f[0] != "lookup" or not f[1].isdigit() or not f[2].isdigit():
+            continue
+        s = int(f[1])
+        if int(t0) <= s < int(t0) + span:
+            total += 1
+            failed += f[2] != "0"
+            last = max(last, s)
+    return total, failed, last
+
+
 def coredns_node_kill() -> None:
+    """The lookups run in the probe pod itself and its log is read after
+    the window: a `kubectl exec` per lookup (as before) measured the
+    control plane too — main run 53217151648: right after the cut of
+    k3d-pk-ha-server-0 (the controllers' leader, and the API server the
+    probe node's kubelet was using: its lease updates timed out twice),
+    one exec into the probe on k3d-pk-ha-agent-0 hung past its 20 s,
+    while the 80-odd exec'd lookups of every earlier run had all answered.
+    The clock is the host's for the pod and for this harness (k3d)."""
     cd = [p for p in pods("kube-system", "k8s-app=kube-dns") if ready(p)]
     nodes = sorted({p["spec"]["nodeName"] for p in cd})
     assert len(nodes) >= 2, f"CoreDNS runs on {nodes}: one node only"
@@ -2064,22 +2095,20 @@ def coredns_node_kill() -> None:
     spec = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "dns-probe", "namespace": "portcullis-e2e"},
             "spec": {"nodeName": probe_node, "restartPolicy": "Never", "automountServiceAccountToken": False,
                      "securityContext": {"runAsNonRoot": True, "runAsUser": 65534, "seccompProfile": {"type": "RuntimeDefault"}},
-                     "containers": [{"name": "c", "image": helper_image(), "command": ["sleep", "3600"],
+                     "containers": [{"name": "c", "image": helper_image(), "command": ["sh", "-c", DNS_PROBE_LOOP],
                                      "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
                                      "resources": {"limits": {"memory": "32Mi"}}}]}}
     K("apply", "-f", "-", inp=json.dumps(spec))
     try:
         K("-n", "portcullis-e2e", "wait", "--for=condition=Ready", "pod/dns-probe", "--timeout=120s", timeout=150)
         t = kill_node(victim)
-        total, failed = 0, 0
-        while time.time() - t < 90:
-            total += 1
-            r = subprocess.run(["kubectl", "--context", CTX, "-n", "portcullis-e2e", "exec", "dns-probe", "--",
-                                "nslookup", "kubernetes.default.svc.cluster.local"], capture_output=True, text=True, timeout=20)
-            if r.returncode != 0:
-                failed += 1
-            time.sleep(1)
+        # The window, then the last lookup started in it finished (≤ 10 s).
+        time.sleep(max(0.0, t + 90 + 12 - time.time()))
+        log = wait_for("the DNS probe's log", lambda: K("-n", "portcullis-e2e", "logs", "dns-probe", timeout=30), 120, every=5)
+        total, failed, last = dns_probe_tally(log, t, 90)
         note(f"ha_coredns_node_kill: CoreDNS node {victim} killed: {failed} of {total} lookups failed over 90 s")
+        # A lookup at least every 11 s (10 s bound + 1 s pause), up to the end.
+        assert total >= 8 and last >= t + 90 - 12, f"the probe's loop didn't run through the window: {total} lookups, the last at {last - t:.0f} s"
         assert failed <= 3, f"{failed} of {total} lookups failed after the CoreDNS node died"
     finally:
         K("-n", "portcullis-e2e", "delete", "pod", "dns-probe", "--wait=false", ok=False)
