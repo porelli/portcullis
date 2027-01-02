@@ -232,7 +232,7 @@ fn request_candidate(
     Some(Candidate {
         scheduled: Scheduled {
             at,
-            kind: ScheduledKind::Requested,
+            kind: ScheduledKind::Requested.into(),
             announced_at: None,
             sign_in_down,
         },
@@ -261,7 +261,7 @@ fn auto_candidate(
     Some(Candidate {
         scheduled: Scheduled {
             at: win.start,
-            kind: ScheduledKind::Auto,
+            kind: ScheduledKind::Auto.into(),
             announced_at: Some(announced),
             sign_in_down,
         },

@@ -1,0 +1,605 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "compat: base granted",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: base refused",
+   "doc": {
+    "v": 1,
+    "state": "refused",
+    "until": null,
+    "why": "another node holds a window",
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key (a string) is ignored",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "zz_new": "x"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key holding an object and a list is ignored",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "zz_new": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ],
+     "c": true
+    }
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key set to null is ignored",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "zz_new": null
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: a duplicate key inside an ignored value is still refused (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzdGF0ZSI6ImdyYW50ZWQiLCJ1bnRpbCI6IjIwMjYtMTItMjdUMTI6MDA6MDBaIiwid2h5IjpudWxsLCJhdCI6IjIwMjYtMTItMjdUMTA6MDA6MzBaIiwic29sbyI6ZmFsc2UsInp6X25ldyI6eyJhIjoxLCJhIjoyfX0="
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide a value fault",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": "yes",
+    "zz_new": "x"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_solo"
+  },
+  {
+   "name": "compat: an ignored key doesn't stand in for a missing one",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "solo": false,
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "compat: a known key null next to an ignored key is still refused",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": null,
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "compat: crit names a known key",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "state"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names v",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "v"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names the unknown key that is there",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "zz_new": "x",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names an unknown key that isn't there",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known and an unknown key",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "state",
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a key below a value that has no keys",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "v.zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names itself",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "crit"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit is a string",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": "state"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is null",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": null
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is an object",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": {
+     "state": true
+    }
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is empty",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": []
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit names a key twice",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "state",
+     "state"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit holds a number",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "state",
+     1
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name uppercase",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "STATE"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with an empty part",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "state..x"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with a leading digit",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "1x"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name 65 characters in a part",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name of 9 parts",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "a.a.a.a.a.a.a.a.a"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 33 names",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31",
+     "k32"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 32 names, all unknown (the limit holds, the names don't)",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit twice (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzdGF0ZSI6ImdyYW50ZWQiLCJ1bnRpbCI6IjIwMjYtMTItMjdUMTI6MDA6MDBaIiwid2h5IjpudWxsLCJhdCI6IjIwMjYtMTItMjdUMTA6MDA6MzBaIiwic29sbyI6ZmFsc2UsImNyaXQiOlsic3RhdGUiXSwiY3JpdCI6WyJzdGF0ZSJdfQ=="
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: v 2 with crit is bad_version (v before crit)",
+   "doc": {
+    "v": 2,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false,
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_version"
+  },
+  {
+   "name": "compat: crit comes before the value checks",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": "yes",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: enum (decision) state: a new value is refused",
+   "doc": {
+    "v": 1,
+    "state": "paused",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T10:00:30Z",
+    "solo": false
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_state"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide the clock check",
+   "doc": {
+    "v": 1,
+    "state": "granted",
+    "until": "2026-12-27T12:00:00Z",
+    "why": null,
+    "at": "2026-12-27T09:40:00Z",
+    "solo": false,
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "stale"
+  }
+ ]
+}

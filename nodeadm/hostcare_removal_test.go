@@ -245,7 +245,7 @@ func TestHostCareNodeRemovalDropsState(t *testing.T) {
 func TestHostCareOversize400TooLarge(t *testing.T) {
 	h := newHarness(t)
 	var ops []byte
-	for _, c := range hcDocCases(t, "running_ops_vectors.json") {
+	for _, c := range hcDocCases(t, "running_ops") {
 		if c.Name == "parse: 65537 bytes" {
 			ops = hcDocBytes(t, c.Doc)
 		}

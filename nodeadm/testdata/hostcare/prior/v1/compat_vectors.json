@@ -1,0 +1,1452 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "compat: base",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key (a string) is ignored",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": "x"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key holding an object and a list is ignored",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ],
+     "c": true
+    }
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key set to null is ignored",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": null
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: a duplicate key inside an ignored value is still refused (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ0YWtlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiZmFtaWx5IjoiZGViaWFuIiwiZmlsZXMiOlt7InBhdGgiOiIvZXRjL2FwdC9hcHQuY29uZi5kLzIwYXV0by11cGdyYWRlcyIsImV4aXN0ZWQiOnRydWUsIm1vZGUiOjQyMCwidWlkIjowLCJnaWQiOjAsInNoYTI1NiI6ImNkYmIyM2IwNThkMTg0MDc3NGJmNTlkYjc5OTk2ZWI3MmMxOGRhM2UxMjIzNWVlZDY0M2I5MDJhNjJhOGQxMGIiLCJjb250ZW50X2I2NCI6IlFWQlVPanBRWlhKcGIyUnBZem82Vlc1aGRIUmxibVJsWkMxVmNHZHlZV1JsSUNJeElqc0sifSx7InBhdGgiOiIvZXRjL2FwdC9hcHQuY29uZi5kLzUycG9ydGN1bGxpcy1ob3N0Y2FyZSIsImV4aXN0ZWQiOmZhbHNlfV0sInVuaXRzIjpbeyJuYW1lIjoiYXB0LWRhaWx5LXVwZ3JhZGUudGltZXIiLCJlbmFibGVkIjoiZW5hYmxlZCIsImFjdGl2ZSI6dHJ1ZX1dLCJwYWNrYWdlc19pbnN0YWxsZWQiOlsidW5hdHRlbmRlZC11cGdyYWRlcyJdLCJ6el9uZXciOnsiYSI6MSwiYSI6Mn19"
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide a value fault",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": "x"
+   },
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "compat: an ignored key doesn't stand in for a missing one",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": 1
+   },
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "compat: a known key null next to an ignored key is still refused",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": null,
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": 1
+   },
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "compat: crit names a known key",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names v",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "v"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names the unknown key that is there",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "zz_new": "x",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names an unknown key that isn't there",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known and an unknown key",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files",
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a key below a value that has no keys",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "v.zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names itself",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "crit"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit is a string",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": "files"
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is null",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": null
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is an object",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": {
+     "files": true
+    }
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is empty",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": []
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit names a key twice",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files",
+     "files"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit holds a number",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files",
+     1
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name uppercase",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "FILES"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with an empty part",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files..x"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with a leading digit",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "1x"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name 65 characters in a part",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name of 9 parts",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "a.a.a.a.a.a.a.a.a"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 33 names",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31",
+     "k32"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 32 names, all unknown (the limit holds, the names don't)",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit twice (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ0YWtlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiZmFtaWx5IjoiZGViaWFuIiwiZmlsZXMiOlt7InBhdGgiOiIvZXRjL2FwdC9hcHQuY29uZi5kLzIwYXV0by11cGdyYWRlcyIsImV4aXN0ZWQiOnRydWUsIm1vZGUiOjQyMCwidWlkIjowLCJnaWQiOjAsInNoYTI1NiI6ImNkYmIyM2IwNThkMTg0MDc3NGJmNTlkYjc5OTk2ZWI3MmMxOGRhM2UxMjIzNWVlZDY0M2I5MDJhNjJhOGQxMGIiLCJjb250ZW50X2I2NCI6IlFWQlVPanBRWlhKcGIyUnBZem82Vlc1aGRIUmxibVJsWkMxVmNHZHlZV1JsSUNJeElqc0sifSx7InBhdGgiOiIvZXRjL2FwdC9hcHQuY29uZi5kLzUycG9ydGN1bGxpcy1ob3N0Y2FyZSIsImV4aXN0ZWQiOmZhbHNlfV0sInVuaXRzIjpbeyJuYW1lIjoiYXB0LWRhaWx5LXVwZ3JhZGUudGltZXIiLCJlbmFibGVkIjoiZW5hYmxlZCIsImFjdGl2ZSI6dHJ1ZX1dLCJwYWNrYWdlc19pbnN0YWxsZWQiOlsidW5hdHRlbmRlZC11cGdyYWRlcyJdLCJjcml0IjpbImZpbGVzIl0sImNyaXQiOlsiZmlsZXMiXX0="
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: v 2 with crit is bad_version (v before crit)",
+   "doc": {
+    "v": 2,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "bad_version"
+  },
+  {
+   "name": "compat: crit comes before the value checks",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known key below the top level",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files.content_b64"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names an unknown key below the top level",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "files.xattrs"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: an unknown key in a recorded file is ignored",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK",
+      "xattrs": []
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown key in a file that didn't exist is ignored",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false,
+      "note": "x"
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: a file that didn't exist with a recorded file's key is refused",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false,
+      "mode": 420
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_key"
+  },
+  {
+   "name": "compat: an unknown key in a unit is ignored",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true,
+      "preset": "enabled"
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names units.active",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "debian",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ],
+    "crit": [
+     "units.active"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: enum (decision) family: a new value is refused",
+   "doc": {
+    "v": 1,
+    "taken_at": "2026-12-27T10:00:00Z",
+    "family": "suse",
+    "files": [
+     {
+      "path": "/etc/apt/apt.conf.d/20auto-upgrades",
+      "existed": true,
+      "mode": 420,
+      "uid": 0,
+      "gid": 0,
+      "sha256": "cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b",
+      "content_b64": "QVBUOjpQZXJpb2RpYzo6VW5hdHRlbmRlZC1VcGdyYWRlICIxIjsK"
+     },
+     {
+      "path": "/etc/apt/apt.conf.d/52portcullis-hostcare",
+      "existed": false
+     }
+    ],
+    "units": [
+     {
+      "name": "apt-daily-upgrade.timer",
+      "enabled": "enabled",
+      "active": true
+     }
+    ],
+    "packages_installed": [
+     "unattended-upgrades"
+    ]
+   },
+   "valid": false,
+   "why": "bad_family"
+  }
+ ]
+}

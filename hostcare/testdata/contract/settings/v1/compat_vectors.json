@@ -1,0 +1,910 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "compat: supersedes parse: unknown key (ignored now)",
+   "supersedes": "parse: unknown key",
+   "valid": true
+  },
+  {
+   "name": "compat: supersedes parse: unknown key in window (ignored now)",
+   "supersedes": "parse: unknown key in window",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key (a string) is ignored",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "zz_new": "x"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key holding an object and a list is ignored",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "zz_new": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ],
+     "c": true
+    }
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key set to null is ignored",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "zz_new": null
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: a duplicate key inside an ignored value is still refused (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMiLCJ6el9uZXciOnsiYSI6MSwiYSI6Mn19"
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide a value fault",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "D",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "zz_new": "x"
+   },
+   "valid": false,
+   "why": "bad_mode"
+  },
+  {
+   "name": "compat: an ignored key doesn't stand in for a missing one",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "zz_new": 1
+   },
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "compat: a known key null next to an ignored key is still refused",
+   "doc": {
+    "v": 1,
+    "seq": null,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "zz_new": 1
+   },
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "compat: crit names a known key",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "mode"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names v",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "v"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names the unknown key that is there",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "zz_new": "x",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names an unknown key that isn't there",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known and an unknown key",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "mode",
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a key below a value that has no keys",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "v.zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names itself",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "crit"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit is a string",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": "mode"
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is null",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": null
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is an object",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": {
+     "mode": true
+    }
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is empty",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": []
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit names a key twice",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "mode",
+     "mode"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit holds a number",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "mode",
+     1
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name uppercase",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "MODE"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with an empty part",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "mode..x"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with a leading digit",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "1x"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name 65 characters in a part",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name of 9 parts",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "a.a.a.a.a.a.a.a.a"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 33 names",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31",
+     "k32"
+    ]
+   },
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 32 names, all unknown (the limit holds, the names don't)",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit twice (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJzZXEiOjEsIm1vZGUiOiJDIiwid2luZG93Ijp7ImRheXMiOlsic3VuIl0sInN0YXJ0IjoiMDM6MDAiLCJtaW51dGVzIjoxMjB9LCJncmFjZV9kYXlzIjoxNCwidXBkYXRlcyI6InNlY3VyaXR5Iiwid3JpdHRlbl9hdCI6IjIwMjYtMTItMjdUMTA6MDA6MDBaIiwiYWN0b3IiOiJjbGk6cGMiLCJjcml0IjpbIm1vZGUiXSwiY3JpdCI6WyJtb2RlIl19"
+   },
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: v 2 with crit is bad_version (v before crit)",
+   "doc": {
+    "v": 2,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "bad_version"
+  },
+  {
+   "name": "compat: crit comes before the value checks",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "D",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known key below the top level",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "window.days"
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: crit names an unknown key below the top level",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "window.tz"
+    ]
+   },
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: an unknown key in window is ignored",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120,
+     "tz": "UTC"
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": true
+  },
+  {
+   "name": "compat: enum (decision) mode: a new value is refused",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "e",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_mode"
+  },
+  {
+   "name": "compat: enum (decision) updates: a new value is refused",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "weekly",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_updates"
+  },
+  {
+   "name": "compat: window.days: a new day name is still refused",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun",
+      "hol"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc"
+   },
+   "valid": false,
+   "why": "bad_days"
+  },
+  {
+   "name": "compat: crit names window.days and window.minutes",
+   "doc": {
+    "v": 1,
+    "seq": 1,
+    "mode": "C",
+    "window": {
+     "days": [
+      "sun"
+     ],
+     "start": "03:00",
+     "minutes": 120
+    },
+    "grace_days": 14,
+    "updates": "security",
+    "written_at": "2026-12-27T10:00:00Z",
+    "actor": "cli:pc",
+    "crit": [
+     "window.days",
+     "window.minutes"
+    ]
+   },
+   "valid": true
+  }
+ ]
+}

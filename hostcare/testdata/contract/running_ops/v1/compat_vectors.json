@@ -1,0 +1,762 @@
+{
+ "v": 1,
+ "cases": [
+  {
+   "name": "compat: supersedes parse: unknown key (ignored now)",
+   "supersedes": "parse: unknown key",
+   "valid": true
+  },
+  {
+   "name": "compat: supersedes parse: unknown key in an op (ignored now)",
+   "supersedes": "parse: unknown key in an op",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key (a string) is ignored",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": "x"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key holding an object and a list is ignored",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ],
+     "c": true
+    }
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an unknown top-level key set to null is ignored",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": null
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: a duplicate key inside an ignored value is still refused (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWEiLCJzdGFydGVkX2F0IjoiMjAyNi0xMi0yN1QwOTo1ODowMFoifV0sInp6X25ldyI6eyJhIjoxLCJhIjoyfX0="
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide a value fault",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27 10:00:30",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": "x"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_time"
+  },
+  {
+   "name": "compat: an ignored key doesn't stand in for a missing one",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "missing_key"
+  },
+  {
+   "name": "compat: a known key null next to an ignored key is still refused",
+   "doc": {
+    "v": 1,
+    "written_at": null,
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "null_key"
+  },
+  {
+   "name": "compat: crit names a known key",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names v",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "v"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names the unknown key that is there",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": "x",
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names an unknown key that isn't there",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known and an unknown key",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops",
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a key below a value that has no keys",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "v.zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names itself",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "crit"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit is a string",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": "ops"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is null",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": null
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is an object",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": {
+     "ops": true
+    }
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit is empty",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": []
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit names a key twice",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops",
+     "ops"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit holds a number",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops",
+     1
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name uppercase",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "OPS"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with an empty part",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops..x"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name with a leading digit",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "1x"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name 65 characters in a part",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit name of 9 parts",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "a.a.a.a.a.a.a.a.a"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 33 names",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31",
+     "k32"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_crit"
+  },
+  {
+   "name": "compat: crit with 32 names, all unknown (the limit holds, the names don't)",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "k0",
+     "k1",
+     "k2",
+     "k3",
+     "k4",
+     "k5",
+     "k6",
+     "k7",
+     "k8",
+     "k9",
+     "k10",
+     "k11",
+     "k12",
+     "k13",
+     "k14",
+     "k15",
+     "k16",
+     "k17",
+     "k18",
+     "k19",
+     "k20",
+     "k21",
+     "k22",
+     "k23",
+     "k24",
+     "k25",
+     "k26",
+     "k27",
+     "k28",
+     "k29",
+     "k30",
+     "k31"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit twice (raw_b64)",
+   "doc": {
+    "raw_b64": "eyJ2IjoxLCJ3cml0dGVuX2F0IjoiMjAyNi0xMi0yN1QxMDowMDozMFoiLCJvcHMiOlt7Im9wX2lkIjoiYTFiMmMzZDRlNWY2MDcxOCIsIm9wIjoiYmFja3VwIiwia2V5IjoiZ3JhZmFuYS10ZWFtLWEiLCJzdGFydGVkX2F0IjoiMjAyNi0xMi0yN1QwOTo1ODowMFoifV0sImNyaXQiOlsib3BzIl0sImNyaXQiOlsib3BzIl19"
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "duplicate_key"
+  },
+  {
+   "name": "compat: v 2 with crit is bad_version (v before crit)",
+   "doc": {
+    "v": 2,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_version"
+  },
+  {
+   "name": "compat: crit comes before the value checks",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27 10:00:30",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "zz_new"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: crit names a known key below the top level",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops.key"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: crit names an unknown key below the top level",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "crit": [
+     "ops.pid"
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "unknown_critical"
+  },
+  {
+   "name": "compat: an unknown key in an op is ignored",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z",
+      "pid": 4242
+     }
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": true
+  },
+  {
+   "name": "compat: an op's unknown key doesn't hide its value fault",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T10:00:30Z",
+    "ops": [
+     {
+      "op_id": "xyz",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z",
+      "pid": 4242
+     }
+    ]
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "bad_op_id"
+  },
+  {
+   "name": "compat: an ignored key doesn't hide the clock check",
+   "doc": {
+    "v": 1,
+    "written_at": "2026-12-27T09:40:00Z",
+    "ops": [
+     {
+      "op_id": "a1b2c3d4e5f60718",
+      "op": "backup",
+      "key": "grafana-team-a",
+      "started_at": "2026-12-27T09:58:00Z"
+     }
+    ],
+    "zz_new": 1
+   },
+   "now": "2026-12-27T10:01:00Z",
+   "valid": false,
+   "why": "stale"
+  }
+ ]
+}

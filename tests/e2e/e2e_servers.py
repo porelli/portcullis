@@ -620,7 +620,7 @@ def worker_break_glass_stop_start():
 
 W_HOME = "/home/podman/portcullis"  # e2e-servers-worker.sh podman: the checkout
 W_HC = f"{W_HOME}/worker-data/hostcare"
-STATUS_VECTORS = "hostcare/testdata/contract/status_vectors.json"
+STATUS_VECTORS = "hostcare/testdata/contract/status/v1/status_vectors.json"
 FULL_CASE = "full: primary, every nullable field set but maintenance"
 
 

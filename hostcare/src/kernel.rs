@@ -1526,10 +1526,10 @@ pub fn status_kernel(groups: &[Group], now: Timestamp, history_start: Timestamp)
         ) {
             out.push(docs::KernelGroup {
                 id: g.id.clone(),
-                category: g.category,
+                category: g.category.into(),
                 subject: g.subject.clone(),
                 container_id: g.container_id.clone(),
-                severity: severity(g),
+                severity: severity(g).into(),
                 count: g.count,
                 first_at,
                 last_at,
@@ -1570,7 +1570,7 @@ mod tests {
     const UBUNTU_2404: &str = include_str!("../tests/fixtures/kernel/ubuntu-24.04.jsonl");
     const FEDORA_44: &str = include_str!("../tests/fixtures/kernel/fedora-44.jsonl");
     const NOISE: &str = include_str!("../tests/fixtures/kernel/noise.jsonl");
-    const STATUS_VECTORS: &str = include_str!("../testdata/contract/status_vectors.json");
+    const STATUS_VECTORS: &str = include_str!("../testdata/contract/status/v1/status_vectors.json");
 
     const DOCKER: &str = "4f2c8e1a9b7d6c5e3f1a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d1e";
     const LIBPOD: &str = "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9";

@@ -2,7 +2,7 @@
 //! status document. `hostcare` writes them only on a primary, to
 //! `<textfile_dir>/host.prom`, with `server="primary"`; the worker agent
 //! and nodeadm render the same families from the status themselves. All
-//! renderers equal the shared goldens `testdata/contract/metrics_golden.prom`
+//! renderers equal the shared goldens `testdata/contract/metrics/v1/metrics_golden.prom`
 //! and `metrics_golden_none.prom` (without the `server` label).
 //!
 //! Rendering rules (§21.10): the families in the table's order, each with
@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use jiff::tz::TimeZone;
 
-use crate::docs::{CheckId, KernelCategory, Severity, Status};
+use crate::docs::{CheckId, Open, Severity, Status};
 
 /// One sample: its labels (any order; sorted when rendered) and value.
 struct Sample {
@@ -55,12 +55,14 @@ fn usize_count(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-fn severity_value(s: Severity) -> i64 {
-    match s {
-        Severity::Ok => 0,
-        Severity::Note => 1,
-        Severity::Warning => 2,
-        Severity::Critical => 3,
+/// A severity's sample. One this reader doesn't know (§21.18) is never
+/// shown as ok: it counts as a warning.
+fn severity_value(s: &Open<Severity>) -> i64 {
+    match s.known() {
+        Some(Severity::Ok) => 0,
+        Some(Severity::Note) => 1,
+        Some(Severity::Warning) | None => 2,
+        Some(Severity::Critical) => 3,
     }
 }
 
@@ -84,10 +86,14 @@ fn families(s: &Status) -> Vec<Family> {
         .checks
         .iter()
         .any(|c| c.id == CheckId::Run && c.severity == Severity::Ok);
-    let mut kernel: BTreeMap<(KernelCategory, Severity), i64> = BTreeMap::new();
+    let mut kernel: BTreeMap<(String, String), i64> = BTreeMap::new();
     for g in &s.kernel.groups {
         let t = g.last_at.as_second();
-        let e = kernel.entry((g.category, g.severity)).or_insert(t);
+        let key = (
+            g.category.as_str().to_owned(),
+            g.severity.as_str().to_owned(),
+        );
+        let e = kernel.entry(key).or_insert(t);
         *e = (*e).max(t);
     }
     let eol = s.os.eol_date.and_then(|d| {
@@ -204,7 +210,7 @@ fn families(s: &Status) -> Vec<Family> {
                 .map(|c| {
                     labelled(
                         vec![("check", c.id.as_str().to_owned())],
-                        severity_value(c.severity),
+                        severity_value(&c.severity),
                     )
                 })
                 .collect(),
@@ -214,15 +220,7 @@ fn families(s: &Status) -> Vec<Family> {
             help: "The newest kernel error by category and severity.",
             samples: kernel
                 .into_iter()
-                .map(|((cat, sev), t)| {
-                    labelled(
-                        vec![
-                            ("category", cat.as_str().to_owned()),
-                            ("severity", sev.as_str().to_owned()),
-                        ],
-                        t,
-                    )
-                })
+                .map(|((cat, sev), t)| labelled(vec![("category", cat), ("severity", sev)], t))
                 .collect(),
         },
         Family {
@@ -290,11 +288,11 @@ mod tests {
     )]
 
     use super::*;
-    use crate::docs::{decode, parse_time};
+    use crate::docs::{decode, parse_time, Check};
 
     fn status_case(name: &str) -> Status {
         let path = format!(
-            "{}/testdata/contract/status_vectors.json",
+            "{}/testdata/contract/status/v1/status_vectors.json",
             env!("CARGO_MANIFEST_DIR")
         );
         let root: serde_json::Value =
@@ -311,7 +309,7 @@ mod tests {
 
     fn golden(file: &str) -> String {
         std::fs::read_to_string(format!(
-            "{}/testdata/contract/{file}",
+            "{}/testdata/contract/metrics/v1/{file}",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap()
@@ -364,6 +362,38 @@ mod tests {
         let want = golden("metrics_golden_none.prom");
         assert_eq!(render_metrics(&s, false), want);
         check_server_label(&s, &want);
+    }
+
+    /// §21.18: a newer writer's values are rendered raw, and a severity this
+    /// reader doesn't know counts as a warning, never as ok.
+    #[test]
+    fn metrics_render_unknown_values() {
+        let mut s = status_case("full: primary, every nullable field set but maintenance");
+        fn open<T>(v: &str) -> Open<T> {
+            Open::Unknown(v.to_owned())
+        }
+        s.checks[1].severity = open("info");
+        s.checks.push(Check {
+            id: open("raid"),
+            severity: Open::Known(Severity::Ok),
+            text: "ok".to_owned(),
+            value: None,
+        });
+        s.kernel.groups[0].category = open("gpu_error");
+        s.kernel.groups[0].severity = open("fatal");
+        let out = render_metrics(&s, false);
+        assert!(
+            out.contains("portcullis_host_check_severity{check=\"disk_root\"} 2\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("portcullis_host_check_severity{check=\"raid\"} 0\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("category=\"gpu_error\",severity=\"fatal\"}"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -240,8 +240,8 @@ impl RequestRecord {
     pub fn to_status(&self) -> docs::RequestRef {
         docs::RequestRef {
             id: self.id.clone(),
-            kind: self.kind,
-            state: self.state,
+            kind: self.kind.into(),
+            state: self.state.into(),
             text: self.text.clone(),
         }
     }
@@ -340,7 +340,7 @@ impl StoredLast {
     pub fn to_status(&self) -> docs::LastReboot {
         docs::LastReboot {
             at: self.at.0,
-            by: self.by,
+            by: self.by.into(),
             result: self.result,
             detail: self.detail.clone(),
         }
@@ -371,9 +371,9 @@ impl StoredFix {
     #[must_use]
     pub fn to_status(&self) -> docs::Fix {
         docs::Fix {
-            id: self.id,
+            id: self.id.into(),
             at: self.at.0,
-            result: self.result,
+            result: self.result.into(),
             detail: self.detail.clone(),
             freed_bytes: self.freed_bytes,
         }
