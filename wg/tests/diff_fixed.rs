@@ -354,19 +354,55 @@ mod linux {
 
     // --- clients (run.py) -----------------------------------------------
 
-    fn tcp_from(src: Ipv4Addr, dst: Ipv4Addr, port: u16) -> (Option<TcpStream>, &'static str) {
+    /// A `tcp_from` dial: run.py's connect word, the socket once the
+    /// handshake completed, and `reset` when the server had already reset
+    /// that connection by the time connect_timeout looked.
+    struct Dial {
+        s: Option<TcpStream>,
+        how: &'static str,
+        reset: bool,
+    }
+
+    fn tcp_from(src: Ipv4Addr, dst: Ipv4Addr, port: u16) -> Dial {
         // No SO_REUSEADDR (run.py tcp_from: no TIME_WAIT source port).
         let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
         s.bind(&SocketAddr::V4(SocketAddrV4::new(src, 0)).into())
             .unwrap();
-        match s.connect_timeout(
+        let (s, how, reset) = match s.connect_timeout(
             &SocketAddr::V4(SocketAddrV4::new(dst, port)).into(),
             Duration::from_secs(3),
         ) {
-            Ok(()) => (Some(s.into()), "connected"),
-            Err(e) if e.kind() == ErrorKind::ConnectionRefused => (None, "refused"),
-            Err(_) => (None, "no_answer"),
-        }
+            Ok(()) => (Some(s.into()), "connected", false),
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => (None, "refused", false),
+            // connect_timeout is a non-blocking connect, then poll and
+            // SO_ERROR. wg's accept-stage rejects (wrong_gateway, busy:
+            // SO_LINGER 0 right after accept, before any read) can land
+            // between the two when this thread is descheduled (CI load):
+            // the poll then reports the RST as ECONNRESET. Linux gives
+            // ECONNRESET only for an RST after the SYN-ACK (in SYN_SENT it
+            // is ECONNREFUSED), so the connection was established and then
+            // reset: run.py's "connected", then "rst".
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => {
+                println!(
+                    "diff_fixed: {src} -> {dst}:{port} was reset before connect_timeout returned (connected, then rst)"
+                );
+                (Some(s.into()), "connected", true)
+            }
+            Err(_) => (None, "no_answer", false),
+        };
+        Dial { s, how, reset }
+    }
+
+    /// A reset-at-connect socket's end: the bytes the server sent before
+    /// its RST (the error went to connect_timeout's SO_ERROR, so reads give
+    /// the queued bytes, then 0), and "rst".
+    fn reset_end(s: &mut TcpStream) -> (Vec<u8>, &'static str) {
+        let mut got = Vec::new();
+        s.set_nonblocking(true).unwrap();
+        // Stops at 0 or an error; the bytes read so far stay in `got`.
+        let _ = s.read_to_end(&mut got);
+        s.set_nonblocking(false).unwrap();
+        (got, "rst")
     }
 
     /// run.py read_until_end: (bytes, fin | rst | open).
@@ -968,7 +1004,7 @@ mod linux {
                     json!({"held": self.held_state(Duration::from_millis(50))})
                 }
                 "edge" => {
-                    let (s, how) = tcp_from(
+                    let Dial { s, how, reset } = tcp_from(
                         addr(st["src"].as_str().unwrap()),
                         addr("wg_vpn"),
                         st["port"].as_u64().unwrap() as u16,
@@ -976,20 +1012,24 @@ mod linux {
                     let Some(mut s) = s else {
                         return json!({"connect": how, "recv": "", "end": how});
                     };
-                    for ch in st["chunks"].as_array().unwrap() {
-                        let pause = ch[1].as_u64().unwrap();
-                        if pause > 0 {
-                            thread::sleep(Duration::from_millis(pause));
+                    let (got, end) = if reset {
+                        reset_end(&mut s)
+                    } else {
+                        for ch in st["chunks"].as_array().unwrap() {
+                            let pause = ch[1].as_u64().unwrap();
+                            if pause > 0 {
+                                thread::sleep(Duration::from_millis(pause));
+                            }
+                            let _ = s.write_all(&hex::decode(ch[0].as_str().unwrap()).unwrap());
                         }
-                        let _ = s.write_all(&hex::decode(ch[0].as_str().unwrap()).unwrap());
-                    }
-                    if st["close_write"].as_bool() == Some(true) {
-                        let _ = s.shutdown(Shutdown::Write);
-                    }
-                    let (got, end) = read_until_end(
-                        &mut s,
-                        Duration::from_millis(st["wait_ms"].as_u64().unwrap()),
-                    );
+                        if st["close_write"].as_bool() == Some(true) {
+                            let _ = s.shutdown(Shutdown::Write);
+                        }
+                        read_until_end(
+                            &mut s,
+                            Duration::from_millis(st["wait_ms"].as_u64().unwrap()),
+                        )
+                    };
                     let out = json!({"connect": how, "recv": hex::encode(&got), "end": end});
                     if let Some(name) = st["hold"].as_str() {
                         self.held.insert(name.to_string(), Held::new(s, got, end));
@@ -1016,20 +1056,25 @@ mod linux {
                     json!({})
                 }
                 "status_port" => {
-                    let (s, how) = tcp_from(addr("nongw"), addr("wg_vpn"), STATUS_PORT);
+                    let Dial { s, how, reset } =
+                        tcp_from(addr("nongw"), addr("wg_vpn"), STATUS_PORT);
                     let Some(mut s) = s else {
                         return json!({"connect": how});
                     };
-                    let req = bytes_of(st, "hex").unwrap();
-                    if !req.is_empty() {
-                        let _ = s.write_all(&req);
-                    }
-                    let (got, end) = read_until_end(
-                        &mut s,
-                        Duration::from_millis(
-                            st.get("wait_ms").and_then(Value::as_u64).unwrap_or(2000),
-                        ),
-                    );
+                    let (got, end) = if reset {
+                        reset_end(&mut s)
+                    } else {
+                        let req = bytes_of(st, "hex").unwrap();
+                        if !req.is_empty() {
+                            let _ = s.write_all(&req);
+                        }
+                        read_until_end(
+                            &mut s,
+                            Duration::from_millis(
+                                st.get("wait_ms").and_then(Value::as_u64).unwrap_or(2000),
+                            ),
+                        )
+                    };
                     let out = json!({"connect": how, "status": http_status(&got), "recv": hex::encode(norm_http(&got)), "end": end});
                     if let Some(name) = st["hold"].as_str() {
                         self.held.insert(name.to_string(), Held::new(s, got, end));
