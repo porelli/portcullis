@@ -156,6 +156,8 @@ updates, the reboot policy and the health checks.
   --security-only   install security updates only (default)
   --all-updates     install all updates
 
+The defaults apply to the first enable. Run again while host care is on,
+enable keeps the stored settings and changes only the options given.
 Another Kubernetes node is turned on on that node itself.
 EOF
 }
@@ -736,6 +738,74 @@ _host_status_seq() {
   printf '%s\n' "$seq"
 }
 
+# _host_status_settings <status.json>|--worker — what a second enable on a
+# primary or a worker keeps (ruling R79), from one read of status.json
+# (_host_status_seq's reader; --worker: as root): _HOST_SEQ = settings.seq
+# (as _host_status_seq checks it), _HOST_STORED = settings.effective, the
+# settings hostcare last applied, as _HK_CONTENT_JQ's four lines (§21.3's
+# rules), empty when it is null or absent (none applied yet). Returns 1 for
+# an unreadable document or a bad seq, 2 for an effective that breaks
+# §21.3's rules. Call it directly, not in $(…).
+_host_status_settings() {
+  local doc
+  _HOST_SEQ="" _HOST_STORED=""
+  if [ "$1" = --worker ]; then
+    _host_worker_read any || return 1
+  else
+    _host_read_capped "$1" "$HOST_STATUS_CAP" || return 1
+  fi
+  doc="$_HOST_READ"
+  _HOST_SEQ="$(printf '%s' "$doc" | jq -er '.settings.seq | if type == "number" and . == floor and . >= 1 and . < 9007199254740991 then . else error("bad seq") end' 2>/dev/null)" || { _HOST_SEQ=""; return 1; }
+  [[ "$_HOST_SEQ" =~ ^[1-9][0-9]{0,15}$ ]] || { _HOST_SEQ=""; return 1; }
+  [ "$(printf '%s' "$doc" | jq -r '.settings.effective == null' 2>/dev/null)" != true ] || return 0
+  _HOST_STORED="$(printf '%s' "$doc" | jq -r '{settings: .settings.effective} | '"$_HK_CONTENT_JQ" 2>/dev/null)" || { _HOST_STORED=""; return 2; }
+  [ "$(printf '%s\n' "$_HOST_STORED" | wc -l | tr -d ' ')" = 4 ] || { _HOST_STORED=""; return 2; }
+}
+
+# _host_settings_lay <four lines> — the stored settings (_HK_CONTENT_JQ's
+# lines) under the options given (R43, R79): HOST_MODE / _WINDOW / _GRACE /
+# _UPDATES take the stored value of every option not given. 1 when the
+# lines aren't four, nothing changed.
+_host_settings_lay() {
+  local m w g u
+  { IFS= read -r m && IFS= read -r w && IFS= read -r g && IFS= read -r u; } <<<"$1" && [ -n "$u" ] || return 1
+  [ "$HOST_GIVEN_MODE" = true ] || HOST_MODE="$m"
+  [ "$HOST_GIVEN_WINDOW" = true ] || HOST_WINDOW="$w"
+  [ "$HOST_GIVEN_GRACE" = true ] || HOST_GRACE="$g"
+  [ "$HOST_GIVEN_UPDATES" = true ] || HOST_UPDATES="$u"
+}
+
+# _host_enable_keep <status.json>|--worker — a second enable's seq and
+# settings (R79): the stored ones kept, the options given laid over them;
+# none applied yet = the defaults plus the options. An unreadable document
+# or stored settings that break §21.3's rules refuse, nothing changed
+# (whether or not an option was given: nothing valid to keep). Sets seq in
+# the caller (host_enable's local).
+_host_enable_keep() {
+  local rc=0 where="$1"
+  [ "$1" != --worker ] || where="$2"
+  _host_status_settings "$1" || rc=$?
+  case "$rc" in
+    0) ;;
+    2) fail "the stored host-care settings in $where (settings.effective) aren't valid, so they can't be kept or have the options laid over them: nothing was changed; run ./portcullis host run, then enable again" ;;
+    *) if [ "$1" = --worker ]; then
+         fail "can't read the settings seq from $where as root ($HOST_BIN status --json; host care is on): nothing was changed; run ./portcullis host run, then enable again"
+       fi
+       fail "can't read the settings seq from $where (host care is on): nothing was changed; run ./portcullis host run, then enable again" ;;
+  esac
+  seq=$((_HOST_SEQ + 1))
+  if [ -z "$_HOST_STORED" ]; then
+    [ "$HOST_SETTINGS_GIVEN" = true ] || info "host care holds no applied settings yet: the defaults are written"
+    return 0
+  fi
+  _host_settings_lay "$_HOST_STORED" || fail "the stored host-care settings in $where can't be read: nothing was changed"
+  if [ "$HOST_SETTINGS_GIVEN" = true ]; then
+    info "the options given replace those settings; the other stored settings are kept"
+  else
+    info "host care's stored settings are kept (give an option to change one)"
+  fi
+}
+
 # _host_window_text <window-json> — the window as --window's SPEC.
 _host_window_text() {
   printf '%s' "$1" | jq -r '(if (.days | length) == 7 then "daily" else (.days | join(",")) end) + "@" + .start + "+" + (.minutes | tostring)'
@@ -911,13 +981,11 @@ host_enable() {
     # The agent's tree: only root reads it (ruling R23), so no print mode.
     _host_root_probe \
       || fail "host care is on: its settings seq is in $status, which only root can read (worker-data/hostcare is the agent's), and neither root, sudo -n nor an interactive sudo works here: nothing was changed; run ./portcullis host enable where sudo works"
-    seq="$(_host_status_seq --worker)" \
-      || fail "can't read the settings seq from $status as root ($HOST_BIN status --json; host care is on): nothing was changed; run ./portcullis host run, then enable again"
-    seq=$((seq + 1))
+    # R79: the agent's copy's settings are kept, the options laid over them.
+    _host_enable_keep --worker "$status"
   else
-    seq="$(_host_status_seq "$status")" \
-      || fail "can't read the settings seq from $status (host care is on): nothing was changed; run ./portcullis host run, then enable again"
-    seq=$((seq + 1))
+    # R79: the settings status.json says hostcare applied are kept.
+    _host_enable_keep "$status"
   fi
 
   # Steps 2–4: the checkout's binary, checked, and the files, in scratch.
@@ -1784,7 +1852,7 @@ HOST_KUBE_ON_HUB_MSG="the settings options weren't applied: on Kubernetes the se
 # when it holds none. An unreadable answer, or stored settings that aren't
 # valid while an option was given, refuses (exit 1, nothing sent).
 _host_kube_settings_plan() {
-  local rc=0 m w g u
+  local rc=0
   _HK_SEND=true
   _host_kube_has_settings || rc=$?
   case "$rc" in
@@ -1793,13 +1861,8 @@ _host_kube_settings_plan() {
     *) fail "can't tell whether the cluster holds host-care settings yet (hub hostcare status): $_HK_ERR. Nothing was sent or changed" ;;
   esac
   if [ "$HOST_SETTINGS_GIVEN" = false ]; then _HK_SEND=false; return 0; fi
-  { IFS= read -r m && IFS= read -r w && IFS= read -r g && IFS= read -r u; } <<<"$_HK_STORED" \
-    && [ -n "$u" ] \
+  _host_settings_lay "$_HK_STORED" \
     || fail "the cluster's host-care settings (hub hostcare status) aren't valid, so the options can't be laid over them. Nothing was sent or changed"
-  [ "$HOST_GIVEN_MODE" = true ] || HOST_MODE="$m"
-  [ "$HOST_GIVEN_WINDOW" = true ] || HOST_WINDOW="$w"
-  [ "$HOST_GIVEN_GRACE" = true ] || HOST_GRACE="$g"
-  [ "$HOST_GIVEN_UPDATES" = true ] || HOST_UPDATES="$u"
 }
 
 # _host_kube_enable — `host enable` on the install host (§21.15): step 0
