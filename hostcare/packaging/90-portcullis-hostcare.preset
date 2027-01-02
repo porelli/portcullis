@@ -1,0 +1,6 @@
+# Package portcullis-hostcare: the install enables nothing, and this file
+# keeps `systemctl preset` (first boot's preset-all too) from turning the
+# units on against every preset that sorts after it. An earlier-sorting
+# site preset that enables them wins (first match): hostcare/SECURITY.md.
+# `./portcullis host enable` is what turns them on.
+disable portcullis-host*

@@ -11,7 +11,10 @@ name: Core images
 # tag to a digest at up / upgrade (kube_image_pins' tag refs).
 # portcullis-hostcare (the host-care binaries, hostcare/Dockerfile) is built
 # first, in its own job: nodeadm's image carries them (its `hostcare` build
-# context, by the digest just pushed).
+# context, by the digest just pushed). It also carries the portcullis-hostcare
+# .deb / .rpm packages at the edge version X.Y.Z~dev.<epoch>.g<tree12>
+# (.github/ci/hostcare-version.sh edge; packages.yml tests them), which the
+# packages repo takes from the signed image.
 on:
   push:
     branches: [main]
@@ -71,6 +74,10 @@ jobs:
           echo "build=$go" >> "$GITHUB_OUTPUT"
           echo "push=$push" >> "$GITHUB_OUTPUT"
           echo "hostcare: build=$go push=$push"
+          # The packages' version and mtime (version=, epoch=, tree=).
+          # (No pipe: the step shell has no pipefail.)
+          hv="$(bash .github/ci/hostcare-version.sh edge)"
+          echo "$hv" | tee -a "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         if: steps.changed.outputs.build == 'true'
@@ -96,13 +103,17 @@ jobs:
             type=edge,branch=main
 
       # The Dockerfile cross-compiles both binaries (never QEMU); no
-      # HOSTCARE_TEST_BUILD: a published binary has no test hooks.
+      # HOSTCARE_TEST_BUILD: a published binary has no test hooks, and its
+      # packages never a +testhooks version.
       - name: Build and push
         if: steps.changed.outputs.build == 'true'
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: hostcare
+          build-args: |
+            VERSION=${{ steps.changed.outputs.version }}
+            SOURCE_DATE_EPOCH=${{ steps.changed.outputs.epoch }}
           push: ${{ steps.changed.outputs.push == 'true' }}
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}

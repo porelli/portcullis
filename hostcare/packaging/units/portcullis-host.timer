@@ -1,0 +1,13 @@
+# portcullis-host.timer (package portcullis-hostcare). Disabled by the
+# package's preset; `./portcullis host enable` turns it on.
+[Unit]
+Description=Hourly Portcullis host care
+Documentation=https://porelli.github.io/portcullis-docs/
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

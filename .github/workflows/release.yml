@@ -12,9 +12,17 @@ name: Release
 #      images ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:X.Y.Z
 #      (Kubernetes, K1) are built from the tagged commit, pushed and signed
 #      (main pushes `edge`: forwarder.yml, mailctl.yml, images.yml),
-#   5. release notes (the CHANGELOG section + GitHub's generated notes) and
+#   5. ghcr.io/porelli/portcullis-hostcare:X.Y.Z carries the portcullis-hostcare
+#      packages at hostcare's OWN version H.I.J (hostcare/Cargo.toml; refused
+#      when an earlier tag released H.I.J from another hostcare/ tree, or a
+#      higher one: .github/ci/hostcare-version.sh release; nor when ghcr or
+#      an earlier release already publishes it from another tree:
+#      .github/ci/hostcare-published.sh), labelled and signed with
+#      portcullis.tree / portcullis.hostcare.version,
+#   6. release notes (the CHANGELOG section + GitHub's generated notes),
 #      portcullis-X.Y.Z.tar.gz (the checkout without .git, plus VERSION)
-#      with its .sha256 are published.
+#      with its .sha256, and the four hostcare packages with SHA256SUMS and
+#      its keyless cosign bundle SHA256SUMS.sigstore.json are published.
 on:
   push:
     tags: ["v*"]
@@ -34,6 +42,9 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The earlier v* tags and hostcare's history (hostcare-version.sh).
+          fetch-depth: 0
 
       - name: Tag is vX.Y.Z and CHANGELOG.md has its section
         id: tag
@@ -43,6 +54,16 @@ jobs:
           V="${TAG#v}"
           grep -qE "^## \[$V\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$V]' section"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      # Before the long CI run: the hostcare job checks it again.
+      - name: hostcare's version is new for its tree (hostcare/Cargo.toml; the tags, ghcr and the releases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hv="$(bash .github/ci/hostcare-version.sh release)"
+          echo "$hv"
+          HV="$(sed -n 's/^version=//p' <<<"$hv")" TREE="$(sed -n 's/^tree=//p' <<<"$hv")"
+          bash .github/ci/hostcare-published.sh "${GITHUB_REPOSITORY_OWNER,,}/portcullis-hostcare" "$HV" "$TREE"
 
       - name: HUB_IMAGE default is a released Hub tag pinned by digest
         env:
@@ -249,8 +270,115 @@ jobs:
           V: ${{ needs.preflight.outputs.version }}
         run: echo "pushed ${IMG_REPO}:${V}@${DIGEST}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The host-care image and its packages at hostcare's own version (the
+  # packages repo takes them from this signed image; the release gets them
+  # as assets with a signed SHA256SUMS). Never HOSTCARE_TEST_BUILD.
+  # This job is the ONLY publisher of ghcr.io/<owner>/portcullis-hostcare:X.Y.Z
+  # (images.yml pushes `edge` only; no other job or workflow may push a
+  # release tag of it): hostcare-published.sh trusts every X.Y.Z tag there to
+  # carry this job's labels. Any release-time check of that image (the
+  # "release tag verifies" kind) belongs in this job.
+  hostcare:
+    needs: [preflight, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write   # push to GHCR
+      id-token: write   # keyless cosign signing (GitHub OIDC)
+    env:
+      IMG_REPO: ghcr.io/${{ github.repository_owner }}/portcullis-hostcare
+      V: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Every earlier v* tag (the version refusal) and hostcare's history.
+          fetch-depth: 0
+      - name: hostcare's version (refused if already released or published from another tree)
+        id: hv
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # No pipe around the scripts: the step shell has no pipefail.
+        run: |
+          hv="$(bash .github/ci/hostcare-version.sh release)"
+          echo "$hv"
+          HV="$(sed -n 's/^version=//p' <<<"$hv")" TREE="$(sed -n 's/^tree=//p' <<<"$hv")"
+          bash .github/ci/hostcare-published.sh "${GITHUB_REPOSITORY_OWNER,,}/portcullis-hostcare" "$HV" "$TREE"
+          echo "$hv" >> "$GITHUB_OUTPUT"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: hostcare
+          build-args: |
+            VERSION=${{ steps.hv.outputs.version }}
+            SOURCE_DATE_EPOCH=${{ steps.hv.outputs.epoch }}
+          # Read back by hostcare-published.sh at every later release.
+          labels: |
+            portcullis.hostcare.version=${{ steps.hv.outputs.version }}
+            portcullis.tree=${{ steps.hv.outputs.tree }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ env.IMG_REPO }}:${{ needs.preflight.outputs.version }}
+          provenance: mode=max
+          sbom: true
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TREE: ${{ steps.hv.outputs.tree }}
+          HV: ${{ steps.hv.outputs.version }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest from the hostcare push"; exit 1; }
+          cosign sign --yes -a "portcullis.tree=$TREE" -a "portcullis.hostcare.version=$HV" "${IMG_REPO}@${DIGEST}"
+      - name: Tools (rpm, rpm2cpio, cpio)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rpm rpm2cpio cpio
+      - name: The packages out of the signed image, checked and summed
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          HV: ${{ steps.hv.outputs.version }}
+        run: bash .github/ci/hostcare-release-assets.sh "${IMG_REPO}@${DIGEST}" "$HV" dist-hostcare
+      # Keyless: the certificate names release.yml at this tag; the bundle
+      # (certificate, signature, Rekor entry) is a release asset.
+      - name: Sign SHA256SUMS (cosign sign-blob, keyless) and verify it
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          cosign sign-blob --yes --bundle dist-hostcare/SHA256SUMS.sigstore.json dist-hostcare/SHA256SUMS
+          cosign verify-blob --bundle dist-hostcare/SHA256SUMS.sigstore.json \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com dist-hostcare/SHA256SUMS
+          (cd dist-hostcare && sha256sum --ignore-missing -c SHA256SUMS)
+      - name: Digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          HV: ${{ steps.hv.outputs.version }}
+        run: echo "pushed ${IMG_REPO}:${V}@${DIGEST} (portcullis-hostcare ${HV})" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the release assets (for the release job)
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: hostcare-release
+          path: dist-hostcare
+          retention-days: 7
+          if-no-files-found: error
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.hv.outputs.version }}
+
   release:
-    needs: [preflight, ci, forwarder, mailctl, core-images]
+    needs: [preflight, ci, forwarder, mailctl, core-images, hostcare]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -276,12 +404,19 @@ jobs:
           if tar -tzf "dist/$N.tar.gz" | grep '/\.git/' >/dev/null; then echo "::error::.git in the tarball"; exit 1; fi
           cat dist/*.sha256
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hostcare-release
+          path: dist-hostcare
+
       - name: Release notes and GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.preflight.outputs.version }}
           FWD_DIGEST: ${{ needs.forwarder.outputs.digest }}
           MAILCTL_DIGEST: ${{ needs.mailctl.outputs.digest }}
+          HOSTCARE_DIGEST: ${{ needs.hostcare.outputs.digest }}
+          HOSTCARE_VERSION: ${{ needs.hostcare.outputs.version }}
         run: |
           awk -v v="$V" '
             $0 ~ "^## \\[" v "\\]" { on = 1; next }
@@ -303,7 +438,14 @@ jobs:
             echo
             echo "**Core images (Kubernetes):** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:$V\` (digests in the core-images jobs' summaries; signed keyless)"
             echo
+            echo "**Host-care image and packages:** \`ghcr.io/porelli/portcullis-hostcare:$V@$HOSTCARE_DIGEST\`, portcullis-hostcare $HOSTCARE_VERSION (.deb / .rpm below; install them from the Portcullis package repository, which verifies them)"
+            echo
             echo "Verify the tarball: \`sha256sum -c portcullis-$V.tar.gz.sha256\`"
+            echo
+            echo "Verify the host-care packages: \`cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity https://github.com/porelli/portcullis/.github/workflows/release.yml@refs/tags/v$V --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS\`"
           } >> notes.md
-          gh release create "$GITHUB_REF_NAME" "dist/portcullis-$V.tar.gz" "dist/portcullis-$V.tar.gz.sha256" \
+          shopt -s nullglob
+          hc=(dist-hostcare/portcullis-hostcare* dist-hostcare/SHA256SUMS dist-hostcare/SHA256SUMS.sigstore.json)
+          [ "${#hc[@]}" = 6 ] || { echo "::error::want 4 hostcare packages, SHA256SUMS and its bundle (got ${hc[*]})"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" "dist/portcullis-$V.tar.gz" "dist/portcullis-$V.tar.gz.sha256" "${hc[@]}" \
             --verify-tag --title "Portcullis $V" --notes-file notes.md --generate-notes

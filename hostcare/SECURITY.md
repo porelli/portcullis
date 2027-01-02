@@ -465,7 +465,8 @@ it.
 ## The image
 
 `Dockerfile`: `FROM scratch` with `/hostcare-linux-amd64` and
-`/hostcare-linux-arm64` only, root-owned `0555`. Both are built on the build
+`/hostcare-linux-arm64`, root-owned `0555`, and their packages (below),
+root-owned `0444`, nothing else. Both binaries are built on the build
 platform, the other arch cross-compiled, never under QEMU. Both are
 static-pie with full RELRO (BIND_NOW) and a non-executable stack.
 
@@ -479,6 +480,37 @@ static-pie with full RELRO (BIND_NOW) and a non-executable stack.
 The image never runs as a service. The installer creates a container from
 it and copies the host's binary out. The `ENTRYPOINT` exists only so
 `docker create` works.
+
+## The package
+
+`packaging/` builds `portcullis-hostcare` (.deb and .rpm, amd64 and arm64)
+in the Dockerfile's `packages` stage, from the two binaries above: the
+package's `/usr/libexec/portcullis/hostcare` is the image's file byte for
+byte, and two builds are byte-equal (`packages.yml`). The maintainer scripts
+run as root at every install, upgrade and removal, so they do as little as
+possible:
+
+- `postinstall` / `postremove`: `systemctl daemon-reload`, only when systemd
+  runs. Nothing is enabled, started, stopped or restarted: a stop would
+  SIGTERM a run in the middle of a package step (R58), and the running
+  process keeps the old file's inode while dpkg / rpm rename the new one in.
+- `preremove`: refuses a removal (deb `remove`, rpm `$1 = 0`) while
+  `/etc/portcullis-hostcare/config.json` exists, a dangling link included.
+  An upgrade is never refused.
+
+The package creates no user and nothing in `/etc` or `/var/lib`, and the
+install enables and starts nothing. What its preset
+`90-portcullis-hostcare.preset` (`disable portcullis-host*`) guarantees is
+narrower: systemd reads every preset file sorted by name and the first
+matching line wins, so it keeps `systemctl preset` (or a first boot's
+preset-all) from turning the units on against any preset that sorts AFTER
+it (`91-`…`99-`, later names), in `/usr/lib` or `/etc`. A site preset that
+sorts earlier (`00-`…`89-`, an earlier name at 90-) and enables
+`portcullis-host*` does enable them: an administrator who writes one has
+asked for it. packages.yml checks the install and the later-preset case (a
+control unit the same site preset must enable proves the preset ran).
+A test-hooks build (`HOSTCARE_TEST_BUILD=1`, the debug profile) always
+gets a `+testhooks` version, which is never published.
 
 ## Checks
 
