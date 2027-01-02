@@ -119,14 +119,22 @@ case "$cmd" in
     # $DOCKER_HOST's outside, the default socket in here. Name it, so the
     # CLI's `compose build` uses the same builder (and its layer cache) as
     # without the namespace (else the daemon's own: a 7 min rebuild).
-    extra=()
     bx="$(jq -r '.Name // empty' "$HOME/.docker/buildx/current" 2>/dev/null || true)"
-    [[ ! "$bx" =~ ^[A-Za-z0-9_.-]+$ ]] || extra+=("BUILDX_BUILDER=$bx")
-    # shellcheck disable=SC2016  # expanded by the namespace's sh
-    exec sudo -E env "PATH=$PATH" "HOME=$HOME" "${extra[@]}" nsenter --net="/proc/$pid/ns/net" unshare --mount --propagation slave sh -c '
+    # The step's environment goes through a 0600 file of the runner's own
+    # values, read and removed by the root wrapper: never on argv, and
+    # ubuntu-26.04's sudo (sudo-rs) ignores -E.
+    envf="$(mktemp "${RUNNER_TEMP:-/tmp}/stack-netns-env.XXXXXX")"
+    env -0 > "$envf"
+    [[ ! "$bx" =~ ^[A-Za-z0-9_.-]+$ ]] || printf 'BUILDX_BUILDER=%s\0' "$bx" >> "$envf"
+    # shellcheck disable=SC2016  # expanded by the namespace's bash
+    exec sudo nsenter --net="/proc/$pid/ns/net" unshare --mount --propagation slave bash --noprofile --norc -c '
+      while IFS= read -r -d "" kv; do
+        case "${kv%%=*}" in SHELLOPTS|BASHOPTS|UID|EUID|PPID|BASH_*) continue ;; esac
+        [[ "$kv" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && export "$kv"
+      done < "$6"; rm -f "$6"
       mount --bind "$1" /var/run/docker.sock && mount --bind "$2" /etc/resolv.conf &&
       exec setpriv --reuid="$3" --regid="$4" --init-groups env -u DOCKER_HOST bash --noprofile --norc -eo pipefail "$5"' \
-      sh "$SOCKDIR/docker.sock" "$resolv" "$(id -u)" "$(id -g)" "$script" ;;
+      sh "$SOCKDIR/docker.sock" "$resolv" "$(id -u)" "$(id -g)" "$script" "$envf" ;;
   down)
     outer rm -fv "$NAME" >/dev/null 2>&1 || true
     sudo pkill -f "$STANDIN" 2>/dev/null || true
