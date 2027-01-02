@@ -1442,6 +1442,52 @@ done
 he_reset; mkdir -p "$HE/root/hostcare-data/host"; echo 'garbage' > "$HE/root/hostcare-data/host/status.json"
 he 'cmd_host enable'
 expect_eq "host enable first time with a malformed status → seq 1" "$RC:$(jq -r .seq "$HE/stdin")" "0:1"
+# R79 (user ruling 2027-01-02): a second enable keeps the settings
+# status.json says hostcare applied (settings.effective) and lays only the
+# options given over them, as on Kubernetes (R32 / R43).
+HE_STORED='{"mode":"A","window":{"days":["mon","wed"],"start":"22:30","minutes":90},"grace_days":30,"updates":"all"}'
+he_mk_stored() { he_mk_on "$(jq -cn --argjson e "$1" '{v: 1, settings: {source: "hub", seq: 8, effective: $e, refused: null}}')"; }
+he_content() { jq -c '[.seq, .mode, .window, .grace_days, .updates]' "$HE/stdin"; }
+he_reset; he_mk_stored "$HE_STORED"
+HE_TIMER=enabled he 'cmd_host enable'
+expect_eq "host_enable_again_keeps_settings: no option → the stored settings, seq 8 → 9, the kept line" \
+  "$RC:$(he_content):$(printf '%s' "$OUT$ERR" | grep -c "host care's stored settings are kept (give an option to change one)")" \
+  '0:[9,"A",{"days":["mon","wed"],"start":"22:30","minutes":90},30,"all"]:1'
+expect_eq "host_enable_again_keeps_settings: the on line names the kept settings" \
+  "$(printf '%s' "$OUT$ERR" | grep -c 'Host care is on: mode A, window mon,wed@22:30+90, grace 30 days, all updates')" 1
+he_reset; he_mk_stored "$HE_STORED"
+HE_TIMER=enabled he 'cmd_host enable --grace 7'
+expect_eq "host_enable_again_lays_options: --grace 7 over the stored settings, the rest kept" \
+  "$RC:$(he_content):$(printf '%s' "$OUT$ERR" | grep -c 'the options given replace those settings; the other stored settings are kept')" \
+  '0:[9,"A",{"days":["mon","wed"],"start":"22:30","minutes":90},7,"all"]:1'
+he_reset; he_mk_stored "$HE_STORED"
+HE_TIMER=enabled he 'cmd_host enable --mode C --window daily@01:00 --security-only'
+expect_eq "host_enable_again_lays_options: three options given, only grace kept" \
+  "$RC:$(he_content)" '0:[9,"C",{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"01:00","minutes":120},30,"security"]'
+he_reset; he_mk_stored null
+HE_TIMER=enabled he 'cmd_host enable --mode B'
+expect_eq "host_enable_again_none_stored: effective null → the defaults plus the options" \
+  "$RC:$(he_content)" '0:[9,"B",{"days":["sun"],"start":"03:00","minutes":120},14,"security"]'
+he_reset; he_mk_stored null
+HE_TIMER=enabled he 'cmd_host enable'
+expect_eq "host_enable_again_none_stored: no option → the defaults, said so" \
+  "$RC:$(jq -c '[.seq, .mode, .grace_days]' "$HE/stdin"):$(printf '%s' "$OUT$ERR" | grep -c 'host care holds no applied settings yet: the defaults are written')" '0:[9,"C",14]:1'
+for bad in '{"mode":"D","window":{"days":["sun"],"start":"03:00","minutes":120},"grace_days":14,"updates":"all"}' \
+           '{"mode":"A","window":{"days":["sun","sun"],"start":"03:00","minutes":120},"grace_days":14,"updates":"all"}' \
+           '{"mode":"A","window":{"days":["sun"],"start":"24:00","minutes":120},"grace_days":14,"updates":"all"}' \
+           '{"mode":"A","window":{"days":["sun"],"start":"03:00","minutes":30},"grace_days":14,"updates":"all"}' \
+           '{"mode":"A","window":{"days":["sun"],"start":"03:00","minutes":120},"grace_days":0,"updates":"all"}' \
+           '{"mode":"A","window":{"days":["sun"],"start":"03:00","minutes":120},"grace_days":14,"updates":"some"}' \
+           '{"mode":"A","window":{"days":["sun"],"start":"03:00"},"grace_days":14,"updates":"all"}' \
+           '"A"'; do
+  for opts in '' ' --grace 7'; do
+    he_reset; he_mk_stored "$bad"
+    HE_TIMER=enabled he "cmd_host enable$opts"
+    expect_eq "host_enable_again_invalid_stored_refuses ($bad,${opts:- no option}): exit 1, the message, nothing built, nothing as root, nothing sent" \
+      "$RC:$(printf '%s' "$ERR" | grep -c "aren't valid, so they can't be kept or have the options laid over them: nothing was changed"):$(grep -cE '^(sudo|docker build)' "$HE/log" || true):$([ -e "$HE/stdin" ] && echo sent || echo none)" \
+      "1:1:0:none"
+  done
+done
 he_reset
 HE_UP_RC=1 he 'cmd_host enable'
 expect_eq "host enable: a failed Hub recreate exits 1 naming ./portcullis up, the units stay enabled" \
@@ -1645,6 +1691,18 @@ HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
 expect_eq "host enable again on a worker: seq 6 → 7 from worker-data/hostcare/status.json (as root: the seq, then the Host block)" \
   "$RC:$(jq -c '[.mode, .seq]' "$HE/stdin"):$(grep -c "^sudo -n timeout -k 2 10 $HE_INSTALLED status --json" "$HE/log")" '0:["A",7]:2'
 expect_eq "host enable again on a worker: the tree kept" "$(chmod 0750 "$HW_TREE"; file_mode "$HW_TREE"; hw_foreign)" 750
+# R79: the agent's copy's settings (read as root) are kept, the options laid over them.
+printf '%s\n' "$HW_DOC" | jq -c '.settings.effective = {mode: "B", window: {days: ["sat"], start: "04:15", minutes: 180}, grace_days: 21, updates: "security"}' | hw_put; : > "$HE/log"
+HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --all-updates'
+expect_eq "host_enable_worker_again_keeps_settings: --all-updates over the agent copy's settings, the rest kept, seq 6 → 7" \
+  "$RC:$(jq -c '[.seq, .mode, .window, .grace_days, .updates]' "$HE/stdin")" \
+  '0:[7,"B",{"days":["sat"],"start":"04:15","minutes":180},21,"all"]'
+printf '%s\n' "$HW_DOC" | jq -c '.settings.effective.grace_days = 91' | hw_put; : > "$HE/log"; rm -f "$HE/stdin"
+HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable'
+expect_eq "host_enable_worker_again_invalid_stored_refuses: exit 1, nothing built, nothing sent" \
+  "$RC:$(printf '%s' "$ERR" | grep -c "aren't valid, so they can't be kept"):$(grep -c '^docker build' "$HE/log" || true):$([ -e "$HE/stdin" ] && echo sent || echo none)" "1:1:0:none"
+printf '%s\n' "$HW_DOC" | hw_put; : > "$HE/log"
+chmod 0750 "$HW_TREE"
 # Without root a second enable refuses before anything (no print mode).
 : > "$HE/log"; rm -f "$HE/stdin"
 HE_SUDO=fail HE_TIMER=enabled he "$HW_AGENT"'cmd_host enable --mode A'
