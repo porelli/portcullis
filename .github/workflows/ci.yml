@@ -52,10 +52,12 @@ on:
       # at its end, labels unique to the run). Every other job runs on
       # GitHub's runners as with `github`; e2e-ha-vm doesn't run. Only a
       # workflow_dispatch can pick it (the AWS roles trust nothing else).
+      # `-f runner=ec2-all`: as ec2, plus the jobs of fleet.py's MOVED on
+      # EC2 runners too, all started by one job on the builder (ec2-launch).
       runner:
-        description: "Where the jobs run: github (GitHub-hosted), builder (self-hosted dev builder) or ec2 (e2e-ha-k3d sharded on on-demand EC2 runners)"
+        description: "Where the jobs run: github (GitHub-hosted), builder (self-hosted dev builder), ec2 (e2e-ha-k3d sharded on on-demand EC2 runners) or ec2-all (ec2 + the heavy ubuntu-26.04 jobs)"
         type: choice
-        options: [github, builder, ec2]
+        options: [github, builder, ec2, ec2-all]
         default: github
       # runner=ec2: the instance type (the IAM role's allowlist; see
       # docs/operations/testing.md "EC2 runners" for the measured sizes).
@@ -5323,13 +5325,15 @@ jobs:
           retention-days: 7
 
   e2e-podman:
-    needs: jobs-input
+    # ec2-launch: runner=ec2-all only (skipped otherwise, hence !cancelled()).
+    needs: [jobs-input, ec2-launch]
     # Runs unless a workflow_dispatch named other jobs (input `jobs`: `all`, or
     # names separated by commas and/or spaces; exact names, so `e2e` is not `e2e-ai`).
     if: >-
+      !cancelled() && needs.jobs-input.result == 'success' && (
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-podman,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-podman ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-podman,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-podman ')
-    runs-on: ubuntu-26.04
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-podman,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-podman ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-podman,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-podman '))
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all' && contains(needs.ec2-launch.outputs.e2e-podman, format('-{0}-{1}-', github.run_id, github.run_attempt)) && needs.ec2-launch.outputs.e2e-podman || 'ubuntu-26.04' }}
     timeout-minutes: 90
     env:
       E2E_DOMAIN: portcullis.local
@@ -6355,13 +6359,14 @@ jobs:
   # fixer, vpn mode admin and the break-glass apps, the Docker → Kubernetes
   # restore. Failure artifacts: logs and events only.
   e2e-k3s:
-    needs: jobs-input
+    needs: [jobs-input, ec2-launch]
     # Runs unless a workflow_dispatch named other jobs (input `jobs`: `all`, or
     # names separated by commas and/or spaces; exact names, so `e2e` is not `e2e-ai`).
     if: >-
+      !cancelled() && needs.jobs-input.result == 'success' && (
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-k3s,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-k3s ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-k3s,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-k3s ')
-    runs-on: ubuntu-26.04
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-k3s,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-k3s ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-k3s,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-k3s '))
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all' && contains(needs.ec2-launch.outputs.e2e-k3s, format('-{0}-{1}-', github.run_id, github.run_attempt)) && needs.ec2-launch.outputs.e2e-k3s || 'ubuntu-26.04' }}
     timeout-minutes: 120
     env:
       E2E_DOMAIN: portcullis.local
@@ -6506,7 +6511,7 @@ jobs:
     if: >-
       (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d '))
-      && !(github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2')
+      && !(github.event_name == 'workflow_dispatch' && startsWith(inputs.runner, 'ec2'))
     # GitHub's runner; -f runner=builder: the builder's runner (one k3d
     # cluster there at a time: the sites cluster is e2e-ha-k3d-sites', on a
     # GitHub runner of its own). keep=true (builder only) keeps this
@@ -6630,7 +6635,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d ')
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites '))
       && (github.event_name != 'workflow_dispatch' || inputs.scenarios == '' || contains(inputs.scenarios, 'ha_dns_failover_sites'))
-      && !(github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2')
+      && !(github.event_name == 'workflow_dispatch' && startsWith(inputs.runner, 'ec2'))
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
@@ -6877,15 +6882,72 @@ jobs:
         run: |
           echo "leg $LEG: $TYPE, $([ "$SPOT" = success ] && echo spot || echo on-demand)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # runner=ec2-all: every leg started by one builder job (fleet.py).
+  ec2-launch:
+    needs: jobs-input
+    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all'
+    runs-on: [self-hosted, linux, x64, pc-builder]
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      legs: ${{ steps.up.outputs.legs }}
+      e2e-podman: ${{ steps.up.outputs.e2e-podman }}
+      e2e-k3s: ${{ steps.up.outputs.e2e-k3s }}
+      e2e-servers: ${{ steps.up.outputs.e2e-servers }}
+      e2e-servers-podman: ${{ steps.up.outputs.e2e-servers-podman }}
+    steps: &ec2-fleet-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/ci/
+            tests/e2e/
+          sparse-checkout-cone-mode: false
+      - name: The AWS CLI
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-ha-vm-golden.sh tools
+      - name: AWS credentials (GitHub OIDC, no keys)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
+          aws-region: ${{ env.EC2_REGION }}
+          role-session-name: pc-ec2-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+      - name: A short-lived installation token of the runner App
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RUNNER_APP_ID }}
+          private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+          permission-administration: write
+      # A stop reaps the instances even when the App token failed.
+      - name: fleet.py (start every runner of this run / stop them all)
+        id: up
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          NET: ${{ github.job == 'ec2-launch' && secrets.EC2_RUNNER_NETWORK || '' }}
+          JOBS: ${{ inputs.jobs }}
+          SCENARIOS: ${{ inputs.scenarios }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          TYPE: ${{ inputs.ec2_type }}
+          MARKET: ${{ inputs.ec2_market }}
+        run: python3 .github/ci/ec2-runner/fleet.py ${{ github.job == 'ec2-launch' && 'start' || 'stop' }}
+
   e2e-ha-k3d-ec2:
-    needs: [ec2-plan, ec2-start]
-    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2'
-    runs-on: ${{ matrix.leg.label }}
+    needs: [ec2-plan, ec2-start, ec2-launch]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.runner == 'ec2' && needs.ec2-start.result == 'success'
+      || inputs.runner == 'ec2-all' && contains(needs.ec2-launch.outputs.legs, 'label'))
+    runs-on: ${{ contains(matrix.leg.label, format('-{0}-{1}-', github.run_id, github.run_attempt)) && matrix.leg.label || 'ubuntu-26.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(needs.ec2-plan.outputs.legs) }}
+        leg: ${{ fromJSON(inputs.runner == 'ec2' && needs.ec2-plan.outputs.legs || needs.ec2-launch.outputs.legs) }}
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -6987,42 +7049,24 @@ jobs:
           path: e2e-artifacts/
           retention-days: 7
 
+  # fleet.py stop: every instance of this run terminated by tag, then its
+  # runner registrations removed (a JIT runner never used stays registered).
   ec2-stop:
     needs: [ec2-plan, ec2-start, e2e-ha-k3d-ec2]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2' && needs.ec2-plan.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
+    timeout-minutes: 15
+    permissions: &ec2-fleet-perms
       contents: read
       id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github/ci/ec2-runner/
-      - name: AWS credentials (GitHub OIDC, no keys)
-        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
-          aws-region: ${{ env.EC2_REGION }}
-          role-session-name: pc-ec2-${{ github.run_id }}-${{ github.run_attempt }}-stop
-          role-skip-session-tagging: true
-          mask-aws-account-id: true
-      - name: Terminate every runner instance of this run
-        env:
-          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh run "$RUN"
-      - name: A short-lived installation token of the runner App
-        id: app
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          app-id: ${{ secrets.RUNNER_APP_ID }}
-          private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
-          permission-administration: write
-      - name: Remove this run's runner registrations (a JIT runner never used stays registered)
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: bash .github/ci/ec2-runner/runners.sh delete-prefix "ec2-pc-ec2-$RUN-"
+    steps: *ec2-fleet-steps
+  ec2-all-stop:
+    needs: [ec2-launch, e2e-ha-k3d-ec2, e2e-podman, e2e-k3s, e2e-servers, e2e-servers-podman]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all' && needs.ec2-launch.result != 'skipped'
+    runs-on: [self-hosted, linux, x64, pc-builder]
+    timeout-minutes: 15
+    permissions: *ec2-fleet-perms
+    steps: *ec2-fleet-steps
 
   # High availability on the real test VMs (plan Task 33 part B, D9; spec
   # §19.2). The four D9 VMs (three servers at site main, one agent at site
@@ -7519,11 +7563,12 @@ jobs:
   # on Docker with `link init`, docker:dind workers (privileged: CI only, the reviewed exception)
   # joined with the code on stdin. Thin: the steps are .github/ci/e2e-servers-*.sh.
   e2e-servers:
-    needs: jobs-input
+    needs: [jobs-input, ec2-launch]
     if: >-
+      !cancelled() && needs.jobs-input.result == 'success' && (
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers ')
-    runs-on: ubuntu-26.04
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers '))
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all' && contains(needs.ec2-launch.outputs.e2e-servers, format('-{0}-{1}-', github.run_id, github.run_attempt)) && needs.ec2-launch.outputs.e2e-servers || 'ubuntu-26.04' }}
     timeout-minutes: 60
     env:
       E2E_DOMAIN: portcullis.local
@@ -7612,11 +7657,12 @@ jobs:
   # on Docker with `link init`, a rootless Podman worker in a pinned quay.io/podman/stable container (systemd, user `podman`)
   # joined with the code on stdin. Thin: the steps are .github/ci/e2e-servers-*.sh.
   e2e-servers-podman:
-    needs: jobs-input
+    needs: [jobs-input, ec2-launch]
     if: >-
+      !cancelled() && needs.jobs-input.result == 'success' && (
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman ')
-    runs-on: ubuntu-26.04
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-servers-podman ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-servers-podman '))
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2-all' && contains(needs.ec2-launch.outputs.e2e-servers-podman, format('-{0}-{1}-', github.run_id, github.run_attempt)) && needs.ec2-launch.outputs.e2e-servers-podman || 'ubuntu-26.04' }}
     # 70: hostcare_worker_carrier adds two echo enables and two backups
     # held by their stop grace, 60 s on w1 and 150 s on the primary (the
     # Servers step's 45).

@@ -16,6 +16,7 @@ expression subset they use), not only compared as text.
 
 Run: /tmp/k8s-venv/bin/python tests/test_ci_concurrency.py
 """
+import json
 import re
 import unittest
 from pathlib import Path
@@ -48,7 +49,7 @@ def _lex(src):
 
 def evaluate(src, ctx):
     """A GitHub expression (the subset: strings, context paths, ==, !=, !,
-    &&, ||, parentheses, format(), contains(), always() / success() /
+    &&, ||, parentheses, format(), contains(), startsWith(), fromJSON(), always() / success() /
     failure() / cancelled() (ctx["_status"], default success), true/false)
     under ctx (tests/test_ci_ec2.py evaluates the jobs' `if`s with it)."""
     toks = _lex(src)
@@ -100,6 +101,10 @@ def evaluate(src, ctx):
                 take(")")
                 if v == "contains":
                     return str(args[1] or "").lower() in str(args[0] or "").lower()
+                if v == "startsWith":
+                    return str(args[0] or "").lower().startswith(str(args[1] or "").lower())
+                if v == "fromJSON":
+                    return json.loads(args[0])
                 if v == "always":
                     return True
                 if v in ("success", "failure", "cancelled"):

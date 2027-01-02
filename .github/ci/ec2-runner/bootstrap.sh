@@ -2,7 +2,9 @@
 # The EC2 runner's pre-runner script (ci.yml job ec2-start: the
 # `pre-runner-script` of machulav/ec2-github-runner, run as root from
 # cloud-init and `source`d under `set -e` before the JIT runner starts, so
-# any failure here leaves the runner unregistered and the start step fails).
+# any failure here leaves the runner unregistered and the start step fails;
+# runner=ec2-all: `source`d the same way by fleet.py's setup script, whose
+# last command is the JIT run.sh).
 #
 #   0. no reboot: the account's SSM Patch Manager association
 #      (AWS-RunPatchBaseline Install on every managed instance) reaches a
@@ -30,7 +32,11 @@
 #      sit stopped until ec2-stop or ec2-reaper.yml (past 5 h) ends it;
 #   2. the parts of GitHub's ubuntu-26.04 image ci.yml's HA k3d jobs use
 #      (Docker + buildx + compose from Ubuntu's archive, git, jq, yq at its
-#      pin, Python + venv, the NSS tools, curl, unzip, openssh-client);
+#      pin, Python + venv, the NSS tools, curl, unzip, openssh-client) and
+#      the moved jobs (runner=ec2-all) use: crun, the image's OCI runtime —
+#      e2e-podman's apt podman would otherwise take docker.io's runc, where
+#      the docker CLI's PidsLimit 0 becomes pids.max 1 under rootless Podman
+#      (podman #29826; run 53241034907: "sh: can't fork");
 #   3. user `runner` (1001, passwordless sudo, docker group), the runner's
 #      account (the action's `run-runner-as-user`), as on GitHub's runners;
 #   4. the host limits k3d clusters need (inotify, file handles).
@@ -56,7 +62,7 @@ YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
 
 apt-get -o DPkg::Lock::Timeout=300 update -qq
 apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends \
-  docker.io docker-buildx docker-compose-v2 containerd git jq curl ca-certificates unzip xz-utils zstd \
+  docker.io docker-buildx docker-compose-v2 containerd crun git jq curl ca-certificates unzip xz-utils zstd \
   python3 python3-venv python3-pip python3-yaml libnss3-tools openssh-client acl iproute2 iptables \
   gcc libc6-dev make sudo >/dev/null
 curl -fsSL --retry 3 -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
@@ -77,4 +83,7 @@ sysctl --system >/dev/null
 systemctl enable --now docker >/dev/null
 docker version >/dev/null
 docker buildx version >/dev/null
+# A throwaway VM, like GitHub's runner: jobs may change its host setup
+# (e2e-k3s-phases.sh provides Longhorn's node prerequisites then).
+touch /etc/portcullis-ci-runner
 echo "portcullis CI runner ready: $(nproc) vCPU, $(free -g | awk '/^Mem:/ {print $2}') GiB"
