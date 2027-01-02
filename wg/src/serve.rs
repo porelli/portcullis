@@ -684,13 +684,25 @@ async fn run(st: State, l: Listeners) {
     let i = st.0.clone();
     let m = Some(i.metrics.clone());
     let mut tasks = Tasks(Vec::new());
+    // The status writer's first build comes before the watcher's first
+    // document, as in Go (status.Run's first write runs on serve's own
+    // goroutine; every edge start of the fixed export has the first
+    // build without the document: no `wg_provider_stale` family yet).
+    // Two tasks on a multi-threaded runtime would race: under load the
+    // watcher, spawned first, could deliver before that build.
+    let (first_built, first_build) = tokio::sync::watch::channel(false);
+    let first_built = Arc::new(first_built);
     {
         let st = st.clone();
         tasks
             .0
             .push(supervise::spawn("vpn_watcher", m.clone(), move || {
                 let st = st.clone();
+                let mut first = first_build.clone();
                 async move {
+                    // Set once and kept: a restarted watcher goes on at
+                    // once (an error: the writer is gone, go on too).
+                    let _ = first.wait_for(|b| *b).await;
                     let w = vpndoc::Watcher {
                         path: PathBuf::from(&st.0.cfg.vpn_file),
                         every: st.0.hooks.watch_every,
@@ -791,12 +803,17 @@ async fn run(st: State, l: Listeners) {
             .0
             .push(supervise::spawn("status_writer", m.clone(), move || {
                 let (st, file) = (st.clone(), file.clone());
+                let first_built = first_built.clone();
                 async move {
                     let now = st.0.hooks.now.clone();
                     status::run(
                         file,
                         st.0.hooks.status_every,
-                        || st.build(),
+                        || {
+                            let d = st.build();
+                            first_built.send_replace(true);
+                            d
+                        },
                         move || now(),
                         |e| log::printf(&format!("wg: writing the status file failed: {e}")),
                         std::future::pending(),
