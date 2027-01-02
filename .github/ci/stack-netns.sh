@@ -94,7 +94,12 @@ case "$cmd" in
     # and network namespace); never in a compose file or the product
     # (tests/test_cli.sh allows it here and in e2e-servers-worker.sh only).
     priv=(--privileged) # reviewed exception
-    outer run -d "${priv[@]}" --name "$NAME" --hostname "$(hostname)" -e DOCKER_TLS_CERTDIR= \
+    # Its own outer network, outside Docker's default pools (172.17–31/16,
+    # 192.168/16): the namespace's address is the stack's "host" address
+    # (RUNNER_IP), and a nested daemon (a dind worker) takes 172.17.0.0/16
+    # for its own bridge, which would swallow a 172.17.x host address.
+    outer network inspect "$NAME" >/dev/null 2>&1 || outer network create --subnet 10.252.0.0/24 "$NAME" >/dev/null
+    outer run -d "${priv[@]}" --name "$NAME" --network "$NAME" --hostname "$(hostname)" -e DOCKER_TLS_CERTDIR= \
       -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -v /tmp:/tmp \
       -v "$SOCKDIR:$SOCKDIR" -v "$conf/daemon.json:/etc/docker/daemon.json:ro" \
       "$DIND_IMG" dockerd --host=unix:///var/run/docker.sock --host="unix://$SOCKDIR/docker.sock" \
@@ -137,6 +142,7 @@ case "$cmd" in
       sh "$SOCKDIR/docker.sock" "$resolv" "$(id -u)" "$(id -g)" "$script" "$envf" ;;
   down)
     outer rm -fv "$NAME" >/dev/null 2>&1 || true
+    outer network rm "$NAME" >/dev/null 2>&1 || true
     sudo pkill -f "$STANDIN" 2>/dev/null || true
     sudo rm -rf "$SOCKDIR"
     echo "stack-netns: removed" ;;
