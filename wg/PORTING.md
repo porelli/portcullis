@@ -811,7 +811,12 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   built-in's, the current server addresses, the people address), the
   link role's tasks, `serveMetrics`, the status port when
   `WG_STATUS_LISTEN` is set, and `status.Run(10 s)` (the status directory
-  checked first, Go's warning line). Shutdown (Go's ctx): every task
+  checked first, Go's warning line). The watcher's first load waits for
+  the status writer's first build (Go's order: `status.Run`'s first write
+  runs on `serve`'s own goroutine, and every edge start of the fixed
+  export has that build without the document, so no `wg_provider_stale`
+  family; two tokio tasks would race, and under load the watcher, spawned
+  first, delivered before it: flaky-tests A 65). Shutdown (Go's ctx): every task
   ended, the edge listeners closed, then `LinkRole::close().await` and
   the people stack's `close().await` (the UDP ports are free when the
   handle completes: `serve_end_to_end`).

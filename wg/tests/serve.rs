@@ -123,6 +123,45 @@ async fn serve_end_to_end() {
     std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
 }
 
+/// The status writer's first build comes before the vpn.json watcher's
+/// first document (Go's order, every edge start of the fixed export;
+/// flaky-tests A 65): the first status.json has no document and
+/// `/metrics` no `wg_provider_stale` family until the next build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_status_build_before_the_document() {
+    log();
+    for round in 0..40 {
+        let dir = TempDir::new();
+        let (srv_key, cli_key) = (new_key(), new_key());
+        std::fs::write(
+            dir.path("vpn.json"),
+            e2e_doc(&pub_of(&srv_key), &pub_of(&cli_key)),
+        )
+        .unwrap();
+        let mln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mp = mln.local_addr().unwrap().port();
+        let run = start(
+            &base_env(&dir),
+            hooks(None, Duration::from_secs(3600)),
+            Some(mln),
+        );
+        let file = dir.path("status.json");
+        wait_for("the first status.json", 10, || status_doc(&file).is_some()).await;
+        wait_for("the document", 10, || run.state.doc().is_some()).await;
+        let scrape = http_get(mp, "/metrics").await;
+        assert!(scrape.starts_with("HTTP/1.1 200 OK\r\n"), "{scrape}");
+        assert!(
+            !scrape.contains("wg_provider_stale"),
+            "round {round}: the first build saw the document\n{scrape}"
+        );
+        assert!(
+            !status_doc(&file).unwrap().edge.ok,
+            "round {round}: the first status.json has the document"
+        );
+        run.stop().await;
+    }
+}
+
 // ------------------------------------------------------------ the oracle's status.json
 
 fn expand(s: &str, vars: &[(&str, String)]) -> String {
