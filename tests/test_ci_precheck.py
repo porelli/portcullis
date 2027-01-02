@@ -61,6 +61,12 @@ ON_RUNNER = {
     "e2e-k3s": re.compile(r"^bash \.github/ci/e2e-k3s-(install\.sh --netns-client|assert\.sh|signout\.sh|collect\.sh"
                           r"|phases\.sh (init|seed|hub|vpn|restore|dest))$"),
 }
+# e2e-podman's Podman phase: the runner user's systemd manager in a
+# namespace of the host's, after the dind is down and Docker stopped.
+HOST_UP = "bash .github/ci/stack-netns.sh host-up"
+HOST_SHELL = "bash .github/ci/stack-netns.sh host-run {0}"
+# A step that runs the product (between the two namespaces, nothing may).
+PRODUCT_RE = re.compile(r"\./portcullis|docker compose|python3? tests/e2e/|bash \.github/ci/e2e-")
 # A step that runs the product or dials the stack (after `up`, it must run
 # in the stack's namespace).
 STACK_RE = re.compile(r"\./portcullis|docker compose (up|restart|exec|down|logs|ps)|(^|[ |;(])curl |iptables|/etc/hosts|\bss\b|python3? tests/e2e/|bash \.github/ci/e2e-")
@@ -107,7 +113,7 @@ class Precheck(unittest.TestCase):
         every later step that runs or dials the stack in that namespace,
         `down` always and last."""
         netns = {n for n, j in JOBS.items() if is_netns_job(j)}
-        self.assertLessEqual({"e2e-mail", "e2e-k3s", "e2e-servers", "e2e-servers-podman"}, netns)
+        self.assertLessEqual({"e2e-mail", "e2e-k3s", "e2e-servers", "e2e-servers-podman", "e2e-podman"}, netns)
         for n in netns:
             steps = JOBS[n]["steps"]
             up = next(i for i, s in enumerate(steps) if s.get("run", "").strip() == NETNS_UP)
@@ -116,13 +122,33 @@ class Precheck(unittest.TestCase):
                                  for s in steps[:up - 1]), f"{n}: a Docker step before the namespace is up")
             self.assertEqual(steps[-1].get("run", "").strip(), NETNS_DOWN, f"{n}: `down` isn't the last step")
             self.assertEqual(steps[-1].get("if"), "always()", f"{n}: `down` must always run")
-            for s in steps[up + 1:-1]:
+            host =[i for i, s in enumerate(steps) if s.get("run", "").strip() == HOST_UP]
+            end = len(steps) - 1
+            if host:
+                # The second shape (e2e-podman): the dind's `down` before
+                # Docker stops, then `host-up`, then every stack step in the
+                # host namespace's shell.
+                self.assertEqual(len(host), 1, f"{n}: one host-up")
+                hu = host[0]
+                mid = [i for i, s in enumerate(steps[:hu]) if s.get("run", "").strip() == NETNS_DOWN]
+                self.assertEqual(len(mid), 1, f"{n}: host-up needs the dind's `down` before it")
+                end = mid[0]
+                self.assertNotIn("if", steps[end], f"{n}: the dind's `down` before host-up is a normal step")
+                stop = [i for i in range(end + 1, hu) if "systemctl disable --now docker" in steps[i].get("run", "")]
+                self.assertTrue(stop, f"{n}: Docker isn't stopped between the dind's `down` and host-up")
+                for s in steps[end + 1:hu]:
+                    self.assertFalse(PRODUCT_RE.search(s.get("run", "")), f"{n}: {s.get('name')}: runs the product outside both namespaces")
+                    self.assertNotIn(s.get("shell"), (NETNS_SHELL, HOST_SHELL), f"{n}: {s.get('name')}: a namespace shell between the two")
+                for s in steps[hu + 1:-1]:
+                    if STACK_RE.search(s.get("run", "")):
+                        self.assertEqual(s.get("shell"), HOST_SHELL, f"{n}: {s.get('name')}: runs or dials the stack outside the host namespace")
+            for s in steps[up + 1:end]:
                 if STACK_RE.search(s.get("run", "")) and not (n in ON_RUNNER and ON_RUNNER[n].search(s.get("run", ""))):
                     self.assertEqual(s.get("shell"), NETNS_SHELL, f"{n}: {s.get('name')}: runs or dials the stack outside its namespace")
         for n, j in JOBS.items():
             if n not in netns:
-                self.assertFalse(any(s.get("run", "").strip() == PRECHECK_NETNS or s.get("shell") == NETNS_SHELL
-                                     for s in j.get("steps", [])), f"{n}: --netns / the namespace shell without `up`")
+                self.assertFalse(any(s.get("run", "").strip() in (PRECHECK_NETNS, HOST_UP) or s.get("shell") in (NETNS_SHELL, HOST_SHELL)
+                                     for s in j.get("steps", [])), f"{n}: --netns / a namespace shell without `up`")
 
     def test_the_script_is_shared(self):
         # No copy-pasted check: the ss literal in ci.yml only in the logs
