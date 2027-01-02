@@ -5341,11 +5341,13 @@ jobs:
       # host).
       HUB_API: http://127.0.0.1:18888
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+    # :80 / :443 in the stack's own netns (stack-netns.sh): dind for the
+    # Docker phase, then the user manager's host netns (host-up / host-run).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+      - name: The runner's :80 / :443 (actions/runner-images#15496)
         timeout-minutes: 2
-        run: bash .github/ci/port443-precheck.sh
+        run: bash .github/ci/port443-precheck.sh --netns
       # ghcr.io pulls count against the job's token, not the runners'
       # shared address (rate limits, flaky-tests B); skipped when the
       # token can't read packages.
@@ -5353,6 +5355,9 @@ jobs:
         uses: ./.github/actions/ghcr-login
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: The Docker phase's own network namespace
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh up
       # compose's own pulls have no retry: ghcr's rate limit hits logged-in
       # pulls too (flaky-tests B), so its images are pulled here first.
       - name: Pre-pull core's ghcr.io images (registry faults retried)
@@ -5379,6 +5384,7 @@ jobs:
             || { echo "FAIL: scrutiny has no SYS_RAWIO on portcullis-templates@$ref"; exit 1; }
 
       - name: Shared helpers (status clean, redaction)
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           cat > "$RUNNER_TEMP/podlib.sh" <<'SH'
           # shellcheck shell=bash
@@ -5441,6 +5447,7 @@ jobs:
 
       # ── Docker phase (P11): init, one person, a backup ──
       - name: Docker phase — .env and the CI override
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           ./portcullis init --env-only --runtime docker --non-interactive --domain portcullis.local \
             --email ci@portcullis.local --dns-provider none
@@ -5476,6 +5483,7 @@ jobs:
 
       - name: Docker phase — init, one LLDAP person, backup, wipe
         timeout-minutes: 30
+        shell: bash .github/ci/stack-netns.sh run {0}
         run: |
           set -o pipefail
           # shellcheck source=/dev/null
@@ -5504,6 +5512,9 @@ jobs:
           if [ -n "${HUB_LOCAL:-}" ]; then docker save -o "$RUNNER_TEMP/img-hub.tar" "$HUB_IMAGE"; echo "$RUNNER_TEMP/img-hub.tar $HUB_IMAGE" >> "$RUNNER_TEMP/pod-images.txt"; fi
           if [ -n "${KEYCLOAK_LOCAL:-}" ]; then docker save -o "$RUNNER_TEMP/img-kc.tar" "$KEYCLOAK_IMAGE"; echo "$RUNNER_TEMP/img-kc.tar $KEYCLOAK_IMAGE" >> "$RUNNER_TEMP/pod-images.txt"; fi
           cat "$RUNNER_TEMP/pod-images.txt"
+      - name: Remove the Docker phase's namespace (before Docker stops)
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh down
 
       - name: Stop Docker
         run: |
@@ -5514,15 +5525,21 @@ jobs:
           echo "PASS: Docker is stopped and disabled (its socket doesn't answer)"
 
       # ── Podman phase ──
+      - name: The Podman phase's own network namespace (the runner user's manager joins it)
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh host-up
       - name: Install and prepare rootless Podman (one-time host preparation)
         timeout-minutes: 15
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: bash .github/ci/e2e-podman-install.sh
 
       - name: Podman phase — template sources, /srv/e2e-pod, init --runtime podman
         timeout-minutes: 40
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: bash .github/ci/e2e-podman-phase.sh
 
       - name: Every SELinux-overlay bind source exists after a full up (monitoring profile)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         timeout-minutes: 15
         run: |
           set -o pipefail
@@ -5542,6 +5559,7 @@ jobs:
           COMPOSE_PROFILES=monitoring docker compose rm -sf prometheus alertmanager blackbox textfile-exporter grafana
 
       - name: up recreates the container of a rebuilt local image (podman build + up --no-build), and only that one
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         timeout-minutes: 15
         run: |
           set -o pipefail
@@ -5563,6 +5581,7 @@ jobs:
           echo "PASS: up rebuilt enroll with podman build and recreated its container on it; mcp-gate kept its container"
 
       - name: Pinned networks, addresses and limits
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: |
           set -o pipefail
           envv() { local v; v="$(grep "^$1=" .env | tail -n1 | cut -d= -f2-)"; printf '%s' "${v:-$2}"; }
@@ -5604,9 +5623,11 @@ jobs:
           echo "PASS: IPAM round-trips, $n pinned addresses, Memory and PidsLimit on every core container"
 
       - name: The socket proxies on the Podman API (libpod and /build denied)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: bash .github/ci/e2e-podman-socket-proxies.sh
 
       - name: Traefik's docker provider sees the core routers
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: |
           for i in $(seq 1 30); do
             R="$(docker compose exec -T traefik wget -q -O - http://127.0.0.1:8080/api/http/routers 2>/dev/null || true)"
@@ -5617,6 +5638,7 @@ jobs:
           echo "PASS: Traefik's docker provider lists hub@docker and people@docker"
 
       - name: Secrets are operator-owned (0:<gid> inside the user namespace)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: |
           [ "$(stat -c %u secrets/hub/core.env)" = "$(id -u)" ] || { echo "FAIL: secrets/hub/core.env host owner $(stat -c %u:%g secrets/hub/core.env)"; exit 1; }
           [ "$(podman unshare stat -c %u:%g secrets/hub/core.env)" = 0:10001 ] \
@@ -5626,6 +5648,7 @@ jobs:
           echo "PASS: secrets/ operator-owned on the host; core.env is 0:10001 inside the namespace"
 
       - name: Sign-in with a client certificate (mTLS) and the portal
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: |
           set -o pipefail
           # shellcheck source=/dev/null
@@ -5677,6 +5700,7 @@ jobs:
           env -u COMPOSE_FILE docker compose -p ci-mtls -f /tmp/ci-mtls.yml down
 
       - name: The Hub on Podman (e2e_podman.py)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         timeout-minutes: 30
         run: |
           E2E_HUB_SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$E2E_HUB_SECRET"
@@ -5711,14 +5735,17 @@ jobs:
           go mod verify
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/vpn-client" .
       - name: The VPN service on rootless Podman (vpn init, wg as 10006 without capabilities, a built-in device through the tunnel)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         timeout-minutes: 20
         run: bash .github/ci/e2e-podman-vpn-service-on-rootless-podman.sh
 
       - name: Reboot simulation (user manager and /run/user/<uid> recreated, podman-restart.service)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         timeout-minutes: 10
         run: bash .github/ci/e2e-podman-reboot.sh
 
       - name: Docker → Podman round trip (restore the Docker phase's backup)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         timeout-minutes: 40
         run: |
           set -o pipefail
@@ -5761,6 +5788,7 @@ jobs:
           echo "PASS: Docker → Podman: the .env kept CONTAINER_RUNTIME=podman and the rootless socket, status clean, the CA chain and rt-person are the Docker phase's, secrets/ operator-owned"
 
       - name: Mail on rootless Podman (the stalwart template — port start, rewritten client addresses, cold start, the doctor, delivery, no ban, the gate)
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         # 16-19.5 min on main (2026-12-11..13); a slow runner passed every
         # check at 20:08, so 20 was the step's own flake.
         timeout-minutes: 30
@@ -5769,6 +5797,7 @@ jobs:
       - name: Collect logs
         timeout-minutes: 10
         if: failure()
+        shell: bash .github/ci/stack-netns.sh host-run {0}
         run: |
           mkdir -p e2e-artifacts/apps
           sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
@@ -5831,6 +5860,10 @@ jobs:
           name: e2e-podman-artifacts
           path: e2e-artifacts/
           retention-days: 7
+      - name: Remove the stack's network namespaces
+        if: always()
+        timeout-minutes: 5
+        run: bash .github/ci/stack-netns.sh down
 
   # SSH access end to end (contract §18): the whole stack with the Hub under
   # test (same-named Hub branch), two SSH servers from tests/e2e/sshd on
