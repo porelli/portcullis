@@ -1059,6 +1059,7 @@ jobs:
           VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
           echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
           export VAULT_DEV_ROOT_TOKEN_ID
+          bash ../.github/ci/pull-retry.sh "$img"   # registry 5xx retried (flaky-tests B)
           docker run -d --rm --name cert-live-vault-rust -p 127.0.0.1:18202:8200 --cap-add IPC_LOCK \
             -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
           trap 'docker rm -f cert-live-vault-rust >/dev/null 2>&1' EXIT
@@ -1084,6 +1085,7 @@ jobs:
           VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
           echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
           export VAULT_DEV_ROOT_TOKEN_ID
+          bash ../.github/ci/pull-retry.sh "$img"   # registry 5xx retried (flaky-tests B)
           docker run -d --rm --name ssh-live-vault-rust -p 127.0.0.1:18203:8200 --cap-add IPC_LOCK \
             -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
           trap 'docker rm -f ssh-live-vault-rust >/dev/null 2>&1' EXIT
